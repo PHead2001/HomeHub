@@ -626,17 +626,30 @@ service cloud.firestore {
 
     // CH-24: without chores.delete, a member with chores.create may delete an OPEN chore
     // they created (a one-time chore) or an open generated day of a library chore they
-    // created (upkeep writes those without sourceType). Completed chores hold someone's
-    // points and stay. get() reads the template as it was before this request, so a
-    // transaction that stops the repeat and removes its days in one go is judged on the
-    // stored creator.
+    // created. A generated day is recognised by its occurrenceKey, which only server
+    // upkeep writes ("<templateId>|<room>|<day>") and no client may set or change: the
+    // library chore it belongs to is the one that key names, so pointing a chore's
+    // client-editable templateId at a library chore of your own does not make it yours.
+    // Completed chores hold someone's points and stay. get() reads the template as it
+    // was before this request, so a transaction that stops the repeat and removes its
+    // days in one go is judged on the stored creator.
     function choreCreatorMayDelete(householdId) {
       return resource.data.get('isCompleted', false) != true && (
         (hasHouseholdPermission(householdId, 'chores.create') &&
           resource.data.get('createdByUid', '') == request.auth.uid) ||
-        (resource.data.get('templateId', '') is string && resource.data.get('templateId', '') != '' &&
-          resource.data.get('sourceType', null) == null &&
+        (choreIsGeneratedDayOf(resource.data) &&
           choreTemplateCreatedByCaller(householdId, resource.data.templateId)));
+    }
+
+    // A day server upkeep generated for its library chore: no sourceType, and an
+    // occurrenceKey of exactly three parts whose first is that chore's templateId (a
+    // template id holding "|" never matches, so a look-alike id cannot claim the day).
+    function choreIsGeneratedDayOf(data) {
+      let templateId = data.get('templateId', '');
+      let key = data.get('occurrenceKey', '');
+      return templateId is string && templateId != '' && key is string &&
+        data.get('sourceType', null) == null &&
+        key.split('[|]').size() == 3 && key.split('[|]')[0] == templateId;
     }
 
     // Completion attribution (H3, rules stage R1). Who completed a chore and the
@@ -652,6 +665,16 @@ service cloud.firestore {
     function choreServerFieldsUnchanged() {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny(
         ['completedByUid', 'completedByEmail', 'completedByName', 'completionId', 'occurrenceKey']);
+    }
+
+    // CH-24: editing a library chore carries its name, notes and steps to its open
+    // chores in the same transaction; its creator (with chores.create) may make that
+    // change without chores.edit, on open chores of that library chore only.
+    function choreCreatorPropagates(householdId) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['task', 'notes', 'subTasks', 'completedSubTasks']) &&
+        resource.data.get('isCompleted', false) != true &&
+        resource.data.get('templateId', '') is string && resource.data.get('templateId', '') != '' &&
+        choreTemplateCreatedByCaller(householdId, resource.data.templateId);
     }
 
     // A client completion (older releases) must not leave another person's
@@ -2137,7 +2160,8 @@ service cloud.firestore {
             // the completion it clears (choreDeviceAttributionKept allows removal only then).
             (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isCompleted', 'completedAt', 'completedSubTasks', 'completedAtServer', 'deviceAttribution']) &&
               hasHouseholdPermission(householdId, 'chores.complete')) ||
-            hasHouseholdPermission(householdId, 'chores.edit')
+            hasHouseholdPermission(householdId, 'chores.edit') ||
+            choreCreatorPropagates(householdId)
           ) &&
           choreReassignmentAllowed(householdId);
         allow delete: if hasHouseholdPermission(householdId, 'chores.delete') ||

@@ -18,9 +18,16 @@ type TemplateLike = Pick<ChoreTemplate, 'createdByUid'> | null | undefined;
 const ownsIt = (createdByUid: unknown, uid: string | null | undefined, capabilities: ChoreCapabilities) =>
   capabilities.canCreate && typeof uid === 'string' && uid !== '' && createdByUid === uid;
 
-/** A generated day of a repeat (upkeep writes no `sourceType`), as the rules read it. */
-const isSeriesDay = (chore: Pick<ChoreRecord, 'templateId' | 'sourceType'>) =>
-  typeof chore.templateId === 'string' && chore.templateId !== '' && (chore.sourceType === undefined || chore.sourceType === null);
+/**
+ * A day upkeep generated for its library chore, as the rules read it: no `sourceType`, and
+ * a server-written `occurrenceKey` ("<templateId>|<room>|<day>") naming that library chore.
+ * The key, not the client-editable `templateId` alone, is what ties the day to the series.
+ */
+const isSeriesDay = (chore: Pick<ChoreRecord, 'templateId' | 'sourceType' | 'occurrenceKey'>) =>
+  typeof chore.templateId === 'string' && chore.templateId !== '' &&
+  (chore.sourceType === undefined || chore.sourceType === null) &&
+  typeof chore.occurrenceKey === 'string' &&
+  chore.occurrenceKey.split('|').length === 3 && chore.occurrenceKey.split('|')[0] === chore.templateId;
 
 export type TemplateRights = { edit: boolean; remove: boolean; repeat: boolean; own: boolean };
 
@@ -37,7 +44,7 @@ export function templateRights(template: TemplateLike, uid: string | null | unde
 
 /** Whether `uid` may delete this chore (also: clear it as a missed day). */
 export function mayRemoveChore(
-  chore: Pick<ChoreRecord, 'isCompleted' | 'createdByUid' | 'templateId' | 'sourceType'>,
+  chore: Pick<ChoreRecord, 'isCompleted' | 'createdByUid' | 'templateId' | 'sourceType' | 'occurrenceKey'>,
   template: TemplateLike,
   uid: string | null | undefined,
   capabilities: ChoreCapabilities,
@@ -45,6 +52,25 @@ export function mayRemoveChore(
   if (capabilities.canDelete) return true;
   if (chore.isCompleted) return false;
   return ownsIt(chore.createdByUid, uid, capabilities) || (isSeriesDay(chore) && ownsIt(template?.createdByUid, uid, capabilities));
+}
+
+/**
+ * Deleting a library chore removes its open chores, but only those the deleter may
+ * remove (CH-24): a creator without `chores.delete` keeps the one-time assignments
+ * of it that someone else made (`sourceType: 'template'`), which stay on their lists,
+ * so one such assignment never blocks deleting their own library chore.
+ */
+export function splitOpenChoresOnTemplateDelete<T>(
+  openChores: readonly T[],
+  read: (item: T) => Pick<ChoreRecord, 'isCompleted' | 'createdByUid' | 'templateId' | 'sourceType' | 'occurrenceKey'>,
+  template: TemplateLike,
+  uid: string | null | undefined,
+  capabilities: ChoreCapabilities,
+): { remove: T[]; keep: T[] } {
+  const remove: T[] = [];
+  const keep: T[] = [];
+  for (const item of openChores) (mayRemoveChore(read(item), template, uid, capabilities) ? remove : keep).push(item);
+  return { remove, keep };
 }
 
 /** The line a member sees where they cannot do something (CH-24). */

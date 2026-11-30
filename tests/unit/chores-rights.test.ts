@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { ASK_AN_ADMIN, disabledCheckHint, mayRemoveChore, templateRights } from '../../src/lib/chores/rights';
+import { ASK_AN_ADMIN, disabledCheckHint, mayRemoveChore, splitOpenChoresOnTemplateDelete, templateRights } from '../../src/lib/chores/rights';
 import { choreCapabilities } from '../../src/lib/chores/list';
 import { getEffectivePermissions } from '../../src/lib/permissions';
 
@@ -24,11 +24,30 @@ describe('creators manage their own chores (CH-24), as the rules allow', () => {
     const member = caps('member');
     assert.equal(mayRemoveChore(open({ createdByUid: 'me', sourceType: 'temporary' }), null, 'me', member), true);
     assert.equal(mayRemoveChore(open({ isCompleted: true, createdByUid: 'me' }), null, 'me', member), false);
-    assert.equal(mayRemoveChore(open({ templateId: 't' }), { createdByUid: 'me' }, 'me', member), true, 'an open day of my repeat');
+    assert.equal(mayRemoveChore(open({ templateId: 't', occurrenceKey: 't|general|2026-11-28' }), { createdByUid: 'me' }, 'me', member), true, 'an open day of my repeat');
     assert.equal(mayRemoveChore(open({ templateId: 't', sourceType: 'template' }), { createdByUid: 'me' }, 'me', member), false, 'a one-time assignment someone else made');
-    assert.equal(mayRemoveChore(open({ templateId: 't' }), { createdByUid: 'them' }, 'me', member), false);
+    assert.equal(mayRemoveChore(open({ templateId: 't', occurrenceKey: 't|general|2026-11-28' }), { createdByUid: 'them' }, 'me', member), false);
+    // The server-written occurrence key ties a day to its series, not the editable templateId:
+    // someone else's day re-pointed at my library chore is not mine.
+    assert.equal(mayRemoveChore(open({ templateId: 't', occurrenceKey: 'theirs|general|2026-11-28' }), { createdByUid: 'me' }, 'me', member), false);
+    assert.equal(mayRemoveChore(open({ templateId: 't' }), { createdByUid: 'me' }, 'me', member), false, 'no occurrence key');
+    assert.equal(mayRemoveChore(open({ templateId: 't', occurrenceKey: 'tx|general|2026-11-28' }), { createdByUid: 'me' }, 'me', member), false, 'a key of another id with the same start');
+    assert.equal(mayRemoveChore(open({ templateId: 'theirs|general', occurrenceKey: 'theirs|general|2026-11-28' }), { createdByUid: 'me' }, 'me', member), false, 'a look-alike template id holding "|"');
     assert.equal(mayRemoveChore(open({ isCompleted: true }), null, 'me', caps('admin')), true);
     assert.equal(mayRemoveChore(open({ createdByUid: 'me' }), null, 'me', caps('member', { 'chores.create': false })), false);
+  });
+
+  it('deleting my library chore leaves the one-time assignments of it I may not remove', () => {
+    const member = caps('member');
+    const day = { id: 'day', isCompleted: false, templateId: 't', occurrenceKey: 't|general|2026-11-28' };
+    const mine = { id: 'mine', isCompleted: false, templateId: 't', sourceType: 'template' as const, createdByUid: 'me' };
+    const theirs = { id: 'theirs', isCompleted: false, templateId: 't', sourceType: 'template' as const, createdByUid: 'them' };
+    const split = splitOpenChoresOnTemplateDelete([day, mine, theirs], chore => chore, { createdByUid: 'me' }, 'me', member);
+    assert.deepEqual(split.remove.map(chore => chore.id), ['day', 'mine']);
+    assert.deepEqual(split.keep.map(chore => chore.id), ['theirs']);
+    // With chores.delete everything goes, as before.
+    const admin = splitOpenChoresOnTemplateDelete([day, mine, theirs], chore => chore, { createdByUid: 'me' }, 'boss', caps('admin'));
+    assert.deepEqual(admin.keep, []);
   });
 
   it('explains a disabled check', () => {

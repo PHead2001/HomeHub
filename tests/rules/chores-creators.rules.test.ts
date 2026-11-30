@@ -141,6 +141,43 @@ describe('creators manage their own chores without chores.delete (CH-24)', () =>
     await assertFails(updateDoc(templateRef(users.noEdit, 'theirs'), { task: 'Renamed' }));
   });
 
+  test("re-pointing someone else's chore at my library chore does not make it mine", async () => {
+    await seed(['chore-templates', 'mine'], template(users.member.uid));
+    await seed(['chore-templates', 'theirs'], template(users.other.uid));
+    await seed(['chores', 't1'], generatedDay('theirs', '2026-11-28'));
+    await seed(['chores', 'gate'], oneTime(users.other.uid));
+    // A member with chores.edit may change templateId, but the server-written occurrence key
+    // still names the other library chore, so the creator rights do not apply.
+    await assertSucceeds(updateDoc(choreRef(users.member, 't1'), { templateId: 'mine' }));
+    await assertFails(deleteDoc(choreRef(users.member, 't1')));
+    // Nor does a library chore whose id copies the start of that key.
+    await assertSucceeds(setDoc(templateRef(users.member, 'theirs|general'), template(users.member.uid)));
+    await assertSucceeds(updateDoc(choreRef(users.member, 't1'), { templateId: 'theirs|general' }));
+    await assertFails(deleteDoc(choreRef(users.member, 't1')));
+    await assertSucceeds(updateDoc(choreRef(users.member, 'gate'), { templateId: 'mine' }));
+    await assertFails(deleteDoc(choreRef(users.member, 'gate')));
+  });
+
+  test('a creator without chores.edit carries a library edit to its open chores', async () => {
+    await seed(['chore-templates', 'mine'], template(users.noEdit.uid));
+    await seed(['chore-templates', 'theirs'], template(users.other.uid));
+    await seed(['chores', 'd1'], generatedDay('mine', '2026-11-28', { subTasks: ['Plates', 'Pans'], completedSubTasks: ['Pans'] }));
+    await seed(['chores', 'assigned'], { ...generatedDay('mine', '2026-11-29'), sourceType: 'template', createdByUid: users.other.uid });
+    await seed(['chores', 'done'], generatedDay('mine', '2026-11-26', { isCompleted: true, completedAt: '2026-11-26T10:00:00.000Z', completedByUid: users.member.uid }));
+    await seed(['chores', 't1'], generatedDay('theirs', '2026-11-28'));
+    const db = dbFor(users.noEdit);
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'households', HOUSE, 'chore-templates', 'mine'), { task: 'Dishes and pans', notes: 'Hot water', subTasks: ['Plates'] });
+    for (const id of ['d1', 'assigned']) {
+      batch.update(doc(db, 'households', HOUSE, 'chores', id), { task: 'Dishes and pans', notes: 'Hot water', subTasks: ['Plates'], completedSubTasks: [] });
+    }
+    await assertSucceeds(batch.commit());
+    // Only those fields, only open chores, only of their own library chore.
+    await assertFails(updateDoc(choreRef(users.noEdit, 'd1'), { dueDate: '2026-12-01T06:00:00.000Z' }));
+    await assertFails(updateDoc(choreRef(users.noEdit, 'done'), { task: 'Renamed' }));
+    await assertFails(updateDoc(choreRef(users.noEdit, 't1'), { task: 'Renamed' }));
+  });
+
   test('a kid (no chores.create) gets no creator rights, even on a document naming them', async () => {
     await seed(['chore-templates', 'kids'], template(users.kid.uid));
     await seed(['chores', 'k1'], generatedDay('kids', '2026-11-28'));

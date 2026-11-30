@@ -45,7 +45,7 @@ import { ChoreList } from '@/components/chores/chore-list';
 import { ChoreDetailSheet } from '@/components/chores/chore-detail-sheet';
 import type { DetailEdit } from '@/lib/chores/detail';
 import { oneTimeChoreRooms } from '@/lib/chores/add-chore';
-import { mayRemoveChore, templateRights } from '@/lib/chores/rights';
+import { mayRemoveChore, splitOpenChoresOnTemplateDelete, templateRights } from '@/lib/chores/rights';
 import { PauseChoresDialog } from '@/components/chores/pause-dialog';
 import { pauseChoresOnServer, pauseMessage, type PauseRequest } from '@/lib/chores/pause-client';
 import { isQuietAt, readQuietHours } from '@/lib/devices/quiet-hours';
@@ -453,12 +453,20 @@ export function ChoreChartClient() {
     if (!templatesCollection || !choresCollection) return;
     try {
       const listed = await getDocs(query(choresCollection, where('templateId', '==', id), where('isCompleted', '==', false)));
+      const template = templatesById.get(id);
+      let kept = 0;
       await runTransaction(db, async (transaction) => {
         const openChores = await stillOpen(transaction, listed.docs.map(choreDoc => choreDoc.ref));
+        // CH-24: a creator without chores.delete leaves the one-time assignments others made.
+        const { remove, keep } = splitOpenChoresOnTemplateDelete(openChores, choreDoc => choreDoc.data() as ChoreRecord, template, currentUser?.uid, capabilities);
+        kept = keep.length;
         transaction.delete(doc(templatesCollection, id));
-        openChores.forEach(choreDoc => transaction.delete(choreDoc.ref));
+        remove.forEach(choreDoc => transaction.delete(choreDoc.ref));
       });
-      toast({ title: 'Chore deleted' });
+      toast({
+        title: 'Chore deleted',
+        ...(kept > 0 ? { description: kept === 1 ? 'One one-time assignment of it stays. An admin can remove it.' : `${kept} one-time assignments of it stay. An admin can remove them.` } : {}),
+      });
       requestUpkeep();
     } catch (error) {
       toastError(error, "Couldn't delete the chore");
