@@ -54,6 +54,7 @@ import { assignableMembers, describeRepeat, parseQuickAdd, createSettlementGuard
 import { buildAiParseRequest, createRevisionGuard, intentFromAiParse, shouldOfferAiParse } from '@/lib/dashboard/quick-add-ai';
 import { mileageNote, type QuickMaintenanceRequest } from '@/lib/dashboard/quick-add-writes';
 import { NO_ANSWER_MESSAGE } from '@/components/maintenance/maintenance-action-client';
+import { undoOfferMs } from '@/lib/maintenance/action-call';
 import { canSplitChip, joinChips, removeChip, splitChip } from '@/lib/dashboard/quick-add-preview';
 import { defaultMaintenanceTarget, describeIntent, failedSectionsFor, feedingPortion, maintenanceTargetName as targetName, quickAddConfirmBlocker, type IndexSection } from '@/lib/dashboard/quick-add-preview';
 import { choreCapabilities } from '@/lib/chores/list';
@@ -67,7 +68,8 @@ import { householdWallClock } from '@/lib/household-zone';
 import { useCommandIndex } from './use-command-index';
 import { groupContiguous, resultsAnnouncement, recentItemsKey, recentPicksKey, recentUse, searchScore } from '@/lib/dashboard/command-search';
 import { highlightRowWhenShown } from './search-hit';
-import { addShoppingItems, createOneTimeChore, createRepeatingChore, feedingPreviewLine, logFeeding, logMaintenance } from './quick-add-actions';
+import { addShoppingItems, createOneTimeChore, createRepeatingChore, feedingPreviewLine, logFeeding, logMaintenance, undoOneTimeChore, undoQuickMaintenance, undoShoppingAdd } from './quick-add-actions';
+import { QUICK_ADD_UNDO_MS, maintenanceUndoToast, shoppingSavedCopy, undoKeptToast, type ItemUndo } from '@/lib/dashboard/quick-add-undo';
 import { useVoiceInput } from './use-voice-input';
 import { VOICE_DISCLOSURE, voiceAutoPreview } from '@/lib/dashboard/voice';
 import { ChoreMode, FeedingMode, ItemMode } from './palette-modes';
@@ -499,6 +501,43 @@ export function CommandPalette({
     if (!open && voice.listening) voice.stop();
   }, [open, voice]);
 
+  /**
+   * The "Added to the list" toast, for entries confirmed at once or late: entries merged
+   * into an item still needed say so ("already on the list", QA-9), and what the server
+   * confirmed can be undone for 10 seconds. Only a durable local copy may say "saved on
+   * this device", and it gets no Undo; in a save that holds both, Undo takes back only
+   * the entries the server confirmed, and says which (`undoNames`).
+   */
+  const shoppingSavedToast = (householdId: string, list: { id: string; name: string }, names: string[], saved: { undo: ItemUndo[]; undoNames?: string[]; mergedNames: string[]; queued: boolean }) => {
+    const undoItems = saved.undo;
+    const copy = shoppingSavedCopy({ names, listName: list.name, undoNames: saved.undoNames ?? names, mergedNames: saved.mergedNames, queued: saved.queued });
+    const { dismiss } = toast({
+      title: copy.title,
+      description: copy.description,
+      ...(undoItems.length > 0 ? {
+        duration: QUICK_ADD_UNDO_MS,
+        action: (
+          <ToastAction
+            altText={copy.undoLabel}
+            onClick={async () => {
+              dismiss();
+              try {
+                const undone = await undoShoppingAdd(householdId, list.id, undoItems);
+                notifyDataChanged({ module: 'shopping', householdId, listId: list.id });
+                const kept = undoKeptToast(undone, 'items');
+                if (kept) toast(kept);
+              } catch (error) {
+                toastError(error, "Couldn't undo");
+              }
+            }}
+          >
+            Undo
+          </ToastAction>
+        ),
+      } : {}),
+    });
+  };
+
   // `entry` is what to save when it is not yet the state's `pending` (Item mode
   // saves on Enter: it shows the preview for the save status and calls this).
   const confirm = async (choices: PreviewChoices, entry?: QuickAddIntent) => {
@@ -514,10 +553,7 @@ export function CommandPalette({
         if (outcome.saved.length > 0) {
           recentItems.record(outcome.saved.map((item) => item.name));
           notifyDataChanged({ module: 'shopping', householdId, listId: list.id });
-          // Only a durable local copy may say "saved on this device".
-          toast({ title: outcome.queued ? 'Saved, will sync' : 'Added to the list', description: outcome.queued
-            ? `${outcome.saved.map((item) => item.name).join(', ')} saved on this device for ${list.name}; syncs when the connection is back.`
-            : `${outcome.saved.map((item) => item.name).join(', ')} on ${list.name}.` });
+          shoppingSavedToast(householdId, list, outcome.saved.map((item) => item.name), outcome);
           playFeedback('add');
         }
         if (outcome.unconfirmed.length > 0) {
@@ -528,14 +564,15 @@ export function CommandPalette({
           setPending({ ...current, items: [...outcome.unconfirmed, ...outcome.failed] });
           setUnconfirmedMessage(unconfirmedShoppingMessage(outcome));
           setRetryMessage(outcome.failed.length > 0 ? `${quickAddRetryMessage(outcome.failed)} ${friendlyError(outcome.firstError)}` : null);
-          void outcome.settled.then(({ failed: lateFailed }) => {
+          void outcome.settled.then(({ failed: lateFailed, undo: lateUndo, mergedNames: lateMerged }) => {
             // The toast is always delivered; the preview is updated (or the palette
             // closed) only while this is still the active preview of this instance,
             // so a palette dismissed and reopened meanwhile is never closed by it.
             const plan = planUnconfirmedSettlement(outcome.unconfirmed, outcome.failed, lateFailed, shoppingSettles.isActive(token));
             if (plan.confirmed.length > 0) {
               notifyDataChanged({ module: 'shopping', householdId, listId: list.id });
-              toast({ title: 'Added to the list', description: `${plan.confirmed.map((item) => item.name).join(', ')} on ${list.name}.` });
+              // Late confirmations get the same toast, with Undo (QA-9).
+              shoppingSavedToast(householdId, list, plan.confirmed.map((item) => item.name), { undo: lateUndo, mergedNames: lateMerged, queued: false });
             }
             if (plan.next === 'ignore') return;
             setUnconfirmedMessage(null);
@@ -623,7 +660,33 @@ export function CommandPalette({
         } else {
           const { choreId, status } = await createOneTimeChore({ householdId, viewer: currentUser, task: current.task, dueDate: current.dueDate, assignee, room, onLateError: lateError });
           notifyDataChanged({ module: 'chores', householdId, choreId });
-          toast({ title: status === 'queued' ? 'Saved offline' : 'Chore added', description: status === 'queued' ? `${current.task} will sync when you're back online.` : `${current.task} for ${assignee.name}.` });
+          const task = current.task;
+          // Undo for 10 seconds once the server has it (QA-9); a queued chore has none.
+          const { dismiss } = toast({
+            title: status === 'queued' ? 'Saved offline' : 'Chore added',
+            description: status === 'queued' ? `${task} will sync when you're back online.` : `${task} for ${assignee.name}.`,
+            ...(status === 'saved' ? {
+              duration: QUICK_ADD_UNDO_MS,
+              action: (
+                <ToastAction
+                  altText={`Undo adding ${task}`}
+                  onClick={async () => {
+                    dismiss();
+                    try {
+                      const undone = await undoOneTimeChore(householdId, choreId);
+                      notifyDataChanged({ module: 'chores', householdId, choreId });
+                      const kept = undoKeptToast(undone, 'chore', task);
+                      if (kept) toast(kept);
+                    } catch (error) {
+                      toastError(error, "Couldn't undo");
+                    }
+                  }}
+                >
+                  Undo
+                </ToastAction>
+              ),
+            } : {}),
+          });
         }
       } else if (current.kind === 'maintenance') {
         const held = maintenanceOp.current?.intent === current ? maintenanceOp.current.request : null;
@@ -648,7 +711,35 @@ export function CommandPalette({
         // Named only when it is the record the log was saved for (a resent request keeps its first target).
         const chosenId = choices.target?.kind === 'vehicle' ? choices.target.vehicle.id : choices.target?.kind === 'asset' ? choices.target.asset.id : undefined;
         const where = (values.vehicleId ?? values.assetId) === chosenId ? targetName(choices.target) : null;
-        toast({ title: status === 'queued' ? 'Saved offline' : 'Maintenance logged', description: `${current.title}${where ? ` for ${where}` : ''}${current.mileage ? ` at ${current.mileage.toLocaleString()} miles` : ''}.` });
+        // Maintenance's own log Undo (by op id) when the server saved it (QA-9), only for what is
+        // left of the server's window: a resent request answered by a replay, or a slow answer, has less.
+        const undoFor = result.status === 'saved' && result.opId ? undoOfferMs(result.undoMs) : null;
+        const opId = undoFor !== null && result.status === 'saved' ? result.opId : undefined;
+        const { dismiss } = toast({
+          title: status === 'queued' ? 'Saved offline' : 'Maintenance logged',
+          description: `${current.title}${where ? ` for ${where}` : ''}${current.mileage ? ` at ${current.mileage.toLocaleString()} miles` : ''}.`,
+          ...(opId && undoFor !== null ? {
+            duration: undoFor,
+            action: (
+              <ToastAction
+                altText={`Undo logging ${current.title}`}
+                onClick={async () => {
+                  dismiss();
+                  try {
+                    // A refusal (edited, files attached, too late) is said, never shown as done.
+                    const answer = maintenanceUndoToast(await undoQuickMaintenance(householdId, opId));
+                    if (answer.undone) notifyDataChanged({ module: 'maintenance', householdId });
+                    toast({ title: answer.title, description: answer.description });
+                  } catch (error) {
+                    toastError(error, "Couldn't undo");
+                  }
+                }}
+              >
+                Undo
+              </ToastAction>
+            ),
+          } : {}),
+        });
       }
       playFeedback('add');
       close();
