@@ -430,6 +430,19 @@ describe('independent review regressions', () => {
     }
   });
 
+  test('the phone calendar feed secret is server-only (CA-25)', async () => {
+    await environment.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'households', householdA, 'calendar-feed', 'current'), { token: 't', tokenHash: 'h' });
+      await setDoc(doc(context.firestore(), 'calendarFeeds', 'h'), { householdId: householdA });
+    });
+    for (const user of [users.owner, users.admin, users.member]) {
+      await assertFails(getDoc(doc(dbFor(user), 'households', householdA, 'calendar-feed', 'current')));
+      await assertFails(setDoc(doc(dbFor(user), 'households', householdA, 'calendar-feed', 'current'), { token: 'mine' }));
+      await assertFails(getDoc(doc(dbFor(user), 'calendarFeeds', 'h')));
+      await assertFails(setDoc(doc(dbFor(user), 'calendarFeeds', 'forged'), { householdId: householdA }));
+    }
+  });
+
   test('households cannot be deleted from the client', async () => {
     await assertFails(deleteDoc(doc(dbFor(users.owner), 'households', householdA)));
   });
@@ -628,6 +641,25 @@ describe('profiles', () => {
     await assertFails(setDoc(doc(dbFor(users.stranger), 'users', 'x@example.test'), {
       email: 'x@example.test', householdId: householdA, role: 'owner',
     }));
+  });
+
+  test('the forced password change flag can no longer be written by its owner (PR-8)', async () => {
+    const ref = (user: Identity) => doc(dbFor(user), 'users', user.email);
+    await assertFails(updateDoc(ref(users.member), { forcePasswordChange: true }));
+    await assertFails(updateDoc(ref(users.member), { forcePasswordChange: false }));
+    // A legacy profile that still holds it stays editable; only an ops script clears it.
+    await environment.withSecurityRulesDisabled(context =>
+      updateDoc(doc(context.firestore(), 'users', users.member.email), { forcePasswordChange: true }));
+    await assertSucceeds(updateDoc(ref(users.member), { displayName: 'Member A' }));
+    await assertFails(updateDoc(ref(users.member), { forcePasswordChange: deleteField() }));
+  });
+
+  test('a theme change merges only the changed keys into the stored theme (PR-6)', async () => {
+    const ref = doc(dbFor(users.member), 'users', users.member.email);
+    await assertSucceeds(setDoc(ref, { theme: { version: 2, mode: 'dark', darkPreset: 'hearth', lightPreset: 'light', reduceMotion: false } }, { merge: true }));
+    await assertSucceeds(setDoc(ref, { theme: { version: 2, reduceMotion: true } }, { merge: true }));
+    const stored = (await getDoc(ref)).get('theme');
+    assert.deepEqual(stored, { version: 2, mode: 'dark', darkPreset: 'hearth', lightPreset: 'light', reduceMotion: true });
   });
 
   test('per-user notification inboxes cannot be written by others', async () => {
