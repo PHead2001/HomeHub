@@ -196,3 +196,33 @@ export function shoppingSavedCopy(input: { names: string[]; listName: string; un
     undoLabel: `Undo adding ${input.undoNames.join(', ')}`,
   };
 }
+
+/** One saved entry of a stacked quick add (QA-25) that Undo can take back, and for how long. */
+export type BatchUndoEntry = { name: string; windowMs: number };
+
+/**
+ * The stack's one Undo (QA-25), in one toast: offered for the shortest window among the
+ * entries it takes back (each entry's own Undo window, as the single preview offers it),
+ * naming them when the stack also saved things Undo cannot take back. Null when nothing can.
+ */
+export function batchUndoOffer(entries: readonly BatchUndoEntry[], savedCount: number): { durationMs: number; note: string | null } | null {
+  const live = entries.filter((entry) => entry.windowMs > 0);
+  if (live.length === 0) return null;
+  const durationMs = Math.min(...live.map((entry) => entry.windowMs));
+  return { durationMs, note: live.length < savedCount ? `Undo takes back ${live.map((entry) => entry.name).join(', ')}.` : null };
+}
+
+/** How undoing one stacked entry ended: taken back, kept (with why), or failed (with the error). */
+export type BatchUndoResult = { name: string; outcome: 'undone' } | { name: string; outcome: 'kept' | 'failed'; reason: string };
+
+/** What the member is told after the stack's Undo: never "Undone" for what stayed. */
+export function batchUndoToast(results: readonly BatchUndoResult[]): { title: string; description?: string; failed: boolean } {
+  const stayed = results.filter((result): result is Extract<BatchUndoResult, { reason: string }> => result.outcome !== 'undone');
+  if (stayed.length === 0) return { title: 'Undone', failed: false };
+  const undone = results.length - stayed.length;
+  return {
+    title: undone > 0 ? 'Partly undone' : "Can't undo",
+    description: stayed.map((result) => `${result.name}: ${result.reason}`).join(' '),
+    failed: stayed.some((result) => result.outcome === 'failed'),
+  };
+}

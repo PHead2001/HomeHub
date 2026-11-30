@@ -118,7 +118,6 @@ const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', '
  */
 const MONTH_WORDS = '(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)';
 /** Day words that make a shopping verb a chore: never "n/n" or a bare short weekday. */
-const STRONG_DAY = /\b(?:today|tonight|tomorrow|tmrw|day after tomorrow|next week|this weekend|in \d{1,3} (?:days?|weeks?)|sunday|monday|tuesday|wednesday|thursday|friday|saturday|(?:on|by|due|next|this) (?:sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat))\b|\b(?:january|february|march|april|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.? \d{1,2}(?:st|nd|rd|th)?\b/i;
 
 /** Units after "1/2" that make it a fraction ("1/2 gallon milk"), never a date (QA-3). */
 const FRACTION_UNIT = '(?:gal(?:lon)?s?|cups?|lbs?|pounds?|oz|ounces?|kg|g|grams?|l|lit(?:er|re)s?|ml|tsp|tbsp|teaspoons?|tablespoons?|pints?|quarts?|qt|dozen|cans?|bags?|box(?:es)?|packs?|sticks?|loaf|loaves|inch(?:es)?|ft|feet|bottles?|jars?|bunch(?:es)?|heads?|scoops?|pouch(?:es)?)';
@@ -176,7 +175,8 @@ export function firstDateForRepeat(repeat: QuickAddRepeat, now: Date): Date {
   return today;
 }
 
-type DateMatch = { date: Date; consumed: RegExp };
+/** `weak`: a form that also reads as something else ("3/8" bolts, "weekend" plans), so it alone never makes a shopping sentence a chore. */
+type DateMatch = { date: Date; consumed: RegExp; weak?: true };
 
 /** Finds one date phrase in `text`. Returns the date and a pattern that removes it. */
 /**
@@ -202,7 +202,11 @@ export function findDate(text: string, now: Date, rooms: readonly { name: string
   // "day after tomorrow" must win over "tomorrow".
   const ordered = [simple[2], simple[0], simple[1], simple[3], simple[4]];
   for (const [pattern, resolve] of ordered) {
-    if (pattern.test(lower)) return { date: resolve(), consumed: new RegExp(`\\b(on |by |due )?(${pattern.source})`, 'i') };
+    if (pattern.test(lower)) {
+      // A bare "weekend" ("weekend snacks") is weak; "this weekend" is a day.
+      const weak = pattern === simple[4][0] && !/\bthis weekend\b/.test(lower);
+      return { date: resolve(), consumed: new RegExp(`\\b(on |by |due )?(${pattern.source})`, 'i'), ...(weak ? { weak: true as const } : {}) };
+    }
   }
 
   const inDays = /\bin (\d{1,3}) (day|days|week|weeks)\b/.exec(lower);
@@ -244,7 +248,7 @@ export function findDate(text: string, now: Date, rooms: readonly { name: string
     let date = new Date(now.getFullYear(), month, day);
     if (date.getMonth() !== month) return null;
     if (date < startOfLocalDay(now)) date = new Date(now.getFullYear() + 1, month, day);
-    return { date, consumed: new RegExp(numeric[0].replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'), 'i') };
+    return { date, consumed: new RegExp(numeric[0].replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'), 'i'), weak: true };
   }
   return null;
 }
@@ -670,9 +674,11 @@ export function parseQuickAdd(input: string, context: QuickAddContext): QuickAdd
     // tomorrow"), unless the sentence named a shopping list (QA-3).
     if (!shopping?.listNamed) {
       const chore = parseChore(text, context);
-      // Only a person, a repeat or a plain day word flips it ("pick up dry cleaning for
-      // Sam tomorrow"); "add 3/8 bolts" stays an item (QA-3).
-      if (chore && (chore.assignee || chore.assigneeQuery || chore.repeat || STRONG_DAY.test(text))) return chore;
+      // Only a person, a repeat or a day the chore parser itself reads (other than a
+      // weak form) flips it ("pick up dry cleaning for Sam tomorrow", "… this evening",
+      // "… on May 3"); "add 3/8 bolts" stays an item (QA-3).
+      const day = findDate(text, context.now, context.rooms ?? []);
+      if (chore && (chore.assignee || chore.assigneeQuery || chore.repeat || (day && !day.weak))) return chore;
     }
     return shopping?.intent ?? null;
   }
@@ -850,24 +856,45 @@ export function parseQuickAddClauses(input: string, context: QuickAddContext): Q
   const text = collapse(input).replace(/[.!?]+$/, '');
   if (text.length < 2 || text.length > 200) return null;
   const parts = text.split(CLAUSE_SPLIT).map((part) => part.trim()).filter(Boolean);
-  const intents: QuickAddIntent[] = [];
-  if (parts.length >= 2) {
-    for (const part of parts) {
-      const one = parseQuickAdd(part, context);
-      if (!one) return expandPets(parseQuickAdd(text, context));
-      intents.push(one);
-    }
-    if (intents.every((intent) => intent.kind === 'shopping')) return expandPets(parseQuickAdd(text, context));
-  } else {
-    return expandPets(parseQuickAdd(text, context));
+  if (parts.length < 2) return expandPets(parseQuickAdd(text, context), text, context.pets);
+  const intents: Array<{ intent: QuickAddIntent; part: string }> = [];
+  for (const part of parts) {
+    const one = parseQuickAdd(part, context);
+    // A clause that reads as nothing makes the whole sentence a single reading: never
+    // feedings for pets named in another clause ("fed Maple; gave Oreo his pill").
+    if (!one) return null;
+    intents.push({ intent: one, part });
   }
-  const expanded = intents.flatMap((intent) => expandPets(intent) ?? [intent]);
+  if (intents.every(({ intent }) => intent.kind === 'shopping')) return null;
+  const expanded = intents.flatMap(({ intent, part }) => expandPets(intent, part, context.pets) ?? [intent]);
   return expanded.length >= 2 ? expanded : null;
 }
 
-/** A feeding that named several pets, as one feeding per pet; null for anything else. */
-function expandPets(intent: QuickAddIntent | null): QuickAddIntent[] | null {
+/**
+ * A feeding that named several pets as one list ("fed Maple and Oreo", "fed Maple,
+ * Oreo and Rex"), as one feeding per pet; null for anything else, including pets
+ * named elsewhere in the sentence ("fed Maple and gave Oreo his pill").
+ */
+function expandPets(intent: QuickAddIntent | null, text: string, pets: readonly QuickAddPet[]): QuickAddIntent[] | null {
   if (!intent || intent.kind !== 'feeding' || !intent.alsoPets?.length) return null;
   const { alsoPets, ...first } = intent;
+  if (!petsListed(text, [first.pet, ...alsoPets], pets)) return null;
   return [first, ...alsoPets.map((pet) => ({ ...first, pet }))];
+}
+
+/** True when `named` appear together as one list ("Maple and Oreo", "Maple, Oreo & Rex"). */
+function petsListed(text: string, named: readonly QuickAddPet[], pets: readonly QuickAddPet[]): boolean {
+  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const words = [...new Set(named.flatMap((pet) => {
+    const full = foldAccents(pet.name);
+    return [full, ...full.split(/[^\p{L}\p{N}]+/u).filter((word) => word.length >= 2)];
+  }))].sort((a, b) => b.length - a.length).map(escape);
+  if (words.length === 0) return false;
+  const name = `(?:${words.join('|')})`;
+  const run = new RegExp(`(?<![\\p{L}\\p{N}])${name}(?:\\s*(?:,\\s*(?:and\\s+|&\\s*)?|\\s(?:and|&)\\s+)${name})+(?![\\p{L}\\p{N}])`, 'gu');
+  const folded = foldAccents(text);
+  for (const match of folded.matchAll(run)) {
+    if (namedPets(match[0], pets).length === named.length) return true;
+  }
+  return false;
 }
