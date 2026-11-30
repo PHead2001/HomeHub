@@ -18,17 +18,31 @@ import {
   reminderZoneNote,
 } from '@/lib/profile/reminders';
 
-/** How many devices get this person's alerts: the owner-only push document's token list. */
-async function readDeviceCount(email: string | null): Promise<number | null> {
-  if (!email) return null;
-  try {
-    const [{ db }, { doc, getDoc }] = await Promise.all([import('@/lib/firebase'), import('firebase/firestore')]);
-    const snap = await getDoc(doc(db, 'users', email, 'private', 'push'));
-    const tokens = snap.exists() ? snap.get('fcmTokens') : [];
-    return Array.isArray(tokens) ? tokens.length : 0;
-  } catch {
-    return null;
-  }
+/**
+ * How many devices get this person's alerts: the owner-only push document's token
+ * list, followed live so a registration finishing after the page opened (the silent
+ * one after sign-in, or another device) updates the count. Returns the unsubscribe.
+ */
+function watchDeviceCount(email: string, onCount: (count: number | null) => void): () => void {
+  let stop: (() => void) | null = null;
+  let cancelled = false;
+  void Promise.all([import('@/lib/firebase'), import('firebase/firestore')])
+    .then(([{ db }, { doc, onSnapshot }]) => {
+      if (cancelled) return;
+      stop = onSnapshot(
+        doc(db, 'users', email, 'private', 'push'),
+        (snap) => {
+          const tokens = snap.exists() ? snap.get('fcmTokens') : [];
+          onCount(Array.isArray(tokens) ? tokens.length : 0);
+        },
+        () => onCount(null),
+      );
+    })
+    .catch(() => onCount(null));
+  return () => {
+    cancelled = true;
+    stop?.();
+  };
 }
 
 type ReminderChoice = { enabled: boolean; hour: number; overdueAlerts: boolean };
@@ -53,9 +67,13 @@ export function NotificationSettings() {
   const email = currentUser?.email ?? null;
 
   useEffect(() => {
+    if (!email) return;
     let live = true;
-    void readDeviceCount(email).then((count) => { if (live) setDeviceCount(count); });
-    return () => { live = false; };
+    const stop = watchDeviceCount(email, (count) => { if (live) setDeviceCount(count); });
+    return () => {
+      live = false;
+      stop();
+    };
   }, [email]);
 
   const hours = useMemo(() => REMINDER_HOURS.map((h) => ({ value: String(h), label: hourLabel(h) })), []);

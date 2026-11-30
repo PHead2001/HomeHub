@@ -37,7 +37,8 @@ test.describe('profile', () => {
       await card.getByRole('combobox').click();
       await page.getByRole('option', { name: '7 PM' }).click();
       await expect.poll(async () => (await ownerProfile.get()).data()?.choreSettings).toMatchObject({ reminderEnabled: true, reminderTime: '19:00' });
-      await expect(page.getByText(/around 7 PM each day/)).toBeVisible();
+      // Exact: Radix also copies the toast into its screen reader announcement while it is announced.
+      await expect(page.getByText("We'll remind you around 7 PM each day.", { exact: true })).toBeVisible();
       await expect(card.getByTestId('push-settings')).toBeVisible();
       await expect(card.getByLabel('Alert me when a chore becomes overdue')).toBeVisible();
     } finally {

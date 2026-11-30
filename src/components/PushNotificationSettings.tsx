@@ -15,6 +15,7 @@ import {
     turnOnPushOnThisDevice,
 } from '@/lib/push-registration';
 import { readPushOff } from '@/lib/push-tokens';
+import { onPushRegistrationChange } from '@/lib/push-changes';
 import { deviceStorage } from '@/lib/dashboard/house-snapshot';
 import { isIOSDevice, pushCardState, pushSupport, type PushSupport } from '@/lib/push-status';
 import { friendlyError } from '@/lib/friendly-error';
@@ -65,6 +66,9 @@ export function PushNotificationSettings({ embedded = false }: { embedded?: bool
     useEffect(() => {
         // After the effect: the checks read the browser and storage, then set state.
         void Promise.resolve().then(refresh);
+        // A registration this card did not start (the silent one after sign-in, in
+        // `PushForegroundListener`) can finish after the first check: check again.
+        return onPushRegistrationChange(() => void refresh());
     }, [refresh]);
 
     const run = async (work: () => Promise<{ title: string; description: string } | null>) => {
