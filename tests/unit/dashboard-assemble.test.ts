@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
-import { assembleDashboardFacts, feedingFailureKey, type DashboardAccess, type DashboardRaw } from '../../src/lib/dashboard/assemble';
+import { assembleDashboardFacts, BIRTHDAYS_FAILURE, feedingFailureKey, type DashboardAccess, type DashboardRaw } from '../../src/lib/dashboard/assemble';
 import { buildMorningBrief } from '../../src/lib/dashboard/brief';
 import { FEEDING_UNAVAILABLE } from '../../src/lib/dashboard/facts';
 import type { Notification } from '../../src/lib/types';
@@ -145,5 +145,19 @@ describe('dashboard pantry expiry uses the household day (PR #129 review)', () =
     assert.equal(pantry.expired, 2);
     assert.equal(pantry.expiringSoon, 1);
     assert.deepEqual(pantry.nearest.map((entry) => [entry.name, entry.days]), [['Eggs', 0]]);
+  });
+});
+
+describe('assembleDashboardFacts: birthdays (PR-25)', () => {
+  const members = [{ id: 'a', displayName: 'Sam Smith', role: 'member', status: 'active', birthday: { month: 8, day: 1 } }];
+
+  it('greets from the birthday read even without Chores access', () => {
+    const { facts } = assembleDashboardFacts({ birthdayMembers: members }, new Set(), none, context);
+    assert.deepEqual(facts.birthdays, ['Sam']);
+  });
+
+  it('no greeting while the birthday read is loading or failed', () => {
+    assert.equal(assembleDashboardFacts({ members }, new Set(), all, context).facts.birthdays, undefined);
+    assert.equal(assembleDashboardFacts({ birthdayMembers: members }, new Set([BIRTHDAYS_FAILURE]), all, context).facts.birthdays, undefined);
   });
 });
