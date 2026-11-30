@@ -19,6 +19,7 @@
 
 import { assignableRoles, getMemberPermissions, getRolePresetPermissions, householdPermissions } from '@/lib/permissions';
 import type { HouseholdMember, HouseholdPermission, HouseholdRole, PermissionOverrides } from '@/lib/types';
+import { hasGuestPass } from '@/lib/guest-pass';
 
 /** Only the owner holds these, whatever a stored override says. */
 export const OWNER_ONLY_PERMISSIONS: readonly HouseholdPermission[] = ['household.delete', 'household.transferOwnership'];
@@ -33,6 +34,11 @@ export type PolicyMember = Pick<HouseholdMember, 'uid' | 'role'> & {
   kind?: HouseholdMember['kind'];
   /** A time-limited guest pass (HO-14): never the owner. */
   guestPass?: boolean;
+  /**
+   * The pass's end as stored on the record (HO-14). The server derives `guestPass`; a client
+   * passes raw records, so either one marks a pass.
+   */
+  accessUntil?: unknown;
 };
 
 export type PolicyRefusal =
@@ -229,7 +235,7 @@ export const canTransferOwnership = (actor: PolicyMember | null | undefined, tar
   if (actor.uid === target.uid) return refuse('self');
   if (target.kind === 'identity') return refuse('target_identity');
   if (target.role === 'newuser' || !isActive(target)) return refuse('target_pending');
-  if (target.guestPass) return refuse('target_guest_pass');
+  if (target.guestPass || hasGuestPass(target)) return refuse('target_guest_pass');
   return allow;
 };
 

@@ -74,6 +74,10 @@ describe('guest passes (HO-14, HO-24)', () => {
     const guest = { uid: 'g', role: 'guest' as const, status: 'active' as const, guestPass: true };
     assert.deepEqual(canTransferOwnership(owner, guest), { ok: false, reason: 'target_guest_pass' });
     assert.deepEqual(canTransferOwnership(owner, { ...guest, status: 'expired' as const }), { ok: false, reason: 'target_pending' });
+    // A client passes the raw record: `accessUntil` alone marks the pass, so "Make owner" is not offered.
+    const raw = { uid: 'g', role: 'guest' as const, status: 'active' as const, accessUntil: ts(NOW + 3_600_000) };
+    assert.deepEqual(canTransferOwnership(owner, raw), { ok: false, reason: 'target_guest_pass' });
+    assert.deepEqual(canTransferOwnership(owner, { uid: 'g', role: 'guest' as const, status: 'active' as const }), { ok: true });
   });
 
   test('tablet passes: ids, names, abilities and an end within a week', () => {
