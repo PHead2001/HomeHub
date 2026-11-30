@@ -3,6 +3,7 @@ import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { Timestamp, type Firestore } from 'firebase-admin/firestore';
 import { isChoreDocId } from '@/lib/chores/completion';
+import { memberIsCurrent } from '@/lib/guest-pass';
 import { householdToday } from '@/lib/chores/completion';
 import { safeTimeZone } from '@functions/shared/calendar';
 import { isDocId } from '@functions/shared/push-media';
@@ -90,7 +91,9 @@ export async function movePlannedOccurrence(db: Firestore, householdId: string, 
     // upkeep, which resolves it through the contact documents.
     const memberSnaps = await tx.get(house.collection('members'));
     const members = memberSnaps.docs
-      .filter(member => (member.get('status') ?? 'active') === 'active' && member.get('role') !== 'newuser')
+      // Active and not past a guest pass (HO-14), as upkeep's member filter: an ended pass
+      // takes no turn and is no assignee, even before the sweep removes it.
+      .filter(member => memberIsCurrent(member.data(), now.getTime()) && member.get('role') !== 'newuser')
       .map(member => ({
         uid: member.id,
         displayName: typeof member.get('displayName') === 'string' ? member.get('displayName') as string : null,

@@ -25,6 +25,8 @@ import {
 import { useToast } from '@/hooks/use-toast';
 import { auth, firebaseEmulatorMode } from '@/lib/firebase-app';
 import { getMemberPermissions } from '@/lib/permissions';
+import { accessUntilMs, guestPassEnded } from '@/lib/guest-pass';
+import { useServerClock } from '@/components/household/use-server-now';
 import { normalizeMember, sameProfile } from '@/lib/auth/cached-session';
 import { SESSION_HINT_KEY } from '@/lib/dashboard/session-hint';
 import { deviceStorage } from '@/lib/dashboard/house-snapshot';
@@ -37,6 +39,7 @@ import {
   membershipChangeNotice,
   membershipReducer,
   membershipView,
+  guestPassHolder,
   stalePointerFor,
   MEMBERSHIP_LOAD_TIMEOUT_MS,
   type AccessEnd,
@@ -128,6 +131,20 @@ interface AuthContextType {
   /** True when membership could not be loaded for an operational reason (offline, timeout). */
   householdLoadFailed: boolean;
   retryHouseholdLoad: () => void;
+  /**
+   * Your own active record when it carries a guest pass (HO-14), even while the household
+   * is still loading: an ended pass can no longer read the household document, so
+   * `currentMember` may stay null (`guestPassHolder`).
+   */
+  guestPassMember: HouseholdMember | null;
+  /** Your own guest pass has ended by the server's clock (HO-14); false until that clock is known. */
+  guestPassEnded: boolean;
+  /**
+   * How far the server's clock is ahead of this device's (ms; 0 until known). Client lists
+   * that judge guest passes (approvedPeople) use it, so a device clock that runs ahead
+   * never drops a running pass.
+   */
+  serverClockOffsetMs: number;
   /**
    * Set when access to a household ended while this session knew the membership
    * (removed, a join request declined, or the household deleted). Its data is already
@@ -464,6 +481,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const currentMember = view.member;
   const householdLoading = profile ? view.phase === 'loading' : loading;
   const householdLoadFailed = view.phase === 'failed';
+  const guestPassMember = useMemo(() => guestPassHolder(membership, uid, profileHouseholdId), [membership, profileHouseholdId, uid]);
+  // A guest pass (HO-14) ends by the server's clock, never the device's: `useServerClock`
+  // learns the offset once and moves on every 15 s while the pass runs. Until that answer
+  // (or its failure) a pass counts as running; the rules and server enforce the end anyway.
+  const passHolder = currentMember ?? guestPassMember;
+  const passUntilMs = accessUntilMs(passHolder?.accessUntil);
+  // Learned for every member of a household (one call per load): lists of housemates judge
+  // other people's passes by it too (`serverClockOffsetMs`, approvedPeople). It ticks only
+  // while your own pass runs.
+  const passClock = useServerClock(passUntilMs !== null || Boolean(uid && watchedHouseholdId), (now) => (passUntilMs !== null && now.getTime() < passUntilMs ? String(passUntilMs) : ''));
+  const passNowMs = passClock.settled ? passClock.now.getTime() : Number.NEGATIVE_INFINITY;
+  const guestPassHasEnded = Boolean(passHolder && (passHolder.status ?? 'active') === 'active' && passClock.settled &&
+    guestPassEnded(passHolder, passNowMs));
 
   // Nothing usable in time (a slow or absent connection with nothing cached): offer a retry.
   // The listeners keep running, so a late answer still opens the app.
@@ -982,7 +1012,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Stable identity while the values are the same: consumers list permissions in effect
   // and callback dependencies, and a membership snapshot that changes nothing else
   // (or another field of the record) must not re-run them.
-  const computedPermissions = useMemo(() => getMemberPermissions(currentMember), [currentMember]);
+  const computedPermissions = useMemo(() => getMemberPermissions(currentMember, passNowMs), [currentMember, passNowMs]);
   const permissionsKey = JSON.stringify(computedPermissions);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const permissions = useMemo(() => computedPermissions, [permissionsKey]);
@@ -1000,6 +1030,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     retryProfileLoad,
     householdLoadFailed,
     retryHouseholdLoad,
+    guestPassMember,
+    guestPassEnded: guestPassHasEnded,
+    serverClockOffsetMs: passClock.settled ? passClock.offsetMs : 0,
     membershipEnded: view.ended,
     dismissMembershipEnded,
     signInWithGoogle,
