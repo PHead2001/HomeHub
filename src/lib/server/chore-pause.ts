@@ -65,9 +65,10 @@ export async function pauseChoresAs(db: Firestore, householdId: string, caller: 
       tx.get(house.collection('members')),
       tx.get(house.collection('members').doc(memberUid).collection('private').doc('contact')),
     ]);
-    // Who can take a rotation turn (CH-28), as upkeep judges it: active members, not kid profiles.
+    // Who can take a rotation turn (CH-28), as upkeep judges it (APPROVED in
+    // functions/src/reminders.ts): active approved members, guests included, not kid profiles.
     const eligibleUids = new Set(membersSnap.docs.filter(doc => (doc.get('status') ?? 'active') === 'active' && doc.get('kind') !== 'identity'
-      && ['owner', 'admin', 'member', 'child'].includes(String(doc.get('role')))).map(doc => doc.id));
+      && ['owner', 'admin', 'member', 'child', 'guest'].includes(String(doc.get('role')))).map(doc => doc.id));
     // The member's email comes only from their protected contact document, as in upkeep:
     // an older record carrying an email is theirs only when it is this one.
     const contactEmail = contactSnap.exists ? contactSnap.get('email') : null;
