@@ -84,6 +84,52 @@ describe('pausing chores (CH-32)', () => {
     assert.ok(skipped.some(key => key.endsWith('2026-11-28')) && skipped.some(key => key.endsWith('2026-11-30')));
   });
 
+  test('days are judged by the day they are due now: a day moved out stays, a day moved in goes', async () => {
+    const day = async (scheduled: string) => (await chores().where('templateId', '==', 'dishes').get()).docs
+      .find(doc => String(doc.get('occurrenceKey')).endsWith(scheduled))!;
+    const movedOut = await day('2026-11-28');
+    const movedIn = await day('2026-11-30');
+    // As the calendar moves a day (rescheduleFields): new due day, same occurrence key.
+    await movedOut.ref.update({ dueDate: '2026-12-05T18:00:00.000Z', originalDueDate: '2026-12-05' });
+    await movedIn.ref.update({ dueDate: '2026-11-29T18:00:00.000Z', originalDueDate: '2026-11-29' });
+    const outcome = await pauseChoresAs(adminDb, HOUSE, { uid: 'sam' }, { memberUid: 'sam', from: '2026-11-28', to: '2026-11-29' }, NOW);
+    assert.deepEqual(outcome, { status: 'paused', templates: 1, removed: 2, days: 1 });
+    assert.equal((await movedOut.ref.get()).exists, true, 'a day moved out of the range stays');
+    assert.equal((await movedIn.ref.get()).exists, false, 'a day moved into the range goes');
+    const skipped = (await templates().doc('dishes').get()).get('skippedOccurrences') as string[];
+    assert.deepEqual(skipped.map(key => key.slice(-10)).sort(), ['2026-11-29', '2026-11-30']);
+    await runHouseholdReminders(adminDb as never, HOUSE, NOW, ts);
+    assert.deepEqual((await openDays('dishes')).filter(d => d >= '2026-11-28' && d <= '2026-11-30'), [], 'nothing comes back in the range');
+  });
+
+  test('a day of someone else\'s repeating chore reassigned to the member is paused too', async () => {
+    const lent = (await chores().where('templateId', '==', 'mow').where('originalDueDate', '==', '2026-11-29').get()).docs[0];
+    await lent.ref.update({ assignedToUid: 'sam', assignedToDisplayName: 'Sam' });
+    const outcome = await pauseChoresAs(adminDb, HOUSE, { uid: 'sam' }, { memberUid: 'sam', from: '2026-11-28', to: '2026-11-30' }, NOW);
+    assert.deepEqual(outcome, { status: 'paused', templates: 2, removed: 4, days: 3 });
+    assert.equal((await lent.ref.get()).exists, false);
+    assert.deepEqual(((await templates().doc('mow').get()).get('skippedOccurrences') as string[]).map(key => key.slice(-10)), ['2026-11-29']);
+    await runHouseholdReminders(adminDb as never, HOUSE, NOW, ts);
+    const mow = await openDays('mow');
+    assert.equal(mow.includes('2026-11-29'), false, 'upkeep does not bring it back');
+    assert.ok(mow.includes('2026-11-28') && mow.includes('2026-11-30'), 'the owner\'s other days stay');
+  });
+
+  test('an older record carrying someone else\'s email is not the member\'s, whatever its uid', async () => {
+    for (const [uid, email] of [['sam', 'sam@example.com'], ['owner', 'olive@example.com']] as const) {
+      await house().collection('members').doc(uid).collection('private').doc('contact').set({ email, updatedAt: 'x' });
+    }
+    // Reassigned by email only by an older build: the uid is stale.
+    await templates().doc('legacy').set({ task: 'Legacy', roomIds: [], subTasks: [], assignedToUid: 'sam', assignedToEmail: 'olive@example.com', recurrence: { frequency: 'daily', interval: 1 } });
+    await runHouseholdReminders(adminDb as never, HOUSE, NOW, ts);
+    const legacyDay = (await chores().where('templateId', '==', 'legacy').where('originalDueDate', '==', '2026-11-28').get()).docs[0];
+    await legacyDay.ref.update({ assignedToUid: 'sam', assignedToEmail: 'olive@example.com' });
+    const outcome = await pauseChoresAs(adminDb, HOUSE, { uid: 'sam' }, { memberUid: 'sam', from: '2026-11-28', to: '2026-11-29' }, NOW);
+    assert.deepEqual(outcome, { status: 'paused', templates: 1, removed: 2, days: 2 });
+    assert.equal((await templates().doc('legacy').get()).get('skippedOccurrences'), undefined, 'no skips on the owner\'s template');
+    assert.equal((await legacyDay.ref.get()).exists, true, 'the owner\'s day stays');
+  });
+
   test('a range that is too long, over or inverted changes nothing', async () => {
     for (const [from, to, reason] of [['2026-11-28', '2026-12-29', 'too-long'], ['2026-11-01', '2026-11-02', 'past'], ['2026-11-29', '2026-11-28', 'invalid']] as const) {
       assert.deepEqual(await pauseChoresAs(adminDb, HOUSE, { uid: 'sam' }, { memberUid: 'sam', from, to }, NOW), { status: 'refused', reason });

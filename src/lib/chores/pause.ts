@@ -5,7 +5,7 @@
  * back. Resuming removes the keys again and upkeep regenerates the days from today.
  * Pure, shared by the server action and its tests.
  */
-import { resolveAssigneeUid, type AssigneePerson } from '../../../functions/src/shared/assignee';
+import { assigneeEmailOf, assigneeUidOf, type AssigneeRecord } from '../../../functions/src/shared/assignee';
 import { normalizeRecurrence, occursOn } from '../../../functions/src/shared/recurrence';
 import { choreOccurrenceKey } from '../../../functions/src/shared/ids';
 import { occurrenceNumber, rotationAnchor, rotationOf, rotationTurn } from '../../../functions/src/shared/rotation';
@@ -50,6 +50,20 @@ export function rangeDays(range: PauseRange): string[] {
 }
 
 /**
+ * Whether a template or a stored chore is `memberUid`'s, judged like upkeep
+ * (functions/src/reminders.ts): a record that still carries an assignee email (written
+ * before member privacy release C) is theirs only when that email is the one on their
+ * protected contact document (`memberEmail`); its uid may be stale (an older build
+ * reassigned it by email only), so it never decides. Without a known contact email such
+ * a record is left alone (upkeep waits on it too). Otherwise the stored uid decides.
+ */
+export function assignedToMember(record: AssigneeRecord, memberUid: string, memberEmail: string | null): boolean {
+  const email = assigneeEmailOf(record);
+  if (email) return Boolean(memberEmail) && email === memberEmail!.trim().toLowerCase();
+  return assigneeUidOf(record) === memberUid;
+}
+
+/**
  * The occurrence keys of `memberUid`'s repeating chores that fall in `range`, per
  * template: one per day the schedule has and per room (Around the house: "general").
  * A rotating chore (CH-28) counts only the days that are `memberUid`'s turn, judged
@@ -59,7 +73,7 @@ export function rangeDays(range: PauseRange): string[] {
 export function pauseKeys(
   templates: readonly PauseTemplate[],
   memberUid: string,
-  members: readonly AssigneePerson[],
+  memberEmail: string | null,
   range: PauseRange,
   today: string,
   eligible: (uid: string) => boolean = () => true,
@@ -70,7 +84,7 @@ export function pauseKeys(
     const recurrence = normalizeRecurrence(template.recurrence as never, today);
     if (!recurrence) continue;
     const rotation = rotationOf(template);
-    if (rotation.length === 0 && resolveAssigneeUid(template as never, members as AssigneePerson[]) !== memberUid) continue;
+    if (rotation.length === 0 && !assignedToMember(template, memberUid, memberEmail)) continue;
     if (rotation.length > 0 && !rotation.includes(memberUid)) continue;
     const anchor = rotationAnchor(template);
     const theirs = (day: string) => rotation.length === 0 || rotationTurn(rotation, occurrenceNumber(recurrence, anchor, day), eligible) === memberUid;
@@ -81,6 +95,64 @@ export function pauseKeys(
     if (found.length > 0) keys.set(template.id, found);
   }
   return keys;
+}
+
+/** An open generated day of a repeating chore, as the pause sees it. */
+export type PauseOpenDay = {
+  /** Its occurrence key ("templateId|roomId|day"); the day in it is the scheduled day. */
+  key: string;
+  /** The template whose series it belongs to. */
+  templateId: string;
+  /** The household day it is due now (a calendar move changes it, not the key). */
+  due: string | null;
+  /** Whether it is assigned to the member being paused (`assignedToMember`). */
+  mine: boolean;
+};
+
+export type PausePlan = {
+  /** Keys to add to (pause) or remove from (resume) each template's skipped list. */
+  keys: Map<string, string[]>;
+  /** Keys of the open days to delete (pause only). */
+  remove: string[];
+  /** How many days of the range those keys cover (a moved day counts on its due day). */
+  days: number;
+};
+
+/**
+ * What a pause or resume writes, from the member's scheduled keys (`pauseKeys`) and the
+ * open generated days of repeating templates:
+ * - an open day that is the member's and due in the range now is deleted and its key
+ *   skipped on its own template, whatever day it was scheduled for and whoever's series
+ *   it is (a day moved into the range, or reassigned to the member from someone else's
+ *   repeating chore), so it is not missed while they are away and never comes back;
+ * - a scheduled key whose open day is someone else's now, or was moved out of the range,
+ *   is left alone: neither deleted nor skipped.
+ * Resume removes only the member's scheduled keys (less those left alone), so it brings
+ * back their own schedule; a day that was moved or reassigned onto them stays skipped.
+ */
+export function pausePlan(scheduled: ReadonlyMap<string, readonly string[]>, open: readonly PauseOpenDay[], range: PauseRange, resume: boolean): PausePlan {
+  const inRange = (day: PauseOpenDay) => day.due !== null && day.due >= range.from && day.due <= range.to;
+  const removeDays = resume ? [] : open.filter(day => day.mine && inRange(day));
+  const removing = new Set(removeDays.map(day => day.key));
+  const elsewhere = new Set(open.filter(day => !removing.has(day.key) && !(resume && day.mine && inRange(day))).map(day => day.key));
+  const keys = new Map<string, string[]>();
+  const add = (templateId: string, key: string) => {
+    const list = keys.get(templateId) ?? [];
+    if (!list.includes(key)) list.push(key);
+    keys.set(templateId, list);
+  };
+  const dayOf = new Map<string, string>();
+  for (const [templateId, list] of scheduled) {
+    list.filter(key => !elsewhere.has(key)).forEach(key => {
+      add(templateId, key);
+      dayOf.set(key, key.slice(key.lastIndexOf('|') + 1));
+    });
+  }
+  removeDays.forEach(day => {
+    add(day.templateId, day.key);
+    dayOf.set(day.key, day.due!);
+  });
+  return { keys, remove: [...removing], days: new Set(dayOf.values()).size };
 }
 
 /**
