@@ -452,6 +452,11 @@ describe('maintenance.log (Log service)', () => {
     await seedAsset('log-personal');
     const op = opId();
     const created = await saveMaintenanceLogAs(adminDb, H, { opId: op, values: logValues('log-personal') }, personal(member.uid));
+    // The answer carries what is left of the Undo window; a late replay of the same op has none (QA-9).
+    assert.ok(typeof created.undoMs === 'number' && created.undoMs > 0 && created.undoMs <= 10_000, `fresh undoMs ${created.undoMs}`);
+    const replayed = await saveMaintenanceLogAs(adminDb, H, { opId: op, values: logValues('log-personal') }, personal(member.uid, later(12_000)));
+    assert.ok(replayed.replay);
+    assert.equal(replayed.undoMs, 0);
     await assert.rejects(undoMaintenanceLogAs(adminDb, H, { opId: op }, personal(owner.uid, later(1000))), /forbidden/);
     assert.equal((await undoMaintenanceLogAs(adminDb, H, { opId: op }, personal(member.uid, later(16_000)))).status, 'expired');
     assert.equal((await undoMaintenanceLogAs(adminDb, H, { opId: op }, personal(member.uid, later(2000)))).status, 'undone');
