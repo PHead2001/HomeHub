@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Timestamp } from 'firebase-admin/firestore';
-import { accountDeletionBlocker, exportableProfile, isRecentSignIn, toPlain } from '../../src/lib/profile/account-data';
+import {
+  ACCOUNT_DELETION_HOLD_MS,
+  accountDeletionBlocker,
+  accountDeletionHolds,
+  exportableProfile,
+  isMyAssignedChore,
+  isMyCompletedChore,
+  isMyNotification,
+  isRecentSignIn,
+  selectMine,
+  toPlain,
+  uniqueById,
+} from '../../src/lib/profile/account-data';
 
 describe('download my data (PR-26)', () => {
   it('never exports device push tokens and turns Timestamps into ISO strings', () => {
@@ -36,5 +48,63 @@ describe('delete my account (PR-26)', () => {
     // Kid profiles have no account: the owner is the only account holder.
     assert.equal(accountDeletionBlocker({ role: 'owner' }, [{ kind: 'identity' }]), 'owner_alone');
     assert.equal(accountDeletionBlocker({ role: 'owner' }, []), 'owner_alone');
+  });
+});
+
+describe('download my data: older records (PR-26 review)', () => {
+  const me = { uid: 'u-me', email: 'me@example.test' };
+  it('assignments: a stored email decides, a uid left behind by an older build does not', () => {
+    assert.ok(isMyAssignedChore({ assignedToUid: 'u-me' }, me));
+    assert.ok(isMyAssignedChore({ assignedToEmail: 'Me@Example.test' }, me));
+    assert.ok(isMyAssignedChore({ assignedToEmail: 'me@example.test', assignedToUid: 'u-old' }, me));
+    assert.ok(!isMyAssignedChore({ assignedToEmail: 'other@example.test', assignedToUid: 'u-me' }, me));
+    assert.ok(!isMyAssignedChore({ assignedToUid: 'u-other' }, me));
+  });
+
+  it('completions: the recorded completer, an email-only completer, else the assignee of an unattributed completion', () => {
+    assert.ok(isMyCompletedChore({ isCompleted: true, completedByUid: 'u-me', assignedToUid: 'u-other' }, me));
+    assert.ok(isMyCompletedChore({ isCompleted: true, completedByEmail: 'me@example.test', assignedToUid: 'u-other' }, me));
+    assert.ok(isMyCompletedChore({ isCompleted: true, assignedToUid: 'u-me' }, me));
+    assert.ok(!isMyCompletedChore({ isCompleted: true, completedByUid: 'u-other', assignedToUid: 'u-me' }, me));
+    assert.ok(!isMyCompletedChore({ isCompleted: true, assignedToEmail: 'other@example.test', assignedToUid: 'u-me' }, me));
+    assert.ok(!isMyCompletedChore({ isCompleted: false, assignedToUid: 'u-me' }, me));
+  });
+
+  it('notifications: personal ones by audience, uid or email; household-wide ones are not exported', () => {
+    assert.ok(isMyNotification({ audience: ['u-me'] }, me));
+    assert.ok(isMyNotification({ audience: ['u-me'], targetUserEmail: 'me@example.test' }, me));
+    assert.ok(isMyNotification({ targetUserUid: 'u-me' }, me));
+    assert.ok(isMyNotification({ targetUserEmail: 'ME@example.test' }, me));
+    assert.ok(!isMyNotification({ audience: ['*'] }, me));
+    assert.ok(!isMyNotification({}, me));
+    assert.ok(!isMyNotification({ audience: [], targetUserEmail: 'me@example.test' }, me));
+    assert.ok(!isMyNotification({ targetUserEmail: 'other@example.test' }, me));
+  });
+
+  it('merges candidates once each and caps after filtering', () => {
+    type Doc = { id: string; data: Record<string, unknown> };
+    const a: Doc[] = [{ id: '1', data: { assignedToUid: 'u-other' } }, { id: '2', data: { assignedToUid: 'u-me' } }];
+    const b: Doc[] = [{ id: '2', data: { assignedToUid: 'u-me' } }, { id: '3', data: { assignedToEmail: 'me@example.test' } }];
+    const merged = uniqueById(a, b);
+    assert.deepEqual(merged.map((d) => d.id), ['1', '2', '3']);
+    assert.deepEqual(selectMine(merged, isMyAssignedChore, me, 1).map((d) => d.id), ['2']);
+    assert.deepEqual(selectMine(merged, isMyAssignedChore, me, 10).map((d) => d.id), ['2', '3']);
+  });
+});
+
+describe('delete my account: who is refused (PR-26 review)', () => {
+  it('a child account is refused unless the household is being deleted', () => {
+    assert.equal(accountDeletionBlocker({ role: 'child' }, [{ kind: 'account' }]), 'child');
+    assert.equal(accountDeletionBlocker({ role: 'child' }, [], { deleting: true }), null);
+    assert.equal(accountDeletionBlocker({ role: 'admin' }, []), null);
+  });
+
+  it('the account-deletion marker holds while a run is recent, and for good once finished', () => {
+    const now = Date.parse('2026-08-01T12:00:00.000Z');
+    assert.equal(accountDeletionHolds(null, now), false);
+    assert.equal(accountDeletionHolds({ startedAtMs: now - 1000 }, now), true);
+    assert.equal(accountDeletionHolds({ startedAtMs: now - ACCOUNT_DELETION_HOLD_MS }, now), false);
+    assert.equal(accountDeletionHolds({ startedAtMs: now - ACCOUNT_DELETION_HOLD_MS * 10, completedAtMs: now - 5 }, now), true);
+    assert.equal(accountDeletionHolds({ startedAtMs: 'soon' }, now), false);
   });
 });

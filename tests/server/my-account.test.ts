@@ -3,7 +3,7 @@ import { after, beforeEach, describe, test } from 'node:test';
 import { adminDb } from '../../src/lib/server/firebase-admin';
 import { adminAuth, adminStorageBucket } from '../../src/lib/server/firebase-admin';
 import { deleteMyAccount, exportMyData } from '../../src/lib/server/my-account';
-import { MembershipError, type VerifiedCaller } from '../../src/lib/server/household-membership';
+import { MembershipError, accountDeletionRef, createHousehold, type VerifiedCaller } from '../../src/lib/server/household-membership';
 
 // Account controls (audit PR-26) against the Firestore emulator.
 const NOW = new Date('2026-08-01T12:00:00.000Z');
@@ -20,6 +20,8 @@ const clear = async () => {
   await adminDb.recursiveDelete(adminDb.collection('households').doc(SECOND));
   await adminDb.recursiveDelete(profile(me));
   await adminDb.recursiveDelete(profile(other));
+  await accountDeletionRef(me.uid).delete();
+  await accountDeletionRef(other.uid).delete();
 };
 
 beforeEach(async () => {
@@ -57,6 +59,20 @@ describe('download my data (PR-26)', () => {
     assert.ok(!text.includes(other.email));
     assert.ok(!text.includes('legacy-token') && !text.includes('"t1"'));
     assert.ok(!text.includes('Not yours'));
+  });
+
+  test('older records naming the caller by email are included; a uid left behind by an older build is not (review)', async () => {
+    await house().collection('chores').doc('legacy-assigned').set({ task: 'Mop', assignedToEmail: me.email, isCompleted: false });
+    await house().collection('chores').doc('stale-uid').set({ task: 'Sweep', assignedToEmail: other.email, assignedToUid: me.uid, isCompleted: false });
+    await house().collection('chores').doc('legacy-done').set({ task: 'Bins', assignedToUid: other.uid, completedByEmail: me.email, isCompleted: true });
+    await house().collection('chores').doc('unattributed').set({ task: 'Dust', assignedToUid: me.uid, isCompleted: true });
+    await house().collection('notifications').doc('n-email').set({ title: 'Old', message: 'By email', targetUserEmail: me.email });
+    await house().collection('notifications').doc('n-backfilled').set({ title: 'Old', message: 'Backfilled', targetUserEmail: me.email, audience: [me.uid] });
+    await house().collection('notifications').doc('n-all').set({ title: 'Everyone', message: 'Shared', audience: ['*'] });
+    const data = await exportMyData(me, NOW);
+    assert.deepEqual(data.choresAssigned.map((c) => c.id).sort(), ['legacy-assigned', 'mine', 'unattributed']);
+    assert.deepEqual(data.choresCompleted.map((c) => c.id).sort(), ['done', 'legacy-done', 'unattributed']);
+    assert.deepEqual(data.notifications.map((n) => n.id).sort(), ['n-backfilled', 'n-email', 'n-me']);
   });
 
   test('someone without a household gets their profile only', async () => {
@@ -162,6 +178,38 @@ describe('delete my account (PR-26)', () => {
     assert.equal((await house().collection('members').doc(me.uid).get()).exists, true);
     assert.equal((await profile(me).get()).exists, true);
     await adminAuth.deleteUser(me.uid);
+  });
+
+  test('a child account is refused before anything changes (review)', async () => {
+    await ensureAuthUser(me);
+    await house().collection('members').doc(me.uid).update({ role: 'child' });
+    await assert.rejects(deleteMyAccount(me, NOW), /Ask an owner or admin to remove you/);
+    assert.equal((await house().collection('members').doc(me.uid).get()).exists, true);
+    assert.equal((await profile(me).get()).exists, true);
+    assert.equal(await authUserExists(me.uid), true);
+    // A refusal lifts the create/join hold again.
+    assert.equal((await accountDeletionRef(me.uid).get()).exists, false);
+    await adminAuth.deleteUser(me.uid);
+  });
+
+  test('an owner whose record predates the uid field is found through ownerUid with the pointer cleared (review)', async () => {
+    await ensureAuthUser(other);
+    await house().collection('members').doc(other.uid).set({ role: 'owner', status: 'active', displayName: 'Other' });
+    await profile(other).update({ householdId: null });
+    await assert.rejects(deleteMyAccount(other, NOW), /Make someone else the owner first/);
+    assert.equal(await authUserExists(other.uid), true);
+    await adminAuth.deleteUser(other.uid);
+  });
+
+  test('while the account is being deleted no household can be created; afterwards neither (review)', async () => {
+    await accountDeletionRef(me.uid).set({ startedAtMs: NOW.getTime() });
+    await profile(me).update({ householdId: null });
+    await house().collection('members').doc(me.uid).delete();
+    await assert.rejects(createHousehold(me, { name: 'Escape' }, NOW), /being deleted/);
+    // A run that crashed long ago no longer holds.
+    await accountDeletionRef(me.uid).set({ startedAtMs: NOW.getTime() - 60 * 60 * 1000 });
+    const created = await createHousehold(me, { name: 'Later' }, NOW);
+    await adminDb.recursiveDelete(adminDb.collection('households').doc(created.household.id));
   });
 
   test('every household that lists the caller as a member is left, not only the pointed-at one', async () => {

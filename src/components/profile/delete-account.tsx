@@ -23,7 +23,8 @@ import { DELETE_CONFIRMATION, DELETION_BLOCKER_COPY } from '@/lib/profile/accoun
 
 /**
  * PR-26: Delete my account. The UI mirrors the server: an owner is told to hand the
- * household on (or delete it) first and gets no delete button. Everyone else types
+ * household on (or delete it) first, and a child account to ask an owner or admin to
+ * remove them, and neither gets a delete button. Everyone else types
  * DELETE, confirms with Google again (the server needs a sign-in in the last five
  * minutes), and is signed out once the server has removed the account.
  */
@@ -34,6 +35,8 @@ export function DeleteAccountSection() {
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
   const owner = Boolean(household && currentMember?.role === 'owner');
+  // A child account cannot leave on its own (the server refuses too): an owner or admin removes them first.
+  const child = Boolean(household && currentMember?.role === 'child');
 
   const run = async () => {
     const user = auth.currentUser;
@@ -66,6 +69,8 @@ export function DeleteAccountSection() {
       <p className="font-medium text-destructive">Delete my account</p>
       {owner ? (
         <p className="text-sm text-muted-foreground" data-testid="delete-account-blocked">{DELETION_BLOCKER_COPY.owner_with_members} If nobody else has an account here, delete the household instead.</p>
+      ) : child ? (
+        <p className="text-sm text-muted-foreground" data-testid="delete-account-blocked">{DELETION_BLOCKER_COPY.child}</p>
       ) : (
         <>
           <p className="text-sm text-muted-foreground">

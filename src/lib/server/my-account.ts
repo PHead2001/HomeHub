@@ -1,8 +1,19 @@
 import 'server-only';
 
 import { adminAuth, adminDb, adminStorageBucket } from '@/lib/server/firebase-admin';
-import { MembershipError, leaveHousehold, type VerifiedCaller } from '@/lib/server/household-membership';
-import { DELETION_BLOCKER_COPY, accountDeletionBlocker, exportableProfile, isRecentSignIn, toPlain } from '@/lib/profile/account-data';
+import { MembershipError, accountDeletionRef, leaveHousehold, type VerifiedCaller } from '@/lib/server/household-membership';
+import {
+  DELETION_BLOCKER_COPY,
+  accountDeletionBlocker,
+  exportableProfile,
+  isMyAssignedChore,
+  isMyCompletedChore,
+  isMyNotification,
+  isRecentSignIn,
+  selectMine,
+  toPlain,
+  uniqueById,
+} from '@/lib/profile/account-data';
 
 /**
  * "Download my data" (audit PR-26). Everything is read on the server for the
@@ -11,8 +22,15 @@ import { DELETION_BLOCKER_COPY, accountDeletionBlocker, exportableProfile, isRec
  * assigned to or completed by them, and notifications addressed to them. Nothing of
  * another member is included (no emails, no PINs: PIN material lives in separate
  * documents that are not read). Lists are capped so the file stays small.
+ *
+ * Older records name the person by email instead of (or as well as) the account ID,
+ * so candidates are read by both and then filtered with the rules every other reader
+ * uses (`isMyAssignedChore`, `isMyCompletedChore`, `isMyNotification` in
+ * src/lib/profile/account-data.ts); the cap applies after that filter.
  */
 export const EXPORT_LIST_CAP = 500;
+/** Upper bound on the documents read per candidate query. */
+const EXPORT_CANDIDATE_LIMIT = 2000;
 
 export type MyDataExport = {
   format: 'homehub-my-data/1';
@@ -53,14 +71,28 @@ export async function exportMyData(caller: VerifiedCaller, now = new Date()): Pr
         name: typeof houseSnap.get('name') === 'string' ? houseSnap.get('name') as string : null,
         membership: toPlain(memberSnap.data() ?? {}) as Record<string, unknown>,
       };
-      const [assigned, completed, notes] = await Promise.all([
-        houseRef.collection('chores').where('assignedToUid', '==', caller.uid).limit(EXPORT_LIST_CAP).get(),
-        houseRef.collection('chores').where('completedByUid', '==', caller.uid).limit(EXPORT_LIST_CAP).get(),
-        houseRef.collection('notifications').where('targetUserUid', '==', caller.uid).limit(EXPORT_LIST_CAP).get(),
+      const chores = houseRef.collection('chores');
+      const notices = houseRef.collection('notifications');
+      const read = (query: FirebaseFirestore.Query) =>
+        query.limit(EXPORT_CANDIDATE_LIMIT).get().then((snap) => snap.docs.map((d) => ({ id: d.id, data: d.data() as Record<string, unknown> })));
+      const [byAssigneeUid, byAssigneeEmail, byCompleterUid, byCompleterEmail, byAudience, byTargetUid, byTargetEmail] = await Promise.all([
+        read(chores.where('assignedToUid', '==', caller.uid)),
+        read(chores.where('assignedToEmail', '==', caller.email)),
+        read(chores.where('completedByUid', '==', caller.uid)),
+        read(chores.where('completedByEmail', '==', caller.email)),
+        read(notices.where('audience', 'array-contains', caller.uid)),
+        read(notices.where('targetUserUid', '==', caller.uid)),
+        read(notices.where('targetUserEmail', '==', caller.email)),
       ]);
-      choresAssigned = assigned.docs.map((d) => pick(d.id, d.data(), CHORE_FIELDS));
-      choresCompleted = completed.docs.map((d) => pick(d.id, d.data(), CHORE_FIELDS));
-      notifications = notes.docs.map((d) => pick(d.id, d.data(), NOTIFICATION_FIELDS));
+      const person = { uid: caller.uid, email: caller.email };
+      const assignedCandidates = uniqueById(byAssigneeUid, byAssigneeEmail);
+      choresAssigned = selectMine(assignedCandidates, isMyAssignedChore, person, EXPORT_LIST_CAP)
+        .map((d) => pick(d.id, d.data, CHORE_FIELDS));
+      // A completion recorded before attribution existed counts for its assignee.
+      choresCompleted = selectMine(uniqueById(byCompleterUid, byCompleterEmail, assignedCandidates), isMyCompletedChore, person, EXPORT_LIST_CAP)
+        .map((d) => pick(d.id, d.data, CHORE_FIELDS));
+      notifications = selectMine(uniqueById(byAudience, byTargetUid, byTargetEmail), isMyNotification, person, EXPORT_LIST_CAP)
+        .map((d) => pick(d.id, d.data, NOTIFICATION_FIELDS));
     }
   }
 
@@ -104,33 +136,47 @@ export async function verifyRecentCaller(idToken: unknown, nowMs = Date.now()): 
 export type AccountDeletion = { leftHousehold: boolean; householdsLeft: number; filesDeleted: number };
 
 /**
- * Every household that lists the caller as a member, found by account ID (not by
- * the profile's `householdId` pointer, which the person may clear themselves): a
- * collection-group query on `members` where `uid == caller.uid` (single-field
- * collection-group index in firestore.indexes.json), restricted to
- * `households/{id}/members/{uid}`, plus the pointed-at household read by document
- * id for records written before `uid` was stored.
+ * Every household that lists the caller as a member or owner, found by account ID
+ * (not only by the profile's `householdId` pointer, which the person may clear
+ * themselves): a collection-group query on `members` where `uid == caller.uid`
+ * (single-field collection-group index in firestore.indexes.json), restricted to
+ * `households/{id}/members/{uid}`; every household whose `ownerUid` is the caller
+ * (so an owner's membership record written before `uid` was stored is still found);
+ * and the pointed-at household. The last two read `members/{uid}` by document id.
+ * A non-owner record without `uid` in a household the profile no longer points at is
+ * not found and stays for that household's managers to remove.
  */
 async function callerMemberships(caller: VerifiedCaller, pointedHouseholdId: string) {
-  const found = new Map<string, FirebaseFirestore.DocumentSnapshot>();
-  const byUid = await adminDb.collectionGroup('members').where('uid', '==', caller.uid).get();
+  const found = new Map<string, FirebaseFirestore.DocumentSnapshot | null>();
+  const [byUid, owned] = await Promise.all([
+    adminDb.collectionGroup('members').where('uid', '==', caller.uid).get(),
+    adminDb.collection('households').where('ownerUid', '==', caller.uid).get(),
+  ]);
   for (const snap of byUid.docs) {
     const household = snap.ref.parent.parent;
     if (snap.id !== caller.uid || !household || household.parent.id !== 'households') continue;
     found.set(household.id, snap);
   }
-  if (pointedHouseholdId && !found.has(pointedHouseholdId)) {
-    const snap = await adminDb.collection('households').doc(pointedHouseholdId).collection('members').doc(caller.uid).get();
-    if (snap.exists) found.set(pointedHouseholdId, snap);
-  }
+  const ownedIds = new Set(owned.docs.map((d) => d.id));
+  const byId = [...new Set([...ownedIds, pointedHouseholdId])].filter((id) => id && !found.has(id));
+  await Promise.all(byId.map(async (householdId) => {
+    const snap = await adminDb.collection('households').doc(householdId).collection('members').doc(caller.uid).get();
+    if (snap.exists) found.set(householdId, snap);
+    // An owned household counts even without a membership record: the owner check runs on it.
+    else if (ownedIds.has(householdId)) found.set(householdId, null);
+  }));
   return found;
 }
 
 /**
- * "Delete my account" (audit PR-26). Refused while ANY household lists the caller
- * as its owner (hand the household on, or delete it, first), whatever the profile's
- * household pointer says. Otherwise, in an order that can be run again after a
- * partial failure:
+ * "Delete my account" (audit PR-26). First the server-only marker
+ * `accountDeletions/{uid}` is written, so from then on the person cannot create or
+ * join a household (`createHousehold` and `redeemInvite` read it in their
+ * transactions) and no membership can appear after the search below. Refused while
+ * ANY household lists the caller as its owner (hand the household on, or delete it,
+ * first), whatever the profile's household pointer says, and for a child account
+ * (an owner or admin removes them first); a refusal or failure removes the marker
+ * again. Otherwise, in an order that can be run again after a partial failure:
  * 1. leave every household found with the existing `leaveHousehold` (membership
  *    record, contact document, tablet PINs and sessions, open chores unassigned,
  *    stats kept under a former-member key, owners and admins notified); a household
@@ -140,9 +186,24 @@ async function callerMemberships(caller: VerifiedCaller, pointedHouseholdId: str
  * 3. delete the person's profile photos (`users/{uid}/avatars/` and the older
  *    `users/{email}/avatars/`);
  * 4. delete the Firebase Auth user last (which also revokes its sessions), so a
- *    failure before it leaves the person able to sign in and run it again.
+ *    failure before it leaves the person able to sign in and run it again; the
+ *    marker is then kept, marked finished.
  */
 export async function deleteMyAccount(caller: VerifiedCaller, now = new Date()): Promise<AccountDeletion> {
+  const markerRef = accountDeletionRef(caller.uid);
+  await markerRef.set({ startedAtMs: now.getTime() }, { merge: true });
+  let result: AccountDeletion;
+  try {
+    result = await removeAccount(caller, now);
+  } catch (error) {
+    await markerRef.delete().catch(() => undefined);
+    throw error;
+  }
+  await markerRef.set({ completedAtMs: now.getTime() }, { merge: true });
+  return result;
+}
+
+async function removeAccount(caller: VerifiedCaller, now: Date): Promise<AccountDeletion> {
   const profileRef = adminDb.collection('users').doc(caller.email);
   const profileSnap = await profileRef.get();
   const pointed = profileSnap.exists && typeof profileSnap.get('householdId') === 'string' ? profileSnap.get('householdId') as string : '';
@@ -154,9 +215,11 @@ export async function deleteMyAccount(caller: VerifiedCaller, now = new Date()):
     const householdRef = adminDb.collection('households').doc(householdId);
     const [householdSnap, members] = await Promise.all([householdRef.get(), householdRef.collection('members').get()]);
     const others = members.docs.filter((d) => d.id !== caller.uid).map((d) => d.data());
-    const blocker = accountDeletionBlocker(mine.data(), others) ?? (householdSnap.get('ownerUid') === caller.uid ? accountDeletionBlocker({ role: 'owner' }, others) : null);
+    const deleting = Boolean(householdSnap.get('deletingAt'));
+    const blocker = accountDeletionBlocker(mine?.data(), others, { deleting })
+      ?? (householdSnap.get('ownerUid') === caller.uid ? accountDeletionBlocker({ role: 'owner' }, others) : null);
     if (blocker) throw new MembershipError(DELETION_BLOCKER_COPY[blocker], 'conflict');
-    if (householdSnap.exists && !householdSnap.get('deletingAt')) toLeave.push(householdId);
+    if (mine && householdSnap.exists && !deleting) toLeave.push(householdId);
   }
   for (const householdId of toLeave) await leaveHousehold(caller, householdId, now);
   const leftHousehold = toLeave.length > 0;

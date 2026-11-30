@@ -4,6 +4,10 @@
  * server side is src/lib/server/my-account.ts.
  */
 
+import { isAssignedTo } from '../../../functions/src/shared/assignee';
+import { creditedPerson } from '../../../functions/src/shared/chore-stats';
+import { hasAudience, isAddressedToMember } from '../../../functions/src/shared/notification-audience';
+
 /** Profile fields never exported: device push tokens are delivery credentials, not personal data. */
 const NOT_EXPORTED = new Set(['fcmTokens']);
 
@@ -41,7 +45,56 @@ export function isRecentSignIn(authTimeSeconds: unknown, nowMs: number, maxAgeSe
   return age >= -60 && age <= maxAgeSeconds;
 }
 
-export type DeletionBlocker = 'owner_with_members' | 'owner_alone';
+/** The person a data export is for: their account ID and email (email only to match older records). */
+export type ExportPerson = { uid: string; email: string };
+
+type Candidate = { id: string; data: Record<string, unknown> };
+
+/** Candidates from several queries, each document once (first copy kept). */
+export function uniqueById<T extends Candidate>(...lists: ReadonlyArray<ReadonlyArray<T>>): T[] {
+  const seen = new Map<string, T>();
+  for (const list of lists) for (const entry of list) if (!seen.has(entry.id)) seen.set(entry.id, entry);
+  return [...seen.values()];
+}
+
+/**
+ * Chores assigned to the person, the way every reader decides it (`isAssignedTo`,
+ * functions/src/shared/assignee.ts): a stored assignee email decides when there is
+ * one (older records, and a uid left behind by an older build that reassigned by
+ * email is stale), else the uid.
+ */
+export const isMyAssignedChore = (data: Record<string, unknown>, person: ExportPerson): boolean =>
+  isAssignedTo(data, person);
+
+/**
+ * Chores the person gets the credit for (`creditedPerson`, functions/src/shared/chore-stats.ts):
+ * the recorded completer (`completedByUid`, or an older `completedByEmail`), else, for a
+ * completion made before attribution existed, its assignee. Open chores are not completed.
+ */
+export const isMyCompletedChore = (data: Record<string, unknown>, person: ExportPerson): boolean =>
+  data.isCompleted === true && creditedPerson(data, [person])?.uid === person.uid;
+
+/**
+ * Notifications addressed to the person personally (`isAddressedToMember`,
+ * functions/src/shared/notification-audience.ts: a stored `audience` decides on its
+ * own, else the older `targetUserUid` / `targetUserEmail`). Household-wide notices
+ * (audience `*`, or untargeted) are shared household records and are not exported.
+ */
+export function isMyNotification(data: Record<string, unknown>, person: ExportPerson): boolean {
+  if (hasAudience(data.audience)) return data.audience.includes(person.uid);
+  const targeted = Boolean(data.targetUserUid) || Boolean(data.targetUserEmail);
+  return targeted && isAddressedToMember(data, person);
+}
+
+/** The caller's matches among query candidates, capped after filtering. */
+export const selectMine = <T extends Candidate>(
+  candidates: ReadonlyArray<T>,
+  matches: (data: Record<string, unknown>, person: ExportPerson) => boolean,
+  person: ExportPerson,
+  cap: number,
+): T[] => candidates.filter((entry) => matches(entry.data, person)).slice(0, cap);
+
+export type DeletionBlocker = 'owner_with_members' | 'owner_alone' | 'child';
 
 /**
  * Why an account cannot be deleted yet, or null. An owner must hand the household
@@ -52,7 +105,12 @@ export type DeletionBlocker = 'owner_with_members' | 'owner_alone';
 export function accountDeletionBlocker(
   me: { role?: unknown } | null | undefined,
   others: ReadonlyArray<{ kind?: unknown; status?: unknown }>,
+  context: { deleting?: boolean } = {},
 ): DeletionBlocker | null {
+  // A child account cannot leave on its own (canLeaveHousehold, child_cannot_leave):
+  // an owner or admin removes them first. A household being deleted is left to its
+  // deletion and does not block.
+  if (me?.role === 'child' && !context.deleting) return 'child';
   if (!me || me.role !== 'owner') return null;
   const accounts = others.filter((member) => member.kind !== 'identity');
   return accounts.length > 0 ? 'owner_with_members' : 'owner_alone';
@@ -61,7 +119,30 @@ export function accountDeletionBlocker(
 export const DELETION_BLOCKER_COPY: Record<DeletionBlocker, string> = {
   owner_with_members: 'You own this household. Make someone else the owner first (Household, Members), then delete your account.',
   owner_alone: 'You are the only account in this household. Delete the household first (Household, Danger Zone), then delete your account.',
+  child: 'Ask an owner or admin to remove you from the household first, then delete your account.',
 };
+
+/**
+ * While an account is being deleted, the person may not create or join a household
+ * (src/lib/server/household-membership.ts reads the server-only
+ * `accountDeletions/{uid}` marker inside those transactions), so no new membership
+ * appears after deletion has looked for them. A finished deletion blocks for good
+ * (the account is gone); an unfinished one only for this long, so a run that crashed
+ * cannot lock the person out.
+ */
+export const ACCOUNT_DELETION_HOLD_MS = 15 * 60 * 1000;
+
+export function accountDeletionHolds(
+  marker: { startedAtMs?: unknown; completedAtMs?: unknown } | null | undefined,
+  nowMs: number,
+): boolean {
+  if (!marker) return false;
+  if (typeof marker.completedAtMs === 'number') return true;
+  const started = marker.startedAtMs;
+  return typeof started === 'number' && Number.isFinite(started) && nowMs - started < ACCOUNT_DELETION_HOLD_MS;
+}
+
+export const ACCOUNT_DELETION_IN_PROGRESS = 'Your account is being deleted, so you cannot create or join a household.';
 
 /** The words typed to confirm deletion. */
 export const DELETE_CONFIRMATION = 'DELETE';
