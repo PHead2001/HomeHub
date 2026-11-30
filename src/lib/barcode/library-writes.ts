@@ -11,6 +11,7 @@
  * - The photo is optional: a product can be just a barcode and a name.
  */
 import { storedNutrition, type NutriScore } from './nutrition';
+import { escapeRegExp } from '../regexp';
 
 export type ProductPhoto = { imageUrl: string; imagePath?: string };
 
@@ -46,7 +47,6 @@ export function newProductData({ name, photo, uid, now }: { name: string; photo:
   };
 }
 
-const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * Whether a create would accept this photo URL: the client's copy of
