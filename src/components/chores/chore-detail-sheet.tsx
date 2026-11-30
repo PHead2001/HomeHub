@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { format } from 'date-fns';
 import { Pencil, Repeat } from 'lucide-react';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -11,8 +11,9 @@ import { Textarea } from '@/components/ui/textarea';
 import { FieldError, fieldErrorProps } from '@/components/field-error';
 import { MemberAvatar } from '@/components/member-avatar';
 import { choreDueKey, dayFromKey, type ChoreRecord } from '@/lib/chores/dates';
-import { choreHistory, editableFields, validateDetailEdit, type DetailEdit, type DetailEditErrors } from '@/lib/chores/detail';
+import { assigneeLabel, choreHistory, editableFields, validateDetailEdit, type DetailEdit, type DetailEditErrors } from '@/lib/chores/detail';
 import type { ChoreCapabilities } from '@/lib/chores/list';
+import { trackKeyboardInset } from '@/lib/keyboard-inset';
 import type { HouseholdPerson } from '@/lib/member-directory';
 import type { MemberColor } from '@/lib/member-colors';
 import type { ChoreTemplate } from '@/lib/types';
@@ -26,6 +27,8 @@ type DetailSheetProps = {
   chores: readonly ChoreRecord[];
   template: ChoreTemplate | null;
   roomNames: string[];
+  /** The household's zone, for the day each completion in History fell on. */
+  timeZone: string | null | undefined;
   usersByUid: Map<string, HouseholdPerson>;
   colors: Map<string, MemberColor>;
   capabilities: ChoreCapabilities;
@@ -58,13 +61,16 @@ export function ChoreDetailSheet(props: DetailSheetProps) {
 function DetailBody(props: DetailSheetProps & { chore: ChoreRecord }) {
   const { chore, capabilities } = props;
   const [editing, setEditing] = useState(false);
+  // The sheet pads its bottom by `--keyboard-inset`; only DialogContent tracks it, so
+  // the open sheet keeps it up to date too (Save and Cancel stay above the keyboard).
+  useEffect(() => trackKeyboardInset(), []);
   const user = chore.assignedToUid ? props.usersByUid.get(chore.assignedToUid) : undefined;
-  const assignee = user ? memberName(user) : chore.assignedToDisplayName || 'Unassigned';
+  const assignee = assigneeLabel(user ? memberName(user) : undefined, chore.assignedToDisplayName);
   const nameOf = (uid: string) => {
     const person = props.usersByUid.get(uid);
     return person ? memberName(person) : undefined;
   };
-  const history = choreHistory(chore, props.chores, nameOf);
+  const history = choreHistory(chore, props.chores, nameOf, props.timeZone);
   const steps = chore.subTasks ?? [];
   const due = choreDueKey(chore);
   return (
@@ -114,7 +120,7 @@ function DetailBody(props: DetailSheetProps & { chore: ChoreRecord }) {
                 {history.map(entry => (
                   <li key={entry.id} className="flex min-h-[var(--target-min)] items-center justify-between gap-2 rounded-md bg-muted/40 px-3 text-sm">
                     <span>{entry.by ? `Done by ${entry.by}` : 'Done'}{entry.current ? ' (this one)' : ''}</span>
-                    <span className="text-muted-foreground">{format(entry.at, 'EEE, MMM d')}</span>
+                    <span className="text-muted-foreground">{dayLabel(entry.day)}</span>
                   </li>
                 ))}
               </ul>

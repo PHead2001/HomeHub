@@ -1302,6 +1302,7 @@ export function ChoreChartClient() {
         chores={assignedChores}
         template={detailTemplate}
         roomNames={(detailChore?.roomIds ?? []).map(roomId => roomsById.get(roomId)?.name ?? REMOVED_ROOM)}
+        timeZone={household?.timeZone}
         usersByUid={usersByUid}
         colors={memberColors}
         capabilities={capabilities}

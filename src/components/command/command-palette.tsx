@@ -33,6 +33,7 @@ import {
   ShoppingCart,
   Sparkles,
   User,
+  Settings,
   Users,
   Wrench,
   X,
@@ -53,6 +54,7 @@ import { assignableMembers, describeRepeat, parseQuickAdd, createSettlementGuard
 import { buildAiParseRequest, createRevisionGuard, intentFromAiParse, shouldOfferAiParse } from '@/lib/dashboard/quick-add-ai';
 import { mileageNote, type QuickMaintenanceRequest } from '@/lib/dashboard/quick-add-writes';
 import { NO_ANSWER_MESSAGE } from '@/components/maintenance/maintenance-action-client';
+import { canSplitChip, joinChips, removeChip, splitChip } from '@/lib/dashboard/quick-add-preview';
 import { defaultMaintenanceTarget, describeIntent, failedSectionsFor, feedingPortion, maintenanceTargetName as targetName, quickAddConfirmBlocker, type IndexSection } from '@/lib/dashboard/quick-add-preview';
 import { choreCapabilities } from '@/lib/chores/list';
 import { friendlyError } from '@/lib/friendly-error';
@@ -62,7 +64,9 @@ import { feedConfirmOf, newFeedOpId, type FeedConfirm } from '@/lib/pets/feed-pl
 import { undoFeed } from '@/lib/pets/feed-operation';
 import { GO_TARGETS, isComposingKey } from '@/lib/dashboard/shortcuts';
 import { householdWallClock } from '@/lib/household-zone';
-import { matchScore, useCommandIndex } from './use-command-index';
+import { useCommandIndex } from './use-command-index';
+import { groupContiguous, resultsAnnouncement, recentItemsKey, recentPicksKey, recentUse, searchScore } from '@/lib/dashboard/command-search';
+import { highlightRowWhenShown } from './search-hit';
 import { addShoppingItems, createOneTimeChore, createRepeatingChore, feedingPreviewLine, logFeeding, logMaintenance } from './quick-add-actions';
 import { useVoiceInput } from './use-voice-input';
 import { VOICE_DISCLOSURE, voiceAutoPreview } from '@/lib/dashboard/voice';
@@ -83,6 +87,15 @@ const PAGES: Page[] = [
   { href: '/household', label: 'Household', icon: Users, permission: 'household.view', keywords: 'members invite roles' },
   { href: '/library', label: 'Barcode Library', icon: ScanBarcode, keywords: 'products' },
   { href: '/profile', label: 'Profile', icon: User, keywords: 'settings appearance theme' },
+  // Settings by what people call them (QA-10): "dark mode" finds Appearance.
+  { href: '/profile', label: 'Appearance', icon: Settings, keywords: 'dark mode light theme text size font motion colour color settings' },
+  { href: '/profile', label: 'Chore reminders', icon: Settings, keywords: 'reminder time notifications settings' },
+  { href: '/profile', label: 'Push notifications', icon: Settings, keywords: 'push phone alerts settings' },
+  { href: '/household?tab=members', label: 'Members', icon: Users, permission: 'household.view', keywords: 'people family kids household' },
+  { href: '/household?tab=invites', label: 'Invite codes', icon: Users, permission: 'household.view', keywords: 'invite join code' },
+  { href: '/household?tab=devices', label: 'Tablets', icon: Users, permission: 'household.view', keywords: 'devices wall tablet pair' },
+  { href: '/maintenance?tab=reminders', label: 'Maintenance reminders', icon: Wrench, permission: 'maintenance.view', keywords: 'due service schedule' },
+  { href: '/shopping?tab=pantry', label: 'Pantry', icon: ShoppingCart, permission: 'shopping.view', keywords: 'inventory cupboard expiring' },
 ];
 
 const goHint = (href: string) => {
@@ -122,7 +135,10 @@ export function CommandPalette({
   onOpenChange,
   initialMode,
   startVoice,
+  returnFocus = null,
 }: {
+  /** What had focus when the palette was asked for; it gets focus back on close (QA-5). */
+  returnFocus?: HTMLElement | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Open in Feeding, Item or Chore mode (QA-15); null opens the typing palette. */
@@ -172,6 +188,9 @@ export function CommandPalette({
   const [lastFed, setLastFed] = useState<{ intent: QuickAddIntent; line: string } | null>(null);
   const lastFedText = lastFed && lastFed.intent === pending ? lastFed.line : null;
   const previewHouseholdId = currentUser?.householdId ?? null;
+  // Device-local use history (QA-11, QA-18): picked results and added items.
+  const picks = useMemo(() => recentUse(typeof window === 'undefined' ? null : window.localStorage, recentPicksKey(previewHouseholdId ?? '')), [previewHouseholdId]);
+  const recentItems = useMemo(() => recentUse(typeof window === 'undefined' ? null : window.localStorage, recentItemsKey(previewHouseholdId ?? '')), [previewHouseholdId]);
   const previewTimeZone = household?.timeZone ?? null;
   useEffect(() => {
     if (!pending || pending.kind !== 'feeding' || !previewHouseholdId) return;
@@ -281,9 +300,14 @@ export function CommandPalette({
       const { input, refs } = buildAiParseRequest(text, context);
       const output = unwrapAiActionResult(await parseCommand(input, await getAiActionContext(householdId)));
       if (!aiRequests.isCurrent(revision)) return;
-      const read = permitted(intentFromAiParse(output, refs, context));
+      const raw = intentFromAiParse(output, refs, context, text);
+      const read = permitted(raw);
       if (!read) {
-        setAiState({ status: 'none' });
+        // Honest copy (QA-5): a shopping answer with no list to add to, or a kind the
+        // member may not add, is said as such, never "could not read".
+        if (raw?.kind === 'shopping' && !raw.list) setAiState({ status: 'error', message: 'There is no shopping list to add to yet. Create one in Shopping first.' });
+        else if (raw && !permissions[INTENT_PERMISSION[raw.kind]]) setAiState({ status: 'error', message: 'AI read that as something your role cannot add.' });
+        else setAiState({ status: 'none' });
         return;
       }
       aiRequests.invalidate();
@@ -296,18 +320,20 @@ export function CommandPalette({
     } finally {
       aiRequests.settle(revision);
     }
-  }, [currentUser?.householdId, quickContext, text, permitted, aiRequests, household?.timeZone]);
+  }, [currentUser?.householdId, quickContext, text, permitted, aiRequests, household?.timeZone, permissions]);
 
   const options = useMemo<Option[]>(() => {
     const search = text.trim();
     const pages = PAGES.filter((page) => !page.permission || permissions[page.permission]);
     const pageOptions: Option[] = pages
-      .map((page) => ({ page, score: search ? Math.max(matchScore(page.label, search), matchScore(page.keywords ?? '', search) ? 1 : 0) : 1 }))
+      // Settings entries show only when searched for; the empty list keeps the main pages.
+      .filter((page) => search || !page.href.includes('?') && !['Appearance', 'Chore reminders', 'Push notifications'].includes(page.label))
+      .map((page) => ({ page, score: search ? searchScore({ label: page.label, keywords: page.keywords }, search) : 1 }))
       .filter((entry) => entry.score > 0)
       .sort((a, b) => b.score - a.score)
       .slice(0, search ? 4 : PAGES.length)
       .map(({ page }) => ({
-        id: `page-${page.href}`,
+        id: `page-${page.label}-${page.href}`,
         group: 'Go to',
         label: page.label,
         hint: goHint(page.href),
@@ -315,11 +341,14 @@ export function CommandPalette({
         run: () => navigate(page.href),
       }));
 
-    const groupIcons: Record<string, LucideIcon> = { Chores: CheckSquare, Shopping: ShoppingCart, Pets: PawPrint, Maintenance: Wrench };
+    const groupIcons: Record<string, LucideIcon> = { Chores: CheckSquare, Rooms: Home, Shopping: ShoppingCart, Pantry: ShoppingCart, Pets: PawPrint, Maintenance: Wrench };
+    // Every typed word against label, detail and keywords, one typo allowed, then
+    // what is used often and lately (QA-11).
     const records: Option[] = search
       ? index.entries
-          .map((entry) => ({ entry, score: matchScore(entry.label, search) }))
+          .map((entry) => ({ entry, score: searchScore(entry, search) }))
           .filter((item) => item.score > 0)
+          .map((item) => ({ ...item, score: item.score + picks.boost(item.entry.id) }))
           .sort((a, b) => b.score - a.score)
           .slice(0, 8)
           .map(({ entry }) => ({
@@ -328,7 +357,11 @@ export function CommandPalette({
             label: entry.label,
             detail: entry.detail,
             icon: groupIcons[entry.group],
-            run: () => navigate(entry.href),
+            run: () => {
+              picks.record([entry.id]);
+              navigate(entry.href);
+              if (entry.hitId) highlightRowWhenShown(entry.hitId);
+            },
           }))
       : [];
 
@@ -382,6 +415,41 @@ export function CommandPalette({
         },
       });
     }
+    // An empty palette offers what is added often ("Add again", QA-18) and the
+    // tile actions; a tap goes straight to the preview or the mode.
+    if (!search && quickContext && !index.loading) {
+      const list = quickContext.lists.find((candidate) => candidate.type === 'Grocery') ?? quickContext.lists[0] ?? null;
+      if (list && permissions['shopping.edit']) {
+        for (const name of recentItems.top(3)) {
+          const again: QuickAddIntent = { kind: 'shopping', items: [{ name, quantity: 1 }], list, explicit: true };
+          quick.push({
+            id: `quick-add-again-${name}`,
+            group: 'Add again',
+            label: name,
+            detail: `to ${list.name}`,
+            icon: Plus,
+            run: () => {
+              invalidateAi();
+              setPendingFromAi(false);
+              setPending(again);
+            },
+          });
+        }
+      }
+      for (const target of (['feeding', 'item', 'chore'] as const).filter((candidate) => permissions[MODE_PERMISSION[candidate]])) {
+        quick.push({
+          id: `quick-add-mode-empty-${target}`,
+          group: 'Quick add',
+          label: target === 'feeding' ? 'Log a feeding…' : target === 'item' ? 'Add a shopping item…' : 'Add a chore…',
+          icon: target === 'feeding' ? PawPrint : target === 'item' ? ShoppingCart : CheckSquare,
+          run: () => {
+            invalidateAi();
+            setModeText('');
+            setMode(target);
+          },
+        });
+      }
+    }
     // Reading with AI uses a daily AI request, so Enter picks it first only when
     // nothing else matches; otherwise it is the last choice.
     const others = quick.length + records.length + pageOptions.length;
@@ -393,8 +461,9 @@ export function CommandPalette({
       icon: Sparkles,
       run: () => void readWithAi(),
     }] : [];
-    return [...quick, ...records, ...pageOptions, ...ai];
-  }, [text, permissions, index.entries, intent, self, navigate, offerAi, readWithAi, invalidateAi, bareOffer]);
+    // Group, then rank: each group's options stay together (QA-5).
+    return groupContiguous([...quick, ...records, ...pageOptions, ...ai]);
+  }, [text, permissions, index.entries, index.loading, intent, self, navigate, offerAi, readWithAi, invalidateAi, bareOffer, quickContext, picks, recentItems]);
 
   const active = Math.min(activeChoice, Math.max(0, options.length - 1));
 
@@ -443,6 +512,7 @@ export function CommandPalette({
         const list = current.list;
         const outcome = await addShoppingItems(householdId, list, current.items, lateError);
         if (outcome.saved.length > 0) {
+          recentItems.record(outcome.saved.map((item) => item.name));
           notifyDataChanged({ module: 'shopping', householdId, listId: list.id });
           // Only a durable local copy may say "saved on this device".
           toast({ title: outcome.queued ? 'Saved, will sync' : 'Added to the list', description: outcome.queued
@@ -502,6 +572,7 @@ export function CommandPalette({
           confirm: feedAgain && feedAgain.intent === current ? feedAgain.confirm : null,
           // No amount typed: the meal slot's own portion (PE-22d); a typed amount is kept.
           portionFromSlot: current.amount === null,
+          food: current.food ?? null,
           onLateError: lateError,
         });
         if (result.status === 'needsConfirm') {
@@ -623,19 +694,14 @@ export function CommandPalette({
     }
   };
 
-  let lastGroup = '';
-  const listItems: ReactNode[] = [];
+  // Options are grouped (`groupContiguous`); each group is a labelled `role="group"`
+  // so its name is heard (QA-20).
+  const grouped: Array<{ group: string; rows: ReactNode[] }> = [];
   options.forEach((option, i) => {
-    if (option.group !== lastGroup) {
-      lastGroup = option.group;
-      listItems.push(
-        <li key={`group-${option.group}`} role="presentation" className="px-3 pb-1 pt-3 text-xs font-medium text-muted-foreground">
-          {option.group}
-        </li>,
-      );
-    }
+    if (grouped[grouped.length - 1]?.group !== option.group) grouped.push({ group: option.group, rows: [] });
+    const rows = grouped[grouped.length - 1].rows;
     const Icon = option.icon;
-    listItems.push(
+    rows.push(
       <li
         key={option.id}
         id={optionId(i)}
@@ -658,6 +724,13 @@ export function CommandPalette({
       </li>,
     );
   });
+  const listItems: ReactNode[] = grouped.map(({ group, rows }, at) => (
+    <li key={`group-${group}`} role="presentation">
+      <div id={`${listId}-group-${at}`} role="presentation" className="px-3 pb-1 pt-3 text-xs font-medium text-muted-foreground">{group}</div>
+      <ul role="group" aria-labelledby={`${listId}-group-${at}`}>{rows}</ul>
+    </li>
+  ));
+  const announcement = index.loading ? 'Loading…' : resultsAnnouncement(options);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -675,6 +748,12 @@ export function CommandPalette({
           if (!holdFocus) return;
           event.preventDefault();
           (event.currentTarget as HTMLElement | null)?.focus();
+        }}
+        // Focus goes back to what opened the palette, never to <body> (QA-5).
+        onCloseAutoFocus={(event) => {
+          if (!returnFocus || !returnFocus.isConnected || returnFocus.closest('[aria-hidden="true"]')) return;
+          event.preventDefault();
+          returnFocus.focus();
         }}
         // Escape during IME composition cancels the composition, not the palette.
         onEscapeKeyDown={(event) => {
@@ -723,6 +802,11 @@ export function CommandPalette({
               window.setTimeout(() => inputRef.current?.focus(), 0);
             }}
             onConfirm={(choices) => void confirm(choices)}
+            // Editable chips (QA-19): an edited intent is a new preview (its own feed op, retry state).
+            onEdit={(next) => {
+              setRetryMessage(null);
+              setPending(next);
+            }}
           />
         ) : mode === 'feeding' ? (
           <FeedingMode
@@ -834,6 +918,10 @@ export function CommandPalette({
                 <p className="flex items-center gap-2 border-b px-4 py-2 text-xs text-muted-foreground">
                   <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" />
                   Reading it with AI…
+                  {/* Cancel drops the answer (QA-21); the request already sent still counts toward the daily limit. */}
+                  <Button type="button" variant="ghost" size="sm" className="touch-target ml-auto h-7 px-2 text-xs" onClick={invalidateAi} data-testid="palette-ai-cancel">
+                    Cancel
+                  </Button>
                 </p>
               )}
               {aiState.status === 'none' && (
@@ -841,6 +929,8 @@ export function CommandPalette({
               )}
               {aiState.status === 'error' && <p className="border-b px-4 py-2 text-xs text-destructive">{aiState.message}</p>}
             </div>
+            {/* The top suggestion and the result count, announced politely (QA-20). */}
+            <div className="sr-only" role="status" aria-live="polite" data-testid="palette-announcement">{announcement}</div>
             {/* Results enter in turn when the palette opens (H12); the list is the combobox's listbox. */}
             <Stagger as="ul" id={listId} role="listbox" aria-label="Results" className="max-h-[min(60vh,24rem,calc(var(--dialog-max-h)_-_var(--keyboard-inset,0px)_-_8rem))] overflow-y-auto pb-2 md:max-h-[min(60vh,30rem,calc(var(--dialog-max-h)_-_var(--keyboard-inset,0px)_-_8rem))]">
               {listItems.length > 0 ? listItems : (
@@ -895,7 +985,10 @@ function QuickAddPreview({
   confirmLabel = 'Confirm',
   onBack,
   onConfirm,
+  onEdit,
 }: {
+  /** The member edited the suggestion in place (split, join or remove items: QA-19). */
+  onEdit?: (intent: QuickAddIntent) => void;
   /** Context shown before saving (the feeding's "Last fed 10 min ago by Sam (wet)"). */
   context?: string | null;
   intent: QuickAddIntent;
@@ -958,6 +1051,7 @@ function QuickAddPreview({
   const description = describeIntent(shown, self);
   const note = intent.kind === 'maintenance' ? mileageNote(intent.mileage, target) : null;
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const summaryId = useId();
   const firstFieldRef = useRef<HTMLSelectElement>(null);
   useEffect(() => {
     // The vehicle comes first when it must be chosen; otherwise Confirm has focus.
@@ -972,10 +1066,42 @@ function QuickAddPreview({
   return (
     <div className="p-4" data-testid="quick-add-preview">
       <p className="text-xs font-medium text-muted-foreground">Check before saving</p>
-      <div className="mt-2 rounded-lg border bg-muted/40 p-3">
+      <div id={summaryId} className="mt-2 rounded-lg border bg-muted/40 p-3">
         <p className="font-medium">{description.title}</p>
         <p className="text-sm text-muted-foreground">{description.detail}</p>
       </div>
+      {intent.kind === 'shopping' && onEdit && !saving && (intent.items.length > 1 || intent.items.some(canSplitChip)) && (
+        <div className="mt-2" data-testid="quick-add-chips">
+          <p className="mb-1 text-xs text-muted-foreground">Not quite right? Split, join or remove items.</p>
+          <ul className="flex flex-wrap gap-2" aria-label="Items">
+            {intent.items.map((item, at) => (
+              <li key={`${item.name}-${at}`} className="flex items-center gap-1 rounded-full border bg-background py-0.5 pl-3 pr-1 text-sm">
+                <span>{item.quantity > 1 ? `${item.quantity} × ${item.name}` : item.name}</span>
+                {canSplitChip(item) && (
+                  <Button type="button" variant="ghost" size="sm" className="touch-target h-7 px-2 text-xs" onClick={() => onEdit({ ...intent, items: splitChip(intent.items, at) })} aria-label={`Split ${item.name}`}>
+                    Split
+                  </Button>
+                )}
+                {intent.items.length > 1 && (
+                  <Button type="button" variant="ghost" size="icon" className="touch-target h-7 w-7" onClick={() => onEdit({ ...intent, items: removeChip(intent.items, at) })} aria-label={`Remove ${item.name}`}>
+                    <X aria-hidden className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+          {intent.items.length > 1 && (
+            <Button type="button" variant="link" size="sm" className="touch-target mt-1 h-auto px-0 text-xs" onClick={() => onEdit({ ...intent, items: joinChips(intent.items) })}>
+              Make it one item
+            </Button>
+          )}
+        </div>
+      )}
+      {intent.kind === 'feeding' && intent.alsoPets && intent.alsoPets.length > 0 && (
+        <p className="mt-2 text-sm text-muted-foreground" data-testid="quick-add-also-pets">
+          This logs {intent.pet.name} only. Log {intent.alsoPets.map((pet) => pet.name).join(' and ')} next, one at a time.
+        </p>
+      )}
       {intent.kind === 'chore' && intent.repeatNote && (
         <p className="mt-2 text-sm text-muted-foreground" data-testid="quick-add-repeat-note">{intent.repeatNote}</p>
       )}
@@ -1054,6 +1180,8 @@ function QuickAddPreview({
           type="button"
           onClick={() => onConfirm({ assignee, room, target })}
           disabled={saving || blocker !== null}
+          // Confirm says what it confirms (QA-20).
+          aria-describedby={summaryId}
           data-testid="quick-add-confirm"
         >
           {saving && <Loader2 aria-hidden className="mr-2 h-4 w-4 animate-spin" />}

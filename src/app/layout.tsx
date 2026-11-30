@@ -5,7 +5,6 @@ import './globals.css';
 import { Header } from '@/components/header';
 import { MobileTabBar } from '@/components/mobile-tab-bar';
 import { AuthProvider } from '@/contexts/auth-context';
-import { PasswordChangeHandler } from '@/components/password-change-handler';
 import { HouseholdManager } from '@/components/household-manager';
 import { AppearanceProvider } from '@/components/appearance-provider';
 import { AmbientBackground } from '@/components/motion/ambient-background';
@@ -20,6 +19,7 @@ import { CommandCenter } from '@/components/command/command-center';
 import { TimeOfDayTint } from '@/components/dashboard/time-of-day';
 import { ROOT_TITLE } from '@/lib/shell/page-titles';
 import { RouteFocus } from '@/components/shell/route-focus';
+import { InstallPromptCapture } from '@/components/shell/install-prompt-capture';
 
 // Fonts are bundled from npm (Fontsource variable fonts, Latin subset), not fetched
 // from Google Fonts at build time: that download failed intermittently and broke
@@ -93,8 +93,8 @@ export default function RootLayout({
             <GlowPointerTracker />
             <MorphRouteListener />
             <DeferredPushNotificationManager />
+            <InstallPromptCapture />
             <FirebaseErrorListener />
-            <PasswordChangeHandler />
             <HouseholdManager>
               {/* SL-18: the first Tab stop skips the header to the page. */}
               <a
