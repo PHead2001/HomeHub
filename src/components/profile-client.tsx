@@ -26,6 +26,7 @@ import { BirthdayField, MemberColorPicker } from '@/components/profile/member-ex
 import { nicknameError } from '@/lib/profile/member-extras';
 import { memberColorFor } from '@/lib/member-colors';
 import { AccountCard } from '@/components/profile/account-card';
+import { NotificationPreferencesCard } from '@/components/profile/notification-preferences-card';
 
 const profileSchema = z.object({
   displayName: z.string().trim().min(2, 'Use at least 2 characters.').max(60, 'Keep it under 60 characters.'),
@@ -319,6 +320,7 @@ export function ProfileClient() {
       </div>
       <div className="min-w-0 flex-[1_1_24rem] space-y-8">
         <AppearanceSettings />
+        <NotificationPreferencesCard />
         <TabletPinCard />
       </div>
     </div>

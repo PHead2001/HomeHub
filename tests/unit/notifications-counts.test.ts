@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { BELL_LIMIT, activeBellNotifications, activeNotifications, unreadBellCount, unreadCount, unreadNotificationIds } from '../../src/lib/dashboard/notification-display';
-import { assignmentNotificationId, buildNotificationDocument, notificationSince, parseNotificationDoc } from '../../src/lib/notifications';
+import { assignmentNotificationId, buildNotificationDocument, deduplicateNotifications, notificationSince, parseNotificationDoc } from '../../src/lib/notifications';
 import { pushTtlSeconds } from '../../functions/src/shared/push-hold';
 import type { Notification } from '../../src/lib/types';
 
@@ -67,6 +67,19 @@ describe('NO-11: smaller bugs', () => {
     // member again is a new notification, never an update the rules would refuse.
     assert.equal(assignmentNotificationId('tpl-1', 'u2', 'op-1'), assignmentNotificationId('tpl-1', 'u2', 'op-1'));
     assert.notEqual(assignmentNotificationId('tpl-1', 'u2', 'op-1'), assignmentNotificationId('tpl-1', 'u2', 'op-2'));
+  });
+
+  test('a new assignment of the same chores is not merged with an earlier dismissed one', () => {
+    const notice = (id: string, stateKey: string, createdAt: Date, dismissedBy: Record<string, Date>) => ({
+      id, householdId: 'h', category: 'chores', title: 't', message: 'm', sourceType: 'chore-assignment', sourceId: 'tpl-1', stateKey,
+      targetUserUid: 'u2', createdAt, expiresAt: new Date(createdAt.getTime() + 7 * 86400000), readBy: {}, dismissedBy,
+    }) as unknown as Notification;
+    const merged = deduplicateNotifications([
+      notice('n1', 'op-1', new Date('2026-11-10T12:00:00Z'), { u2: new Date('2026-11-10T13:00:00Z') }),
+      notice('n2', 'op-2', new Date('2026-11-12T12:00:00Z'), {}),
+    ]);
+    assert.equal(merged.length, 2);
+    assert.deepEqual(merged.find((n) => n.id === 'n2')?.dismissedBy, {});
   });
 
   test('the member who caused a notification is recorded, so the push skips them', () => {
