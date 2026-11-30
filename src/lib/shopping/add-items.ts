@@ -29,7 +29,7 @@ import { onHouseholdForgotten } from '@/lib/auth/household-scope';
 import { buildShoppingListItem } from '@/lib/shopping-items';
 import type { ShoppingListItem } from '@/lib/types';
 import { mergeIntoNeededItem } from './item-transactions';
-import { editStampOf } from '@/lib/dashboard/quick-add-undo';
+import { mergeStampOf } from '@/lib/dashboard/quick-add-undo';
 import { findMergeTarget, itemNameKey, type QuickAddEntry } from './items';
 import { initialCategory, lateResultTarget, rememberedCategories, shouldApplyLateCategory, type CategorySource } from './local-categories';
 import { peekSettled, settleTimedOutMerge, trackWrite, type SaveState, type SettledState, type TrackWriteDeps } from './save-status';
@@ -180,10 +180,10 @@ export async function addItemsToList({
   const saveEntry = async (entry: AddEntry): Promise<EntryOutcome> => {
     const target = allowMerge && !offline ? findMergeTarget(knownItems, entry.name) : undefined;
     if (!target) return create(entry, !offline);
-    // The item's edit stamp as the merge read it: Undo keeps the item if someone edits it after (QA-9).
+    // The item's version as the merge read it: Undo keeps the item if someone edits, restores or ticks it after (QA-9).
     let editStamp: string | null = null;
     const tracked = await trackWrite(mergeIntoNeededItem(itemsRef(target.id), entry.quantity, (data) => {
-      editStamp = editStampOf(data?.editedAt);
+      editStamp = mergeStampOf(data);
     }), trackDeps('transaction'));
     if (tracked.state === 'saved' && tracked.value) {
       return {

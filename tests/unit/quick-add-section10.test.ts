@@ -6,7 +6,7 @@ import { mileageInText, portionInText, readMileage } from '../../src/lib/dashboa
 import { householdWallClock } from '../../src/lib/household-zone';
 import { groupContiguous, resultsAnnouncement, indexCacheKey, recentUse, searchScore, withinOneEdit } from '../../src/lib/dashboard/command-search';
 import { redactPersonal } from '../../src/ai/redact';
-import { choreUndoPlan, chunkItemUndos, editStampOf, shoppingSavedCopy, itemUndoPlan, maintenanceUndoToast, MAX_ITEM_UNDOS, parseItemUndos, QUICK_ADD_UNDO_GRACE_MS, undoKeptToast } from '../../src/lib/dashboard/quick-add-undo';
+import { choreUndoPlan, chunkItemUndos, editStampOf, mergeStampOf, shoppingSavedCopy, itemUndoPlan, maintenanceUndoToast, MAX_ITEM_UNDOS, parseItemUndos, QUICK_ADD_UNDO_GRACE_MS, undoKeptToast } from '../../src/lib/dashboard/quick-add-undo';
 import { intentFromAiParse, mentionsDay, buildAiParseRequest } from '../../src/lib/dashboard/quick-add-ai';
 import { recognitionLanguage, voiceAutoPreview, voiceErrorMessage } from '../../src/lib/dashboard/voice';
 
@@ -373,9 +373,14 @@ describe('QA-9: what quick-add Undo may take back', () => {
     const editedAt = { seconds: 1_700_000_000, nanoseconds: 123_456_000 };
     const merged = { exists: true, addedByUid: 'alex', status: 'needed', quantity: 3, createdMs: now - 86_400_000, editedByUid: 'alex', editedAt };
     assert.equal(editStampOf(editedAt), '1700000000.123456000');
-    assert.deepEqual(itemUndoPlan(merged, { itemId: 'i', merged: true, quantity: 1, editStamp: editStampOf(editedAt) }, 'sam', now), { action: 'decrement', by: 1 });
+    assert.deepEqual(itemUndoPlan(merged, { itemId: 'i', merged: true, quantity: 1, editStamp: mergeStampOf(merged) }, 'sam', now), { action: 'decrement', by: 1 });
     assert.deepEqual(itemUndoPlan(merged, { itemId: 'i', merged: true, quantity: 1, editStamp: null }, 'sam', now), { action: 'keep', reason: 'changed' });
-    assert.deepEqual(itemUndoPlan({ ...merged, editedAt: { seconds: 1_700_000_100, nanoseconds: 0 } }, { itemId: 'i', merged: true, quantity: 1, editStamp: editStampOf(editedAt) }, 'sam', now), { action: 'keep', reason: 'changed' });
+    assert.deepEqual(itemUndoPlan({ ...merged, editedAt: { seconds: 1_700_000_100, nanoseconds: 0 } }, { itemId: 'i', merged: true, quantity: 1, editStamp: mergeStampOf(merged) }, 'sam', now), { action: 'keep', reason: 'changed' });
+    // Deleted and restored since the merge (the restore drops the edit stamp): the restore stays.
+    const plain = { exists: true, addedByUid: 'alex', status: 'needed', quantity: 3, createdMs: now - 1_000 };
+    assert.equal(mergeStampOf(plain), null);
+    assert.deepEqual(itemUndoPlan({ ...plain, restoreOpId: 'r1', restoredAt: { seconds: 1, nanoseconds: 0 } }, { itemId: 'i', merged: true, quantity: 1, editStamp: mergeStampOf(plain) }, 'sam', now), { action: 'keep', reason: 'changed' });
+    assert.deepEqual(itemUndoPlan(plain, { itemId: 'i', merged: true, quantity: 1, editStamp: null }, 'sam', now), { action: 'decrement', by: 1 });
     assert.equal(editStampOf(undefined), null);
   });
   it('undoes a save of any size in batches the server accepts', () => {

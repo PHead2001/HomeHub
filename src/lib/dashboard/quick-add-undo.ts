@@ -28,6 +28,20 @@ export function editStampOf(value: unknown): string | null {
   return `${stamp.seconds}.${stamp.nanoseconds}`;
 }
 
+/**
+ * The version of a merge target that its Undo checks: the item's edit stamp, its restore
+ * (`restoreOpId`: a delete and restore makes a new document without the edit stamp) and its
+ * last tick (`purchaseOpId`). Null when it has none of them. Any change since the merge read
+ * it makes Undo keep the item as it is.
+ */
+export function mergeStampOf(value: object | undefined): string | null {
+  if (!value) return null;
+  const data = value as { editedAt?: unknown; restoreOpId?: unknown; purchaseOpId?: unknown };
+  const text = (value: unknown) => (typeof value === 'string' ? value : '');
+  const parts = [editStampOf(data.editedAt) ?? '', text(data.restoreOpId), text(data.purchaseOpId)];
+  return parts.some((part) => part !== '') ? parts.join('|') : null;
+}
+
 /** The server's cap per undo request; the client sends larger saves in batches (`chunkItemUndos`). */
 export const MAX_ITEM_UNDOS = 20;
 
@@ -40,8 +54,8 @@ export type ItemUndoPlan =
  * What undoing one entry does. A created item is deleted when the member added it,
  * it is still needed and it is younger than the grace window; if someone merged
  * more into it since, only this entry's quantity comes off. A merge takes its
- * quantity back off while more than that remains, unless someone edited the item
- * since the merge (its edit stamp differs from the one the merge read). A created item someone edited
+ * quantity back off while more than that remains, unless someone edited, restored or
+ * ticked the item since the merge (`mergeStampOf` differs from what the merge read). A created item someone edited
  * since (the item sheet's `editedByUid`/`editedAt`) or ticked (`purchaseOpId`,
  * which an un-tick leaves) or deleted and restored (`restoredAt`/`restoreOpId`) stays:
  * Undo never erases another change. The automatic
@@ -60,7 +74,7 @@ export function itemUndoPlan(
   if (current.status !== 'needed') return { action: 'keep', reason: 'bought' };
   const quantity = typeof current.quantity === 'number' && Number.isFinite(current.quantity) ? current.quantity : 1;
   if (request.merged) {
-    if (editStampOf(current.editedAt) !== (request.editStamp ?? null)) return { action: 'keep', reason: 'changed' };
+    if (mergeStampOf(current) !== (request.editStamp ?? null)) return { action: 'keep', reason: 'changed' };
     return quantity > request.quantity ? { action: 'decrement', by: request.quantity } : { action: 'keep', reason: 'changed' };
   }
   if (current.addedByUid !== uid) return { action: 'keep', reason: 'not-yours' };
@@ -105,7 +119,7 @@ export function parseItemUndos(value: unknown): ItemUndo[] | null {
     if (!candidate || !isDocId(candidate.itemId) || typeof candidate.merged !== 'boolean') return null;
     if (typeof candidate.quantity !== 'number' || !Number.isInteger(candidate.quantity) || candidate.quantity < 1 || candidate.quantity > 999) return null;
     const stamp = candidate.editStamp ?? null;
-    if (stamp !== null && (typeof stamp !== 'string' || stamp.length > 40)) return null;
+    if (stamp !== null && (typeof stamp !== 'string' || stamp.length > 400)) return null;
     out.push({ itemId: candidate.itemId, merged: candidate.merged, quantity: candidate.quantity, editStamp: stamp });
   }
   return out;
