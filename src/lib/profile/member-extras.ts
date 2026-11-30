@@ -46,6 +46,23 @@ export function isBirthdayOn(birthday: Birthday | null | undefined, householdDay
   return !leap && birthday.month === 2 && birthday.day === 29 && month === 2 && day === 28;
 }
 
+/** The Profile birthday selectors' values: "" when unset, else the number as a string. */
+export type BirthdayDraft = { month: string; day: string };
+
+export const birthdayDraftOf = (birthday: Birthday | null | undefined): BirthdayDraft =>
+  birthday ? { month: String(birthday.month), day: String(birthday.day) } : { month: '', day: '' };
+
+/**
+ * The selectors after the stored birthday changed from `previous` to `next` (another
+ * device, or a newer server copy): a pristine draft (still showing `previous`) follows
+ * the new value, so Save never offers to write back a stale birthday; a draft the person
+ * is editing is kept.
+ */
+export function syncBirthdayDraft(draft: BirthdayDraft, previous: Birthday | null | undefined, next: Birthday | null | undefined): BirthdayDraft {
+  const before = birthdayDraftOf(previous);
+  return draft.month === before.month && draft.day === before.day ? birthdayDraftOf(next) : draft;
+}
+
 /** First names of approved members whose birthday is on this household day. */
 export function birthdayNamesOn(
   records: ReadonlyArray<Record<string, unknown>>,

@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { setMemberColorAction, setMyBirthdayAction } from '@/app/household/actions';
 import { memberColorFromIndex, type MemberColorIndex } from '@/lib/member-colors';
 import { MEMBER_COLOR_COUNT } from '@/lib/theme/tokens';
-import { parseBirthday } from '@/lib/profile/member-extras';
+import { birthdayDraftOf, parseBirthday, syncBirthdayDraft, type Birthday } from '@/lib/profile/member-extras';
 import { cn } from '@/lib/utils';
 
 const COLOR_NAMES = ['Teal', 'Sky', 'Blue', 'Violet', 'Pink', 'Coral', 'Amber', 'Lime'] as const;
@@ -91,9 +91,18 @@ export function BirthdayField() {
   const { currentUser, currentMember, household } = useAuth();
   const { toast } = useToast();
   const stored = parseBirthday(currentMember?.birthday ?? null) ?? null;
-  const [month, setMonth] = useState<string>(stored ? String(stored.month) : '');
-  const [day, setDay] = useState<string>(stored ? String(stored.day) : '');
+  const [month, setMonth] = useState<string>(() => birthdayDraftOf(stored).month);
+  const [day, setDay] = useState<string>(() => birthdayDraftOf(stored).day);
   const [saving, setSaving] = useState(false);
+  // The stored birthday can change while Profile is open (another device, a newer server
+  // copy): untouched selectors follow it; an edit in progress is kept.
+  const [seen, setSeen] = useState<Birthday | null>(stored);
+  if ((seen?.month ?? 0) !== (stored?.month ?? 0) || (seen?.day ?? 0) !== (stored?.day ?? 0)) {
+    const next = syncBirthdayDraft({ month, day }, seen, stored);
+    setSeen(stored);
+    if (next.month !== month) setMonth(next.month);
+    if (next.day !== day) setDay(next.day);
+  }
   if (!currentUser || !household || !currentMember || currentMember.status !== 'active') return null;
 
   const days = month ? DAYS_IN_MONTH[Number(month) - 1] : 31;

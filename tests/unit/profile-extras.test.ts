@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { birthdayGreeting, birthdayNamesOn, isBirthdayOn, nicknameError, parseBirthday, parseMemberColor } from '../../src/lib/profile/member-extras';
+import { birthdayGreeting, birthdayNamesOn, isBirthdayOn, nicknameError, parseBirthday, parseMemberColor, syncBirthdayDraft } from '../../src/lib/profile/member-extras';
 import { memberColorFor, memberColorIndex, memberColorMap } from '../../src/lib/member-colors';
 
 describe('choose your colour (PR-24)', () => {
@@ -75,5 +75,17 @@ describe('nickname and birthday (PR-25)', () => {
     assert.equal(birthdayGreeting(['Mia', 'Sam']), 'Happy birthday, Mia and Sam!');
     assert.equal(birthdayGreeting(['Sam']), 'Happy birthday, Sam!');
     assert.equal(birthdayGreeting([]), null);
+  });
+
+  it('untouched birthday selectors follow a newer stored birthday; an edit in progress is kept', () => {
+    const may4 = { month: 5, day: 4 };
+    const jun1 = { month: 6, day: 1 };
+    // Pristine: still showing the old value, so it follows (including a removal elsewhere).
+    assert.deepEqual(syncBirthdayDraft({ month: '5', day: '4' }, may4, jun1), { month: '6', day: '1' });
+    assert.deepEqual(syncBirthdayDraft({ month: '5', day: '4' }, may4, null), { month: '', day: '' });
+    assert.deepEqual(syncBirthdayDraft({ month: '', day: '' }, null, jun1), { month: '6', day: '1' });
+    // Editing: kept as typed.
+    assert.deepEqual(syncBirthdayDraft({ month: '7', day: '' }, may4, jun1), { month: '7', day: '' });
+    assert.deepEqual(syncBirthdayDraft({ month: '8', day: '9' }, null, jun1), { month: '8', day: '9' });
   });
 });

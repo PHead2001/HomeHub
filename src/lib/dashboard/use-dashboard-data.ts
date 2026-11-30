@@ -41,7 +41,7 @@ import { deduplicateNotifications, parseNotificationDoc } from '@/lib/notificati
 import { NOTIFICATION_WINDOW_DAYS } from './notification-display';
 import { notificationWindowQuery, viewableNotificationCategories } from '@/app/notifications/notification-query';
 import { SECTION_LIMITS, type DashboardFacts, type RawDoc } from './facts';
-import { assembleDashboardFacts, feedingFailureKey, LEADERBOARD_FAILURE, STREAKS_FAILURE, type DashboardRaw } from './assemble';
+import { assembleDashboardFacts, BIRTHDAYS_FAILURE, feedingFailureKey, LEADERBOARD_FAILURE, STREAKS_FAILURE, type DashboardRaw } from './assemble';
 import { leaderboardEnabledFrom } from './streaks';
 import { MISSED_DOC_ID, readMissedEntries } from '../../../functions/src/shared/missed';
 import { deviceStorage, readHouseOutline, readHouseSnapshot, writeHouseSnapshot, type HouseOutlineRoom } from './house-snapshot';
@@ -108,7 +108,8 @@ function useOffline(): boolean {
   return useSyncExternalStore(subscribeOnline, () => !navigator.onLine, () => false);
 }
 
-type Access = { chores: boolean; shopping: boolean; maintenance: boolean; pets: boolean; notifications: boolean };
+/** `household`: every member of the household (no module permission needed). */
+type Access = { household: boolean; chores: boolean; shopping: boolean; maintenance: boolean; pets: boolean; notifications: boolean };
 
 /**
  * Every top-level listener, its failure group and whether its query depends on the day.
@@ -125,6 +126,8 @@ const PLAN = [
   { id: 'streaks.members', group: STREAKS_FAILURE, access: 'chores', scope: 'context' },
   { id: 'streaks.missed', group: STREAKS_FAILURE, access: 'chores', scope: 'context' },
   { id: 'leaderboard', group: LEADERBOARD_FAILURE, access: 'chores', scope: 'context' },
+  // PR-25: the birthday greeting reads members whatever the member's module permissions.
+  { id: 'birthdays.members', group: BIRTHDAYS_FAILURE, access: 'household', scope: 'context' },
   { id: 'shopping.lists', group: 'shopping', access: 'shopping', scope: 'context' },
   { id: 'pantry', group: 'pantry', access: 'shopping', scope: 'context' },
   { id: 'maintenance.assets', group: 'maintenance', access: 'maintenance', scope: 'context' },
@@ -193,7 +196,7 @@ export function useDashboardData(enabled = true, options: { sections?: boolean }
   // The context: what the data was loaded for. Today is deliberately not part of it.
   const context = [householdId, uid, email, canChores, canShopping, canMaintenance, canPets, canNotifications, canAutomation].join('|');
   const access: Access = useMemo(() => ({
-    chores: canChores, shopping: canShopping, maintenance: canMaintenance, pets: canPets, notifications: canNotifications && Boolean(uid),
+    household: true, chores: canChores, shopping: canShopping, maintenance: canMaintenance, pets: canPets, notifications: canNotifications && Boolean(uid),
   }), [canChores, canShopping, canMaintenance, canPets, canNotifications, uid]);
 
   // The bell's category check (module view permissions).
@@ -286,6 +289,8 @@ export function useDashboardData(enabled = true, options: { sections?: boolean }
       // Streaks (H22/H06): every retained completion and the approved members, as the Chores page reads them.
       'streaks.completed': () => watchQuery('streaks.completed', STREAKS_FAILURE, query(base('chores'), where('isCompleted', '==', true)), (s, r) => ({ ...r, completedChores: docs(s) })),
       'streaks.members': () => watchQuery('streaks.members', STREAKS_FAILURE, query(base('members')), (s, r) => ({ ...r, members: docs(s) })),
+      // The same query as streaks.members (the SDK shares one watch); kept apart so the greeting needs no Chores access.
+      'birthdays.members': () => watchQuery('birthdays.members', BIRTHDAYS_FAILURE, query(base('members')), (s, r) => ({ ...r, birthdayMembers: docs(s) })),
       // CH-7 expired missed days (stats/missed-recent): they still break fair streaks (CH-19).
       'streaks.missed': () => watch<DocumentSnapshot<DocumentData>>(
         'streaks.missed',
