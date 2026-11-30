@@ -258,11 +258,14 @@ const approvedMemberRoles: HouseholdRole[] = ['owner', 'admin', 'member', 'child
 // Client permissions come only from the caller's approved membership record,
 // matching firestore.rules. The users/{email} profile cache never grants anything,
 // so nothing (e.g. a live listener) starts before the record has loaded.
-export const getMemberPermissions = (member?: Pick<HouseholdMember, 'role' | 'status' | 'permissions'> | null) => {
+// `nowMs` decides whether a guest pass has ended (HO-14): the server's own clock on the
+// server; in the browser, AuthProvider passes the server's clock as it learned it
+// (`useServerClock`), so a device clock that runs ahead never takes a running pass away.
+export const getMemberPermissions = (member?: Pick<HouseholdMember, 'role' | 'status' | 'permissions'> | null, nowMs: number = Date.now()) => {
   const approved = Boolean(member)
     && approvedMemberRoles.includes(member!.role as HouseholdRole)
     // Active, and no guest pass that has ended (HO-14).
-    && memberIsCurrent(member as { status?: unknown; accessUntil?: unknown });
+    && memberIsCurrent(member as { status?: unknown; accessUntil?: unknown }, nowMs);
   return approved
     ? getEffectivePermissions(member!.role, member!.permissions)
     : getRolePresetPermissions('newuser');

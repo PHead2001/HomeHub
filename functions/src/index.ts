@@ -35,7 +35,9 @@ import {
   type MemberRecord,
 } from "./push-policy";
 import {filterRecipientsByCategory} from "./shared/push-audience";
-import {pushHoldUntil, readLocalWindow} from "./shared/push-hold";
+import {
+  pushHoldUntil, pushTtlSeconds, readLocalWindow,
+} from "./shared/push-hold";
 import {safeTimeZone} from "./shared/calendar";
 import {releaseHeldPushes} from "./held-pushes";
 import {
@@ -102,12 +104,18 @@ const deliverPush = async (
     .flatMap((m) => typeof m.email === "string" ?
       [[m.email.toLowerCase(), m.uid] as const] : []));
   const only = onlyUids ? new Set(onlyUids) : null;
+  // NO-11: the person who caused it (for example the one who transferred
+  // ownership) is not pushed about it; it is still in their bell.
+  const creator = typeof notificationData.createdByUid === "string" ?
+    notificationData.createdByUid : null;
   const addressed = filterRecipientsByCategory(
     members.filter(isApprovedMember),
     selectRecipientEmails(members, notificationData),
     notificationData.category)
-    .filter((email) => !only ||
-      only.has(uidByEmail.get(email.toLowerCase()) ?? ""));
+    .filter((email) => {
+      const uid = uidByEmail.get(email.toLowerCase()) ?? "";
+      return (!only || only.has(uid)) && uid !== creator;
+    });
   if (addressed.length === 0) {
     logger.log("No approved recipients for notification.");
     return;
@@ -195,6 +203,8 @@ const deliverPush = async (
   const body = clampText(
     notificationData.message, "You have a new notification.", 500);
   const tag = notificationId;
+  const ttl = pushTtlSeconds(notificationData.holdUntilMorning === true,
+    new Date(), timeZone);
   const groups = [true, false]
     .map((withImage) => tokenOwners.filter((o) => o.showImage === withImage))
     .filter((group) => group.length > 0);
@@ -206,6 +216,7 @@ const deliverPush = async (
     const payload: MulticastMessage = {
       notification: {title, body},
       webpush: {
+        headers: {TTL: String(ttl)},
         fcmOptions: {link: safeDeepLink(notificationData.deepLink)},
         notification: options,
         // The service worker's own display reads these (the SDK does not
@@ -297,6 +308,24 @@ export const householdUpkeep = onSchedule(
       refreshedNotifications: 0,
       resolvedNotifications: 0, reopenedNotifications: 0};
     for (const household of households.docs) {
+      // Guest passes that ended (HO-14): removed without anyone opening the
+      // app, before the reminders, so an ended pass never takes a rotation
+      // turn (the reminders also skip it). Isolated, so a failure never
+      // blocks the reminders below.
+      try {
+        const ended = await sweepEndedGuestPasses(db, household.id, now);
+        if (ended > 0) {
+          logger.info("Removed ended guest passes.", {
+            householdId: household.id, removed: ended,
+          });
+        }
+      } catch (error) {
+        totals.failed++;
+        logger.error("Guest pass sweep failed.", {
+          householdId: household.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       try {
         const result = await runHouseholdReminders(db, household.id, now, ts);
         // Pushes held for the morning or for quiet hours whose time has come.
@@ -312,22 +341,6 @@ export const householdUpkeep = onSchedule(
       } catch (error) {
         totals.failed++;
         logger.error("Household upkeep failed.", {
-          householdId: household.id,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-      // Guest passes that ended (HO-14): removed without anyone opening the
-      // app. Isolated, so a failure never blocks the reminders above.
-      try {
-        const ended = await sweepEndedGuestPasses(db, household.id, now);
-        if (ended > 0) {
-          logger.info("Removed ended guest passes.", {
-            householdId: household.id, removed: ended,
-          });
-        }
-      } catch (error) {
-        totals.failed++;
-        logger.error("Guest pass sweep failed.", {
           householdId: household.id,
           error: error instanceof Error ? error.message : String(error),
         });

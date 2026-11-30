@@ -215,11 +215,20 @@ service cloud.firestore {
           'gender',
           'preferences',
           'timeZone',
-          'forcePasswordChange'
+          'nickname'
         ]) &&
+        validNickname() &&
         (!('uid' in request.resource.data) || request.resource.data.uid == request.auth.uid) &&
         noNewDemographics() &&
         legacyPushTokensOnlyShrink();
+    }
+
+    // PR-25: what the greeting calls the person: one short word, or removed (null).
+    function validNickname() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(['nickname']) ||
+        !('nickname' in request.resource.data) ||
+        request.resource.data.nickname == null ||
+        (request.resource.data.nickname is string && request.resource.data.nickname.size() <= 20);
     }
 
     // Google birthday and gender are no longer collected. Profiles that still
@@ -377,6 +386,14 @@ service cloud.firestore {
              request.resource.data.dismissedBy.diff(resource.data.dismissedBy).affectedKeys().hasOnly([request.auth.uid]) &&
              ownNotificationStateValid(request.resource.data.readBy, resource.data.readBy) &&
              ownNotificationStateValid(request.resource.data.dismissedBy, resource.data.dismissedBy);
+    }
+
+    // NO-8: marking read needs only notifications.view (guests can read their bell
+    // down); dismissing still needs notifications.dismiss.
+    function updatesOnlyOwnReadState() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy']) &&
+             request.resource.data.readBy.diff(resource.data.readBy).affectedKeys().hasOnly([request.auth.uid]) &&
+             ownNotificationStateValid(request.resource.data.readBy, resource.data.readBy);
     }
 
     function resolvesMaintenanceNotification() {
@@ -2015,6 +2032,7 @@ service cloud.firestore {
           deviceNotificationReadable(householdId);
         allow create: if validNewNotification(householdId);
         allow update: if notificationAddressedToCaller() && (
+          (hasHouseholdPermission(householdId, 'notifications.view') && updatesOnlyOwnReadState()) ||
           (hasHouseholdPermission(householdId, 'notifications.dismiss') && updatesOnlyOwnNotificationState()) ||
           (hasHouseholdPermission(householdId, 'maintenance.edit') && resolvesMaintenanceNotification()));
         allow delete: if false;

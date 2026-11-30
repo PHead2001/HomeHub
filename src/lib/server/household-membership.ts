@@ -12,9 +12,7 @@ import {
   isGuestIdentityUid,
   readGuestPassHours,
 } from '@/lib/guest-pass';
-import { foldLegacyStatsKeys, readChoreStats } from '@functions/shared/chore-stats';
-import { formerMemberKey } from '@functions/shared/former-member';
-import { randomBytes } from 'node:crypto';
+import { departedIdentityFields, departingStatsUpdates, ownedAssignments } from '@functions/shared/departure';
 import {
   canAssignRole,
   canEditPermissions,
@@ -35,6 +33,7 @@ import {
   type PolicyRefusal,
 } from '@/lib/household-policy';
 import { assignableRoles, householdPermissions } from '@/lib/permissions';
+import { ACCOUNT_DELETION_IN_PROGRESS, accountDeletionHolds } from '@/lib/profile/account-data';
 import {
   PENDING_REMINDER_SOURCE_TYPE,
   householdIdFor,
@@ -50,6 +49,7 @@ import {
   memberRoleNotice,
   pendingReminderNoticeId,
 } from '@/lib/household-notices';
+import { parseBirthday, parseMemberColor, type Birthday } from '@/lib/profile/member-extras';
 import { isEmailFolderPhotoUrl } from '@/lib/member-directory';
 import { DEVICE_CODE_AS_INVITE_MESSAGE } from '@/lib/devices/device-codes';
 import { writeDeviceAudit } from '@/lib/server/device-audit';
@@ -98,6 +98,20 @@ const memberContactRef = (householdRef: FirebaseFirestore.DocumentReference, uid
   householdRef.collection('members').doc(uid).collection('private').doc('contact');
 
 const memberContact = (email: string, now: Date) => ({ email, updatedAt: now.toISOString() });
+
+/**
+ * The server-only marker "Delete my account" writes before it looks for the person's
+ * memberships (`accountDeletions/{uid}`, no client access; see src/lib/server/my-account.ts).
+ * Creating or joining a household reads it inside its transaction and refuses while it
+ * holds, so a household made in another tab cannot end up owned by a deleted account.
+ */
+export const accountDeletionRef = (uid: string) => adminDb.collection('accountDeletions').doc(uid);
+
+const refuseWhileDeletingAccount = (marker: FirebaseFirestore.DocumentSnapshot, now: Date) => {
+  if (marker.exists && accountDeletionHolds(marker.data(), now.getTime())) {
+    throw new MembershipError(ACCOUNT_DELETION_IN_PROGRESS, 'conflict');
+  }
+};
 
 /**
  * A member's tablet PIN documents (`private/pin`, `private/pinGuard`; written only by
@@ -220,13 +234,15 @@ export const redeemInvite = async (caller: VerifiedCaller, rawCode: string, now 
     if (!householdId || !creatorUid) throw new MembershipError(INVITE_NO_LONGER_VALID);
     const householdRef = adminDb.collection('households').doc(householdId);
     const memberRef = householdRef.collection('members').doc(caller.uid);
-    const [householdSnap, memberSnap, profileSnap, approversSnap, creatorSnap] = await Promise.all([
+    const [householdSnap, memberSnap, profileSnap, approversSnap, creatorSnap, deletionSnap] = await Promise.all([
       transaction.get(householdRef),
       transaction.get(memberRef),
       transaction.get(profileRef),
       transaction.get(householdRef.collection('members').where('role', 'in', ['owner', 'admin'])),
       transaction.get(householdRef.collection('members').doc(creatorUid)),
+      transaction.get(accountDeletionRef(caller.uid)),
     ]);
+    refuseWhileDeletingAccount(deletionSnap, now);
     if (!householdSnap.exists) throw new MembershipError('That household no longer exists.');
     if (householdSnap.get('deletingAt')) throw new MembershipError('That household is being deleted.');
     if (memberSnap.exists) throw new MembershipError('You are already part of this household.');
@@ -251,11 +267,13 @@ export const redeemInvite = async (caller: VerifiedCaller, rawCode: string, now 
     const householdName = typeof householdSnap.get('name') === 'string' ? householdSnap.get('name') as string : '';
     // A photo removed in Profile stays removed; see membershipAvatarUrl.
     const avatarUrl = membershipAvatarUrl(profileSnap.exists ? profileSnap.data() : undefined, caller.avatarUrl);
+    // PR-2: the name chosen in Profile, else the Google name from the token.
+    const chosenName = publicMemberName(profileSnap.exists ? profileSnap.get('displayName') : undefined) || publicMemberName(caller.displayName);
     // No email on the record: it goes only into the protected contact document below.
     const member: HouseholdMember = {
       uid: caller.uid,
       // Public member data: never an email as the name (see syncMemberProfile).
-      ...(publicMemberName(caller.displayName) ? { displayName: publicMemberName(caller.displayName) } : {}),
+      ...(chosenName ? { displayName: chosenName } : {}),
       ...(avatarUrl ? { avatarUrl } : {}),
       role: 'newuser',
       status: 'pending',
@@ -288,7 +306,7 @@ export const redeemInvite = async (caller: VerifiedCaller, rawCode: string, now 
     transaction.set(householdRef.collection('auditLogs').doc(), {
       actorUid: caller.uid,
       actorEmail: caller.email,
-      actorName: caller.displayName || null,
+      actorName: chosenName || null,
       action: 'member.joined_pending',
       targetUid: caller.uid,
       targetEmail: caller.email,
@@ -296,7 +314,7 @@ export const redeemInvite = async (caller: VerifiedCaller, rawCode: string, now 
       details: { inviteCode: code },
     });
 
-    const name = caller.displayName || caller.email;
+    const name = chosenName || caller.email;
     const createdAt = Timestamp.fromDate(now);
     const expires = Timestamp.fromMillis(now.getTime() + NOTIFICATION_TTL_MS);
     // One document per join event and approver: a rejoin creates new documents (so the
@@ -376,17 +394,8 @@ type QueryDoc = FirebaseFirestore.QueryDocumentSnapshot;
  * else was reassigned by an older build (which rewrites only the email), so it
  * is no longer theirs and is skipped (functions/src/shared/assignee.ts).
  */
-const assignedDocs = (byEmail: QuerySnap | null, byUid: QuerySnap, email: string): QueryDoc[] => {
-  const found = new Map<string, QueryDoc>();
-  byEmail?.docs.forEach(d => found.set(d.ref.path, d));
-  const own = email.trim().toLowerCase();
-  byUid.docs.forEach(d => {
-    const stored = d.get('assignedToEmail');
-    const other = typeof stored === 'string' && stored.trim() !== '' && stored.trim().toLowerCase() !== own;
-    if (!other) found.set(d.ref.path, d);
-  });
-  return [...found.values()];
-};
+const assignedDocs = (byEmail: QuerySnap | null, byUid: QuerySnap, email: string): QueryDoc[] =>
+  ownedAssignments(byEmail?.docs ?? [], byUid.docs, email);
 
 /**
  * Households no longer list member emails (member privacy release C). A household
@@ -438,14 +447,8 @@ const recordDepartedIdentity = (
   email: string | null | undefined,
   now: Date,
 ) => {
-  if (!uid || typeof email !== 'string' || !email.trim()) return;
-  const stored = opsSnap.exists ? opsSnap.get('secret') : undefined;
-  const secret = typeof stored === 'string' && stored.trim() ? stored.trim() : randomBytes(32).toString('base64');
-  const key = formerMemberKey(secret, email);
-  transaction.set(formerMembersRef(householdRef), {
-    ...(typeof stored === 'string' && stored.trim() ? {} : { secret, createdAt: now }),
-    identities: { [key]: uid },
-  }, { merge: true });
+  const fields = departedIdentityFields(opsSnap.exists ? opsSnap.data() : undefined, uid, email, now);
+  if (fields) transaction.set(formerMembersRef(householdRef), fields, { merge: true });
 };
 
 const foldDepartingStatsKey = (
@@ -454,16 +457,7 @@ const foldDepartingStatsKey = (
   uid: string,
   email: string | null | undefined,
 ) => {
-  if (!uid || typeof email !== 'string' || !email.trim()) return;
-  for (const statsDoc of statsSnap.docs) {
-    const year = Number(statsDoc.id.replace(/^chores-/, ''));
-    if (!/^chores-\d{4}$/.test(statsDoc.id)) continue;
-    const before = readChoreStats(statsDoc.data(), year);
-    const after = foldLegacyStatsKeys({ ...before, aliases: undefined }, [{ uid, email }]);
-    if (JSON.stringify(after.byAssignee) === JSON.stringify(before.byAssignee) &&
-      JSON.stringify(after.names) === JSON.stringify(before.names)) continue;
-    transaction.update(statsDoc.ref, { byAssignee: after.byAssignee, names: after.names });
-  }
+  departingStatsUpdates(statsSnap.docs, uid, email).forEach(({ doc, fields }) => transaction.update(doc.ref, fields));
 };
 
 /** Unassigns a recurring template (it stops generating chores). */
@@ -560,6 +554,8 @@ export const leaveHousehold = async (caller: VerifiedCaller, householdId: string
     const chores = assignedDocs(choresByEmail, choresByUid, caller.email);
     const templates = assignedDocs(templatesByEmail, templatesByUid, caller.email);
     const tabletState = await readMemberTabletState(transaction, householdRef, caller.uid);
+    // PR-2: the member record's name (kept in step with Profile), else the token's.
+    const leaverName = publicMemberName(member.displayName) || caller.displayName || null;
 
     transaction.delete(memberRef);
     transaction.delete(memberContactRef(householdRef, caller.uid));
@@ -572,13 +568,13 @@ export const leaveHousehold = async (caller: VerifiedCaller, householdId: string
     chores.filter(d => !d.data().isCompleted).forEach(d => transaction.update(d.ref, unassignChoreFields()));
     templates.forEach(d => transaction.update(d.ref, unassignTemplateFields(d)));
     transaction.set(householdRef.collection('auditLogs').doc(), {
-      actorUid: caller.uid, actorEmail: caller.email, actorName: caller.displayName || null,
+      actorUid: caller.uid, actorEmail: caller.email, actorName: leaverName,
       action: 'member.left', targetUid: caller.uid, targetEmail: caller.email, createdAt: iso,
     });
     approverNotices(householdRef, approvers.docs.filter(d => d.id !== caller.uid), now, {
       title: 'Member left',
       // Sent to owners and admins only (member managers), who may see the email.
-      message: `${caller.displayName || caller.email} left the household.`,
+      message: `${leaverName || caller.email} left the household.`,
       sourceType: 'household-member-left',
       sourceId: caller.uid,
     }).forEach(([ref, data]) => transaction.set(ref, data));
@@ -828,7 +824,8 @@ export const createHousehold = async (
   const profileRef = adminDb.collection('users').doc(caller.email);
 
   return adminDb.runTransaction(async transaction => {
-    const profileSnap = await transaction.get(profileRef);
+    const [profileSnap, deletionSnap] = await Promise.all([transaction.get(profileRef), transaction.get(accountDeletionRef(caller.uid))]);
+    refuseWhileDeletingAccount(deletionSnap, now);
     const profile = profileSnap.exists ? profileSnap.data() || {} : {};
     const currentHouseholdId = profile.householdId;
     if (typeof currentHouseholdId === 'string' && currentHouseholdId && !currentHouseholdId.includes('/')) {
@@ -944,6 +941,8 @@ export const remindPendingMembers = async (caller: VerifiedCaller, householdId: 
           sourceType: PENDING_REMINDER_SOURCE_TYPE,
           sourceId: person.id,
           stateKey,
+          // Whoever opened the page that sent it is not pushed about it (NO-11).
+          createdByUid: caller.uid,
           // Only the people who may approve (HO-7).
           targetUserUid: recipient,
           audience: notificationAudience({ targetUserUid: recipient }),
@@ -1486,6 +1485,8 @@ export const transferOwnership = async (caller: VerifiedCaller, householdId: str
       sourceType: 'household-ownership-transfer',
       sourceId: target.uid,
       stateKey: String(now.getTime()),
+      // The owner who tapped it is not pushed about it (NO-11).
+      createdByUid: caller.uid,
       audience: notificationAudience({}),
       readBy: {},
       dismissedBy: {},
@@ -1517,6 +1518,48 @@ const publicMemberName = (value: unknown): string | null => {
 const publicAvatarUrl = (value: unknown): string | null =>
   typeof value === 'string' && value.startsWith('https://') && value.length <= AVATAR_URL_MAX &&
     !isEmailFolderPhotoUrl(value) ? value : null;
+
+/**
+ * PR-24: the caller chooses their own member colour (1-8, or null for automatic).
+ * An owner or admin may change another member's colour when two clash (HO-19
+ * ruling), within `canManageMember` (never someone of equal or higher rank); kid
+ * profiles follow their own managers (owners and admins).
+ */
+export const setMemberColor = async (caller: VerifiedCaller, householdId: string, targetUid: string | null | undefined, rawColor: unknown, now = new Date()): Promise<{ color: number | null }> => {
+  const color = parseMemberColor(rawColor);
+  if (color === undefined) throw new MembershipError('Choose one of the eight colours.', 'invalid_input');
+  return adminDb.runTransaction(async transaction => {
+    const context = await loadActor(transaction, caller, householdId);
+    if ((context.actor.status ?? 'active') !== 'active') throw new MembershipError('You are not part of this household yet.', 'not_member');
+    const uid = targetUid && targetUid !== caller.uid ? targetUid : caller.uid;
+    let ref = context.householdRef.collection('members').doc(caller.uid);
+    if (uid !== caller.uid) {
+      const loaded = await loadTarget(transaction, context.householdRef, uid);
+      if (loaded.target.kind === 'identity') requireIdentityManager(context.actor);
+      else enforce(canManageMember(context.actor, loaded.target));
+      ref = loaded.ref;
+      writeAudit(transaction, context, caller, now, { action: 'member.color_changed', target: loaded.target, details: { color } });
+    }
+    transaction.update(ref, { color: color ?? FieldValue.delete() });
+    return { color };
+  });
+};
+
+/**
+ * PR-25: the caller's own opt-in birthday (month and day, no year), shown to the
+ * household as a celebration on its day; null removes it. Only ever self-entered:
+ * nobody sets another member's birthday, and Google's is never collected.
+ */
+export const setMyBirthday = async (caller: VerifiedCaller, householdId: string, rawBirthday: unknown): Promise<{ birthday: Birthday | null }> => {
+  const birthday = parseBirthday(rawBirthday);
+  if (birthday === undefined) throw new MembershipError('Choose a real month and day.', 'invalid_input');
+  return adminDb.runTransaction(async transaction => {
+    const context = await loadActor(transaction, caller, householdId);
+    if ((context.actor.status ?? 'active') !== 'active') throw new MembershipError('You are not part of this household yet.', 'not_member');
+    transaction.update(context.householdRef.collection('members').doc(caller.uid), { birthday: birthday ?? FieldValue.delete() });
+    return { birthday };
+  });
+};
 
 export type MemberProfileSync = { displayName: string | null; avatarUrl: string | null; changed: boolean };
 

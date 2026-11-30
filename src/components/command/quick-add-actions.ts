@@ -43,7 +43,7 @@ import type { FoodType, PortionUnit } from '@/lib/pets/types';
 import type { QuickAddEntry } from '@/lib/shopping/items';
 import { addItemsToList } from '@/lib/shopping/add-items';
 import { shoppingAddOutcome, type ShoppingAddOutcome } from '@/lib/dashboard/quick-add';
-import { buildNotificationDocument, getDeterministicNotificationId } from '@/lib/notifications';
+import { assignmentNotificationId, buildNotificationDocument, getDeterministicNotificationId } from '@/lib/notifications';
 import { DEFAULT_SHOPPING_CATEGORIES, normalizeStoredCategories } from '@/lib/shopping-items';
 import { assigneeFields } from '@functions/shared/assignee';
 import { publicDisplayName } from '@/lib/member-directory';
@@ -52,7 +52,9 @@ import type { MaintenanceTarget, QuickAddList, QuickAddMember, QuickAddRepeat, Q
 import {
   quickCreateId, quickMaintenanceLog, quickMaintenanceNext, quickMaintenanceValues, recurrenceFromRepeat, repeatingChoreTemplate, type QuickMaintenanceRequest, type QuickMaintenanceValues,
 } from '@/lib/dashboard/quick-add-writes';
-import { saveMaintenanceLog } from '@/app/maintenance/actions';
+import { saveMaintenanceLog, undoMaintenanceLog } from '@/app/maintenance/actions';
+import { undoQuickAddChore, undoQuickAddItems } from '@/app/command/actions';
+import { chunkItemUndos, type ItemUndo, type MaintenanceLogUndo } from '@/lib/dashboard/quick-add-undo';
 import { callMaintenanceAction, newOpId } from '@/components/maintenance/maintenance-action-client';
 import { householdToday } from '@/lib/household-zone';
 
@@ -61,7 +63,7 @@ export async function addShoppingItems(
   list: QuickAddList,
   items: QuickAddEntry[],
   onLateError: (error: unknown) => void,
-): Promise<ShoppingAddOutcome & { settled: Promise<{ failed: QuickAddEntry[] }> }> {
+): Promise<ShoppingAddOutcome & { settled: Promise<LateShoppingSettlement>; undo: ItemUndo[]; undoNames: string[]; mergedNames: string[] }> {
   const categoriesSnapshot = await getDocOfflineAware(doc(db, 'households', householdId, 'shopping-lists', list.id, 'config', 'categories')).catch(() => null);
   const categories = (categoriesSnapshot?.exists() ? normalizeStoredCategories(categoriesSnapshot.data()) : null) ?? DEFAULT_SHOPPING_CATEGORIES;
   const itemsRef = collection(db, 'households', householdId, 'shopping-lists', list.id, 'items');
@@ -85,12 +87,71 @@ export async function addShoppingItems(
   // Each save state is kept: only `saved` and `stored-locally` are confirmed;
   // `sending` and `uncertain` stay unconfirmed until `settled` says how they ended.
   const outcome = shoppingAddOutcome(items, outcomes);
-  const settled = Promise.all(outcomes.map(async (entryOutcome, index) => (
-    entryOutcome.state === 'sending' || entryOutcome.state === 'uncertain'
-      ? ((await entryOutcome.settled) === 'failed' ? items[index] : null)
-      : null
-  ))).then((late) => ({ failed: late.filter((entry): entry is QuickAddEntry => entry !== null) }));
-  return { ...outcome, settled };
+  // A late confirmation carries where it was saved (`saveTarget`), so it gets Undo too (QA-9).
+  const settled = Promise.all(outcomes.map(async (entryOutcome, index) => {
+    if (entryOutcome.state !== 'sending' && entryOutcome.state !== 'uncertain') return null;
+    if ((await entryOutcome.settled) === 'failed') return { failed: items[index] };
+    const target = await (entryOutcome.saveTarget ?? Promise.resolve(null));
+    return target ? { undo: { ...target, quantity: entryOutcome.entry.quantity }, mergedName: target.merged ? entryOutcome.name : null } : {};
+  })).then((late): LateShoppingSettlement => ({
+    failed: late.flatMap((entry) => (entry && 'failed' in entry && entry.failed ? [entry.failed] : [])),
+    undo: late.flatMap((entry) => (entry && 'undo' in entry && entry.undo ? [entry.undo] : [])),
+    mergedNames: late.flatMap((entry) => (entry && 'mergedName' in entry && entry.mergedName ? [entry.mergedName] : [])),
+  }));
+  // Only entries the server confirmed can be taken back (QA-9); queued ones cannot.
+  const confirmed = outcomes.filter((entry) => entry.state === 'saved' && entry.itemId);
+  const undo = confirmed.map((entry) => ({ itemId: entry.itemId as string, merged: entry.merged, quantity: entry.entry.quantity, ...(entry.merged ? { editStamp: entry.editStamp ?? null } : {}) }));
+  // "Already on the list" (QA-9): entries merged into a still-needed item.
+  const mergedNames = confirmed.filter((entry) => entry.merged).map((entry) => entry.name);
+  // Who the Undo takes back when the save also holds entries only stored on this device.
+  const undoNames = confirmed.map((entry) => entry.name);
+  return { ...outcome, settled, undo, undoNames, mergedNames };
+}
+
+/** How unconfirmed entries ended: the late failures, and Undo for the late confirmations. */
+export type LateShoppingSettlement = { failed: QuickAddEntry[]; undo: ItemUndo[]; mergedNames: string[] };
+
+/**
+ * Takes back a quick-add shopping save through the server (QA-9), in batches of
+ * the server's per-request cap, so a save split into more entries is undone whole.
+ */
+export async function undoShoppingAdd(householdId: string, listId: string, items: ItemUndo[]) {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Your sign-in could not be verified. Sign in again.');
+  const idToken = await user.getIdToken();
+  let undone = 0;
+  let kept = 0;
+  for (const chunk of chunkItemUndos(items)) {
+    const result = await undoQuickAddItems({ idToken, householdId, listId, items: chunk });
+    if (!result.ok) {
+      // A batch that failed after earlier ones were undone says so, rather than hiding them.
+      if (undone + kept > 0) throw new Error(`${result.message} Some of them were already undone.`);
+      throw new Error(result.message);
+    }
+    undone += result.undone;
+    kept += result.kept;
+  }
+  return { undone, kept };
+}
+
+/** Takes back a quick-add one-time chore through the server (QA-9). */
+export async function undoOneTimeChore(householdId: string, choreId: string) {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Your sign-in could not be verified. Sign in again.');
+  const result = await undoQuickAddChore({ idToken: await user.getIdToken(), householdId, choreId });
+  if (!result.ok) throw new Error(result.message);
+  return result;
+}
+
+/**
+ * Takes back a quick-add maintenance log the server saved, by its op id (Maintenance's
+ * own Undo, MA-8). Returns the server's answer: a refusal (`changed`, `has_attachments`,
+ * `expired`) is a normal answer that the caller reports (`maintenanceUndoToast`).
+ */
+export async function undoQuickMaintenance(householdId: string, opId: string): Promise<MaintenanceLogUndo> {
+  const outcome = await callMaintenanceAction(householdId, (context) => undoMaintenanceLog({ ...context, opId }));
+  if (outcome.kind !== 'ok') throw new Error(outcome.kind === 'failed' ? outcome.message : 'Could not reach the server to undo it. Try again.');
+  return outcome.data;
 }
 
 // Feedings go through the Pets module's shared feed operation, so quick-add
@@ -260,6 +321,7 @@ export async function createOneTimeChore({
       sourceId: choreRef.id,
       stateKey,
       targetUser: { uid: assignee.uid },
+      createdBy: { uid: viewer.uid },
     }));
   }
   // Like the other quick-add writes: offline, the batch stays queued (it syncs on
@@ -311,7 +373,8 @@ export async function createRepeatingChore({
 
   if (assignee.uid !== viewer.uid) {
     // As in Chores: the notification is best effort and never undoes the chore.
-    void awaitWriteUnlessOffline(setDoc(doc(collection(db, 'households', householdId, 'notifications')), buildNotificationDocument({
+    // A fixed ID (NO-11): a retried write can never add a second notification.
+    void awaitWriteUnlessOffline(setDoc(doc(db, 'households', householdId, 'notifications', assignmentNotificationId(templateId, assignee.uid)), buildNotificationDocument({
       householdId,
       category: 'chores',
       title: 'New chore assigned',
@@ -320,6 +383,7 @@ export async function createRepeatingChore({
       sourceType: 'chore-assignment',
       sourceId: templateId,
       targetUser: { uid: assignee.uid },
+      createdBy: { uid: viewer.uid },
     })), onLateError).catch((error) => console.warn('Chore saved, but the notification failed:', error instanceof Error ? error.message : String(error)));
   }
 
@@ -334,7 +398,11 @@ export async function createRepeatingChore({
 
 export type QuickMaintenanceOutcome =
   /** The server saved it (or had saved it: a replay of the same op id). */
-  | { status: 'saved'; logId: string; values: QuickMaintenanceValues }
+  | {
+    status: 'saved'; logId: string; values: QuickMaintenanceValues;
+    /** Present when the server saved it: its Undo (QA-9), offered only for what is left of the server's window (`undoMs`). */
+    opId?: string; undoMs?: number;
+  }
   /** Offline before sending: the client write is queued and syncs on reconnect. */
   | { status: 'queued'; logId: string; values: QuickMaintenanceValues }
   /** No answer in time: it may have been saved. Confirm resends `request` (same op id). */
@@ -375,7 +443,7 @@ export async function logMaintenance({
   const outcome = await callMaintenanceAction(householdId, (context) => saveMaintenanceLog({ ...context, save: { opId: request.opId, values: request.values } }));
   const next = quickMaintenanceNext(outcome.kind, held !== null);
   // The values actually sent (a resent request keeps the target it was first confirmed with).
-  if (next === 'saved' && outcome.kind === 'ok') return { status: 'saved', logId: outcome.data.id, values: request.values };
+  if (next === 'saved' && outcome.kind === 'ok') return { status: 'saved', logId: outcome.data.id, values: request.values, opId: request.opId, undoMs: outcome.data.undoMs };
   if (next === 'failed' && outcome.kind === 'failed') return { status: 'failed', message: outcome.message };
   if (next === 'hold') return { status: 'no_answer', request };
   if (next === 'needs_connection') return { status: 'needs_connection', request };

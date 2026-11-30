@@ -17,7 +17,8 @@ import { KidPinDialog, KidProfileDialog, uploadKidPhoto, type KidProfileSave } f
 import { saveKidProfile } from './kid-profile-save';
 
 // Members-tab controls for wall tablets (docs/modules/devices/README.md, "Actors" and
-// "PINs"): kid profiles (add, edit, set or clear their PIN, remove) and, for account
+// "PINs"): kid profiles (add, edit, set or clear their PIN, remove), tablet guest passes
+// (set or clear their PIN) and, for account
 // members of a lower role, clearing or unlocking their tablet PIN. Removing a kid profile
 // is the card's usual Remove (the server routes it to the kid-profile removal). Owners and admins
 // (role) only, and only with the wall-tablet flag on. The server checks everything again.
@@ -91,10 +92,16 @@ export function useMemberTabletControls({ householdId, currentMember, members }:
 
   const actionsFor = useCallback((member: HouseholdMember): MemberTabletActions | undefined => {
     if (!enabled || !currentMember || member.role === 'newuser' || (member.status ?? 'active') !== 'active') return undefined;
-    // A tablet guest pass (WT-21) has no PIN and no profile to edit: Remove only.
-    if (member.kind === 'identity' && member.role === 'guest') return { isKid: false, hasPin: false, locked: false, actions: [] };
-    const isKid = member.kind === 'identity';
     const status = statuses[member.uid] ?? { hasPin: false, locked: false };
+    // A tablet guest pass (WT-21) has no profile to edit, but gets a PIN from an adult like
+    // a kid profile: with the points PIN set to Everyone, ticking chores needs one.
+    if (member.kind === 'identity' && member.role === 'guest') {
+      const actions: MemberTabletAction[] = ['set-kid-pin'];
+      if (status.hasPin) actions.push('clear-pin');
+      if (status.locked) actions.push('unlock-pin');
+      return { isKid: false, hasPin: status.hasPin, locked: status.locked, actions };
+    }
+    const isKid = member.kind === 'identity';
     const outranks = member.uid !== currentMember.uid && rank(currentMember.role) > rank(member.role);
     const actions: MemberTabletAction[] = [];
     if (isKid) {

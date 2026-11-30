@@ -23,20 +23,6 @@ export type RosterPerson = {
    * PE-17e). The server decides again for every action.
    */
   permissions?: Record<HouseholdPermission, boolean>;
-  /** A tablet guest pass (WT-21): when it ends, so the row drops it on time (`withoutEndedPasses`). */
-  accessUntilMs?: number;
-};
-
-/** The roster without guest passes that have ended by `nowMs`. */
-export const withoutEndedPasses = (people: RosterPerson[], nowMs: number): RosterPerson[] =>
-  people.some((person) => person.accessUntilMs !== undefined && person.accessUntilMs <= nowMs)
-    ? people.filter((person) => person.accessUntilMs === undefined || person.accessUntilMs > nowMs)
-    : people;
-
-/** The next time a pass in the roster ends, or null. */
-export const nextPassEnd = (people: readonly RosterPerson[]): number | null => {
-  const ends = people.map((person) => person.accessUntilMs).filter((ms): ms is number => ms !== undefined);
-  return ends.length > 0 ? Math.min(...ends) : null;
 };
 
 /** Whether this person may use a capability (one of its permissions), as far as the tablet knows. */
@@ -56,7 +42,34 @@ const nameOf = (data: Record<string, unknown>): string => {
   return raw.slice(0, 40);
 };
 
-export function rosterFrom(docs: ReadonlyArray<{ id: string; data: Record<string, unknown> }>, nowMs: number = Date.now()): RosterPerson[] {
+/** A membership record as the tablet's `members` listener delivers it. */
+export type RosterDoc = { id: string; data: Record<string, unknown> };
+
+/**
+ * When the roster next changes by time alone: the earliest guest pass end after `nowMs`,
+ * or null. No snapshot arrives when a pass ends, so the tablet rebuilds the roster then.
+ */
+export function nextPassEndAt(docs: ReadonlyArray<RosterDoc>, nowMs: number): number | null {
+  let next: number | null = null;
+  for (const { data } of docs) {
+    const until = accessUntilMs(data.accessUntil);
+    if (until !== null && until > nowMs && (next === null || until < next)) next = until;
+  }
+  return next;
+}
+
+/**
+ * How far the server's clock is ahead of this tablet's (ms), from a server time read about
+ * halfway through a request sent at `sentAt` and answered at `receivedAt`; 0 when unreadable.
+ * Pass ends are judged by the server's clock, so a tablet clock that runs ahead never drops
+ * a running pass from "Who's here?".
+ */
+export function serverClockOffsetMs(serverNow: unknown, sentAt: number, receivedAt: number): number {
+  const serverMs = typeof serverNow === 'string' ? Date.parse(serverNow) : NaN;
+  return Number.isFinite(serverMs) ? serverMs - (sentAt + receivedAt) / 2 : 0;
+}
+
+export function rosterFrom(docs: ReadonlyArray<RosterDoc>, nowMs: number = Date.now()): RosterPerson[] {
   const people: RosterPerson[] = [];
   for (const { id, data } of docs) {
     const role = data.role;
@@ -75,7 +88,6 @@ export function rosterFrom(docs: ReadonlyArray<{ id: string; data: Record<string
       role: role as RosterPerson['role'],
       kind: data.kind === 'identity' ? 'identity' : 'account',
       avatarUrl: avatar,
-      ...(accessUntilMs(data.accessUntil) !== null ? { accessUntilMs: accessUntilMs(data.accessUntil)! } : {}),
       permissions: effectivePermissions({
         uid: id, role: role as RosterPerson['role'], status: 'active',
         permissions: data.permissions && typeof data.permissions === 'object' ? data.permissions as PermissionOverrides : {},

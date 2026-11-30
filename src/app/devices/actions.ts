@@ -84,9 +84,10 @@ export async function updateDeviceComfortAction(input: { idToken: string; househ
 }
 
 /** The tablet's heartbeat: truthful last seen (server time) and its running build. */
-export async function deviceHeartbeatAction(input: { idToken: string; householdId: string; appVersion: string }): Promise<TabletActionResult<{ written: boolean }>> {
+export async function deviceHeartbeatAction(input: { idToken: string; householdId: string; appVersion: string }): Promise<TabletActionResult<{ written: boolean; serverNow: string }>> {
   try {
-    return { ok: true, data: await recordDeviceHeartbeat(input) };
+    // `serverNow`: the tablet judges guest-pass ends (WT-21) by the server's clock, not its own.
+    return { ok: true, data: { ...await recordDeviceHeartbeat(input), serverNow: new Date().toISOString() } };
   } catch (error) {
     return refusal(error, 'Tablet heartbeat');
   }
