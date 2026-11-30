@@ -29,7 +29,7 @@ This module owns household notification records, bell/history presentation, per-
 - `functions/src/shared/push-media.ts`
 - `src/components/PushNotificationManager.tsx` (service worker registration, every visitor)
 - `src/components/push-foreground-listener.tsx` (foreground push toasts and the silent push registration after sign-in, signed-in members only)
-- `src/components/PushNotificationSettings.tsx`; `src/lib/push-status.ts` (pure: `isIOSDevice`, `pushSupport`, `pushCardState`, `pushTokenMissing`); `src/lib/push-open.ts` (pure: `openedNotificationId`, `withoutOpenedNotification`)
+- `src/components/PushNotificationSettings.tsx`; `src/lib/push-changes.ts` (pure: `onPushRegistrationChange`, `notifyPushRegistrationChange`, called by `src/lib/push-registration.ts` after this device's registration is stored or removed, so the card re-checks its status); `src/lib/push-status.ts` (pure: `isIOSDevice`, `pushSupport`, `pushCardState`, `pushTokenMissing`); `src/lib/push-open.ts` (pure: `openedNotificationId`, `withoutOpenedNotification`)
 - `src/app/api/sw/route.ts`; `functions/src/shared/push-link.ts` (`safePushLink`, the one push-link check, re-exported by `src/app/api/sw/push-link.ts` and used by `safeDeepLink`)
 - `src/lib/push-tokens.ts` (pure: `nextPushTokens`, the token list written on subscribe; the device record and the sign-in/sign-out decisions `pushSignInAction`, `pushSignOutPlan`, `pushRegistrationStep`, the sign-out gate `pushSignOutGate`, and `runPushSignOut`, the time-bounded sign-out cleanup; no Firebase imports)
 - `src/lib/push-registration.ts` (`registerPushOnThisDevice`, `syncPushForSignedInUser`, `unregisterPushOnThisDevice`; imports `@/lib/firebase`, so it loads only for a signed-in member)
