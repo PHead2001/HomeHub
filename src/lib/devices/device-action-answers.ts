@@ -326,6 +326,19 @@ export function choreAnswerMeaning(capability: DeviceCapability, data: unknown, 
 }
 
 /**
+ * What the tablet says once a queued action's replay is answered, beyond the queue's own
+ * notices, or null. A queued Used up (`pantry.useUp`, offline or after a lost answer) that
+ * took the last package could not ask the scan's "Add to list?" while it waited, so the
+ * replay says so (D-8: nothing goes on a list without a tap; this only tells).
+ */
+export function queuedFollowUp(capability: DeviceCapability, answer: { ok: true; data: unknown } | { ok: false; code: DeviceRefusal }): string | null {
+  if (capability !== 'pantry.useUp' || !answer.ok) return null;
+  const result = ((answer.data ?? {}) as { result?: Record<string, unknown> }).result;
+  if (!result || result.status !== 'used' || result.askAddToList !== true) return null;
+  return `That was the last ${str(result.name) || 'of that product'}. Add it to the shopping list if you need more.`;
+}
+
+/**
  * What a queued replay's answer means for the queue (11.3). A server action can answer
  * successfully with a domain outcome that did NOT apply the change: a completion refused
  * because the chore isn't due yet or was deleted, or one someone else already did. Those

@@ -4,7 +4,8 @@ import { Timestamp, type DocumentReference, type DocumentSnapshot, type Firestor
 import { isDocId } from '@functions/shared/push-media';
 import { slugify } from '@/lib/utils';
 import { normalizeGtin } from '@/lib/barcode/gtin';
-import { planRestock, planUsedUp } from '@/lib/barcode/pantry-by-barcode';
+import { packagesAfter, planRestock, planUsedUp } from '@/lib/barcode/pantry-by-barcode';
+import { safeTimeZone } from '@functions/shared/calendar';
 import { clampPantryName, isCountUnit, pantryBatchFields, readPantryBatch, type PantryBatch } from '@/lib/shopping/pantry-batches';
 import type { OperationContext } from '@/lib/server/operation-context';
 import { assertActorRule, type DeviceAuthority } from '@/lib/server/device-gate';
@@ -23,8 +24,10 @@ import { assertUndoable, createdRecordUnchanged, opRef, type DeviceOp } from '@/
 // batch on the Pantry shelf. At zero the tablet asks "Add to list?" (D-8): nothing is added
 // here. The actor is `updatedByUid` (and `addedByUid` on a new batch); the tablet is recorded
 // in the op ledger (pantry documents carry no device fields, so phones keep editing them
-// under the pantry rules). A batch still in the legacy shape is left to a phone
-// (`needs_phone`), as the personal page upgrades it in its own transaction.
+// under the pantry rules). A batch still in the legacy shape, or one whose count is not a
+// whole number of packages within 0 to 10,000 after the change (the rules' bounds, which
+// this Admin SDK write bypasses), is left to a phone (`needs_phone`): the personal page
+// upgrades or edits it under the rules. Expiry days are read in the household's time zone.
 
 const pantryOf = (db: Firestore, householdId: string) => db.collection('households').doc(householdId).collection('pantry-inventory');
 
@@ -55,8 +58,11 @@ export type PantryRestockResult =
   | { status: 'restocked'; itemId: string; name: string; created: false; before: number; after: number }
   | { status: 'needs_phone'; name: string };
 
-const batchesIn = async (tx: FirebaseFirestore.Transaction, db: Firestore, householdId: string): Promise<PantryBatch[]> =>
-  (await tx.get(pantryOf(db, householdId))).docs.map((doc) => readPantryBatch(doc.id, doc.data()));
+/** The household's batches, an older ISO expiry read as its day in the household's time zone (as the personal page). */
+const batchesIn = async (tx: FirebaseFirestore.Transaction, db: Firestore, householdId: string): Promise<PantryBatch[]> => {
+  const timeZone = safeTimeZone((await tx.get(db.collection('households').doc(householdId))).get('timeZone'));
+  return (await tx.get(pantryOf(db, householdId))).docs.map((doc) => readPantryBatch(doc.id, doc.data(), timeZone));
+};
 
 /** The ledger's replay, for the same product only (an opId sent for another product is a conflict). */
 const replayFor = <T,>(replay: { summary: Record<string, unknown> } | undefined, barcode: string): T | null => {
@@ -91,9 +97,9 @@ export async function takePantryItemAs(db: Firestore, householdId: string, input
       return result;
     };
     if (plan.kind !== 'use') return noop({ status: 'not_stocked', name: plan.kind === 'nothing-left' ? plan.product.name : scanned.name });
-    if (plan.batch.legacy || plan.batch.needsRepair) return noop({ status: 'needs_phone', name: plan.product.name });
     const before = plan.batch.packages;
-    const after = before - 1;
+    const after = packagesAfter(before, -1);
+    if (plan.batch.legacy || plan.batch.needsRepair || after === null) return noop({ status: 'needs_phone', name: plan.product.name });
     const ref = pantry.doc(plan.batch.id);
     tx.update(ref, packagesUpdate(plan.batch, after, ctx.actor.uid, ctx.now));
     const result: PantryUseResult = {
@@ -119,14 +125,14 @@ export async function restockPantryItemAs(db: Firestore, householdId: string, in
     const plan = planRestock(await batchesIn(tx, db, householdId), scanned);
     if (plan.kind === 'add-one' && plan.plan.kind === 'increment') {
       const batch = plan.plan.batch;
-      if (batch.legacy || batch.needsRepair) {
+      const before = batch.packages;
+      const after = packagesAfter(before, 1);
+      if (batch.legacy || batch.needsRepair || after === null) {
         const result: PantryRestockResult = { status: 'needs_phone', name: plan.product.name };
         ctx.hooks?.finalize(tx, { targetPath: pantry.path, summary: { result, barcode: scanned.barcode, noop: true } });
         return result;
       }
       const ref = pantry.doc(batch.id);
-      const before = batch.packages;
-      const after = before + 1;
       tx.update(ref, packagesUpdate(batch, after, ctx.actor.uid, ctx.now));
       const result: PantryRestockResult = { status: 'restocked', itemId: batch.id, name: plan.product.name, created: false, before, after };
       ctx.hooks?.finalize(tx, { targetPath: ref.path, summary: { result, barcode: scanned.barcode }, targetName: plan.product.name });

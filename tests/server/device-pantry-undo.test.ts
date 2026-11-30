@@ -168,6 +168,16 @@ describe('pantry.useUp', () => {
     await refused(takeOne(tablet, member.uid, opId(), { name: '   ' }), 'invalid_input');
   });
 
+  test('a fractional package count (an older migration) is left to a phone: nothing below 0 or above 10,000 is written', async () => {
+    await seedBatch('half', { packages: 0.5, quantity: 0.5 });
+    assert.equal((await takeOne(tablet, member.uid, opId())).result.status, 'needs_phone');
+    assert.equal(await packagesOf('half'), 0.5);
+    await adminDb.recursiveDelete(pantry());
+    await seedBatch('nearly-full', { packages: 9_999.5, quantity: 9_999.5 });
+    assert.equal((await restock(tablet, member.uid, opId())).result.status, 'needs_phone');
+    assert.equal(await packagesOf('nearly-full'), 9_999.5);
+  });
+
   test('case 1: a personal client or another tablet changed the batch in between, so the Undo leaves it alone', async () => {
     await seedBatch('beans', { packages: 5, quantity: 5 });
     const op = opId();
@@ -279,6 +289,19 @@ describe('pantry.restock', () => {
     assert.equal((await batch('beans').get()).get('updatedByUid'), member.uid);
     assert.equal((await undoRestock(tablet, member.uid, op)).status, 'undone');
     assert.equal(await packagesOf('beans'), 2);
+  });
+
+  test('an older ISO expiry is read in the household\'s time zone: a full batch\'s overflow keeps its local day', async () => {
+    await house(H).update({ timeZone: 'Asia/Tokyo' });
+    try {
+      // Tokyo's December 3 midnight, as older pages saved it (December 2 in Chicago).
+      await seedBatch('beans-full', { packages: 10_000, quantity: 10_000, expiryDate: '2026-12-02T15:00:00.000Z' });
+      const { result } = await restock(tablet, member.uid, opId());
+      assert.ok(result.status === 'restocked' && result.created);
+      assert.equal((await batch(result.itemId).get()).get('expiryDate'), '2026-12-03');
+    } finally {
+      await house(H).update({ timeZone: 'America/Chicago' });
+    }
   });
 
   test('nothing stocked: a new one-item batch on the Pantry shelf with the barcode and the person; its Undo deletes it', async () => {

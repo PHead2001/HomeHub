@@ -94,7 +94,9 @@ describe('which record a notification points at', () => {
 
 describe('barcode IDs for the library photo (BL-12)', () => {
   test('the normalised 13-digit ID first, then the code as stored; the same rule as the app', () => {
-    for (const code of ['012345678905', '0012345678905', '036000291452', '04252614', '042100005264', '01000054', '96385074', '000000000404', '0123', '4006381333931']) {
+    for (const code of ['012345678905', '0012345678905', '036000291452', '04252614', '042100005264', '01000054', '96385074', '000000000404', '0123', '4006381333931',
+      // Legacy IDs saved as typed: hyphens and spaces, padding, and text that is not digits.
+      '0-36000 29145-2', ' 036000291452 ', '12-34-56-78-90', 'tea bags']) {
       assert.deepEqual(barcodeLibraryIds(code), lookupIds(code).length > 0 ? lookupIds(code) : [code], code);
     }
     assert.deepEqual(imageSourceFor({ category: 'shopping', sourceType: 'product', sourceId: '012345678905' }), {
@@ -106,6 +108,7 @@ describe('barcode IDs for the library photo (BL-12)', () => {
 describe('resolving the push image', () => {
   const PET_URL = storageUrl(`households/${HOUSE}/pets/maple.jpg`);
   const LIBRARY_URL = storageUrl(`households/${HOUSE}/barcode-library/oats.jpg`);
+  const TEA_URL = storageUrl(`households/${HOUSE}/barcode-library/tea.jpg`);
   const docs: Record<string, Record<string, unknown>> = {
     [`households/${HOUSE}/pets/maple`]: { name: 'Maple', photoUrl: PET_URL },
     [`households/${HOUSE}/pets/placeholder`]: { name: 'Pip', photoUrl: 'https://placehold.co/300x300.png' },
@@ -117,6 +120,8 @@ describe('resolving the push image', () => {
     [`households/${HOUSE}/shopping-lists/weekly/items/beans`]: { name: 'Beans', barcode: '036000291452' },
     [`households/${HOUSE}/barcode-library/0036000291452`]: { name: 'Beans', imageUrl: LIBRARY_URL },
     [`households/${HOUSE}/barcode-library/012345678905`]: { name: 'Old', imageUrl: LIBRARY_URL },
+    // A legacy product saved under its barcode as typed (never normalised).
+    [`households/${HOUSE}/barcode-library/12-34-56-78-90`]: { name: 'Tea', imageUrl: TEA_URL },
     'households/house-b/pets/maple': { name: 'Other Maple', photoUrl: storageUrl('households/house-b/pets/maple.jpg') },
   };
   const reads: string[] = [];
@@ -135,6 +140,11 @@ describe('resolving the push image', () => {
     assert.deepEqual(item, { url: LIBRARY_URL, permission: 'shopping.view' });
     const older = await resolvePushImage(read, HOUSE, { householdId: HOUSE, category: 'shopping', sourceType: 'product', sourceId: '012345678905' }, BUCKET);
     assert.deepEqual(older, { url: LIBRARY_URL, permission: 'shopping.view' });
+  });
+
+  test('a library photo saved under the barcode as typed is still found', async () => {
+    const legacy = await resolvePushImage(read, HOUSE, { householdId: HOUSE, category: 'shopping', sourceType: 'product', sourceId: '12-34-56-78-90' }, BUCKET);
+    assert.deepEqual(legacy, { url: TEA_URL, permission: 'shopping.view' });
   });
 
   test('a shopping item without a photo falls back to its library image', async () => {

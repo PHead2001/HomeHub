@@ -1,7 +1,9 @@
 // The document IDs a Barcode Library product may live under (BL-12): the
 // normalised 13-digit ID the app writes now, then the code as stored before
-// normalisation. The same rule as src/lib/barcode/gtin.ts `lookupIds` (kept
-// free of app imports for the functions build; a unit test checks both agree).
+// normalisation (its digits, then its literal trimmed text, as the Add form
+// once saved IDs such as "0-36000 29145-2" verbatim). The same rule as
+// src/lib/barcode/gtin.ts `lookupIds` (kept free of app imports for the
+// functions build; a unit test checks both agree).
 
 /**
  * Whether the last digit is the GS1 check digit of the others.
@@ -88,16 +90,23 @@ const upcEForms = (a: string): string[] => {
 };
 
 /**
- * The IDs to try, in order: the normalised one, the code as given, then the
- * product's other retail forms (12-digit UPC-A, 8-digit EAN-8 and UPC-E).
+ * The IDs to try, in order: the normalised one, the code as given (its
+ * digits, then its literal trimmed text), then the product's other retail
+ * forms (12-digit UPC-A, 8-digit EAN-8 and UPC-E).
  * @param {string} code The stored or scanned code.
  * @return {string[]} The distinct IDs.
  */
 export const barcodeLibraryIds = (code: string): string[] => {
-  const normalized = normalizedBarcodeId(code);
   const digits = code.replace(/[\s-]+/g, "");
-  if (!/^\d{6,32}$/.test(digits)) return [code];
-  const ids = [normalized, digits];
+  // A legacy document ID kept as typed (never a path separator or dot ID).
+  const literal = code.trim();
+  const literalId = literal && !literal.includes("/") &&
+    literal !== "." && literal !== ".." ? [literal] : [];
+  if (!/^\d{6,32}$/.test(digits)) {
+    return [...new Set([...(digits ? [digits] : []), ...literalId])];
+  }
+  const normalized = normalizedBarcodeId(code);
+  const ids = [normalized, digits, ...literalId];
   if (normalized.length === 13 && checkDigitValid(normalized)) {
     if (normalized.startsWith("0")) {
       ids.push(normalized.slice(1), ...upcEForms(normalized.slice(1)));

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { DEVICE_ACTION_POLICY, UNDO_OF, UNDO_PROVEN, requiredLevel } from '../../src/lib/devices/action-policy';
-import { addedNames, choreAnswerMeaning, queuedSendResult, SENDABLE_CAPABILITIES, UNDO_CAPABILITY_OF } from '../../src/lib/devices/device-action-answers';
+import { addedNames, choreAnswerMeaning, queuedFollowUp, queuedSendResult, SENDABLE_CAPABILITIES, UNDO_CAPABILITY_OF } from '../../src/lib/devices/device-action-answers';
 import { dropNotice, createQueuedAction, queueAllowed } from '../../src/lib/devices/offline-queue';
 import { deviceAddEntries, kitchenActivity, kitchenAttribution, kitchenItems, kitchenListChoice, kitchenLists, rosterFirstNames } from '../../src/lib/devices/tablet-shopping';
 import { devicePermissions } from '../../src/lib/devices/tablet-settings-apply';
@@ -237,6 +237,15 @@ describe('the pantry from a tablet scan (BL-20, BL-21)', () => {
     assert.equal(UNDO_CAPABILITY_OF['pantry.useUp'], 'pantry.useUp.undo');
     assert.equal(UNDO_CAPABILITY_OF['pantry.restock'], 'pantry.restock.undo');
     assert.deepEqual(UNDO_OF['pantry.useUp.undo'], ['pantry.useUp']);
+  });
+
+  it('a queued Used up that took the last package says so when it syncs; nothing else does (D-8)', () => {
+    assert.equal(queuedFollowUp('pantry.useUp', ok({ result: { status: 'used', name: 'Beans', remaining: 0, askAddToList: true } })),
+      'That was the last Beans. Add it to the shopping list if you need more.');
+    assert.equal(queuedFollowUp('pantry.useUp', ok({ result: { status: 'used', name: 'Beans', remaining: 1, askAddToList: false } })), null);
+    assert.equal(queuedFollowUp('pantry.useUp', ok({ result: { status: 'not_stocked', name: 'Beans' } })), null);
+    assert.equal(queuedFollowUp('pantry.useUp', { ok: false, code: 'conflict' }), null);
+    assert.equal(queuedFollowUp('pantry.restock', ok({ result: { status: 'restocked', name: 'Beans', askAddToList: true } })), null);
   });
 
   it('answers: one package used (the last one says so), restocked, and the no-ops say why without Undo', () => {

@@ -198,11 +198,14 @@ function KitchenScanPanel({ list, library, onClose }: { list: KitchenList; libra
   const { settings, runAction } = useTablet();
   const [mode, setMode] = useState<TabletScanMode>('used');
   const [line, setLine] = useState<string | null>(null);
-  const [askAdd, setAskAdd] = useState<string | null>(null);
+  // The last-package question (D-8), tied to the scan that asked it: that scan's Undo withdraws it, a newer scan's stays.
+  const [askAdd, setAskAdd] = useState<{ name: string; scan: number } | null>(null);
   const queue = useRef<Promise<void>>(Promise.resolve());
-  // The latest library and mode, for scans queued before they arrived (a scan waits up to 10 s for the library).
+  const scans = useRef(0);
+  // The latest library, for scans queued before it arrived (a scan waits up to 10 s for it).
   const libraryRef = useRef(library);
   useEffect(() => { libraryRef.current = library; }, [library]);
+  // The mode as the scanner reads it: each scan keeps the mode selected when it was scanned.
   const modeRef = useRef(mode);
   useEffect(() => { modeRef.current = mode; }, [mode]);
   const loadedLibrary = async () => {
@@ -217,6 +220,8 @@ function KitchenScanPanel({ list, library, onClose }: { list: KitchenList; libra
     setLine(outcome.ok || outcome.queued ? `${name} is on ${list.name}.` : `${name} was not added.`);
   };
   const onScan = (code: string) => {
+    const action = modeRef.current;
+    const scan = (scans.current += 1);
     queue.current = queue.current.then(async () => {
       setAskAdd(null);
       const current = await loadedLibrary();
@@ -230,20 +235,25 @@ function KitchenScanPanel({ list, library, onClose }: { list: KitchenList; libra
         return;
       }
       const name = found.productName;
-      const action = modeRef.current;
       if (action === 'list') {
         await addToList(name);
         return;
       }
       const capability = action === 'used' ? 'pantry.useUp' : 'pantry.restock';
-      const outcome = await runAction({ capability, label: name, intent: { barcode: found.libraryItem.id, name } });
+      const outcome = await runAction({
+        capability,
+        label: name,
+        intent: { barcode: found.libraryItem.id, name },
+        // Undone: the package is back, so this scan's "Add to list?" no longer applies.
+        onReverted: () => setAskAdd((current) => (current?.scan === scan ? null : current)),
+      });
       const result = ((outcome.data ?? {}) as { result?: { status?: string; remaining?: number; askAddToList?: boolean } }).result;
       if (outcome.queued) setLine(`Saved on this tablet: ${name} syncs when the connection is back.`);
       else if (!outcome.ok) setLine(result?.status === 'not_stocked' ? `${name} is not in the pantry.` : `${name} was not changed.`);
       else if (action === 'restock') setLine(`${name} restocked.`);
       else setLine(result?.remaining === 0 ? `Used the last ${name}.` : `Used one ${name}.${typeof result?.remaining === 'number' ? ` ${result.remaining} left.` : ''}`);
       // D-8: at zero, ask; nothing goes on the list without the tap.
-      if (outcome.ok && result?.askAddToList) setAskAdd(name);
+      if (outcome.ok && result?.askAddToList) setAskAdd({ name, scan });
     });
   };
   return (
@@ -268,9 +278,9 @@ function KitchenScanPanel({ list, library, onClose }: { list: KitchenList; libra
         <p aria-live="polite" className="min-h-8 text-lg" data-testid="tablet-scan-line">{line}</p>
         {askAdd && (
           <div role="alert" className="space-y-2 rounded-xl border p-3" data-testid="tablet-scan-ask">
-            <p className="text-lg font-medium">That was the last {askAdd}. Add to {list.name}?</p>
+            <p className="text-lg font-medium">That was the last {askAdd.name}. Add to {list.name}?</p>
             <div className="flex gap-2">
-              <button type="button" className="min-h-14 flex-1 rounded-xl bg-primary px-4 text-lg font-medium text-primary-foreground" onClick={() => { const name = askAdd; setAskAdd(null); void addToList(name); }}>Add</button>
+              <button type="button" className="min-h-14 flex-1 rounded-xl bg-primary px-4 text-lg font-medium text-primary-foreground" onClick={() => { const { name } = askAdd; setAskAdd(null); void addToList(name); }}>Add</button>
               <button type="button" className="min-h-14 flex-1 rounded-xl border px-4 text-lg" onClick={() => setAskAdd(null)}>Not now</button>
             </div>
           </div>
