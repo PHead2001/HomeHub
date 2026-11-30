@@ -82,11 +82,43 @@ describe('undoQuickAddItems', () => {
     assert.equal((await items.doc('old').get()).exists, true);
   });
 
+  test('keeps an item someone edited or ticked since, but undoes one only the AI sorted', async () => {
+    await items.doc('edited').set({ name: 'Edited', quantity: 1, status: 'needed', addedByUid: CALLERS.editor.uid });
+    await items.doc('edited').update({ name: 'Oat milk', editedByUid: CALLERS.owner.uid, editedAt: new Date() });
+    await items.doc('ticked').set({ name: 'Ticked', quantity: 1, status: 'needed', addedByUid: CALLERS.editor.uid, purchaseOpId: 'op1' });
+    await items.doc('restored').set({ name: 'Restored', quantity: 1, status: 'needed', addedByUid: CALLERS.editor.uid, restoredByUid: CALLERS.owner.uid, restoreOpId: 'r1', restoredAt: new Date() });
+    await items.doc('sorted').set({ name: 'Sorted', quantity: 1, status: 'needed', addedByUid: CALLERS.editor.uid, category: 'Other', categorySource: 'pending' });
+    await items.doc('sorted').update({ category: 'Dairy', categorySource: 'ai' });
+    const result = await undoItems('editor', ['edited', 'ticked', 'restored', 'sorted'].map((itemId) => ({ itemId, merged: false, quantity: 1 })));
+    assert.deepEqual(result, { ok: true, undone: 1, kept: 3 });
+    assert.equal((await items.doc('restored').get()).exists, true);
+    assert.equal((await items.doc('edited').get()).exists, true);
+    assert.equal((await items.doc('ticked').get()).exists, true);
+    assert.equal((await items.doc('sorted').get()).exists, false);
+  });
+
   test('takes a merge back off the item it merged into', async () => {
     await items.doc('milk').set({ name: 'Milk', quantity: 3, status: 'needed', addedByUid: CALLERS.owner.uid });
     const result = await undoItems('editor', [{ itemId: 'milk', merged: true, quantity: 2 }]);
     assert.deepEqual(result, { ok: true, undone: 1, kept: 0 });
     assert.equal((await items.doc('milk').get()).get('quantity'), 1);
+  });
+
+  test('keeps a merge target someone edited after the merge', async () => {
+    await items.doc('milk').set({ name: 'Milk', quantity: 3, status: 'needed', addedByUid: CALLERS.owner.uid });
+    // The merge read no edit stamp; the owner then set the quantity in the item sheet.
+    await items.doc('milk').update({ quantity: 4, editedByUid: CALLERS.owner.uid, editedAt: new Date() });
+    const result = await undoItems('editor', [{ itemId: 'milk', merged: true, quantity: 2, editStamp: null }]);
+    assert.deepEqual(result, { ok: true, undone: 0, kept: 1 });
+    assert.equal((await items.doc('milk').get()).get('quantity'), 4);
+  });
+
+  test('keeps a merge target deleted and restored after the merge', async () => {
+    // The merge read an unedited item (no stamp); someone deleted it and restored it since.
+    await items.doc('eggs').set({ name: 'Eggs', quantity: 3, status: 'needed', addedByUid: CALLERS.owner.uid, restoredByUid: CALLERS.owner.uid, restoreOpId: 'r1', restoredAt: new Date() });
+    const result = await undoItems('editor', [{ itemId: 'eggs', merged: true, quantity: 1, editStamp: null }]);
+    assert.deepEqual(result, { ok: true, undone: 0, kept: 1 });
+    assert.equal((await items.doc('eggs').get()).get('quantity'), 3);
   });
 
   test('needs shopping.edit and a valid request', async () => {
@@ -124,6 +156,11 @@ describe('undoQuickAddChore', () => {
       assert.deepEqual(await run('editor', id), { ok: true, undone: 0, kept: 1 }, id);
       assert.equal((await chores.doc(id).get()).exists, true, id);
     }
+    // Reassigned (or rescheduled) since it was created: the change stays.
+    await chores.doc('moved').set({ task: 'Moved', sourceType: 'temporary', isCompleted: false, createdByUid: CALLERS.editor.uid, assignedToUid: CALLERS.editor.uid });
+    await chores.doc('moved').update({ assignedToUid: CALLERS.owner.uid });
+    assert.deepEqual(await run('editor', 'moved'), { ok: true, undone: 0, kept: 1 });
+    assert.equal((await chores.doc('moved').get()).exists, true);
     const denied = await run('viewer', 'theirs');
     assert.equal(denied.ok ? null : denied.code, 'forbidden');
   });

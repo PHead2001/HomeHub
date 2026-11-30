@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { planRestock, planUsedUp, pantryProductFor } from '../../src/lib/barcode/pantry-by-barcode';
+import { packagesAfter, planRestock, planUsedUp, pantryProductFor } from '../../src/lib/barcode/pantry-by-barcode';
 import { readPantryBatch } from '../../src/lib/shopping/pantry-batches';
 import { productPhotoFor } from '../../src/lib/shopping/pantry';
 
@@ -62,5 +62,26 @@ describe('a scanned product in the pantry (BL-13, BL-16, BL-20, BL-21)', () => {
     // No barcode: the exact name, as before.
     assert.equal(productPhotoFor({ name: 'pasta', batches: [{}] }, library), 'https://images.openfoodfacts.org/pasta.jpg');
     assert.equal(productPhotoFor({ name: 'pasta', batches: [] }, null), undefined);
+  });
+});
+
+describe('a tablet scan writes only whole package counts within the rules\' bounds', () => {
+  test('one package off or on a whole count', () => {
+    assert.equal(packagesAfter(3, -1), 2);
+    assert.equal(packagesAfter(1, -1), 0);
+    assert.equal(packagesAfter(0, 1), 1);
+    assert.equal(packagesAfter(9_999, 1), 10_000);
+  });
+
+  test('a fractional count, or a result outside 0 to 10,000, is refused (left for a phone)', () => {
+    assert.equal(packagesAfter(0.5, -1), null);
+    assert.equal(packagesAfter(9_999.5, 1), null);
+    assert.equal(packagesAfter(0, -1), null);
+    assert.equal(packagesAfter(10_000, 1), null);
+    assert.equal(packagesAfter(2, 0.5), null);
+  });
+
+  test('a fractional v2 batch is read as stored, so the check sees it', () => {
+    assert.equal(batch('half', { name: 'Half', packages: 0.5 }).packages, 0.5);
   });
 });

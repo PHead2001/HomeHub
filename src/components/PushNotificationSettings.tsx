@@ -15,6 +15,7 @@ import {
     turnOnPushOnThisDevice,
 } from '@/lib/push-registration';
 import { readPushOff } from '@/lib/push-tokens';
+import { onPushRegistrationChange } from '@/lib/push-changes';
 import { deviceStorage } from '@/lib/dashboard/house-snapshot';
 import { isIOSDevice, pushCardState, pushSupport, type PushSupport } from '@/lib/push-status';
 import { friendlyError } from '@/lib/friendly-error';
@@ -37,7 +38,7 @@ const detectSupport = (): PushSupport => {
  * the Home Screen first), one outcome toast per action, and a short explanation
  * before the browser's permission prompt, whose "Block" is usually permanent.
  */
-export function PushNotificationSettings() {
+export function PushNotificationSettings({ embedded = false }: { embedded?: boolean } = {}) {
     const { currentUser } = useAuth();
     const { toast } = useToast();
     const email = currentUser?.email;
@@ -65,6 +66,9 @@ export function PushNotificationSettings() {
     useEffect(() => {
         // After the effect: the checks read the browser and storage, then set state.
         void Promise.resolve().then(refresh);
+        // A registration this card did not start (the silent one after sign-in, in
+        // `PushForegroundListener`) can finish after the first check: check again.
+        return onPushRegistrationChange(() => void refresh());
     }, [refresh]);
 
     const run = async (work: () => Promise<{ title: string; description: string } | null>) => {
@@ -178,6 +182,16 @@ export function PushNotificationSettings() {
                 );
         }
     };
+
+    // PR-17: inside Profile's Notifications card it is a section, not a card of its own.
+    if (embedded) {
+        return (
+            <section aria-labelledby="push-heading" className="space-y-3" data-testid="push-settings">
+                <h3 id="push-heading" className="font-semibold">On this device</h3>
+                {renderContent()}
+            </section>
+        );
+    }
 
     return (
         <Card>
