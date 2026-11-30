@@ -159,6 +159,17 @@ describe('pausing chores (CH-32)', () => {
     assert.deepEqual(skipped.map(key => key.slice(-10)).sort(), ['2026-11-28', '2026-11-30']);
   });
 
+  test('a guest whose pass has ended takes no turn: the member\'s pause covers the days that pass to them (HO-14)', async () => {
+    await house().collection('members').doc('gus').set({ uid: 'gus', role: 'guest', status: 'active', displayName: 'Gus', accessUntil: Timestamp.fromDate(new Date('2026-11-27T12:00:00Z')) });
+    await templates().doc('bins').set({ task: 'Bins', roomIds: [], subTasks: [], recurrence: { frequency: 'daily', interval: 1 }, rotation: ['sam', 'gus'], rotationStart: '2026-11-28' });
+    const outcome = await pauseChoresAs(adminDb, HOUSE, { uid: 'sam' }, { memberUid: 'sam', from: '2026-11-28', to: '2026-11-29' }, NOW);
+    assert.equal(outcome.status, 'paused');
+    const skipped = (await templates().doc('bins').get()).get('skippedOccurrences') as string[];
+    assert.deepEqual(skipped.map(key => key.slice(-10)).sort(), ['2026-11-28', '2026-11-29']);
+    // The ended pass cannot be paused either.
+    assert.deepEqual(await pauseChoresAs(adminDb, HOUSE, { uid: 'owner' }, { memberUid: 'gus', from: '2026-11-28', to: '2026-11-29' }, NOW), { status: 'refused', reason: 'not-member' });
+  });
+
   test('a rotating chore: only the paused member\'s turns are skipped and removed (CH-28)', async () => {
     await templates().doc('bins').set({ task: 'Bins', roomIds: [], subTasks: [], recurrence: { frequency: 'daily', interval: 1 }, rotation: ['sam', 'owner'], rotationStart: '2026-11-28' });
     await runHouseholdReminders(adminDb as never, HOUSE, NOW, ts);

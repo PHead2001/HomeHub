@@ -10,6 +10,7 @@ import { isDocId } from '@functions/shared/push-media';
 import { householdToday } from '@/lib/chores/completion';
 import { assignedToMember, checkPauseRange, pauseFits, pauseKeys, pausePlan, withoutSkippedOccurrences, type PauseOpenDay, type PauseOutcome, type PauseTemplate } from '@/lib/chores/pause';
 import { getMemberPermissions } from '@/lib/permissions';
+import { memberIsCurrent } from '@/lib/guest-pass';
 import type { HouseholdMember, HouseholdPermission } from '@/lib/types';
 
 /**
@@ -53,7 +54,7 @@ export async function pauseChoresAs(db: Firestore, householdId: string, caller: 
     // Someone else's chores: pausing deletes their days, the same right as deleting days.
     if (memberUid !== caller.uid && !permissions['chores.delete']) return { status: 'refused', reason: 'forbidden' };
     const target = targetSnap.exists ? targetSnap.data() as HouseholdMember : null;
-    if (!target || (target.status ?? 'active') !== 'active') return { status: 'refused', reason: 'not-member' };
+    if (!target || !memberIsCurrent(target, now.getTime())) return { status: 'refused', reason: 'not-member' };
 
     const timeZone = safeTimeZone(home.get('timeZone'));
     const today = householdToday(now, timeZone);
@@ -66,8 +67,9 @@ export async function pauseChoresAs(db: Firestore, householdId: string, caller: 
       tx.get(house.collection('members').doc(memberUid).collection('private').doc('contact')),
     ]);
     // Who can take a rotation turn (CH-28), as upkeep judges it (APPROVED in
-    // functions/src/reminders.ts): active approved members, guests included, not kid profiles.
-    const eligibleUids = new Set(membersSnap.docs.filter(doc => (doc.get('status') ?? 'active') === 'active' && doc.get('kind') !== 'identity'
+    // functions/src/reminders.ts): active approved members, guests included while their pass
+    // runs (HO-14: an ended pass takes no turn, even before the sweep removes it), not kid profiles.
+    const eligibleUids = new Set(membersSnap.docs.filter(doc => memberIsCurrent(doc.data(), now.getTime()) && doc.get('kind') !== 'identity'
       && ['owner', 'admin', 'member', 'child', 'guest'].includes(String(doc.get('role')))).map(doc => doc.id));
     // The member's email comes only from their protected contact document, as in upkeep:
     // an older record carrying an email is theirs only when it is this one.
