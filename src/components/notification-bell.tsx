@@ -17,7 +17,7 @@ import { FirestorePermissionError } from '@/lib/errors';
 import { useReducedMotion } from "@/hooks/use-reduced-motion";
 import { swipeCursorClass, useSwipeDismiss } from "@/app/notifications/swipe-dismiss";
 import { useDismissNotifications } from "@/app/notifications/use-dismiss-notifications";
-import { useMarkAllRead } from "@/app/notifications/use-mark-read";
+import { useMarkRead } from "@/app/notifications/use-mark-read";
 import { categoriesKey, notificationWindowQuery, viewableNotificationCategories } from "@/app/notifications/notification-query";
 import { useAppBadge } from "@/hooks/use-app-badge";
 import { NumberTicker } from "@/components/motion/number-ticker";
@@ -151,7 +151,7 @@ export function NotificationBell() {
   const [isLoading, setIsLoading] = useState(true);
   const [hasError, setHasError] = useState(false);
   const dismissNotifications = useDismissNotifications();
-  const markAllRead = useMarkAllRead();
+  const markRead = useMarkRead();
   // Controlled, so following a link closes it: the header persists across navigation (NO-20).
   const [open, setOpen] = useState(false);
   const canDismiss = Boolean(permissions['notifications.dismiss']);
@@ -162,10 +162,8 @@ export function NotificationBell() {
   const [announcement, setAnnouncement] = useState('');
   const previousUnread = useRef<number | null>(null);
 
-  // The category filter is part of the query, so the 30-item cap counts only
-  // notifications this member may see.
+  // Only the categories this member may see, filtered in the query.
   const viewKey = categoriesKey(viewableNotificationCategories((permission) => Boolean(permissions[permission])));
-  const viewCategories = viewKey === '*' ? null : (viewKey.split(',') as Notification['category'][]);
 
   useEffect(() => {
     if (!currentUser?.householdId || !currentUser.uid) {
@@ -178,12 +176,13 @@ export function NotificationBell() {
     setHasError(false);
     const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
     const categories = viewKey === '*' ? null : (viewKey.split(',') as Notification['category'][]);
+    // The whole seven-day window, uncapped (NO-7, NO-14): the badge, Dismiss all and
+    // Mark all read cover every notification; the list shows the newest BELL_LIMIT.
     const notificationsQuery = notificationWindowQuery(
       collection(db, 'households', currentUser.householdId, 'notifications'),
       currentUser.uid,
       sevenDaysAgo,
       categories,
-      30,
     );
 
     const unsubscribe = onSnapshot(notificationsQuery, (snapshot) => {
@@ -312,8 +311,8 @@ export function NotificationBell() {
           <h2 className="px-2 font-headline text-sm font-semibold">Notifications</h2>
           <div className="flex gap-1">
             {unread.length > 0 && (
-              // NO-14: every unread one in the seven-day window, not only the loaded newest.
-              <Button variant="ghost" size="sm" onClick={() => void markAllRead(viewCategories, (permission) => Boolean(permissions[permission]))}>
+              // NO-14: every unread one in the seven-day window (the bell reads all of it).
+              <Button variant="ghost" size="sm" onClick={() => void markRead(unread.map((n) => n.id))}>
                 <MailCheck className="h-4 w-4" aria-hidden />
                 Mark all read
               </Button>

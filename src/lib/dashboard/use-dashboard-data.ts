@@ -377,7 +377,8 @@ export function useDashboardData(enabled = true, options: { sections?: boolean }
         // window always covers the last 7 days; the count applies the exact window at `now`.
         const since = new Date(dayStart.getTime() - NOTIFICATION_WINDOW_DAYS * 86_400_000);
         // Same category filter as the bell (module view permissions; all in the context),
-        // applied in the query so the 30-item cap counts only visible notifications.
+        // applied in the query. The whole window, uncapped, like the bell (NO-7), so the
+        // tile counts every unread notification the bell and the center count.
         const views: Record<string, boolean> = {
           'chores.view': canChores, 'shopping.view': canShopping, 'maintenance.view': canMaintenance,
           'pets.view': canPets, 'automation.view': canAutomation,
@@ -385,7 +386,7 @@ export function useDashboardData(enabled = true, options: { sections?: boolean }
         const categories = viewableNotificationCategories((permission) => Boolean(views[permission]));
         // The documents are kept (deduplicated as the bell does); the unread count is
         // computed from them at `now` in assembleDashboardFacts, so expiry is applied live.
-        return watchQuery('notifications', 'notifications', notificationWindowQuery(base('notifications'), uid, since, categories, 30), (s, r) => ({
+        return watchQuery('notifications', 'notifications', notificationWindowQuery(base('notifications'), uid, since, categories), (s, r) => ({
           ...r, notifications: deduplicateNotifications(s.docs.map(parseNotificationDoc)),
         }));
       },
