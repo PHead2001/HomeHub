@@ -12,6 +12,7 @@
  * not manage members; use `canSeeMemberEmails` before displaying it.
  */
 import type { Household, HouseholdMember, HouseholdMemberStatus, HouseholdPermission, HouseholdRole, User } from '@/lib/types';
+import { memberIsCurrent } from '@/lib/guest-pass';
 
 export type HouseholdPerson = {
   uid: string;
@@ -95,11 +96,16 @@ export function personFromMemberRecord(data: Record<string, unknown>, docId?: st
   };
 }
 
-/** Approved, active members (pending people and departing households excluded). */
-export function approvedPeople(records: ReadonlyArray<{ id: string; data: Record<string, unknown> }>): HouseholdPerson[] {
+/**
+ * Approved, active members (pending people, departing households and ended guest passes
+ * excluded). A pass's end is judged by the server's clock: server callers use their own;
+ * a browser passes `clockOffsetMs` (AuthProvider's `serverClockOffsetMs`).
+ */
+export function approvedPeople(records: ReadonlyArray<{ id: string; data: Record<string, unknown> }>, options: { clockOffsetMs?: number } = {}): HouseholdPerson[] {
+  const nowMs = Date.now() + (options.clockOffsetMs ?? 0);
   return records
     // A missing status means active (older records); any other value is not approved.
-    .filter(record => record.data.status === undefined || record.data.status === 'active')
+    .filter(record => memberIsCurrent(record.data, nowMs))
     .map(record => personFromMemberRecord(record.data, record.id))
     .filter((person): person is HouseholdPerson => Boolean(person) && person!.role !== 'newuser' && person!.status === 'active');
 }

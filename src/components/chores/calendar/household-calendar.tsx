@@ -96,7 +96,7 @@ type Override = { chore: ChoreRecord; held: boolean; snapshot: unknown };
  * docs/modules/chores/README.md, "Calendar".
  */
 export function HouseholdCalendar() {
-  const { currentUser, currentMember, household, permissions, householdLoading, householdLoadFailed, retryHouseholdLoad } = useAuth();
+  const { currentUser, currentMember, household, permissions, householdLoading, householdLoadFailed, retryHouseholdLoad, serverClockOffsetMs } = useAuth();
   const { toast } = useToast();
   const viewerUid = currentUser?.uid ?? '';
   const viewerEmail = currentUser?.email ?? '';
@@ -149,7 +149,7 @@ export function HouseholdCalendar() {
   useEffect(() => { void runUpkeep(); }, [runUpkeep]);
 
   const memberDocs = canViewChores ? live.state.docs.members : (sources.docs.get('members') ?? null);
-  const members = useMemo<Member[]>(() => approvedPeople(memberDocs ?? []).map(person => ({
+  const members = useMemo<Member[]>(() => approvedPeople(memberDocs ?? [], { clockOffsetMs: serverClockOffsetMs }).map(person => ({
     uid: person.uid,
     // Matching key for older chores only; the viewer always knows their own.
     email: person.uid === viewerUid ? person.email || viewerEmail : person.email,
@@ -160,7 +160,7 @@ export function HouseholdCalendar() {
     role: person.role,
     // Kid profiles take no rotation turns yet (CH-28, HO-15d), as on the server.
     ...(person.kind === 'identity' ? { kind: 'identity' } : {}),
-  })), [memberDocs, viewerUid, viewerEmail]);
+  })), [memberDocs, viewerUid, viewerEmail, serverClockOffsetMs]);
   const membersFailed = canViewChores ? Boolean(live.state.failures.members) && !live.state.docs.members : sources.failed.has('members') && !sources.docs.get('members');
 
   const choreDocs = live.state.docs.chores;

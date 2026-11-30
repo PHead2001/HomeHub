@@ -109,7 +109,7 @@ const SETTLE_WAIT_MS = 5000;
 const REOPEN_REFUSED = 'Only the person who did it, the person it is assigned to, or someone who can edit chores can reopen it.';
 
 export function ChoreChartClient() {
-  const { currentUser, currentMember, household, permissions } = useAuth();
+  const { currentUser, currentMember, household, permissions, serverClockOffsetMs } = useAuth();
   // Completion eligibility follows the household's day, as on the server (CH-2); so do
   // skips and repeat edits (CH-3, CH-4).
   const householdDay = useHouseholdToday(household?.timeZone);
@@ -230,7 +230,7 @@ export function ChoreChartClient() {
     if (!currentUser || !docs.members || !docs.chores || !docs['chore-templates'] || !docs.rooms) return;
     // Assignees are the approved membership records: their public fields (name, photo,
     // role) are all this page shows. Housemates' profiles are never read.
-    const usersData = approvedPeople(docs.members)
+    const usersData = approvedPeople(docs.members, { clockOffsetMs: serverClockOffsetMs })
       // The viewer always knows their own email, which matches their older chores.
       .map(person => person.uid === currentUser.uid ? { ...person, email: person.email || currentUser.email || '' } : person);
     setHouseholdUsers(usersData);
@@ -256,7 +256,7 @@ export function ChoreChartClient() {
     }
     // CH-26: unchanged chores keep their object, so only changed rows re-render.
     setAssignedChores(previous => keepUnchangedRows(mergeLiveRows(serverChores, previous, new Set([...held.current.keys(), ...settledAt.current.keys()])), previous));
-  }, [live.state, currentUser, settleTick]);
+  }, [live.state, currentUser, settleTick, serverClockOffsetMs]);
 
   const loading = Boolean(liveKey) && live.status === 'loading';
 
