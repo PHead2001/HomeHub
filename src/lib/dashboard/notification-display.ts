@@ -43,6 +43,22 @@ export function activeBellNotifications(
   return activeNotifications(notifications, user, now).slice(0, BELL_LIMIT);
 }
 
+/**
+ * The IDs "Mark all read" marks (NO-14): every active notification still unread by the
+ * member. Pass the member's whole seven-day window (not a capped page or the bell's
+ * newest few), already merged with `deduplicateNotifications`, so nothing older stays
+ * unread behind the action.
+ */
+export function unreadNotificationIds(
+  notifications: Notification[],
+  user: { uid: string; email: string; canView?: (permission: ViewPermission) => boolean },
+  now = new Date(),
+): string[] {
+  return activeNotifications(notifications, user, now)
+    .filter((notification) => !isNotificationReadBy(notification, user.uid))
+    .map((notification) => notification.id);
+}
+
 /** Unread among the active notifications, counted before any cap (NO-7). */
 export const unreadCount = (active: Notification[], uid: string): number =>
   active.filter((notification) => !isNotificationReadBy(notification, uid)).length;
@@ -89,7 +105,10 @@ export function matchesNotificationFilter(notification: Notification, filter: No
   return notification.category === filter;
 }
 
-/** The center's page size (NO-21): it reads this many at a time, with Load more. */
+/**
+ * The center's page size (NO-21): it shows this many at a time, with Load more. It reads
+ * the whole seven-day window, so counts and Mark all read cover every notification.
+ */
 export const CENTER_PAGE_SIZE = 100;
 
 /** The bell's (and the dashboard's) notification window. */

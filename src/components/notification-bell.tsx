@@ -17,7 +17,7 @@ import { FirestorePermissionError } from '@/lib/errors';
 import { useReducedMotion } from "@/hooks/use-reduced-motion";
 import { swipeCursorClass, useSwipeDismiss } from "@/app/notifications/swipe-dismiss";
 import { useDismissNotifications } from "@/app/notifications/use-dismiss-notifications";
-import { useMarkRead } from "@/app/notifications/use-mark-read";
+import { useMarkAllRead } from "@/app/notifications/use-mark-read";
 import { categoriesKey, notificationWindowQuery, viewableNotificationCategories } from "@/app/notifications/notification-query";
 import { useAppBadge } from "@/hooks/use-app-badge";
 import { NumberTicker } from "@/components/motion/number-ticker";
@@ -151,7 +151,9 @@ export function NotificationBell() {
   const [isLoading, setIsLoading] = useState(true);
   const [hasError, setHasError] = useState(false);
   const dismissNotifications = useDismissNotifications();
-  const markRead = useMarkRead();
+  const markAllRead = useMarkAllRead();
+  // Controlled, so following a link closes it: the header persists across navigation (NO-20).
+  const [open, setOpen] = useState(false);
   const canDismiss = Boolean(permissions['notifications.dismiss']);
   // NO-11: ages tick and Today / This week roll over on an always-on screen.
   const now = useNow();
@@ -163,6 +165,7 @@ export function NotificationBell() {
   // The category filter is part of the query, so the 30-item cap counts only
   // notifications this member may see.
   const viewKey = categoriesKey(viewableNotificationCategories((permission) => Boolean(permissions[permission])));
+  const viewCategories = viewKey === '*' ? null : (viewKey.split(',') as Notification['category'][]);
 
   useEffect(() => {
     if (!currentUser?.householdId || !currentUser.uid) {
@@ -265,7 +268,10 @@ export function NotificationBell() {
                   canDismiss={canDismiss}
                   now={now}
                   onDismiss={(id) => dismissNotifications([id])}
-                  onOpen={handleOpenNotification}
+                  onOpen={(opened) => {
+                    if (getNotificationLink(opened) !== "#") setOpen(false);
+                    void handleOpenNotification(opened);
+                  }}
                 />
               ))}
             </ul>
@@ -281,7 +287,7 @@ export function NotificationBell() {
   }
 
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <span aria-live="polite" className="sr-only">{announcement}</span>
       <PopoverTrigger asChild>
         <Button variant="ghost" size="icon" className="relative" aria-label={bellLabel} data-testid="notification-bell">
@@ -306,7 +312,8 @@ export function NotificationBell() {
           <h2 className="px-2 font-headline text-sm font-semibold">Notifications</h2>
           <div className="flex gap-1">
             {unread.length > 0 && (
-              <Button variant="ghost" size="sm" onClick={() => void markRead(unread.map((n) => n.id))}>
+              // NO-14: every unread one in the seven-day window, not only the loaded newest.
+              <Button variant="ghost" size="sm" onClick={() => void markAllRead(viewCategories, (permission) => Boolean(permissions[permission]))}>
                 <MailCheck className="h-4 w-4" aria-hidden />
                 Mark all read
               </Button>
@@ -321,7 +328,7 @@ export function NotificationBell() {
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{body}</div>
         <div className="border-t">
-          <Link href="/notifications" className="flex min-h-[var(--target-min)] w-full items-center justify-center gap-2 py-2 text-sm hover:bg-accent">
+          <Link href="/notifications" onClick={() => setOpen(false)} className="flex min-h-[var(--target-min)] w-full items-center justify-center gap-2 py-2 text-sm hover:bg-accent">
             See notification center
             <ExternalLink className="h-3.5 w-3.5" aria-hidden />
           </Link>

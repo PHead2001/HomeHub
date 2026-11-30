@@ -101,6 +101,19 @@ describe('NO-22: the daily reminder is a digest', () => {
     assert.equal(dailyDigestFor(person, one.map((c) => ({ ...c, isCompleted: true })), TODAY, TODAY), null, 'all done: resolved');
   });
 
+  test('a digest of pet doses only is a Pets notice that opens Pets; any chore keeps it in Chores', () => {
+    const petsOnly = choreNotificationsFor(withReminder, [], at17, undefined, 1)[0];
+    assert.equal(petsOnly.category, 'pets', 'visible to a member with pets.view but not chores.view');
+    assert.equal(petsOnly.deepLink, '/pets');
+    const mixed = choreNotificationsFor(withReminder, [chore('a', 'Sweep', TODAY)], at17, undefined, 1)[0];
+    assert.equal(mixed.category, 'chores');
+    assert.equal(mixed.deepLink, '/chores');
+    // Upkeep rewrites the digest from this, so once the chore is done it moves to Pets.
+    const left = dailyDigestFor(person, [{ ...chore('a', 'Sweep', TODAY), isCompleted: true }], TODAY, TODAY, 1);
+    assert.equal(left?.category, 'pets');
+    assert.equal(left?.deepLink, '/pets');
+  });
+
   test("yesterday's late reminder carries chores only", () => {
     // Reminder time 23:30 is after the day's last hourly run; the 00:00 run sends yesterday's.
     const midnight = new Date('2026-11-12T06:00:00Z');

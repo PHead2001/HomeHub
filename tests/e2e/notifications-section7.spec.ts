@@ -16,12 +16,12 @@ const MESSAGE = 'A notification for the section 7 test.';
 
 const desktopOnly = (testInfo: TestInfo) => test.skip(testInfo.project.name !== 'desktop-chromium');
 
-async function seed(testInfo: TestInfo, label: string, fields: Record<string, unknown> = {}) {
+async function seed(testInfo: TestInfo, label: string, fields: Record<string, unknown> = {}, createdAt = new Date(fixedNow.getTime() - 30 * 60 * 1000)) {
   const id = `e2e-no7-${label}-${testInfo.project.name}`;
   const title = `Section seven ${label} ${testInfo.project.name}`;
   await notifications.doc(id).set({
     householdId, category: 'general', title, message: MESSAGE,
-    createdAt: Timestamp.fromDate(new Date(fixedNow.getTime() - 30 * 60 * 1000)),
+    createdAt: Timestamp.fromDate(createdAt),
     expiresAt: Timestamp.fromDate(new Date(fixedNow.getTime() + 6 * 24 * 60 * 60 * 1000)),
     audience: ['*'], readBy: {}, dismissedBy: {}, ...fields,
   });
@@ -38,7 +38,9 @@ test.describe('notifications (audit section 7)', () => {
 
   test('the bell: Tab reaches each dismiss button, and Mark all read clears the badge', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
-    const { id, title } = await seed(testInfo, 'bell', { deepLink: '/chores' });
+    // The bell lists the newest 10. Other specs write notifications with the emulator's
+    // real clock (months after fixedNow), so this one is dated after all of them.
+    const { id, title } = await seed(testInfo, 'bell', { deepLink: '/chores' }, new Date(Date.now() + 24 * 60 * 60 * 1000));
     await page.clock.setFixedTime(fixedNow);
     await page.goto('/');
     await page.getByTestId('notification-bell').click();

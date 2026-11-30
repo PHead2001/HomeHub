@@ -142,7 +142,10 @@ export const pushTtlSeconds = (
 ): number => {
   const day = 24 * 60 * 60;
   if (!dayBased) return day;
-  const midnight = nextLocalTime(now, timeZone, 24 * 60 - 1).getTime() + 60000;
+  // Tomorrow's local midnight, computed directly: going through 23:59 would
+  // pick the following night for a push sent in the day's last minute.
+  const midnight = zonedWallInstant(
+    addDays(localDay(now, timeZone), 1), 0, timeZone);
   return Math.max(60 * 60,
     Math.min(day, Math.round((midnight - now.getTime()) / 1000)));
 };

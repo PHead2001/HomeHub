@@ -858,9 +858,14 @@ export const runHouseholdReminders = async (
       return "resolved";
     }
     if (!resolved && snap.get("title") === digest.title &&
-        snap.get("message") === digest.message) return "unchanged";
+        snap.get("message") === digest.message &&
+        snap.get("category") === digest.category &&
+        snap.get("deepLink") === digest.deepLink) return "unchanged";
+    // Category and link follow the contents: a digest left with pet doses
+    // only is a Pets notice that opens Pets (NO-22).
     tx.update(ref, {
       title: digest.title, message: digest.message,
+      category: digest.category, deepLink: digest.deepLink,
       ...(resolved ? {resolvedAt: null, resolvedBy: null} : {}),
     });
     return resolved ? "reopened" : "updated";
@@ -908,10 +913,12 @@ export const runHouseholdReminders = async (
     let reminderSent = false;
     for (const note of notes) {
       const kept = await ensure(note.id, {
-        category: "chores",
+        // A digest of pet doses only is a Pets notice that opens Pets, so a
+        // member who may see pets but not chores gets it (NO-22).
+        category: note.category,
         title: note.title,
         message: note.message,
-        deepLink: "/chores",
+        deepLink: note.deepLink,
         sourceType: "chore-reminder",
         sourceId: note.sourceId,
         targetUserUid: note.targetUserUid,

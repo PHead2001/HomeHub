@@ -41,6 +41,14 @@ export type ChoreNotification = {
   title: string;
   message: string;
   sourceId: string;
+  /**
+   * Where it is listed and who may see it: "pets" for a digest of pet doses
+   * only (NO-22), so a member who may see pets but not chores gets it and it
+   * opens Pets; "chores" otherwise.
+   */
+  category: "chores" | "pets";
+  /** Where tapping it goes: /pets for a pet-only digest, else /chores. */
+  deepLink: "/chores" | "/pets";
 };
 
 const plural = (count: number, word: string) =>
@@ -179,12 +187,15 @@ export const dailyDigestFor = (
         `${plural(late.length, "chore")} still overdue.`;
   const dosePart = doses > 0 ?
     `${plural(doses, "pet dose")} due ${when}.` : "";
+  const petsOnly = chorePart === "";
   return {
     id: `${person.uid}-${sourceId}`,
     targetUserUid: person.uid,
     title: dailyReminderTitle(onDay.length, late.length, when, doses),
     message: [chorePart, dosePart].filter(Boolean).join(" "),
     sourceId,
+    category: petsOnly ? "pets" : "chores",
+    deepLink: petsOnly ? "/pets" : "/chores",
   };
 };
 

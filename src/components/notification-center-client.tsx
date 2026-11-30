@@ -35,6 +35,7 @@ import {
   notificationFilterOptions,
   notificationSourceLabel,
   type NotificationFilter,
+  unreadNotificationIds,
 } from "@/lib/dashboard/notification-display";
 import type { NotificationUserAction } from "@/lib/types";
 import {
@@ -231,9 +232,9 @@ export function NotificationCenterClient() {
   const [activeFilter, setActiveFilter] = useState<NotificationFilter>("unread");
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  // NO-21: the center reads a page at a time; Load more widens the window.
+  // NO-21: the center shows a page at a time; Load more shows the next. It reads the whole
+  // seven-day window, so the Unread count and Mark all read cover every notification.
   const [pageSize, setPageSize] = useState(CENTER_PAGE_SIZE);
-  const [hasMore, setHasMore] = useState(false);
   // NO-18: only the categories this member may see, plus Household (NO-13).
   const filterOptions = useMemo(() => notificationFilterOptions((permission) => Boolean(permissions[permission])), [permissions]);
   // Same category filter as the bell, applied in the query.
@@ -255,14 +256,12 @@ export function NotificationCenterClient() {
       currentUser.uid,
       sevenDaysAgo,
       categories,
-      pageSize,
     );
 
     const unsubscribe = onSnapshot(
       notificationsQuery,
       (snapshot) => {
         setNotifications(deduplicateNotifications(snapshot.docs.map(parseNotificationDoc)));
-        setHasMore(snapshot.size >= pageSize);
         setIsLoading(false);
       },
       (loadError) => {
@@ -272,7 +271,7 @@ export function NotificationCenterClient() {
     );
 
     return () => unsubscribe();
-  }, [currentUser?.householdId, currentUser?.uid, viewKey, pageSize]);
+  }, [currentUser?.householdId, currentUser?.uid, viewKey]);
 
   const validNotifications = useMemo(() => {
     return notifications.filter((notification) => !isNotificationExpired(notification, now));
@@ -291,9 +290,13 @@ export function NotificationCenterClient() {
     });
   }, [activeFilter, currentUser, permissions, validNotifications]);
 
+  const shownNotifications = useMemo(() => filteredNotifications.slice(0, pageSize), [filteredNotifications, pageSize]);
+  const hasMore = filteredNotifications.length > shownNotifications.length;
+
   const handleDismissVisible = () => {
     if (!currentUser?.uid) return;
-    const activeVisibleIds = filteredNotifications
+    // The cards on screen (the pages shown), as the button says.
+    const activeVisibleIds = shownNotifications
       .filter((notification) => !isNotificationDismissedBy(notification, currentUser.uid))
       .map((notification) => notification.id);
     void dismissNotifications(activeVisibleIds);
@@ -327,17 +330,19 @@ export function NotificationCenterClient() {
   }, [currentUser, permissions, validNotifications]);
 
   const activeVisibleCount = currentUser?.uid
-    ? filteredNotifications.filter((notification) => !isNotificationDismissedBy(notification, currentUser.uid)).length
+    ? shownNotifications.filter((notification) => !isNotificationDismissedBy(notification, currentUser.uid)).length
     : 0;
 
-  // NO-14: every unread notification this member can see, whatever the filter.
+  // NO-14: every unread notification this member can see in the window, whatever the
+  // filter and however many pages are shown.
   const unreadIds = useMemo(() => {
     if (!currentUser?.uid || !currentUser.email) return [];
-    return validNotifications.filter((notification) =>
-      isNotificationVisibleToUser(notification, currentUser)
-      && canSeeCategory(notification.category, (permission) => Boolean(permissions[permission]))
-      && matchesNotificationFilter(notification, "unread", currentUser.uid)).map((notification) => notification.id);
-  }, [currentUser, permissions, validNotifications]);
+    return unreadNotificationIds(notifications, {
+      uid: currentUser.uid,
+      email: currentUser.email,
+      canView: (permission) => Boolean(permissions[permission]),
+    }, now);
+  }, [currentUser, permissions, notifications, now]);
 
   return (
     // NO-16: a readable column on wide screens, with the dismiss button close to the text.
@@ -420,7 +425,7 @@ export function NotificationCenterClient() {
         </Card>
       ) : (
         <div className="space-y-6">
-          {groupNotifications(filteredNotifications, now).map((group) => (
+          {groupNotifications(shownNotifications, now).map((group) => (
             <section key={group.id} aria-labelledby={`notification-group-${group.id}`}>
               <h2 id={`notification-group-${group.id}`} className="mb-2 text-sm font-medium text-muted-foreground">{group.label}</h2>
               {/* Keyed by filter, so switching filters plays the entrance again. */}

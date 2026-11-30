@@ -463,6 +463,9 @@ export function ChoreChartClient() {
     }
     const assignedToDisplayName = memberName(user);
     const fields = assigneeFields(user);
+    // This assignment's own identity (an auto ID): its notification is keyed on it, so
+    // assigning the same chores to the same member again notifies again (NO-11).
+    const assignmentId = doc(choresCollection).id;
     const batch = writeBatch(db);
     let commit = () => batch.commit();
     if (schedule.type === 'recurring') {
@@ -530,7 +533,7 @@ export function ChoreChartClient() {
       await commit();
       if (shouldNotify(user.uid)) {
         try {
-          await setDoc(doc(db, 'households', currentUser.householdId, 'notifications', assignmentNotificationId(templatesToAssign.map(template => template.id).join(','), user.uid)), buildNotificationDocument({
+          await setDoc(doc(db, 'households', currentUser.householdId, 'notifications', assignmentNotificationId(templatesToAssign.map(template => template.id).join(','), user.uid, assignmentId)), buildNotificationDocument({
             householdId: currentUser.householdId,
             category: 'chores',
             title: templatesToAssign.length > 1 ? 'New chores assigned' : 'New chore assigned',
