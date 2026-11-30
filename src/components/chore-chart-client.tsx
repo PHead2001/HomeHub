@@ -556,6 +556,10 @@ export function ChoreChartClient() {
             deepLink: '/chores',
             sourceType: 'chore-assignment',
             sourceId: templatesToAssign.map(template => template.id).join(','),
+            // The assignment is part of the notice's identity too, so the bell never
+            // merges it with an earlier assignment of the same chores (and its read or
+            // dismissed state).
+            stateKey: assignmentId,
             targetUser: user,
           }));
         } catch (notificationError) {

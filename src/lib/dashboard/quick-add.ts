@@ -12,8 +12,8 @@ import { knownFoodType, newestFirst, parsePortion } from '../pets/care';
 import type { FoodType, PortionUnit, PetProfile } from '../pets/types';
 import { parseQuickAdd as parseShoppingEntries, type QuickAddEntry } from '../shopping/items';
 import { readMileage } from './quick-add-numbers';
+import { escapeRegExp } from '../regexp';
 
-const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** Matches `value` only as whole words (a letter or digit on either side does not count). */
 const wholeToken = (value: string) => new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(value.toLowerCase())}(?![\\p{L}\\p{N}])`, 'u');
 const PORTION_UNIT_WORD = /\b(?:cups?|cans?|tins?|pouch(?:es)?|scoops?)\b/i;
@@ -224,7 +224,7 @@ export function findDate(text: string, now: Date, rooms: readonly { name: string
     if (day !== null) {
       // "friday" is the coming Friday (today if it is Friday); "next friday" skips today.
       const date = nextWeekday(now, day, weekday[1]?.trim() === 'next');
-      return { date, consumed: new RegExp(`\\b(next |this |on |by |due )?${weekday[2]}\\b`, 'i') };
+      return { date, consumed: new RegExp(`\\b(next |this |on |by |due )?${escapeRegExp(weekday[2])}\\b`, 'i') };
     }
   }
 
@@ -237,7 +237,7 @@ export function findDate(text: string, now: Date, rooms: readonly { name: string
     let date = new Date(now.getFullYear(), month, day);
     if (date.getMonth() !== month) return null;
     if (date < startOfLocalDay(now)) date = new Date(now.getFullYear() + 1, month, day);
-    return { date, consumed: new RegExp(monthDay[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') };
+    return { date, consumed: new RegExp(escapeRegExp(monthDay[0]), 'i') };
   }
 
   const numeric = new RegExp(`(?<![\\d.]\\s?)\\b(on |by |due )?(\\d{1,2})\\/(\\d{1,2})\\b(?!\\s*${FRACTION_UNIT}\\b)(?!\\s*${inchesAfter(rooms)})(?!\\/)`, 'u').exec(lower);
@@ -248,7 +248,7 @@ export function findDate(text: string, now: Date, rooms: readonly { name: string
     let date = new Date(now.getFullYear(), month, day);
     if (date.getMonth() !== month) return null;
     if (date < startOfLocalDay(now)) date = new Date(now.getFullYear() + 1, month, day);
-    return { date, consumed: new RegExp(numeric[0].replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'), 'i'), weak: true };
+    return { date, consumed: new RegExp(escapeRegExp(numeric[0]), 'i'), weak: true };
   }
   return null;
 }
@@ -319,7 +319,7 @@ export function findAssignee(text: string, context: QuickAddContext): { member: 
   for (const mention of text.matchAll(/(?:^|\s)(?:for\s+|to\s+|@)@?(\p{L}[\p{L}.'-]*)(?![\p{L}\p{N}])/giu)) {
     // Accented names are matched with or without their accents (QA-4).
     const word = foldAccents(mention[1]).replace(/[.'-]+$/, '');
-    const consumed = new RegExp(mention[0].trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const consumed = new RegExp(escapeRegExp(mention[0].trim()), 'i');
     if (word === 'me' || word === 'myself') {
       const self = context.members.find((member) => member.uid === context.viewer.uid);
       if (self) return { member: self, consumed };
@@ -884,11 +884,10 @@ function expandPets(intent: QuickAddIntent | null, text: string, pets: readonly 
 
 /** True when `named` appear together as one list ("Maple and Oreo", "Maple, Oreo & Rex"). */
 function petsListed(text: string, named: readonly QuickAddPet[], pets: readonly QuickAddPet[]): boolean {
-  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const words = [...new Set(named.flatMap((pet) => {
     const full = foldAccents(pet.name);
     return [full, ...full.split(/[^\p{L}\p{N}]+/u).filter((word) => word.length >= 2)];
-  }))].sort((a, b) => b.length - a.length).map(escape);
+  }))].sort((a, b) => b.length - a.length).map(escapeRegExp);
   if (words.length === 0) return false;
   const name = `(?:${words.join('|')})`;
   const run = new RegExp(`(?<![\\p{L}\\p{N}])${name}(?:\\s*(?:,\\s*(?:and\\s+|&\\s*)?|\\s(?:and|&)\\s+)${name})+(?![\\p{L}\\p{N}])`, 'gu');
