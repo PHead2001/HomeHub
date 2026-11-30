@@ -37,6 +37,7 @@ import {
   membershipChangeNotice,
   membershipReducer,
   membershipView,
+  guestPassHolder,
   stalePointerFor,
   MEMBERSHIP_LOAD_TIMEOUT_MS,
   type AccessEnd,
@@ -128,6 +129,12 @@ interface AuthContextType {
   /** True when membership could not be loaded for an operational reason (offline, timeout). */
   householdLoadFailed: boolean;
   retryHouseholdLoad: () => void;
+  /**
+   * Your own active record when it carries a guest pass (HO-14), even while the household
+   * is still loading: an ended pass can no longer read the household document, so
+   * `currentMember` may stay null (`guestPassHolder`).
+   */
+  guestPassMember: HouseholdMember | null;
   /**
    * Set when access to a household ended while this session knew the membership
    * (removed, a join request declined, or the household deleted). Its data is already
@@ -464,6 +471,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const currentMember = view.member;
   const householdLoading = profile ? view.phase === 'loading' : loading;
   const householdLoadFailed = view.phase === 'failed';
+  const guestPassMember = useMemo(() => guestPassHolder(membership, uid, profileHouseholdId), [membership, profileHouseholdId, uid]);
 
   // Nothing usable in time (a slow or absent connection with nothing cached): offer a retry.
   // The listeners keep running, so a late answer still opens the app.
@@ -1000,6 +1008,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     retryProfileLoad,
     householdLoadFailed,
     retryHouseholdLoad,
+    guestPassMember,
     membershipEnded: view.ended,
     dismissMembershipEnded,
     signInWithGoogle,

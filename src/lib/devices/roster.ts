@@ -7,7 +7,7 @@
 // action, so a stale roster can never credit an ineligible person.
 
 import { effectivePermissions } from '@/lib/household-policy';
-import { guestPassEnded, isGuestIdentityUid } from '@/lib/guest-pass';
+import { accessUntilMs, guestPassEnded, isGuestIdentityUid } from '@/lib/guest-pass';
 import type { HouseholdPermission, PermissionOverrides } from '@/lib/types';
 import { policyPermits, type DeviceCapabilityPolicy } from '@/lib/devices/action-policy';
 
@@ -42,7 +42,23 @@ const nameOf = (data: Record<string, unknown>): string => {
   return raw.slice(0, 40);
 };
 
-export function rosterFrom(docs: ReadonlyArray<{ id: string; data: Record<string, unknown> }>, nowMs: number = Date.now()): RosterPerson[] {
+/** A membership record as the tablet's `members` listener delivers it. */
+export type RosterDoc = { id: string; data: Record<string, unknown> };
+
+/**
+ * When the roster next changes by time alone: the earliest guest pass end after `nowMs`,
+ * or null. No snapshot arrives when a pass ends, so the tablet rebuilds the roster then.
+ */
+export function nextPassEndAt(docs: ReadonlyArray<RosterDoc>, nowMs: number): number | null {
+  let next: number | null = null;
+  for (const { data } of docs) {
+    const until = accessUntilMs(data.accessUntil);
+    if (until !== null && until > nowMs && (next === null || until < next)) next = until;
+  }
+  return next;
+}
+
+export function rosterFrom(docs: ReadonlyArray<RosterDoc>, nowMs: number = Date.now()): RosterPerson[] {
   const people: RosterPerson[] = [];
   for (const { id, data } of docs) {
     const role = data.role;

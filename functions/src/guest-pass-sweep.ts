@@ -3,7 +3,11 @@
 // pass already grants nothing (rules, server actions, push); this removes the
 // record without anyone opening the app, as the Household page's
 // expireGuestPassesAction also does. One transaction per record, which
-// re-reads it and removes it only if its pass has still ended.
+// re-reads it and removes it only if its pass has still ended. An account is
+// removed as removeAccountInTransaction removes one (shared/departure.ts):
+// chores and templates assigned by email or uid (never one an older client
+// reassigned to someone else), legacy stats keys folded, the email's settled
+// identity recorded, a legacy memberEmails entry dropped.
 
 import {
   FieldValue,
@@ -13,6 +17,13 @@ import {
   type Firestore,
 } from "firebase-admin/firestore";
 import {unassignedChoreFields} from "./shared/assignee";
+import {contactEmailOf} from "./shared/member-contact";
+import {
+  FORMER_MEMBERS_PATH,
+  departedIdentityFields,
+  departingStatsUpdates,
+  ownedAssignments,
+} from "./shared/departure";
 import {guestPassCurrent} from "./push-policy";
 
 /**
@@ -47,22 +58,41 @@ export const sweepEndedGuestPasses = async (
       if (guestPassCurrent(member.get("accessUntil"), now.getTime())) {
         return false;
       }
-      const email = contact.exists && typeof contact.get("email") === "string" ?
-        contact.get("email") as string : "";
+      // As removeAccountInTransaction (src/lib/server/household-membership.ts):
+      // the contact document's email, else one left on an older record.
+      const email =
+        contactEmailOf(contact.exists ? contact.data() : undefined) ||
+        (typeof member.get("email") === "string" ?
+          (member.get("email") as string).trim() : "");
       const profileRef = email ? db.collection("users").doc(email) : null;
       const devices = await tx.get(house.collection("devices"));
-      const [profile, chores, templates, sessions, guards] = await Promise.all([
+      // Assigned by email (older clients) or by uid; open chores only.
+      const openChores = house.collection("chores")
+        .where("isCompleted", "==", false);
+      const templateCol = house.collection("chore-templates");
+      const [profile, choresByUid, choresByEmail, templatesByUid,
+        templatesByEmail, stats, ops, sessions, guards] = await Promise.all([
         profileRef ? tx.get(profileRef) : Promise.resolve(null),
-        tx.get(house.collection("chores")
-          .where("assignedToUid", "==", uid)
-          .where("isCompleted", "==", false)),
-        tx.get(house.collection("chore-templates")
-          .where("assignedToUid", "==", uid)),
+        tx.get(openChores.where("assignedToUid", "==", uid)),
+        email ? tx.get(openChores.where("assignedToEmail", "==", email)) :
+          Promise.resolve(null),
+        tx.get(templateCol.where("assignedToUid", "==", uid)),
+        email ? tx.get(templateCol.where("assignedToEmail", "==", email)) :
+          Promise.resolve(null),
+        email ? tx.get(house.collection("stats")) : Promise.resolve(null),
+        email ? tx.get(house.collection(FORMER_MEMBERS_PATH[0])
+          .doc(FORMER_MEMBERS_PATH[1])) : Promise.resolve(null),
         Promise.all(devices.docs.map((d) => tx.get(
           d.ref.collection("pinSessions").where("memberUid", "==", uid)))),
         Promise.all(devices.docs.map((d) =>
           tx.get(d.ref.collection("pinGuards").doc(uid)))),
       ]);
+      // A record found by uid that an older client reassigned by email only
+      // is someone else's now, and is left alone.
+      const chores = ownedAssignments(
+        choresByEmail?.docs ?? [], choresByUid.docs, email);
+      const templates = ownedAssignments(
+        templatesByEmail?.docs ?? [], templatesByUid.docs, email);
       const iso = now.toISOString();
       const deletions: DocumentReference[] = [
         memberRef,
@@ -79,17 +109,34 @@ export const sweepEndedGuestPasses = async (
           {householdId: null, role: "member", permissions: {}},
           {merge: true});
       }
-      chores.docs.forEach((d) => tx.update(d.ref, {
+      chores.forEach((d) => tx.update(d.ref, {
         ...unassignedChoreFields(),
         assignedToEmail: FieldValue.delete(),
       }));
-      templates.docs.forEach((d) => tx.update(d.ref, {
+      templates.forEach((d) => tx.update(d.ref, {
         assignedToUid: FieldValue.delete(),
         assignedToEmail: FieldValue.delete(),
         ...(d.get("recurrence") && typeof d.get("recurrence") === "object" ?
           {"recurrence.assignedToEmail": FieldValue.delete()} : {}),
       }));
-      tx.update(house, {updatedAt: iso});
+      // Their archived credit and email-only completions stay one score
+      // (as on removal): legacy stats keys fold into their uid, and their
+      // uid is recorded as the settled identity of their email.
+      if (stats) {
+        departingStatsUpdates(stats.docs, uid, email)
+          .forEach(({doc, fields}) => tx.update(doc.ref, fields));
+      }
+      if (ops) {
+        const settled = departedIdentityFields(
+          ops.exists ? ops.data() : undefined, uid, email, now);
+        if (settled) tx.set(ops.ref, settled, {merge: true});
+      }
+      const memberEmails = home.get("memberEmails");
+      tx.update(house, {
+        updatedAt: iso,
+        ...(email && Array.isArray(memberEmails) ?
+          {memberEmails: FieldValue.arrayRemove(email)} : {}),
+      });
       const until = member.get("accessUntil");
       const untilMs = until && typeof until.toMillis === "function" ?
         until.toMillis() : null;

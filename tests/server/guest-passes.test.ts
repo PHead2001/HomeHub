@@ -11,6 +11,8 @@ import { authorizeHouseholdAction } from '../../src/ai/action-auth';
 import { setMyPin } from '../../src/lib/server/pins';
 import { sweepEndedGuestPasses } from '../../functions/src/guest-pass-sweep';
 import { house } from './device-actor-helpers';
+import { choreStatsAssigneeKey, choreStatsMemberKey } from '../../functions/src/shared/ids';
+import { formerMemberKey } from '../../functions/src/shared/former-member';
 
 // Tablet guest passes (audit HO-24, WT-21; src/lib/server/guest-passes.ts): a temporary
 // face with no account, allowed only what the pass says, until `accessUntil`.
@@ -161,5 +163,36 @@ describe('an ended account guest pass is refused by every server path (HO-14 rev
     // A second run finds nothing.
     assert.equal(await sweepEndedGuestPasses(adminDb, H, new Date()), 0);
     await adminDb.collection('users').doc(visitor.email).delete();
+  });
+
+  test('the sweep removes an account pass as removal does: email-only assignments, reassigned chores kept, credit settled', async () => {
+    await setPass(-1000);
+    const memberRef = house(H).collection('members').doc(visitor.uid);
+    await memberRef.collection('private').doc('contact').set({ email: visitor.email, updatedAt: NOW.toISOString() });
+    const chores = house(H).collection('chores');
+    const templates = house(H).collection('chore-templates');
+    // Written by an older client: by email only.
+    await chores.doc('vee-email').set({ task: 'Sweep', assignedToEmail: visitor.email, isCompleted: false });
+    await templates.doc('vee-email-t').set({ task: 'Weekly', assignedToEmail: visitor.email, recurrence: { assignedToEmail: visitor.email } });
+    // Reassigned by an older client, which rewrote only the email: Max's now.
+    await chores.doc('moved').set({ task: 'Dishes', assignedToUid: visitor.uid, assignedToEmail: member.email, isCompleted: false });
+    await templates.doc('moved-t').set({ task: 'Bins', assignedToUid: visitor.uid, assignedToEmail: member.email });
+    // Archived credit under the legacy email-derived key.
+    const legacy = choreStatsAssigneeKey(visitor.email);
+    await house(H).collection('stats').doc('chores-2026').set({ year: 2026, completed: 3, byAssignee: { [legacy]: 3 }, names: { [legacy]: 'Vee' } });
+
+    assert.equal(await sweepEndedGuestPasses(adminDb, H, new Date()), 1);
+    assert.equal((await chores.doc('vee-email').get()).get('assignedToUid'), '');
+    assert.equal((await chores.doc('vee-email').get()).get('assignedToEmail'), undefined);
+    assert.equal((await templates.doc('vee-email-t').get()).get('assignedToEmail'), undefined);
+    assert.equal((await templates.doc('vee-email-t').get()).get('recurrence.assignedToEmail'), undefined);
+    assert.equal((await chores.doc('moved').get()).get('assignedToEmail'), member.email, 'someone else\'s chore is left alone');
+    assert.equal((await chores.doc('moved').get()).get('assignedToUid'), visitor.uid);
+    assert.equal((await templates.doc('moved-t').get()).get('assignedToEmail'), member.email);
+    const stats = (await house(H).collection('stats').doc('chores-2026').get()).data();
+    assert.deepEqual(stats?.byAssignee, { [choreStatsMemberKey(visitor.uid)]: 3 });
+    const ops = (await house(H).collection('ops').doc('former-members').get()).data();
+    assert.equal(typeof ops?.secret, 'string');
+    assert.equal(ops?.identities?.[formerMemberKey(ops.secret, visitor.email)], visitor.uid);
   });
 });

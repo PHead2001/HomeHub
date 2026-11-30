@@ -297,6 +297,24 @@ export const householdUpkeep = onSchedule(
       refreshedNotifications: 0,
       resolvedNotifications: 0, reopenedNotifications: 0};
     for (const household of households.docs) {
+      // Guest passes that ended (HO-14): removed without anyone opening the
+      // app, before the reminders, so an ended pass never takes a rotation
+      // turn (the reminders also skip it). Isolated, so a failure never
+      // blocks the reminders below.
+      try {
+        const ended = await sweepEndedGuestPasses(db, household.id, now);
+        if (ended > 0) {
+          logger.info("Removed ended guest passes.", {
+            householdId: household.id, removed: ended,
+          });
+        }
+      } catch (error) {
+        totals.failed++;
+        logger.error("Guest pass sweep failed.", {
+          householdId: household.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       try {
         const result = await runHouseholdReminders(db, household.id, now, ts);
         // Pushes held for the morning or for quiet hours whose time has come.
@@ -312,22 +330,6 @@ export const householdUpkeep = onSchedule(
       } catch (error) {
         totals.failed++;
         logger.error("Household upkeep failed.", {
-          householdId: household.id,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-      // Guest passes that ended (HO-14): removed without anyone opening the
-      // app. Isolated, so a failure never blocks the reminders above.
-      try {
-        const ended = await sweepEndedGuestPasses(db, household.id, now);
-        if (ended > 0) {
-          logger.info("Removed ended guest passes.", {
-            householdId: household.id, removed: ended,
-          });
-        }
-      } catch (error) {
-        totals.failed++;
-        logger.error("Guest pass sweep failed.", {
           householdId: household.id,
           error: error instanceof Error ? error.message : String(error),
         });

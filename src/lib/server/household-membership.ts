@@ -12,9 +12,7 @@ import {
   isGuestIdentityUid,
   readGuestPassHours,
 } from '@/lib/guest-pass';
-import { foldLegacyStatsKeys, readChoreStats } from '@functions/shared/chore-stats';
-import { formerMemberKey } from '@functions/shared/former-member';
-import { randomBytes } from 'node:crypto';
+import { departedIdentityFields, departingStatsUpdates, ownedAssignments } from '@functions/shared/departure';
 import {
   canAssignRole,
   canEditPermissions,
@@ -378,17 +376,8 @@ type QueryDoc = FirebaseFirestore.QueryDocumentSnapshot;
  * else was reassigned by an older build (which rewrites only the email), so it
  * is no longer theirs and is skipped (functions/src/shared/assignee.ts).
  */
-const assignedDocs = (byEmail: QuerySnap | null, byUid: QuerySnap, email: string): QueryDoc[] => {
-  const found = new Map<string, QueryDoc>();
-  byEmail?.docs.forEach(d => found.set(d.ref.path, d));
-  const own = email.trim().toLowerCase();
-  byUid.docs.forEach(d => {
-    const stored = d.get('assignedToEmail');
-    const other = typeof stored === 'string' && stored.trim() !== '' && stored.trim().toLowerCase() !== own;
-    if (!other) found.set(d.ref.path, d);
-  });
-  return [...found.values()];
-};
+const assignedDocs = (byEmail: QuerySnap | null, byUid: QuerySnap, email: string): QueryDoc[] =>
+  ownedAssignments(byEmail?.docs ?? [], byUid.docs, email);
 
 /**
  * Households no longer list member emails (member privacy release C). A household
@@ -440,14 +429,8 @@ const recordDepartedIdentity = (
   email: string | null | undefined,
   now: Date,
 ) => {
-  if (!uid || typeof email !== 'string' || !email.trim()) return;
-  const stored = opsSnap.exists ? opsSnap.get('secret') : undefined;
-  const secret = typeof stored === 'string' && stored.trim() ? stored.trim() : randomBytes(32).toString('base64');
-  const key = formerMemberKey(secret, email);
-  transaction.set(formerMembersRef(householdRef), {
-    ...(typeof stored === 'string' && stored.trim() ? {} : { secret, createdAt: now }),
-    identities: { [key]: uid },
-  }, { merge: true });
+  const fields = departedIdentityFields(opsSnap.exists ? opsSnap.data() : undefined, uid, email, now);
+  if (fields) transaction.set(formerMembersRef(householdRef), fields, { merge: true });
 };
 
 const foldDepartingStatsKey = (
@@ -456,16 +439,7 @@ const foldDepartingStatsKey = (
   uid: string,
   email: string | null | undefined,
 ) => {
-  if (!uid || typeof email !== 'string' || !email.trim()) return;
-  for (const statsDoc of statsSnap.docs) {
-    const year = Number(statsDoc.id.replace(/^chores-/, ''));
-    if (!/^chores-\d{4}$/.test(statsDoc.id)) continue;
-    const before = readChoreStats(statsDoc.data(), year);
-    const after = foldLegacyStatsKeys({ ...before, aliases: undefined }, [{ uid, email }]);
-    if (JSON.stringify(after.byAssignee) === JSON.stringify(before.byAssignee) &&
-      JSON.stringify(after.names) === JSON.stringify(before.names)) continue;
-    transaction.update(statsDoc.ref, { byAssignee: after.byAssignee, names: after.names });
-  }
+  departingStatsUpdates(statsSnap.docs, uid, email).forEach(({ doc, fields }) => transaction.update(doc.ref, fields));
 };
 
 /** Unassigns a recurring template (it stops generating chores). */

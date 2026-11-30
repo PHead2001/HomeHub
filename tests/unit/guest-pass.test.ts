@@ -16,6 +16,12 @@ import {
 } from '../../src/lib/guest-pass';
 import { canTransferOwnership } from '../../src/lib/household-policy';
 import { guestPassCurrent, isApprovedMemberAt } from '../../functions/src/push-policy';
+import { nextPassEndAt } from '../../src/lib/devices/roster';
+import { guestPassHolder, initialMembershipState, membershipView, type LiveMembershipState } from '../../src/lib/auth/live-membership';
+import { departedIdentityFields, departingStatsUpdates, ownedAssignments } from '../../functions/src/shared/departure';
+import { formerMemberKey } from '../../functions/src/shared/former-member';
+import { choreStatsAssigneeKey, choreStatsMemberKey } from '../../functions/src/shared/ids';
+import type { HouseholdMember } from '../../src/lib/types';
 
 const NOW = Date.parse('2026-08-01T12:00:00.000Z');
 const ts = (ms: number) => ({ toMillis: () => ms });
@@ -88,5 +94,65 @@ describe('guest passes (HO-14, HO-24)', () => {
     const at = Date.parse('2026-08-01T15:00:00.000Z'); // 10:00 AM in Chicago
     assert.equal(passUntilText(Date.parse('2026-08-02T04:00:00.000Z'), at, 'America/Chicago'), 'until 11:00 PM');
     assert.equal(passUntilText(Date.parse('2026-08-03T04:00:00.000Z'), at, 'America/Chicago'), 'until Sun, Aug 2, 11:00 PM');
+  });
+
+  test('a wall tablet knows when its roster next changes: the earliest pass end still ahead', () => {
+    const docs = [
+      { id: 'u-adult', data: { role: 'member' } },
+      { id: 'guest_A', data: { role: 'guest', kind: 'identity', accessUntil: ts(NOW + 2 * 3_600_000) } },
+      { id: 'guest_B', data: { role: 'guest', kind: 'identity', accessUntil: ts(NOW + 3_600_000) } },
+      { id: 'guest_C', data: { role: 'guest', kind: 'identity', accessUntil: ts(NOW - 1) } },
+    ];
+    assert.equal(nextPassEndAt(docs, NOW), NOW + 3_600_000);
+    assert.equal(nextPassEndAt(docs, NOW + 3_600_000), NOW + 2 * 3_600_000);
+    assert.equal(nextPassEndAt(docs, NOW + 2 * 3_600_000), null);
+    assert.equal(nextPassEndAt([], NOW), null);
+  });
+
+  test('an ended pass is shown even while the household document it can no longer read is loading', () => {
+    const guest = { uid: 'g', role: 'guest', status: 'active', accessUntil: ts(NOW - 1) } as unknown as HouseholdMember;
+    const state: LiveMembershipState = { ...initialMembershipState, uid: 'g', householdId: 'h', member: guest, memberFromServer: true };
+    assert.equal(membershipView(state, 'g', 'h', true).member, null, 'the household never arrives');
+    assert.equal(guestPassHolder(state, 'g', 'h'), guest);
+    assert.equal(guestPassHolder(state, 'other', 'h'), null);
+    assert.equal(guestPassHolder(state, 'g', 'elsewhere'), null);
+    assert.equal(guestPassHolder({ ...state, member: { ...guest, accessUntil: undefined } }, 'g', 'h'), null);
+    assert.equal(guestPassHolder({ ...state, member: { ...guest, role: 'newuser' } }, 'g', 'h'), null);
+    assert.equal(guestPassHolder({ ...state, ended: { householdId: 'h', reason: 'removed' } }, 'g', 'h'), null);
+  });
+
+  test('departure: assignments by email are theirs; by uid only unless an older client moved them to someone else', () => {
+    const doc = (path: string, fields: Record<string, unknown>) => ({ ref: { path }, get: (field: string) => fields[field] });
+    const byEmail = [doc('c/email-only', { assignedToEmail: 'vee@x.test' })];
+    const byUid = [
+      doc('c/uid-only', { assignedToUid: 'v' }),
+      doc('c/same', { assignedToUid: 'v', assignedToEmail: 'VEE@x.test ' }),
+      doc('c/moved', { assignedToUid: 'v', assignedToEmail: 'max@x.test' }),
+      doc('c/email-only', { assignedToEmail: 'vee@x.test' }),
+    ];
+    assert.deepEqual(ownedAssignments(byEmail, byUid, 'vee@x.test').map(d => d.ref.path), ['c/email-only', 'c/uid-only', 'c/same']);
+    assert.deepEqual(ownedAssignments([], byUid.slice(0, 3), '').map(d => d.ref.path), ['c/uid-only'], 'no email known: any stored email means moved');
+  });
+
+  test('departure: the email settles to the uid under the household secret, and legacy stats fold into the uid key', () => {
+    const at = new Date(NOW);
+    assert.equal(departedIdentityFields(undefined, 'v', '', at), null);
+    const fresh = departedIdentityFields(undefined, 'v', 'vee@x.test', at)!;
+    assert.equal(typeof fresh.secret, 'string');
+    assert.equal(fresh.createdAt, at);
+    assert.deepEqual(fresh.identities, { [formerMemberKey(fresh.secret as string, 'vee@x.test')]: 'v' });
+    const kept = departedIdentityFields({ secret: 's3cret' }, 'v', 'vee@x.test', at)!;
+    assert.deepEqual(kept, { identities: { [formerMemberKey('s3cret', 'vee@x.test')]: 'v' } });
+
+    const legacy = choreStatsAssigneeKey('vee@x.test');
+    const stats = [
+      { id: 'chores-2026', data: () => ({ year: 2026, completed: 3, byAssignee: { [legacy]: 3 }, names: { [legacy]: 'Vee' } }) },
+      { id: 'chores-2025', data: () => ({ year: 2025, completed: 1, byAssignee: { other: 1 }, names: { other: 'O' } }) },
+      { id: 'notes', data: () => ({}) },
+    ];
+    const updates = departingStatsUpdates(stats, 'v', 'vee@x.test');
+    assert.deepEqual(updates.map(u => u.doc.id), ['chores-2026']);
+    assert.deepEqual(updates[0].fields.byAssignee, { [choreStatsMemberKey('v')]: 3 });
+    assert.deepEqual(departingStatsUpdates(stats, 'v', null), []);
   });
 });
