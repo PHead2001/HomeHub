@@ -405,6 +405,22 @@ describe('activity filters and invite history (HO-20, HO-22, HO-28)', () => {
     assert.equal(inviteHistory([active, ...old], now, true).hidden, 0);
   });
 
+  it('keeps an active code that the bounded history query cut off', async () => {
+    const { mergeInviteLists, inviteHistory, INVITE_LIST_LIMIT } = await import('../../src/components/household/household-model');
+    const now = new Date('2026-08-01T12:00:00.000Z');
+    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000).toISOString();
+    // The oldest code is still usable; 25 newer ones (used or revoked) fill the history window.
+    const activeOld = { id: 'A', createdAt: at(-20), expiresAt: at(10), useCount: 0, maxUses: 1 };
+    const recent = Array.from({ length: INVITE_LIST_LIMIT }, (_, i) => ({ id: `R${i}`, createdAt: at(-19 + i * 0.5), expiresAt: at(11), useCount: 0, maxUses: 1, revokedAt: at(-1) }))
+      .reverse();
+    const unexpired = [activeOld, ...recent.slice(0, 3)];
+    const merged = mergeInviteLists(recent, unexpired);
+    assert.equal(merged.length, INVITE_LIST_LIMIT + 1, 'each code once');
+    assert.equal(merged[merged.length - 1].id, 'A', 'newest first');
+    assert.ok(inviteHistory(merged, now).shown.some((invite) => invite.id === 'A'), 'the active code is listed');
+    assert.deepEqual(mergeInviteLists([], []), []);
+  });
+
   it('shows the exact time beside the relative one, in the household zone', async () => {
     const { absoluteTime } = await import('../../src/components/household/household-model');
     assert.equal(absoluteTime('2026-08-01T15:05:00.000Z', 'America/Chicago'), 'Aug 1, 10:05 AM');

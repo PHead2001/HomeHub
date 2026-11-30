@@ -464,8 +464,22 @@ export function filterAuditLogs<T extends Pick<AuditLog, 'action'>>(logs: readon
 
 /** Entries the Activity tab reads per page; "Load more" asks for the next page (HO-22). */
 export const AUDIT_PAGE_SIZE = 50;
-/** Newest invite codes the Invite Codes tab reads (HO-22); codes last 30 minutes, so every active one is among them. */
+/**
+ * Newest invite codes the Invite Codes tab reads as history (HO-22). Codes that can still
+ * be redeemed are read by a second, unbounded query (`expiresAt` in the future), so a burst
+ * of new codes never pushes an active one out of the list.
+ */
 export const INVITE_LIST_LIMIT = 25;
+
+/** The bounded history and the still-unexpired codes as one list, each code once, newest first. */
+export function mergeInviteLists<T extends { id: string; createdAt: string }>(recent: readonly T[], unexpired: readonly T[]): T[] {
+  const byId = new Map<string, T>();
+  for (const invite of recent) byId.set(invite.id, invite);
+  // The unexpired listener's copy wins: both read the same document, and it is the one
+  // that is never cut off by the history limit.
+  for (const invite of unexpired) byId.set(invite.id, invite);
+  return [...byId.values()].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+}
 /** Used, expired or revoked codes shown before "Show older" (HO-20). */
 export const INVITE_HISTORY_SHOWN = 5;
 

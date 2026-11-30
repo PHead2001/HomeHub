@@ -6,7 +6,7 @@ import { db } from '@/lib/firebase';
 import { inviteDateToIso } from '@/lib/invite-codes';
 import type { AuditLog, HouseholdMember, InviteCode } from '@/lib/types';
 import { withContactEmails } from '@functions/shared/member-contact';
-import { AUDIT_PAGE_SIZE, INVITE_LIST_LIMIT, choreStatsByMember, mergeChoresById, sortMembers, startOfNextWeek, startOfWeek, type ChoreLike, type MemberChoreStats } from './household-model';
+import { AUDIT_PAGE_SIZE, INVITE_LIST_LIMIT, choreStatsByMember, mergeInviteLists, mergeChoresById, sortMembers, startOfNextWeek, startOfWeek, type ChoreLike, type MemberChoreStats } from './household-model';
 
 type ChoreParts = { key: string; open?: ChoreLike[]; server?: ChoreLike[]; legacy?: ChoreLike[]; failed?: boolean };
 
@@ -63,7 +63,8 @@ export function useHouseholdLiveData({ householdId: requestedHouseholdId, enable
   const householdId = enabled ? requestedHouseholdId : undefined;
   const [rawMembers, setRawMembers] = useState<HouseholdMember[] | null>(null);
   const [membersFailed, setMembersFailed] = useState(false);
-  const [invites, setInvites] = useState<InviteCode[]>([]);
+  // Invite codes from two listeners, tagged with the household they were read for.
+  const [inviteParts, setInviteParts] = useState<{ householdId: string; recent: InviteCode[]; unexpired: InviteCode[] }>({ householdId: '', recent: [], unexpired: [] });
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [auditHasMore, setAuditHasMore] = useState(false);
   const [weekStart, setWeekStart] = useState(() => startOfWeek(new Date(), weekStartsOn));
@@ -116,16 +117,33 @@ export function useHouseholdLiveData({ householdId: requestedHouseholdId, enable
 
   useEffect(() => {
     if (!householdId || !canListInvites) return;
-    return onSnapshot(
-      // The newest codes only (HO-22; composite index householdId + createdAt desc in
-      // firestore.indexes.json). Codes last 30 minutes, so every active one is among them.
-      query(collection(db, 'inviteCodes'), where('householdId', '==', householdId), orderBy('createdAt', 'desc'), limit(INVITE_LIST_LIMIT)),
-      (snapshot) => setInvites(snapshot.docs
-        .map((d) => ({ ...d.data(), id: d.id, expiresAt: inviteDateToIso(d.data().expiresAt) }) as InviteCode)
-        .sort(byNewest)),
+    const read = (part: 'recent' | 'unexpired', q: Query) => onSnapshot(
+      q,
+      (snapshot) => {
+        const codes = snapshot.docs.map((d) => ({ ...d.data(), id: d.id, expiresAt: inviteDateToIso(d.data().expiresAt) }) as InviteCode);
+        setInviteParts((prev) => ({
+          ...(prev.householdId === householdId ? prev : { householdId, recent: [], unexpired: [] }),
+          [part]: codes,
+        }));
+      },
       (error) => console.error('Failed to load invite codes', error),
     );
+    const codes = collection(db, 'inviteCodes');
+    const stops = [
+      // History: the newest codes only (HO-22; composite index householdId + createdAt desc
+      // in firestore.indexes.json).
+      read('recent', query(codes, where('householdId', '==', householdId), orderBy('createdAt', 'desc'), limit(INVITE_LIST_LIMIT))),
+      // Every code that has not expired yet, however many were made since (composite index
+      // householdId + expiresAt), so an active code is never cut off by the history limit.
+      // Codes with a legacy ISO-string expiry are not matched; they expired long ago.
+      read('unexpired', query(codes, where('householdId', '==', householdId), where('expiresAt', '>', Timestamp.now()))),
+    ];
+    return () => stops.forEach((stop) => stop());
   }, [canListInvites, householdId]);
+  const invites = useMemo(
+    () => (inviteParts.householdId === householdId ? mergeInviteLists(inviteParts.recent, inviteParts.unexpired) : []),
+    [householdId, inviteParts],
+  );
 
   useEffect(() => {
     if (!householdId || !canReadAudit) return;
