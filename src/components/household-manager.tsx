@@ -20,6 +20,7 @@ import { deletionNameField, deletionNameSuggestion, finishDeletingError, finishD
 import { HOUSEHOLD_NAME_MAX, formatInviteInput, householdNameError, inviteCodeError } from '@/components/household/household-model';
 import { JOIN_CODE_EVENT, forgetJoinCode, pendingJoinCode } from '@/lib/invite-link';
 import { accessUntilMs, guestPassEnded } from '@/lib/guest-pass';
+import { useServerClock } from '@/components/household/use-server-now';
 import {
   Card,
   CardContent,
@@ -339,17 +340,15 @@ export function HouseholdManager({ children }: HouseholdManagerProps) {
   const [isJoining, setIsJoining] = useState(false);
   // Re-render when a guest pass ends (no snapshot arrives when time passes). The pass is
   // read from the record itself, which stays readable after the end even when the
-  // household document no longer is (then `currentMember` is still loading).
+  // household document no longer is (then `currentMember` is still loading). The end is
+  // judged by the server's clock (`useServerClock`, moving on every 15 s while the pass
+  // runs), never by a device clock that may be ahead: the screen's Continue leaves the
+  // household, so it must not appear while the server still accepts the pass.
   const passMember = currentMember ?? guestPassMember;
   const passUntil = accessUntilMs(passMember?.accessUntil);
-  const [clock, setClock] = useState(() => Date.now());
-  useEffect(() => {
-    if (passUntil === null) return;
-    const wait = Math.max(0, passUntil - Date.now() + 250);
-    const timer = window.setTimeout(() => setClock(Date.now()), Math.min(wait, 2 ** 31 - 1));
-    return () => window.clearTimeout(timer);
-  }, [passUntil]);
-  const passEnded = Boolean(passMember && (passMember.status ?? 'active') === 'active' && guestPassEnded(passMember, clock));
+  const passClock = useServerClock(passUntil !== null, (now) => (passUntil !== null && now.getTime() < passUntil ? String(passUntil) : ''));
+  const passEnded = Boolean(passMember && (passMember.status ?? 'active') === 'active' && passClock.settled &&
+    guestPassEnded(passMember, passClock.now.getTime()));
 
   // Access ended while this page was open (or since the last visit): the household's
   // data is already gone from this device. Explain it once, then onboarding.
