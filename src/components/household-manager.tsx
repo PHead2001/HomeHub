@@ -321,7 +321,7 @@ function CancelJoinRequest({ householdName, onCancel }: { householdName: string;
 }
 
 export function HouseholdManager({ children }: HouseholdManagerProps) {
-  const { currentUser, household, currentMember, householdLoading, householdLoadFailed, retryHouseholdLoad, membershipEnded, dismissMembershipEnded, createHousehold, joinHousehold, leaveHousehold, deleteHousehold, logout } = useAuth();
+  const { currentUser, household, currentMember, householdLoading, householdLoadFailed, retryHouseholdLoad, guestPassEnded, membershipEnded, dismissMembershipEnded, createHousehold, joinHousehold, leaveHousehold, deleteHousehold, logout } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
   // Screens are keyed by account and household: another household, or another person in
@@ -336,6 +336,11 @@ export function HouseholdManager({ children }: HouseholdManagerProps) {
   }
   const [isCreating, setIsCreating] = useState(false);
   const [isJoining, setIsJoining] = useState(false);
+  // A guest pass that has ended (HO-14), by the server's clock (AuthProvider's
+  // `guestPassEnded`): read from the record itself, which stays readable after the end even
+  // when the household document no longer is. Never by a device clock that may be ahead:
+  // the screen's Continue leaves the household.
+  const passEnded = guestPassEnded;
 
   // Access ended while this page was open (or since the last visit): the household's
   // data is already gone from this device. Explain it once, then onboarding.
@@ -362,6 +367,35 @@ export function HouseholdManager({ children }: HouseholdManagerProps) {
             >
               Continue
             </Button>
+            <Button variant="link" className="text-primary" onClick={logout}>
+              <LogOut className="mr-2 h-4 w-4" />
+              Sign Out
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
+  // A guest pass that has ended (HO-14): the rules already refuse everything; say so,
+  // and let the person leave (the household's sweep removes the record anyway).
+  if (currentUser && passEnded) {
+    return (
+      <Dialog open={true} onOpenChange={() => {}}>
+        <DialogContent
+          className="max-w-md"
+          onInteractOutside={(e) => e.preventDefault()}
+          onEscapeKeyDown={(e) => e.preventDefault()}
+          hideClose
+        >
+          <DialogHeader>
+            <DialogTitle className="font-headline text-2xl text-center">Your guest pass has ended</DialogTitle>
+            <DialogDescription className="text-center text-base">
+              {`Your access to ${household?.name || 'this household'} was time-limited and has run out. Ask an owner or admin if you need another pass.`}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3 pt-2">
+            <Button onClick={() => { void leaveHousehold(); }}>Continue</Button>
             <Button variant="link" className="text-primary" onClick={logout}>
               <LogOut className="mr-2 h-4 w-4" />
               Sign Out

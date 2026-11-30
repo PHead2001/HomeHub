@@ -59,6 +59,7 @@ import {
 } from "./shared/medication-reminders";
 import {normalizeRecurrence, upcomingOccurrences} from "./shared/recurrence";
 import {withContactEmails} from "./shared/member-contact";
+import {guestPassCurrent} from "./push-policy";
 import {
   DEVICE_UID_PREFIX, finishRevocationForRecord, type DeviceAuthClient,
 } from "./shared/device-revocation";
@@ -437,7 +438,10 @@ export const runHouseholdReminders = async (
     .map((d) => ({uid: d.id, ...d.data()}))
     .filter((m: Record<string, unknown>) =>
       APPROVED.has(String(m.role)) &&
-      (m.status === undefined || m.status === "active")) as Array<{
+      (m.status === undefined || m.status === "active") &&
+      // A guest pass that has ended (HO-14) is no member any more, even
+      // before the sweep removes it: no rotation turn, no reminder.
+      guestPassCurrent(m.accessUntil, now.getTime())) as Array<{
         uid: string; email?: string; displayName?: string;
       }>;
   // Emails come only from each member's contact document. When that read

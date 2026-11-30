@@ -49,7 +49,7 @@ import { forgetTabletMarker, markTabletBrowser } from '@/lib/devices/former-tabl
 import { readQuietHours, isQuietAt } from '@/lib/devices/quiet-hours';
 import { readWeekStartsOn } from '@/lib/chores/week-start';
 import { readPointsPinPolicy, policyOf, requiredLevel, deviceRefusalResponse, noTabletPinMessage, type DeviceRefusal } from '@/lib/devices/action-policy';
-import { rosterFrom, isOwnerOrAdmin, personMayUse, type RosterPerson } from '@/lib/devices/roster';
+import { rosterFrom, nextPassEndAt, serverClockOffsetMs, isOwnerOrAdmin, personMayUse, type RosterDoc, type RosterPerson } from '@/lib/devices/roster';
 import {
   currentActor,
   initialShellState,
@@ -143,6 +143,32 @@ function TabletRuntime({ householdId, deviceId, generation }: { householdId: str
   const [settings, setSettings] = useState<DeviceSettings | null>(null);
   const [household, setHousehold] = useState<TabletHousehold | null>(null);
   const [roster, setRoster] = useState<RosterPerson[]>([]);
+  // The last members snapshot, so the roster can be rebuilt when a guest pass ends (no
+  // snapshot arrives then; WT-21): a timer at the next pass end, re-armed after each.
+  // Ends are judged by the server's clock (offset learned from each heartbeat), never the
+  // tablet's own, which may run ahead.
+  const [memberDocs, setMemberDocs] = useState<RosterDoc[]>([]);
+  const memberDocsRef = useRef<RosterDoc[]>([]);
+  const [clockOffsetMs, setClockOffsetMs] = useState(0);
+  const clockOffsetRef = useRef(0);
+  const [passTick, setPassTick] = useState(0);
+  useEffect(() => {
+    const now = Date.now() + clockOffsetMs;
+    const at = nextPassEndAt(memberDocs, now);
+    if (at === null) return;
+    const timer = window.setTimeout(() => {
+      setRoster(rosterFrom(memberDocs, Date.now() + clockOffsetMs));
+      setPassTick((tick) => tick + 1);
+    }, Math.min(Math.max(0, at - now) + 250, 2 ** 31 - 1));
+    return () => window.clearTimeout(timer);
+  }, [memberDocs, passTick, clockOffsetMs]);
+  const learnServerClock = useCallback((serverNow: unknown, sentAt: number) => {
+    const offset = serverClockOffsetMs(serverNow, sentAt, Date.now());
+    if (Math.abs(offset - clockOffsetRef.current) < 1000) return;
+    clockOffsetRef.current = offset;
+    setClockOffsetMs(offset);
+    setRoster(rosterFrom(memberDocsRef.current, Date.now() + offset));
+  }, []);
   const [noticesByCategory, setNoticesByCategory] = useState<Record<string, DeviceNotice[]>>({});
   // A source that returned its full window (the latest DEVICE_NOTICES_LIMIT) may have older notices.
   const [noticesWindowFull, setNoticesWindowFull] = useState<Record<string, boolean>>({});
@@ -285,7 +311,15 @@ function TabletRuntime({ householdId, deviceId, generation }: { householdId: str
       ).stop);
       stops.current.push(tabletListener<QuerySnapshot>(
         (next, error) => onSnapshot(collection(db, 'households', householdId, 'members'), { includeMetadataChanges: true }, next, error),
-        { confirmed: fromServer, next: (snapshot) => setRoster(rosterFrom(snapshot.docs.map((d) => ({ id: d.id, data: d.data() })))) },
+        {
+          confirmed: fromServer,
+          next: (snapshot) => {
+            const docs = snapshot.docs.map((d) => ({ id: d.id, data: d.data() }));
+            memberDocsRef.current = docs;
+            setMemberDocs(docs);
+            setRoster(rosterFrom(docs, Date.now() + clockOffsetRef.current));
+          },
+        },
       ).stop);
     });
     return () => {
@@ -339,8 +373,11 @@ function TabletRuntime({ householdId, deviceId, generation }: { householdId: str
     const beat = async () => {
       if (document.visibilityState !== 'visible' || !auth.currentUser || endingSession) return;
       try {
-        const result = await deviceHeartbeatAction({ idToken: await auth.currentUser.getIdToken(), householdId, appVersion: BUILD_ID });
+        const idToken = await auth.currentUser.getIdToken();
+        const sentAt = Date.now();
+        const result = await deviceHeartbeatAction({ idToken, householdId, appVersion: BUILD_ID });
         if (!result.ok) signal({ kind: 'refusal', code: result.code });
+        else learnServerClock(result.data.serverNow, sentAt);
       } catch {
         // Offline or unreachable: the next beat tries again.
       }
@@ -355,7 +392,7 @@ function TabletRuntime({ householdId, deviceId, generation }: { householdId: str
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('online', beat);
     };
-  }, [householdId, signal]);
+  }, [householdId, learnServerClock, signal]);
 
   // "This browser is a tablet": if the session ends while the shell is not running, the
   // signed-out app finishes the clearing (src/lib/devices/former-tablet.ts).
