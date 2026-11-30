@@ -19,8 +19,6 @@ import { FieldError, fieldErrorProps } from '@/components/field-error';
 import { deletionNameField, deletionNameSuggestion, finishDeletingError, finishDeletingName } from '@/lib/auth/live-membership';
 import { HOUSEHOLD_NAME_MAX, formatInviteInput, householdNameError, inviteCodeError } from '@/components/household/household-model';
 import { JOIN_CODE_EVENT, forgetJoinCode, pendingJoinCode } from '@/lib/invite-link';
-import { accessUntilMs, guestPassEnded } from '@/lib/guest-pass';
-import { useServerClock } from '@/components/household/use-server-now';
 import {
   Card,
   CardContent,
@@ -323,7 +321,7 @@ function CancelJoinRequest({ householdName, onCancel }: { householdName: string;
 }
 
 export function HouseholdManager({ children }: HouseholdManagerProps) {
-  const { currentUser, household, currentMember, householdLoading, householdLoadFailed, retryHouseholdLoad, guestPassMember, membershipEnded, dismissMembershipEnded, createHousehold, joinHousehold, leaveHousehold, deleteHousehold, logout } = useAuth();
+  const { currentUser, household, currentMember, householdLoading, householdLoadFailed, retryHouseholdLoad, guestPassEnded, membershipEnded, dismissMembershipEnded, createHousehold, joinHousehold, leaveHousehold, deleteHousehold, logout } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
   // Screens are keyed by account and household: another household, or another person in
@@ -338,17 +336,11 @@ export function HouseholdManager({ children }: HouseholdManagerProps) {
   }
   const [isCreating, setIsCreating] = useState(false);
   const [isJoining, setIsJoining] = useState(false);
-  // Re-render when a guest pass ends (no snapshot arrives when time passes). The pass is
-  // read from the record itself, which stays readable after the end even when the
-  // household document no longer is (then `currentMember` is still loading). The end is
-  // judged by the server's clock (`useServerClock`, moving on every 15 s while the pass
-  // runs), never by a device clock that may be ahead: the screen's Continue leaves the
-  // household, so it must not appear while the server still accepts the pass.
-  const passMember = currentMember ?? guestPassMember;
-  const passUntil = accessUntilMs(passMember?.accessUntil);
-  const passClock = useServerClock(passUntil !== null, (now) => (passUntil !== null && now.getTime() < passUntil ? String(passUntil) : ''));
-  const passEnded = Boolean(passMember && (passMember.status ?? 'active') === 'active' && passClock.settled &&
-    guestPassEnded(passMember, passClock.now.getTime()));
+  // A guest pass that has ended (HO-14), by the server's clock (AuthProvider's
+  // `guestPassEnded`): read from the record itself, which stays readable after the end even
+  // when the household document no longer is. Never by a device clock that may be ahead:
+  // the screen's Continue leaves the household.
+  const passEnded = guestPassEnded;
 
   // Access ended while this page was open (or since the last visit): the household's
   // data is already gone from this device. Explain it once, then onboarding.
@@ -387,7 +379,7 @@ export function HouseholdManager({ children }: HouseholdManagerProps) {
 
   // A guest pass that has ended (HO-14): the rules already refuse everything; say so,
   // and let the person leave (the household's sweep removes the record anyway).
-  if (currentUser && passEnded && passMember) {
+  if (currentUser && passEnded) {
     return (
       <Dialog open={true} onOpenChange={() => {}}>
         <DialogContent

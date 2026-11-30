@@ -22,6 +22,7 @@ import { departedIdentityFields, departingStatsUpdates, ownedAssignments } from 
 import { formerMemberKey } from '../../functions/src/shared/former-member';
 import { choreStatsAssigneeKey, choreStatsMemberKey } from '../../functions/src/shared/ids';
 import type { HouseholdMember } from '../../src/lib/types';
+import { getMemberPermissions } from '../../src/lib/permissions';
 
 const NOW = Date.parse('2026-08-01T12:00:00.000Z');
 const ts = (ms: number) => ({ toMillis: () => ms });
@@ -158,5 +159,12 @@ describe('guest passes (HO-14, HO-24)', () => {
     assert.deepEqual(updates.map(u => u.doc.id), ['chores-2026']);
     assert.deepEqual(updates[0].fields.byAssignee, { [choreStatsMemberKey('v')]: 3 });
     assert.deepEqual(departingStatsUpdates(stats, 'v', null), []);
+  });
+
+  test('client permissions end a pass by the time they are given (the server\'s clock), not the device\'s', () => {
+    const guest = { role: 'guest' as const, status: 'active' as const, permissions: { 'shopping.edit': true }, accessUntil: ts(NOW) } as unknown as HouseholdMember;
+    assert.equal(getMemberPermissions(guest, NOW - 1)['shopping.edit'], true);
+    assert.equal(getMemberPermissions(guest, Number.NEGATIVE_INFINITY)['shopping.edit'], true, 'before the server clock is known');
+    assert.equal(getMemberPermissions(guest, NOW)['shopping.edit'], false);
   });
 });
