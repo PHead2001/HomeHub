@@ -24,6 +24,7 @@ import { choreStatsAssigneeKey, choreStatsMemberKey } from '../../functions/src/
 import type { HouseholdMember } from '../../src/lib/types';
 import { getMemberPermissions } from '../../src/lib/permissions';
 import { approvedPeople } from '../../src/lib/member-directory';
+import { resolveHouseholdAuthority } from '../../src/ai/household-authority';
 
 const NOW = Date.parse('2026-08-01T12:00:00.000Z');
 const ts = (ms: number) => ({ toMillis: () => ms });
@@ -69,6 +70,16 @@ describe('guest passes (HO-14, HO-24)', () => {
     assert.equal(isApprovedMemberAt({ ...guest, accessUntil: ts(NOW + 60_000) }, NOW), true);
     assert.equal(isApprovedMemberAt({ ...guest, accessUntil: ts(NOW) }, NOW), false);
     assert.equal(guestPassCurrent('2099-01-01', NOW), false, 'not a Timestamp: fail closed');
+  });
+
+  test('every server action\'s authority refuses an ended pass (permissions, AI and module actions)', () => {
+    const running = { uid: 'g', role: 'guest' as const, status: 'active' as const, accessUntil: ts(Date.now() + 60_000) };
+    const ended = { ...running, accessUntil: ts(Date.now() - 1000) };
+    assert.equal(getMemberPermissions(running)['chores.view'], true);
+    assert.equal(getMemberPermissions(ended)['chores.view'], false);
+    assert.equal(getMemberPermissions({ ...ended, permissions: { 'shopping.edit': true } })['shopping.edit'], false);
+    assert.equal(resolveHouseholdAuthority({ uid: 'g', member: running }).permissions['pets.view'], true);
+    assert.throws(() => resolveHouseholdAuthority({ uid: 'g', member: ended }));
   });
 
   test('someone on a pass can never become the owner', () => {

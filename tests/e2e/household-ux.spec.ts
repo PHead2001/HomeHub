@@ -22,6 +22,9 @@ test.describe('household governance UX', () => {
     await openHousehold(page);
     await expect(page.getByRole('button', { name: /refresh/i })).toHaveCount(0);
     await expect(page.locator('input[value="the-foxy-residence-e2e"]')).toHaveCount(0);
+    // The ID sits behind "Support details" (HO-20): hidden until opened.
+    await expect(page.getByText('the-foxy-residence-e2e', { exact: true })).toBeHidden();
+    await page.getByText('Support details', { exact: true }).click();
     await expect(page.getByText('the-foxy-residence-e2e', { exact: true })).toBeVisible();
 
     // A rename from elsewhere shows up without reloading.
