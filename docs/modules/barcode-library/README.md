@@ -11,6 +11,7 @@ This module owns camera/manual barcode capture, household product mappings, prod
 - Tap a product's photo ("Open <name>") for its actions in a bottom sheet, each a 48 px full-width button: **Add to list** (one onto the household's Grocery list through the list's merge path; with several Grocery lists the sheet asks "Which list?", with none it creates "Groceries"), **Add to pantry** (one more package of the product's stock, found by barcode then by name, or a new one-item batch on the Pantry shelf storing the barcode; an increment gets the pantry's 10 s Undo), **Edit** and **Delete** (BL-13). Add to list and Add to pantry need `shopping.edit`, Delete `shopping.delete`.
 - An empty library shows one button, the empty state's "Save a product"; the header's Add Item appears once a product exists. "Shopping" is a small link above the content (BL-15).
 - Scan or enter a barcode when adding shopping or pantry items.
+- Scan into quick add (QA-24): the command palette (Ctrl/Cmd+K, see [Application Shell](../application-shell/README.md)) hosts `BarcodeScanner` behind a Scan button for members with `shopping.edit` and a list; a scan goes through the same `lookupBarcode` (household library first, then Open Food Facts) and becomes a shopping preview for the Grocery list, saved only on Confirm. A miss uses this module's `lookupMiss` / `lookupErrorMiss` / `lookupMissCopy` without the "Save to library" offer: an unknown code says no product matches, an outage, timeout, rate limit or offline lookup says the lookup is unavailable (`scanLookupOutcome`, `scanLookupErrorMessage` in `src/lib/dashboard/quick-add-scan.ts`). A lookup answered after the member typed, opened another preview or scanned again is ignored.
 - Create, edit, and delete a barcode-to-product mapping; a delete can be undone for 10 seconds.
 - Store a product name, and optionally a photo ("Take photo" on touch devices, or "Choose photo"), for household reuse.
 - Fall back to Open Food Facts when no household mapping is available.
@@ -32,6 +33,7 @@ This module owns camera/manual barcode capture, household product mappings, prod
 - `src/components/barcode/use-lookup-feedback.tsx` (the shared "not found" / "unavailable" toasts with "Save to library")
 - `src/ai/flows/lookup-barcode-flow.ts`
 - `src/lib/barcode/lookup-outcome.ts` (pure: Open Food Facts reply classification, misses and their copy)
+- `src/components/command/command-palette.tsx` and `src/lib/dashboard/quick-add-scan.ts` (the palette as a scanner host, QA-24; owned by [Application Shell](../application-shell/README.md))
 - `src/app/library/scan/page.tsx`, `src/components/barcode/kitchen-scan-station.tsx` and `src/lib/barcode/station.ts` (pure: modes, the found product, the station's lines) (BL-20, BL-21)
 - `src/lib/barcode/library-fill.ts` (pure: the "Save to library" offer after an Open Food Facts find, the on-device library lookup) with `src/lib/barcode/library-save.ts` and `src/components/barcode/library-save-offer.tsx` (BL-19)
 - `src/components/barcode/product-sheet.tsx` (a product's actions, BL-13)
