@@ -14,6 +14,7 @@ import { itemNameKey } from '@/lib/shopping/items';
 import {
   clampPantryName,
   groupPantryBatches,
+  MAX_PACKAGES,
   planAddOne,
   usedUpOutcome,
   type AddOnePlan,
@@ -53,6 +54,19 @@ export function planUsedUp(batches: readonly PantryBatch[], scanned: ScannedProd
 export type RestockPlan =
   | { kind: 'add-one'; product: PantryProduct; plan: AddOnePlan }
   | { kind: 'new'; input: PantryBatchInput };
+
+/**
+ * The package count after adding `delta` to `before`, or null when either is not a whole
+ * number of packages or the result leaves 0 to `MAX_PACKAGES` (the bounds the pantry rules
+ * hold a phone's write to). A tablet's Used up and Restock write with the Admin SDK, outside
+ * the rules, so they check here and write nothing out of range: a fractional count (an older
+ * migration) is left for a phone's edit.
+ */
+export function packagesAfter(before: number, delta: number): number | null {
+  if (!Number.isInteger(before) || !Number.isInteger(delta)) return null;
+  const after = before + delta;
+  return after >= 0 && after <= MAX_PACKAGES ? after : null;
+}
 
 /** What "Restock" (or the library's "Add to pantry") does for a scanned code. */
 export function planRestock(batches: readonly PantryBatch[], scanned: ScannedProductRef): RestockPlan {

@@ -121,6 +121,87 @@ test('quick add: credited to the face chosen (no points PIN), the tablet recorde
   await expect.poll(async () => (await itemsNamed('milk')).length + (await itemsNamed('bread')).length, { timeout: 15_000 }).toBe(0);
 });
 
+test('scan: a saved product goes on the list for the face chosen, from the tablet camera; an unknown code says to save it from a phone (BL-20)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  const code = '000000000404';
+  const product = householdRef.collection('barcode-library').doc(code);
+  await product.set({ name: 'E2E Tablet Tin', imageUrl: '', createdAt: new Date().toISOString(), createdByUid: OWNER_UID });
+  try {
+    await forget(page);
+    await openKitchen(page);
+    await page.getByTestId('tablet-shopping-scan').click();
+    const panel = page.getByTestId('tablet-scan-panel');
+    await expect(panel).toBeVisible();
+    await panel.getByTestId('tablet-scan-mode-list').click();
+    // The test browser has no camera: the typed number is the scanner's other way in.
+    await panel.getByLabel('Barcode number').fill(code);
+    await panel.getByRole('button', { name: 'Use barcode' }).click();
+    await pick(page, OWNER_UID);
+    await expect(page.getByTestId('pin-pad')).toHaveCount(0);
+    await expect.poll(async () => (await itemsNamed('e2e tablet tin')).length, { timeout: 15_000 }).toBe(1);
+    const [tin] = await itemsNamed('e2e tablet tin');
+    expect(tin.get('quantity')).toBe(1);
+    expect(tin.get('deviceAttribution')).toMatchObject({ deviceId: tablet!.deviceId, actorUid: OWNER_UID, level: 'face' });
+    await expect(panel.getByTestId('tablet-scan-line')).toContainText('E2E Tablet Tin is on');
+
+    await panel.getByLabel('Barcode number').fill('000000000408');
+    await panel.getByRole('button', { name: 'Use barcode' }).click();
+    await expect(panel.getByTestId('tablet-scan-line')).toContainText('not in the household library yet');
+    await panel.getByRole('button', { name: 'Done scanning' }).click();
+    await expect(panel).toHaveCount(0);
+  } finally {
+    await product.delete();
+    for (const doc of await itemsNamed('e2e tablet tin')) await doc.ref.delete();
+  }
+});
+
+test('scan: Used up takes one package for the face chosen, with Undo; the last one asks "Add to list?" and adds only on Add (BL-20, BL-21)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  const code = '000000000404';
+  const product = householdRef.collection('barcode-library').doc(code);
+  const stock = householdRef.collection('pantry-inventory').doc('e2e-tablet-beans');
+  await product.set({ name: 'E2E Tablet Beans', imageUrl: '', createdAt: new Date().toISOString(), createdByUid: OWNER_UID });
+  await stock.set({
+    name: 'E2E Tablet Beans', nameKey: 'e2e tablet beans', location: 'Pantry', unit: 'cans', packages: 2, packageSize: null, expiryDate: null,
+    quantity: 2, schemaVersion: 2, barcode: code, addedByUid: OWNER_UID,
+  });
+  const scan = async () => {
+    const panel = page.getByTestId('tablet-scan-panel');
+    await panel.getByLabel('Barcode number').fill(code);
+    await panel.getByRole('button', { name: 'Use barcode' }).click();
+  };
+  try {
+    await forget(page);
+    await openKitchen(page);
+    await page.getByTestId('tablet-shopping-scan').click();
+    const panel = page.getByTestId('tablet-scan-panel');
+    await expect(panel.getByTestId('tablet-scan-mode-used')).toHaveAttribute('aria-checked', 'true');
+    await scan();
+    await pick(page, OWNER_UID);
+    await expect(page.getByTestId('pin-pad')).toHaveCount(0);
+    await expect.poll(async () => (await stock.get()).get('packages'), { timeout: 15_000 }).toBe(1);
+    expect((await stock.get()).get('updatedByUid')).toBe(OWNER_UID);
+    // Undo puts the package back.
+    await page.getByTestId('tablet-undo').first().click();
+    await expect.poll(async () => (await stock.get()).get('packages'), { timeout: 15_000 }).toBe(2);
+    // Two more scans (the face is remembered): the last one asks, and nothing is added until Add.
+    await scan();
+    await expect.poll(async () => (await stock.get()).get('packages'), { timeout: 15_000 }).toBe(1);
+    await scan();
+    await expect.poll(async () => (await stock.get()).get('packages'), { timeout: 15_000 }).toBe(0);
+    await expect(panel.getByTestId('tablet-scan-ask')).toContainText('Add to');
+    expect((await itemsNamed('e2e tablet beans')).length).toBe(0);
+    await panel.getByTestId('tablet-scan-ask').getByRole('button', { name: 'Add', exact: true }).click();
+    await expect.poll(async () => (await itemsNamed('e2e tablet beans')).length, { timeout: 15_000 }).toBe(1);
+  } finally {
+    await product.delete();
+    await stock.delete();
+    for (const doc of await itemsNamed('e2e tablet beans')) await doc.ref.delete();
+  }
+});
+
 test('one tap ticks an item for the face chosen; Undo puts it back on the list', async ({}, testInfo) => {
   desktopOnly(testInfo);
   const page = tabletPage();

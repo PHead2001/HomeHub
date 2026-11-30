@@ -12,7 +12,7 @@
 // the tablet's read rules (the Shopping section switch); every write is a device action.
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
-import { Circle, Clock, Plus, ShoppingBasket, ShoppingCart } from 'lucide-react';
+import { Circle, Clock, Plus, ScanLine, ShoppingBasket, ShoppingCart, X } from 'lucide-react';
 import type { DocumentReference, DocumentSnapshot, Query, QuerySnapshot } from 'firebase/firestore';
 import { Input } from '@/components/ui/input';
 import { useUnsavedInput } from '@/hooks/use-shell-busy';
@@ -35,6 +35,8 @@ import { DEFAULT_SHOPPING_CATEGORIES } from '@/lib/shopping-items';
 import { localDay, safeTimeZone } from '@functions/shared/calendar';
 import { cn } from '@/lib/utils';
 import { useTablet } from './tablet-context';
+import { BarcodeScanner } from '../barcode-scanner';
+import { localLibraryLookup, type LocalLibraryEntry } from '@/lib/barcode/library-fill';
 
 type Snapshot = DocumentSnapshot | QuerySnapshot;
 type Firestore = typeof import('firebase/firestore');
@@ -175,6 +177,122 @@ function KitchenQuickAdd({ list }: { list: KitchenList }) {
   );
 }
 
+/**
+ * Scanning on the kitchen tablet (BL-20, BL-21): the camera from the device record (front by
+ * default, WT-4) scans continuously, and each product saved in the household library (read
+ * on the tablet, the rules let it) gets the selected action as a device action for the
+ * person chosen in "Who's here?" (a face tap, with its Undo): **Add to list** (`shopping.add`,
+ * one item on this list), **Used up** (`pantry.useUp`, one package out of the pantry; at zero
+ * "Add to list?" with Add and Not now, D-8) or **Restock** (`pantry.restock`, one package in).
+ * Anything else says to save it from a phone; nothing here asks Open Food Facts or writes
+ * the library.
+ */
+type TabletScanMode = 'list' | 'used' | 'restock';
+const TABLET_SCAN_MODES: readonly { id: TabletScanMode; label: string }[] = [
+  { id: 'used', label: 'Used up' },
+  { id: 'restock', label: 'Restock' },
+  { id: 'list', label: 'Add to list' },
+];
+
+function KitchenScanPanel({ list, library, onClose }: { list: KitchenList; library: ReadonlyMap<string, LocalLibraryEntry> | null; onClose: () => void }) {
+  const { settings, runAction } = useTablet();
+  const [mode, setMode] = useState<TabletScanMode>('used');
+  const [line, setLine] = useState<string | null>(null);
+  // The last-package question (D-8), tied to the scan that asked it: that scan's Undo withdraws it, a newer scan's stays.
+  const [askAdd, setAskAdd] = useState<{ name: string; scan: number } | null>(null);
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const scans = useRef(0);
+  // The latest library, for scans queued before it arrived (a scan waits up to 10 s for it).
+  const libraryRef = useRef(library);
+  useEffect(() => { libraryRef.current = library; }, [library]);
+  // The mode as the scanner reads it: each scan keeps the mode selected when it was scanned.
+  const modeRef = useRef(mode);
+  useEffect(() => { modeRef.current = mode; }, [mode]);
+  const loadedLibrary = async () => {
+    for (let waited = 0; !libraryRef.current && waited < 10_000; waited += 250) {
+      setLine('Loading the household library…');
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return libraryRef.current;
+  };
+  const addToList = async (name: string) => {
+    const outcome = await runAction({ capability: 'shopping.add', label: `Add ${name}`, intent: { listId: list.id, entries: [{ name, quantity: 1 }] } });
+    setLine(outcome.ok || outcome.queued ? `${name} is on ${list.name}.` : `${name} was not added.`);
+  };
+  const onScan = (code: string) => {
+    const action = modeRef.current;
+    const scan = (scans.current += 1);
+    queue.current = queue.current.then(async () => {
+      setAskAdd(null);
+      const current = await loadedLibrary();
+      if (!current) {
+        setLine("The household library couldn't be loaded right now. Try again in a moment.");
+        return;
+      }
+      const found = localLibraryLookup(current, code);
+      if (!found) {
+        setLine(`${code} is not in the household library yet. Save it from a phone, then scan again.`);
+        return;
+      }
+      const name = found.productName;
+      if (action === 'list') {
+        await addToList(name);
+        return;
+      }
+      const capability = action === 'used' ? 'pantry.useUp' : 'pantry.restock';
+      const outcome = await runAction({
+        capability,
+        label: name,
+        intent: { barcode: found.libraryItem.id, name },
+        // Undone: the package is back, so this scan's "Add to list?" no longer applies.
+        onReverted: () => setAskAdd((current) => (current?.scan === scan ? null : current)),
+      });
+      const result = ((outcome.data ?? {}) as { result?: { status?: string; remaining?: number; askAddToList?: boolean } }).result;
+      if (outcome.queued) setLine(`Saved on this tablet: ${name} syncs when the connection is back.`);
+      else if (!outcome.ok) setLine(result?.status === 'not_stocked' ? `${name} is not in the pantry.` : `${name} was not changed.`);
+      else if (action === 'restock') setLine(`${name} restocked.`);
+      else setLine(result?.remaining === 0 ? `Used the last ${name}.` : `Used one ${name}.${typeof result?.remaining === 'number' ? ` ${result.remaining} left.` : ''}`);
+      // D-8: at zero, ask; nothing goes on the list without the tap.
+      if (outcome.ok && result?.askAddToList) setAskAdd({ name, scan });
+    });
+  };
+  return (
+    <section className="grid gap-4 rounded-xl border bg-card p-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]" aria-label="Scan" data-testid="tablet-scan-panel">
+      <BarcodeScanner onScan={onScan} deviceCamera={settings.camera} continuous />
+      <div className="space-y-3">
+        <div role="radiogroup" aria-label="What a scan does" className="grid grid-cols-3 gap-2">
+          {TABLET_SCAN_MODES.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              role="radio"
+              aria-checked={mode === option.id}
+              onClick={() => setMode(option.id)}
+              className={cn('min-h-16 rounded-xl border-2 px-2 text-lg font-semibold', mode === option.id ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background')}
+              data-testid={`tablet-scan-mode-${option.id}`}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+        <p aria-live="polite" className="min-h-8 text-lg" data-testid="tablet-scan-line">{line}</p>
+        {askAdd && (
+          <div role="alert" className="space-y-2 rounded-xl border p-3" data-testid="tablet-scan-ask">
+            <p className="text-lg font-medium">That was the last {askAdd.name}. Add to {list.name}?</p>
+            <div className="flex gap-2">
+              <button type="button" className="min-h-14 flex-1 rounded-xl bg-primary px-4 text-lg font-medium text-primary-foreground" onClick={() => { const { name } = askAdd; setAskAdd(null); void addToList(name); }}>Add</button>
+              <button type="button" className="min-h-14 flex-1 rounded-xl border px-4 text-lg" onClick={() => setAskAdd(null)}>Not now</button>
+            </div>
+          </div>
+        )}
+        <button type="button" onClick={onClose} className="inline-flex min-h-14 items-center gap-2 rounded-xl border px-5 text-lg">
+          <X aria-hidden className="h-5 w-5" /> Done scanning
+        </button>
+      </div>
+    </section>
+  );
+}
+
 export function TabletShoppingView({ listId }: { listId?: string }) {
   const { householdId, household, data, roster, runAction, navigate } = useTablet();
   const now = useMinuteClock();
@@ -229,6 +347,16 @@ export function TabletShoppingView({ listId }: { listId?: string }) {
     }
   };
 
+  // The household library for Scan (BL-20), opened with the view so it is ready before a scan.
+  const library = useTabletLive(`library:${householdId}`, (fs, db) => fs.collection(db, 'households', householdId, 'barcode-library'), (snapshot) => {
+    const map = new Map<string, LocalLibraryEntry>();
+    for (const doc of (snapshot as QuerySnapshot).docs) {
+      const name = doc.get('name');
+      if (typeof name === 'string') map.set(doc.id, { name });
+    }
+    return map;
+  });
+  const [scanning, setScanning] = useState(false);
   const listsReady = Boolean(lists?.value);
   const status = lists?.failed && !listsReady ? "This couldn't be loaded right now. It tries again on its own." : !listsReady || choice.waiting ? 'Loading…' : null;
   return (
@@ -259,7 +387,20 @@ export function TabletShoppingView({ listId }: { listId?: string }) {
           )}
           {/* Always on screen while the rows scroll under it. */}
           <div className="sticky top-0 z-10 space-y-2 bg-background pb-2">
-            <KitchenQuickAdd key={list.id} list={list} />
+            <div className="flex gap-2">
+              <div className="min-w-0 flex-1"><KitchenQuickAdd key={list.id} list={list} /></div>
+              {!scanning && (
+                <button
+                  type="button"
+                  onClick={() => setScanning(true)}
+                  className="inline-flex min-h-14 items-center gap-2 rounded-xl border bg-card px-5 text-lg font-medium"
+                  data-testid="tablet-shopping-scan"
+                >
+                  <ScanLine aria-hidden className="h-6 w-6" /> Scan
+                </button>
+              )}
+            </div>
+            {scanning && <KitchenScanPanel key={list.id} list={list} library={library?.value ?? null} onClose={() => setScanning(false)} />}
             {activity && (
               <p role="status" className="rounded-lg bg-success/10 px-3 py-1.5 text-base font-medium text-success" data-testid="tablet-shopping-activity">
                 <ShoppingBasket aria-hidden className="mr-1.5 inline h-5 w-5 align-[-0.2em]" />

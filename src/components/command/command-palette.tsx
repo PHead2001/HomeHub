@@ -33,6 +33,7 @@ import {
   ShoppingCart,
   Sparkles,
   User,
+  Settings,
   Users,
   Wrench,
   X,
@@ -49,25 +50,36 @@ import { useToast } from '@/hooks/use-toast';
 import { playFeedback } from '@/lib/feedback';
 import { cn } from '@/lib/utils';
 import type { HouseholdPermission } from '@/lib/types';
-import { assignableMembers, describeRepeat, parseQuickAdd, createSettlementGuard, planUnconfirmedSettlement, quickAddRetryMessage, resolveChoreAssignee, unconfirmedShoppingMessage, type MaintenanceTarget, type QuickAddAsset, type QuickAddContext, type QuickAddIntent, type QuickAddMember, type QuickAddRoom, type QuickAddVehicle } from '@/lib/dashboard/quick-add';
+import { assignableMembers, describeRepeat, parseQuickAdd, parseQuickAddClauses, createSettlementGuard, planUnconfirmedSettlement, quickAddRetryMessage, resolveChoreAssignee, unconfirmedShoppingMessage, type MaintenanceTarget, type QuickAddAsset, type QuickAddContext, type QuickAddIntent, type QuickAddMember, type QuickAddRoom, type QuickAddVehicle } from '@/lib/dashboard/quick-add';
 import { buildAiParseRequest, createRevisionGuard, intentFromAiParse, shouldOfferAiParse } from '@/lib/dashboard/quick-add-ai';
 import { mileageNote, type QuickMaintenanceRequest } from '@/lib/dashboard/quick-add-writes';
 import { NO_ANSWER_MESSAGE } from '@/components/maintenance/maintenance-action-client';
+import { undoOfferMs } from '@/lib/maintenance/action-call';
+import { batchBlocker, canSplitChip, joinChips, removeChip, splitChip } from '@/lib/dashboard/quick-add-preview';
 import { defaultMaintenanceTarget, describeIntent, failedSectionsFor, feedingPortion, maintenanceTargetName as targetName, quickAddConfirmBlocker, type IndexSection } from '@/lib/dashboard/quick-add-preview';
 import { choreCapabilities } from '@/lib/chores/list';
 import { friendlyError } from '@/lib/friendly-error';
-import { notifyDataChanged } from '@/lib/data-changed';
+import { notifyDataChanged, type DataChangedModule } from '@/lib/data-changed';
 import { FEED_UNDO_MS, feedAgainPrompt, petFeedToastGroup } from '@/lib/pets/feed-decision';
 import { feedConfirmOf, newFeedOpId, type FeedConfirm } from '@/lib/pets/feed-plan';
 import { undoFeed } from '@/lib/pets/feed-operation';
 import { GO_TARGETS, isComposingKey } from '@/lib/dashboard/shortcuts';
 import { householdWallClock } from '@/lib/household-zone';
-import { matchScore, useCommandIndex } from './use-command-index';
-import { addShoppingItems, createOneTimeChore, createRepeatingChore, feedingPreviewLine, logFeeding, logMaintenance } from './quick-add-actions';
+import { useCommandIndex } from './use-command-index';
+import { exactResultHidesGuess, groupContiguous, resultsAnnouncement, recentItemsKey, recentPicksKey, recentUse, searchScore } from '@/lib/dashboard/command-search';
+import { highlightRowWhenShown } from './search-hit';
+import { addShoppingItems, createOneTimeChore, createRepeatingChore, feedingPreviewLine, logFeeding, logMaintenance, undoOneTimeChore, undoQuickMaintenance, undoShoppingAdd } from './quick-add-actions';
+import { QUICK_ADD_UNDO_MS, batchUndoOffer, batchUndoToast, maintenanceUndoToast, shoppingSavedCopy, undoKeptToast, type BatchUndoEntry, type BatchUndoResult, type ItemUndo } from '@/lib/dashboard/quick-add-undo';
 import { useVoiceInput } from './use-voice-input';
+import dynamic from 'next/dynamic';
+import { lookupBarcode } from '@/ai/flows/lookup-barcode-flow';
+import { scanLookupErrorMessage, scanLookupOutcome } from '@/lib/dashboard/quick-add-scan';
 import { VOICE_DISCLOSURE, voiceAutoPreview } from '@/lib/dashboard/voice';
 import { ChoreMode, FeedingMode, ItemMode } from './palette-modes';
 import { bareVerbOffer, feedingModeState, itemModeState, modeBlocker, MODE_PERMISSION, type PaletteMode } from '@/lib/dashboard/palette-mode';
+
+// The camera scanner loads only when the Scan button is pressed (QA-24).
+const PaletteScanner = dynamic(() => import('@/components/barcode-scanner').then((mod) => mod.BarcodeScanner), { ssr: false });
 
 type Page = { href: string; label: string; icon: LucideIcon; permission?: HouseholdPermission; keywords?: string };
 
@@ -83,6 +95,15 @@ const PAGES: Page[] = [
   { href: '/household', label: 'Household', icon: Users, permission: 'household.view', keywords: 'members invite roles' },
   { href: '/library', label: 'Barcode Library', icon: ScanBarcode, keywords: 'products' },
   { href: '/profile', label: 'Profile', icon: User, keywords: 'settings appearance theme' },
+  // Settings by what people call them (QA-10): "dark mode" finds Appearance.
+  { href: '/profile', label: 'Appearance', icon: Settings, keywords: 'dark mode light theme text size font motion colour color settings' },
+  { href: '/profile', label: 'Chore reminders', icon: Settings, keywords: 'reminder time notifications settings' },
+  { href: '/profile', label: 'Push notifications', icon: Settings, keywords: 'push phone alerts settings' },
+  { href: '/household?tab=members', label: 'Members', icon: Users, permission: 'household.view', keywords: 'people family kids household' },
+  { href: '/household?tab=invites', label: 'Invite codes', icon: Users, permission: 'household.view', keywords: 'invite join code' },
+  { href: '/household?tab=devices', label: 'Tablets', icon: Users, permission: 'household.view', keywords: 'devices wall tablet pair' },
+  { href: '/maintenance?tab=reminders', label: 'Maintenance reminders', icon: Wrench, permission: 'maintenance.view', keywords: 'due service schedule' },
+  { href: '/shopping?tab=pantry', label: 'Pantry', icon: ShoppingCart, permission: 'shopping.view', keywords: 'inventory cupboard expiring' },
 ];
 
 const goHint = (href: string) => {
@@ -122,7 +143,10 @@ export function CommandPalette({
   onOpenChange,
   initialMode,
   startVoice,
+  returnFocus = null,
 }: {
+  /** What had focus when the palette was asked for; it gets focus back on close (QA-5). */
+  returnFocus?: HTMLElement | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Open in Feeding, Item or Chore mode (QA-15); null opens the typing palette. */
@@ -145,6 +169,12 @@ export function CommandPalette({
   const [text, setText] = useState('');
   const [activeChoice, setActive] = useState(0);
   const [pending, setPending] = useState<QuickAddIntent | null>(null);
+  // Scan into quick add (QA-24): the camera is on while `scan.open`.
+  const [scan, setScan] = useState<{ open: boolean; status: 'idle' | 'looking' | 'miss' | 'error'; message?: string }>({ open: false, status: 'idle' });
+  // Several things from one sentence (QA-25), shown stacked with one Confirm.
+  const [batch, setBatch] = useState<{ intents: QuickAddIntent[]; notes: string[]; restricted?: boolean } | null>(null);
+  // "Still sending…" for stacked shopping entries not confirmed yet (Confirm stays off).
+  const [batchStatus, setBatchStatus] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [retryMessage, setRetryMessage] = useState<string | null>(null);
   // Shopping entries saved but not confirmed yet ("Still sending…"): the preview
@@ -172,6 +202,9 @@ export function CommandPalette({
   const [lastFed, setLastFed] = useState<{ intent: QuickAddIntent; line: string } | null>(null);
   const lastFedText = lastFed && lastFed.intent === pending ? lastFed.line : null;
   const previewHouseholdId = currentUser?.householdId ?? null;
+  // Device-local use history (QA-11, QA-18): picked results and added items.
+  const picks = useMemo(() => recentUse(typeof window === 'undefined' ? null : window.localStorage, recentPicksKey(previewHouseholdId ?? '')), [previewHouseholdId]);
+  const recentItems = useMemo(() => recentUse(typeof window === 'undefined' ? null : window.localStorage, recentItemsKey(previewHouseholdId ?? '')), [previewHouseholdId]);
   const previewTimeZone = household?.timeZone ?? null;
   useEffect(() => {
     if (!pending || pending.kind !== 'feeding' || !previewHouseholdId) return;
@@ -236,6 +269,15 @@ export function CommandPalette({
     [text, quickContext, permitted, index.loading, household?.timeZone],
   );
 
+  // "milk and eggs, and remind Sam …" or "fed Maple and Oreo": every clause permitted (QA-25).
+  const clauses = useMemo(() => {
+    if (!quickContext || index.loading) return null;
+    const read = parseQuickAddClauses(text, { ...quickContext, now: householdWallClock(household?.timeZone) });
+    if (!read) return null;
+    const allowed = read.map((entry) => permitted(entry));
+    return allowed.every((entry): entry is QuickAddIntent => entry !== null) ? allowed : null;
+  }, [text, quickContext, index.loading, permitted, household?.timeZone]);
+
   // AI reading (H13 fallback): only on request, for a sentence the parser could not read.
   const [aiState, setAiState] = useState<{ status: 'idle' | 'reading' | 'none' | 'error'; message?: string }>({ status: 'idle' });
   const [pendingFromAi, setPendingFromAi] = useState(false);
@@ -263,10 +305,14 @@ export function CommandPalette({
   // preview or going back starts a new revision, so a slower, older answer (or
   // its error) never replaces what the member is looking at now.
   const [aiRequests] = useState(createRevisionGuard);
+  // Barcode lookups (QA-24) are tied to the same moments: a stale one never opens its preview.
+  const [scanRequests] = useState(createRevisionGuard);
   const invalidateAi = useCallback(() => {
     aiRequests.invalidate();
     setAiState({ status: 'idle' });
-  }, [aiRequests]);
+    scanRequests.invalidate();
+    setScan((current) => (current.status === 'looking' ? { open: current.open, status: 'idle' } : current));
+  }, [aiRequests, scanRequests]);
 
   const readWithAi = useCallback(async () => {
     const householdId = currentUser?.householdId;
@@ -281,9 +327,14 @@ export function CommandPalette({
       const { input, refs } = buildAiParseRequest(text, context);
       const output = unwrapAiActionResult(await parseCommand(input, await getAiActionContext(householdId)));
       if (!aiRequests.isCurrent(revision)) return;
-      const read = permitted(intentFromAiParse(output, refs, context));
+      const raw = intentFromAiParse(output, refs, context, text);
+      const read = permitted(raw);
       if (!read) {
-        setAiState({ status: 'none' });
+        // Honest copy (QA-5): a shopping answer with no list to add to, or a kind the
+        // member may not add, is said as such, never "could not read".
+        if (raw?.kind === 'shopping' && !raw.list) setAiState({ status: 'error', message: 'There is no shopping list to add to yet. Create one in Shopping first.' });
+        else if (raw && !permissions[INTENT_PERMISSION[raw.kind]]) setAiState({ status: 'error', message: 'AI read that as something your role cannot add.' });
+        else setAiState({ status: 'none' });
         return;
       }
       aiRequests.invalidate();
@@ -296,18 +347,20 @@ export function CommandPalette({
     } finally {
       aiRequests.settle(revision);
     }
-  }, [currentUser?.householdId, quickContext, text, permitted, aiRequests, household?.timeZone]);
+  }, [currentUser?.householdId, quickContext, text, permitted, aiRequests, household?.timeZone, permissions]);
 
   const options = useMemo<Option[]>(() => {
     const search = text.trim();
     const pages = PAGES.filter((page) => !page.permission || permissions[page.permission]);
     const pageOptions: Option[] = pages
-      .map((page) => ({ page, score: search ? Math.max(matchScore(page.label, search), matchScore(page.keywords ?? '', search) ? 1 : 0) : 1 }))
+      // Settings entries show only when searched for; the empty list keeps the main pages.
+      .filter((page) => search || !page.href.includes('?') && !['Appearance', 'Chore reminders', 'Push notifications'].includes(page.label))
+      .map((page) => ({ page, score: search ? searchScore({ label: page.label, keywords: page.keywords }, search) : 1 }))
       .filter((entry) => entry.score > 0)
       .sort((a, b) => b.score - a.score)
       .slice(0, search ? 4 : PAGES.length)
       .map(({ page }) => ({
-        id: `page-${page.href}`,
+        id: `page-${page.label}-${page.href}`,
         group: 'Go to',
         label: page.label,
         hint: goHint(page.href),
@@ -315,11 +368,14 @@ export function CommandPalette({
         run: () => navigate(page.href),
       }));
 
-    const groupIcons: Record<string, LucideIcon> = { Chores: CheckSquare, Shopping: ShoppingCart, Pets: PawPrint, Maintenance: Wrench };
+    const groupIcons: Record<string, LucideIcon> = { Chores: CheckSquare, Rooms: Home, Shopping: ShoppingCart, Pantry: ShoppingCart, Pets: PawPrint, Maintenance: Wrench };
+    // Every typed word against label, detail and keywords, one typo allowed, then
+    // what is used often and lately (QA-11).
     const records: Option[] = search
       ? index.entries
-          .map((entry) => ({ entry, score: matchScore(entry.label, search) }))
+          .map((entry) => ({ entry, score: searchScore(entry, search) }))
           .filter((item) => item.score > 0)
+          .map((item) => ({ ...item, score: item.score + picks.boost(item.entry.id) }))
           .sort((a, b) => b.score - a.score)
           .slice(0, 8)
           .map(({ entry }) => ({
@@ -328,7 +384,11 @@ export function CommandPalette({
             label: entry.label,
             detail: entry.detail,
             icon: groupIcons[entry.group],
-            run: () => navigate(entry.href),
+            run: () => {
+              picks.record([entry.id]);
+              navigate(entry.href);
+              if (entry.hitId) highlightRowWhenShown(entry.hitId);
+            },
           }))
       : [];
 
@@ -365,8 +425,32 @@ export function CommandPalette({
         },
       });
     }
+    if (clauses) {
+      quick.push({
+        id: 'quick-add-batch',
+        group: 'Quick add',
+        label: `Add ${clauses.length} things`,
+        detail: clauses.map((entry) => describeIntent(entry, self).title).join(' · '),
+        hint: 'Enter',
+        icon: Plus,
+        run: () => {
+          invalidateAi();
+          // The stack shows the assignee each chore will really get (without
+          // chores.assign, yourself), exactly as it will be saved.
+          let restricted = false;
+          const intents = clauses.map((entry) => {
+            if (entry.kind !== 'chore' || (entry.assigneeQuery && !entry.assignee)) return entry;
+            const resolved = resolveChoreAssignee(entry.assignee, assignable, self);
+            restricted ||= resolved.restricted;
+            return { ...entry, assignee: resolved.assignee };
+          });
+          setBatch({ intents, notes: [], restricted });
+        },
+      });
+    }
     // Bare words ("milk and eggs") become a shopping suggestion only when search finds nothing.
-    if (intent && !(intent.kind === 'shopping' && !intent.explicit && records.length + pageOptions.length > 0)) {
+    // A bare-words guess gives way only to an exact result (QA-2, QA-11).
+    if (intent && !(intent.kind === 'shopping' && !intent.explicit && exactResultHidesGuess(search, [...records, ...pageOptions]))) {
       const description = describeIntent(intent, self);
       quick.push({
         id: 'quick-add',
@@ -382,6 +466,41 @@ export function CommandPalette({
         },
       });
     }
+    // An empty palette offers what is added often ("Add again", QA-18) and the
+    // tile actions; a tap goes straight to the preview or the mode.
+    if (!search && quickContext && !index.loading) {
+      const list = quickContext.lists.find((candidate) => candidate.type === 'Grocery') ?? quickContext.lists[0] ?? null;
+      if (list && permissions['shopping.edit']) {
+        for (const name of recentItems.top(3)) {
+          const again: QuickAddIntent = { kind: 'shopping', items: [{ name, quantity: 1 }], list, explicit: true };
+          quick.push({
+            id: `quick-add-again-${name}`,
+            group: 'Add again',
+            label: name,
+            detail: `to ${list.name}`,
+            icon: Plus,
+            run: () => {
+              invalidateAi();
+              setPendingFromAi(false);
+              setPending(again);
+            },
+          });
+        }
+      }
+      for (const target of (['feeding', 'item', 'chore'] as const).filter((candidate) => permissions[MODE_PERMISSION[candidate]])) {
+        quick.push({
+          id: `quick-add-mode-empty-${target}`,
+          group: 'Quick add',
+          label: target === 'feeding' ? 'Log a feeding…' : target === 'item' ? 'Add a shopping item…' : 'Add a chore…',
+          icon: target === 'feeding' ? PawPrint : target === 'item' ? ShoppingCart : CheckSquare,
+          run: () => {
+            invalidateAi();
+            setModeText('');
+            setMode(target);
+          },
+        });
+      }
+    }
     // Reading with AI uses a daily AI request, so Enter picks it first only when
     // nothing else matches; otherwise it is the last choice.
     const others = quick.length + records.length + pageOptions.length;
@@ -393,8 +512,9 @@ export function CommandPalette({
       icon: Sparkles,
       run: () => void readWithAi(),
     }] : [];
-    return [...quick, ...records, ...pageOptions, ...ai];
-  }, [text, permissions, index.entries, intent, self, navigate, offerAi, readWithAi, invalidateAi, bareOffer]);
+    // Group, then rank: each group's options stay together (QA-5).
+    return groupContiguous([...quick, ...records, ...pageOptions, ...ai]);
+  }, [text, permissions, index.entries, index.loading, intent, self, navigate, offerAi, readWithAi, invalidateAi, bareOffer, quickContext, picks, recentItems, clauses, assignable]);
 
   const active = Math.min(activeChoice, Math.max(0, options.length - 1));
 
@@ -430,6 +550,43 @@ export function CommandPalette({
     if (!open && voice.listening) voice.stop();
   }, [open, voice]);
 
+  /**
+   * The "Added to the list" toast, for entries confirmed at once or late: entries merged
+   * into an item still needed say so ("already on the list", QA-9), and what the server
+   * confirmed can be undone for 10 seconds. Only a durable local copy may say "saved on
+   * this device", and it gets no Undo; in a save that holds both, Undo takes back only
+   * the entries the server confirmed, and says which (`undoNames`).
+   */
+  const shoppingSavedToast = (householdId: string, list: { id: string; name: string }, names: string[], saved: { undo: ItemUndo[]; undoNames?: string[]; mergedNames: string[]; queued: boolean }) => {
+    const undoItems = saved.undo;
+    const copy = shoppingSavedCopy({ names, listName: list.name, undoNames: saved.undoNames ?? names, mergedNames: saved.mergedNames, queued: saved.queued });
+    const { dismiss } = toast({
+      title: copy.title,
+      description: copy.description,
+      ...(undoItems.length > 0 ? {
+        duration: QUICK_ADD_UNDO_MS,
+        action: (
+          <ToastAction
+            altText={copy.undoLabel}
+            onClick={async () => {
+              dismiss();
+              try {
+                const undone = await undoShoppingAdd(householdId, list.id, undoItems);
+                notifyDataChanged({ module: 'shopping', householdId, listId: list.id });
+                const kept = undoKeptToast(undone, 'items');
+                if (kept) toast(kept);
+              } catch (error) {
+                toastError(error, "Couldn't undo");
+              }
+            }}
+          >
+            Undo
+          </ToastAction>
+        ),
+      } : {}),
+    });
+  };
+
   // `entry` is what to save when it is not yet the state's `pending` (Item mode
   // saves on Enter: it shows the preview for the save status and calls this).
   const confirm = async (choices: PreviewChoices, entry?: QuickAddIntent) => {
@@ -443,11 +600,9 @@ export function CommandPalette({
         const list = current.list;
         const outcome = await addShoppingItems(householdId, list, current.items, lateError);
         if (outcome.saved.length > 0) {
+          recentItems.record(outcome.saved.map((item) => item.name));
           notifyDataChanged({ module: 'shopping', householdId, listId: list.id });
-          // Only a durable local copy may say "saved on this device".
-          toast({ title: outcome.queued ? 'Saved, will sync' : 'Added to the list', description: outcome.queued
-            ? `${outcome.saved.map((item) => item.name).join(', ')} saved on this device for ${list.name}; syncs when the connection is back.`
-            : `${outcome.saved.map((item) => item.name).join(', ')} on ${list.name}.` });
+          shoppingSavedToast(householdId, list, outcome.saved.map((item) => item.name), outcome);
           playFeedback('add');
         }
         if (outcome.unconfirmed.length > 0) {
@@ -458,14 +613,15 @@ export function CommandPalette({
           setPending({ ...current, items: [...outcome.unconfirmed, ...outcome.failed] });
           setUnconfirmedMessage(unconfirmedShoppingMessage(outcome));
           setRetryMessage(outcome.failed.length > 0 ? `${quickAddRetryMessage(outcome.failed)} ${friendlyError(outcome.firstError)}` : null);
-          void outcome.settled.then(({ failed: lateFailed }) => {
+          void outcome.settled.then(({ failed: lateFailed, undo: lateUndo, mergedNames: lateMerged }) => {
             // The toast is always delivered; the preview is updated (or the palette
             // closed) only while this is still the active preview of this instance,
             // so a palette dismissed and reopened meanwhile is never closed by it.
             const plan = planUnconfirmedSettlement(outcome.unconfirmed, outcome.failed, lateFailed, shoppingSettles.isActive(token));
             if (plan.confirmed.length > 0) {
               notifyDataChanged({ module: 'shopping', householdId, listId: list.id });
-              toast({ title: 'Added to the list', description: `${plan.confirmed.map((item) => item.name).join(', ')} on ${list.name}.` });
+              // Late confirmations get the same toast, with Undo (QA-9).
+              shoppingSavedToast(householdId, list, plan.confirmed.map((item) => item.name), { undo: lateUndo, mergedNames: lateMerged, queued: false });
             }
             if (plan.next === 'ignore') return;
             setUnconfirmedMessage(null);
@@ -502,6 +658,7 @@ export function CommandPalette({
           confirm: feedAgain && feedAgain.intent === current ? feedAgain.confirm : null,
           // No amount typed: the meal slot's own portion (PE-22d); a typed amount is kept.
           portionFromSlot: current.amount === null,
+          food: current.food ?? null,
           onLateError: lateError,
         });
         if (result.status === 'needsConfirm') {
@@ -552,7 +709,33 @@ export function CommandPalette({
         } else {
           const { choreId, status } = await createOneTimeChore({ householdId, viewer: currentUser, task: current.task, dueDate: current.dueDate, assignee, room, onLateError: lateError });
           notifyDataChanged({ module: 'chores', householdId, choreId });
-          toast({ title: status === 'queued' ? 'Saved offline' : 'Chore added', description: status === 'queued' ? `${current.task} will sync when you're back online.` : `${current.task} for ${assignee.name}.` });
+          const task = current.task;
+          // Undo for 10 seconds once the server has it (QA-9); a queued chore has none.
+          const { dismiss } = toast({
+            title: status === 'queued' ? 'Saved offline' : 'Chore added',
+            description: status === 'queued' ? `${task} will sync when you're back online.` : `${task} for ${assignee.name}.`,
+            ...(status === 'saved' ? {
+              duration: QUICK_ADD_UNDO_MS,
+              action: (
+                <ToastAction
+                  altText={`Undo adding ${task}`}
+                  onClick={async () => {
+                    dismiss();
+                    try {
+                      const undone = await undoOneTimeChore(householdId, choreId);
+                      notifyDataChanged({ module: 'chores', householdId, choreId });
+                      const kept = undoKeptToast(undone, 'chore', task);
+                      if (kept) toast(kept);
+                    } catch (error) {
+                      toastError(error, "Couldn't undo");
+                    }
+                  }}
+                >
+                  Undo
+                </ToastAction>
+              ),
+            } : {}),
+          });
         }
       } else if (current.kind === 'maintenance') {
         const held = maintenanceOp.current?.intent === current ? maintenanceOp.current.request : null;
@@ -577,7 +760,35 @@ export function CommandPalette({
         // Named only when it is the record the log was saved for (a resent request keeps its first target).
         const chosenId = choices.target?.kind === 'vehicle' ? choices.target.vehicle.id : choices.target?.kind === 'asset' ? choices.target.asset.id : undefined;
         const where = (values.vehicleId ?? values.assetId) === chosenId ? targetName(choices.target) : null;
-        toast({ title: status === 'queued' ? 'Saved offline' : 'Maintenance logged', description: `${current.title}${where ? ` for ${where}` : ''}${current.mileage ? ` at ${current.mileage.toLocaleString()} miles` : ''}.` });
+        // Maintenance's own log Undo (by op id) when the server saved it (QA-9), only for what is
+        // left of the server's window: a resent request answered by a replay, or a slow answer, has less.
+        const undoFor = result.status === 'saved' && result.opId ? undoOfferMs(result.undoMs) : null;
+        const opId = undoFor !== null && result.status === 'saved' ? result.opId : undefined;
+        const { dismiss } = toast({
+          title: status === 'queued' ? 'Saved offline' : 'Maintenance logged',
+          description: `${current.title}${where ? ` for ${where}` : ''}${current.mileage ? ` at ${current.mileage.toLocaleString()} miles` : ''}.`,
+          ...(opId && undoFor !== null ? {
+            duration: undoFor,
+            action: (
+              <ToastAction
+                altText={`Undo logging ${current.title}`}
+                onClick={async () => {
+                  dismiss();
+                  try {
+                    // A refusal (edited, files attached, too late) is said, never shown as done.
+                    const answer = maintenanceUndoToast(await undoQuickMaintenance(householdId, opId));
+                    if (answer.undone) notifyDataChanged({ module: 'maintenance', householdId });
+                    toast({ title: answer.title, description: answer.description });
+                  } catch (error) {
+                    toastError(error, "Couldn't undo");
+                  }
+                }}
+              >
+                Undo
+              </ToastAction>
+            ),
+          } : {}),
+        });
       }
       playFeedback('add');
       close();
@@ -587,6 +798,228 @@ export function CommandPalette({
       setSaving(false);
     }
   };
+
+  // Several things at once (QA-25): each is saved through its module's own path, in
+  // turn; whatever could not be saved stays in the stack with the reason. Shopping
+  // entries still sending never hold up the entries after them: they stay in the stack
+  // (Confirm off) until they settle, so they are never added twice.
+  const saveBatch = async () => {
+    const householdId = currentUser?.householdId;
+    if (!batch || !householdId || !currentUser) return;
+    const lateError = (error: unknown) => toastError(error, 'Could not sync');
+    const timeZone = household?.timeZone ?? null;
+    const left: QuickAddIntent[] = [];
+    const notes: string[] = [];
+    const saved: string[] = [];
+    // Undo for what the server confirmed, as the single preview offers it (QA-9).
+    const undos: Array<BatchUndoEntry & { modules: DataChangedModule[]; run: () => Promise<BatchUndoResult> }> = [];
+    const waits: Array<{ entry: Extract<QuickAddIntent, { kind: 'shopping' }>; list: NonNullable<Extract<QuickAddIntent, { kind: 'shopping' }>['list']>; outcome: Awaited<ReturnType<typeof addShoppingItems>>; waiting: QuickAddIntent }> = [];
+    setSaving(true);
+    for (const entry of batch.intents) {
+      const title = describeIntent(entry, self).title;
+      try {
+        if (entry.kind === 'shopping' && entry.list) {
+          const list = entry.list;
+          const outcome = await addShoppingItems(householdId, list, entry.items, lateError);
+          if (outcome.saved.length > 0) {
+            recentItems.record(outcome.saved.map((item) => item.name));
+            notifyDataChanged({ module: 'shopping', householdId, listId: list.id });
+            if (outcome.undo.length > 0) {
+              const name = outcome.undoNames.join(', ');
+              undos.push({
+                name, expiresAtMs: Date.now() + QUICK_ADD_UNDO_MS, modules: ['shopping'],
+                run: async () => {
+                  const kept = undoKeptToast(await undoShoppingAdd(householdId, list.id, outcome.undo), 'items');
+                  return kept ? { name, outcome: 'kept', reason: kept.description } : { name, outcome: 'undone' };
+                },
+              });
+            }
+          }
+          if (outcome.failed.length > 0) {
+            left.push({ ...entry, items: outcome.failed });
+            notes.push(`${quickAddRetryMessage(outcome.failed) ?? ''} ${friendlyError(outcome.firstError)}`.trim());
+          }
+          if (outcome.unconfirmed.length > 0) waits.push({ entry, list, outcome, waiting: { ...entry, items: outcome.unconfirmed } });
+          // What was saved is announced (with its Undo) even when the rest of the clause stays to retry.
+          if (outcome.unconfirmed.length === 0 && outcome.failed.length === 0) saved.push(title);
+          else if (outcome.saved.length > 0) saved.push(`${outcome.saved.map((item) => item.name).join(', ')} on ${list.name}`);
+        } else if (entry.kind === 'feeding') {
+          const portion = feedingPortion(entry);
+          const pet = entry.pet;
+          const result = await logFeeding({
+            householdId, petId: pet.id, amount: portion.amount, unit: portion.unit, viewer: currentUser, timeZone,
+            opId: newFeedOpId(), confirm: null, portionFromSlot: entry.amount === null, food: entry.food ?? null, onLateError: lateError,
+          });
+          if (result.status === 'needsConfirm') {
+            // Never a second feeding from a stack: the double-feed check wins (PE-23).
+            left.push(entry);
+            notes.push(`${pet.name} was fed recently. Log it on its own to feed again.`);
+          } else {
+            notifyDataChanged({ module: 'pets', householdId, petId: pet.id });
+            saved.push(title);
+            undos.push({
+              name: title, expiresAtMs: Date.now() + FEED_UNDO_MS, modules: ['pets'],
+              run: async () => {
+                await undoFeed({ householdId, petId: pet.id, logId: result.logId, timeZone, onLateError: lateError });
+                return { name: title, outcome: 'undone' };
+              },
+            });
+          }
+        } else if (entry.kind === 'chore') {
+          const { assignee } = resolveChoreAssignee(entry.assignee, assignable, self);
+          if (!assignee) throw new Error('missing-assignee');
+          if (entry.repeat) {
+            await createRepeatingChore({ householdId, viewer: currentUser, task: entry.task, repeat: entry.repeat, firstDay: entry.dueDate, assignee, room: entry.room ?? null, onLateError: lateError });
+          } else {
+            const { choreId, status } = await createOneTimeChore({ householdId, viewer: currentUser, task: entry.task, dueDate: entry.dueDate, assignee, room: entry.room ?? null, onLateError: lateError });
+            // A one-time chore the server has can be taken back; a queued or repeating one cannot.
+            if (status === 'saved') {
+              const task = entry.task;
+              undos.push({
+                name: task, expiresAtMs: Date.now() + QUICK_ADD_UNDO_MS, modules: ['chores'],
+                run: async () => {
+                  const kept = undoKeptToast(await undoOneTimeChore(householdId, choreId), 'chore', task);
+                  return kept ? { name: task, outcome: 'kept', reason: kept.description } : { name: task, outcome: 'undone' };
+                },
+              });
+            }
+          }
+          notifyDataChanged({ module: 'chores', householdId });
+          saved.push(title);
+        } else if (entry.kind === 'maintenance') {
+          const result = await logMaintenance({ householdId, title: entry.title, mileage: entry.mileage, target: entry.target ?? null, timeZone, held: null, onLateError: lateError });
+          if (result.status === 'saved' || result.status === 'queued') {
+            notifyDataChanged({ module: 'maintenance', householdId });
+            saved.push(title);
+            // Maintenance's own log Undo by op id, for what is left of the server's window.
+            const windowMs = result.status === 'saved' && result.opId ? undoOfferMs(result.undoMs) : null;
+            if (result.status === 'saved' && result.opId && windowMs !== null) {
+              const opId = result.opId;
+              undos.push({
+                name: title, expiresAtMs: Date.now() + windowMs, modules: ['maintenance'],
+                run: async () => {
+                  const answer = maintenanceUndoToast(await undoQuickMaintenance(householdId, opId));
+                  return answer.undone ? { name: title, outcome: 'undone' } : { name: title, outcome: 'kept', reason: answer.description ?? answer.title };
+                },
+              });
+            }
+          } else {
+            // Unknown outcome or a refusal: never resent from a stack (it could save twice).
+            notes.push(result.status === 'failed' ? `${entry.title}: ${result.message}` : `${entry.title}: no answer from the server. Check Maintenance before adding it again.`);
+          }
+        }
+      } catch (error) {
+        left.push(entry);
+        notes.push(`${title}: ${friendlyError(error)}`);
+      }
+    }
+    setSaving(false);
+    if (saved.length > 0) {
+      // Each window started when its entry was saved, so a slow entry after it shortens it.
+      const offer = batchUndoOffer(undos, saved.length, Date.now());
+      const live = offer?.live ?? [];
+      const { dismiss } = toast({
+        title: `Added ${saved.length} ${saved.length === 1 ? 'thing' : 'things'}`,
+        description: [saved.join(' · '), offer?.note].filter(Boolean).join(' '),
+        ...(offer ? {
+          duration: offer.durationMs,
+          action: (
+            <ToastAction
+              altText={`Undo adding ${live.map((entry) => entry.name).join(', ')}`}
+              onClick={async () => {
+                dismiss();
+                const results: BatchUndoResult[] = [];
+                for (const entry of live) {
+                  try {
+                    results.push(await entry.run());
+                  } catch (error) {
+                    results.push({ name: entry.name, outcome: 'failed', reason: friendlyError(error) });
+                  }
+                }
+                for (const changed of new Set(live.flatMap((entry) => entry.modules))) notifyDataChanged({ module: changed, householdId });
+                const answer = batchUndoToast(results);
+                toast({ title: answer.title, description: answer.description, ...(answer.failed ? { variant: 'destructive' as const } : {}) });
+              }}
+            >
+              Undo
+            </ToastAction>
+          ),
+        } : {}),
+      });
+      playFeedback('add');
+    }
+    if (waits.length === 0) {
+      if (left.length === 0 && notes.length === 0) {
+        close();
+        return;
+      }
+      setBatch({ intents: left, notes, restricted: batch.restricted });
+      return;
+    }
+    // Still sending: those entries stay (Confirm and Back off) until they settle, like
+    // the single preview's "Still sending…" (closing the palette meanwhile loses nothing:
+    // late failures are reported through lateError and late confirmations get their toast).
+    const token = shoppingSettles.begin();
+    const waiting = waits.map((wait) => wait.waiting);
+    setBatch({ intents: [...left, ...waiting], notes, restricted: batch.restricted });
+    setBatchStatus(unconfirmedShoppingMessage(waits[0].outcome));
+    const settled = await Promise.all(waits.map(async (wait) => ({ wait, late: await wait.outcome.settled })));
+    const stillFailed: QuickAddIntent[] = [];
+    const lateNotes: string[] = [];
+    for (const { wait, late } of settled) {
+      const plan = planUnconfirmedSettlement(wait.outcome.unconfirmed, [], late.failed, true);
+      if (plan.confirmed.length > 0) {
+        notifyDataChanged({ module: 'shopping', householdId, listId: wait.list.id });
+        shoppingSavedToast(householdId, wait.list, plan.confirmed.map((item) => item.name), { undo: late.undo, mergedNames: late.mergedNames, queued: false });
+      }
+      if (plan.remaining.length > 0) {
+        stillFailed.push({ ...wait.entry, items: plan.remaining });
+        lateNotes.push(quickAddRetryMessage(plan.remaining) ?? '');
+      }
+    }
+    if (!shoppingSettles.isActive(token)) return;
+    setBatchStatus(null);
+    const remaining = [...left, ...stillFailed];
+    const allNotes = [...notes, ...lateNotes];
+    if (remaining.length === 0 && allNotes.filter(Boolean).length === 0) {
+      close();
+      return;
+    }
+    setBatch({ intents: remaining, notes: allNotes, restricted: batch.restricted });
+  };
+
+  const onScanned = async (barcode: string) => {
+    const householdId = currentUser?.householdId;
+    // Each lookup belongs to one revision: typing, opening a preview or a stack, going
+    // back or a newer scan makes it stale, so a late answer never replaces what the
+    // member is looking at now.
+    const revision = scanRequests.next();
+    setScan({ open: false, status: 'looking' });
+    if (!householdId) return;
+    const current = () => scanRequests.isCurrent(revision);
+    try {
+      // The same lookup as Shopping and Pantry scans (household library first).
+      const result = unwrapAiActionResult(await lookupBarcode({ barcode }, await getAiActionContext(householdId)));
+      if (!current()) return;
+      scanRequests.settle(revision);
+      const outcome = scanLookupOutcome(result, index.lists);
+      const scanned = 'intent' in outcome ? permitted(outcome.intent) : null;
+      if (!scanned) {
+        setScan({ open: false, status: 'miss', message: 'message' in outcome ? outcome.message : "You can't add items to a shopping list here." });
+        return;
+      }
+      setScan({ open: false, status: 'idle' });
+      invalidateAi();
+      setPendingFromAi(false);
+      setPending(scanned);
+    } catch (error) {
+      if (!current()) return;
+      scanRequests.settle(revision);
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      setScan({ open: false, status: 'error', message: scanLookupErrorMessage(error, offline) ?? friendlyError(error) });
+    }
+  };
+  const canScan = Boolean(permissions['shopping.edit']) && index.lists.length > 0;
 
   // Item mode: Enter saves at once through the same shopping save as Confirm; the
   // preview shows its status (still sending, failures to retry) when there is one.
@@ -623,19 +1056,14 @@ export function CommandPalette({
     }
   };
 
-  let lastGroup = '';
-  const listItems: ReactNode[] = [];
+  // Options are grouped (`groupContiguous`); each group is a labelled `role="group"`
+  // so its name is heard (QA-20).
+  const grouped: Array<{ group: string; rows: ReactNode[] }> = [];
   options.forEach((option, i) => {
-    if (option.group !== lastGroup) {
-      lastGroup = option.group;
-      listItems.push(
-        <li key={`group-${option.group}`} role="presentation" className="px-3 pb-1 pt-3 text-xs font-medium text-muted-foreground">
-          {option.group}
-        </li>,
-      );
-    }
+    if (grouped[grouped.length - 1]?.group !== option.group) grouped.push({ group: option.group, rows: [] });
+    const rows = grouped[grouped.length - 1].rows;
     const Icon = option.icon;
-    listItems.push(
+    rows.push(
       <li
         key={option.id}
         id={optionId(i)}
@@ -658,6 +1086,13 @@ export function CommandPalette({
       </li>,
     );
   });
+  const listItems: ReactNode[] = grouped.map(({ group, rows }, at) => (
+    <li key={`group-${group}`} role="presentation">
+      <div id={`${listId}-group-${at}`} role="presentation" className="px-3 pb-1 pt-3 text-xs font-medium text-muted-foreground">{group}</div>
+      <ul role="group" aria-labelledby={`${listId}-group-${at}`}>{rows}</ul>
+    </li>
+  ));
+  const announcement = index.loading ? 'Loading…' : resultsAnnouncement(options);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -676,6 +1111,12 @@ export function CommandPalette({
           event.preventDefault();
           (event.currentTarget as HTMLElement | null)?.focus();
         }}
+        // Focus goes back to what opened the palette, never to <body> (QA-5).
+        onCloseAutoFocus={(event) => {
+          if (!returnFocus || !returnFocus.isConnected || returnFocus.closest('[aria-hidden="true"]')) return;
+          event.preventDefault();
+          returnFocus.focus();
+        }}
         // Escape during IME composition cancels the composition, not the palette.
         onEscapeKeyDown={(event) => {
           if (isComposingKey(event)) event.preventDefault();
@@ -685,7 +1126,34 @@ export function CommandPalette({
         <DialogDescription className="sr-only">
           Search HomeHub, or type a sentence like &quot;milk and eggs to groceries&quot;, &quot;fed Maple&quot; or &quot;vacuum Friday for Sam&quot;.
         </DialogDescription>
-        {pending ? (
+        {batch && !pending ? (
+          <BatchPreview
+            intents={batch.intents}
+            notes={batch.notes}
+            restricted={Boolean(batch.restricted)}
+            self={self}
+            vehicleCount={index.vehicles.length}
+            indexLoading={index.loading}
+            failedSections={index.failed}
+            householdId={currentUser?.householdId ?? null}
+            timeZone={household?.timeZone ?? null}
+            status={batchStatus}
+            onRetryIndex={() => {
+              invalidateAi();
+              setBatch(null);
+              index.retry();
+              window.setTimeout(() => inputRef.current?.focus(), 0);
+            }}
+            saving={saving || batchStatus !== null}
+            onRemove={(at) => setBatch((current) => (current ? { ...current, intents: current.intents.filter((_, index) => index !== at) } : current))}
+            onBack={() => {
+              invalidateAi();
+              setBatch(null);
+              window.setTimeout(() => inputRef.current?.focus(), 0);
+            }}
+            onConfirm={() => void saveBatch()}
+          />
+        ) : pending ? (
           <QuickAddPreview
             // Remounts once the index has loaded, so its choices start from the full records.
             key={index.loading ? 'loading' : 'ready'}
@@ -723,6 +1191,11 @@ export function CommandPalette({
               window.setTimeout(() => inputRef.current?.focus(), 0);
             }}
             onConfirm={(choices) => void confirm(choices)}
+            // Editable chips (QA-19): an edited intent is a new preview (its own feed op, retry state).
+            onEdit={(next) => {
+              setRetryMessage(null);
+              setPending(next);
+            }}
           />
         ) : mode === 'feeding' ? (
           <FeedingMode
@@ -802,12 +1275,35 @@ export function CommandPalette({
                   {voice.listening ? <VoiceWave /> : <Mic aria-hidden />}
                 </Button>
               )}
+              {canScan && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className={cn('touch-target h-9 w-9 shrink-0', scan.open && 'text-primary')}
+                  aria-label={scan.open ? 'Stop scanning' : 'Scan a barcode to add'}
+                  aria-pressed={scan.open}
+                  onClick={() => setScan((current) => ({ open: !current.open, status: 'idle' }))}
+                  data-testid="palette-scan"
+                >
+                  <ScanBarcode aria-hidden />
+                </Button>
+              )}
               {/* Touch screens have no Esc key: a close button (QA-14). */}
               <Button type="button" variant="ghost" size="icon" className="touch-target hidden h-9 w-9 shrink-0 coarse:inline-flex" aria-label="Close" onClick={close} data-testid="palette-close">
                 <X aria-hidden />
               </Button>
             </div>
             {voice.error && <p role="alert" className="border-b px-4 py-2 text-xs text-destructive">{voice.error}</p>}
+            {scan.open && (
+              <div className="border-b p-3" data-testid="palette-scanner">
+                <PaletteScanner onScan={(barcode) => void onScanned(barcode)} />
+              </div>
+            )}
+            <div role="status" aria-live="polite">
+              {scan.status === 'looking' && <p className="flex items-center gap-2 border-b px-4 py-2 text-xs text-muted-foreground"><Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" />Looking up the product…</p>}
+              {(scan.status === 'miss' || scan.status === 'error') && <p className="border-b px-4 py-2 text-xs text-muted-foreground" data-testid="palette-scan-miss">{scan.message}</p>}
+            </div>
             {/* A clear listening state, announced (QA-16). */}
             <div role="status" aria-live="polite" data-testid="palette-voice-status">
               {voice.listening && (
@@ -834,6 +1330,10 @@ export function CommandPalette({
                 <p className="flex items-center gap-2 border-b px-4 py-2 text-xs text-muted-foreground">
                   <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" />
                   Reading it with AI…
+                  {/* Cancel drops the answer (QA-21); the request already sent still counts toward the daily limit. */}
+                  <Button type="button" variant="ghost" size="sm" className="touch-target ml-auto h-7 px-2 text-xs" onClick={invalidateAi} data-testid="palette-ai-cancel">
+                    Cancel
+                  </Button>
                 </p>
               )}
               {aiState.status === 'none' && (
@@ -841,6 +1341,8 @@ export function CommandPalette({
               )}
               {aiState.status === 'error' && <p className="border-b px-4 py-2 text-xs text-destructive">{aiState.message}</p>}
             </div>
+            {/* The top suggestion and the result count, announced politely (QA-20). */}
+            <div className="sr-only" role="status" aria-live="polite" data-testid="palette-announcement">{announcement}</div>
             {/* Results enter in turn when the palette opens (H12); the list is the combobox's listbox. */}
             <Stagger as="ul" id={listId} role="listbox" aria-label="Results" className="max-h-[min(60vh,24rem,calc(var(--dialog-max-h)_-_var(--keyboard-inset,0px)_-_8rem))] overflow-y-auto pb-2 md:max-h-[min(60vh,30rem,calc(var(--dialog-max-h)_-_var(--keyboard-inset,0px)_-_8rem))]">
               {listItems.length > 0 ? listItems : (
@@ -895,7 +1397,10 @@ function QuickAddPreview({
   confirmLabel = 'Confirm',
   onBack,
   onConfirm,
+  onEdit,
 }: {
+  /** The member edited the suggestion in place (split, join or remove items: QA-19). */
+  onEdit?: (intent: QuickAddIntent) => void;
   /** Context shown before saving (the feeding's "Last fed 10 min ago by Sam (wet)"). */
   context?: string | null;
   intent: QuickAddIntent;
@@ -958,6 +1463,7 @@ function QuickAddPreview({
   const description = describeIntent(shown, self);
   const note = intent.kind === 'maintenance' ? mileageNote(intent.mileage, target) : null;
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const summaryId = useId();
   const firstFieldRef = useRef<HTMLSelectElement>(null);
   useEffect(() => {
     // The vehicle comes first when it must be chosen; otherwise Confirm has focus.
@@ -972,10 +1478,42 @@ function QuickAddPreview({
   return (
     <div className="p-4" data-testid="quick-add-preview">
       <p className="text-xs font-medium text-muted-foreground">Check before saving</p>
-      <div className="mt-2 rounded-lg border bg-muted/40 p-3">
+      <div id={summaryId} className="mt-2 rounded-lg border bg-muted/40 p-3">
         <p className="font-medium">{description.title}</p>
         <p className="text-sm text-muted-foreground">{description.detail}</p>
       </div>
+      {intent.kind === 'shopping' && onEdit && !saving && (intent.items.length > 1 || intent.items.some(canSplitChip)) && (
+        <div className="mt-2" data-testid="quick-add-chips">
+          <p className="mb-1 text-xs text-muted-foreground">Not quite right? Split, join or remove items.</p>
+          <ul className="flex flex-wrap gap-2" aria-label="Items">
+            {intent.items.map((item, at) => (
+              <li key={`${item.name}-${at}`} className="flex items-center gap-1 rounded-full border bg-background py-0.5 pl-3 pr-1 text-sm">
+                <span>{item.quantity > 1 ? `${item.quantity} × ${item.name}` : item.name}</span>
+                {canSplitChip(item) && (
+                  <Button type="button" variant="ghost" size="sm" className="touch-target h-7 px-2 text-xs" onClick={() => onEdit({ ...intent, items: splitChip(intent.items, at) })} aria-label={`Split ${item.name}`}>
+                    Split
+                  </Button>
+                )}
+                {intent.items.length > 1 && (
+                  <Button type="button" variant="ghost" size="icon" className="touch-target h-7 w-7" onClick={() => onEdit({ ...intent, items: removeChip(intent.items, at) })} aria-label={`Remove ${item.name}`}>
+                    <X aria-hidden className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+          {intent.items.length > 1 && (
+            <Button type="button" variant="link" size="sm" className="touch-target mt-1 h-auto px-0 text-xs" onClick={() => onEdit({ ...intent, items: joinChips(intent.items) })}>
+              Make it one item
+            </Button>
+          )}
+        </div>
+      )}
+      {intent.kind === 'feeding' && intent.alsoPets && intent.alsoPets.length > 0 && (
+        <p className="mt-2 text-sm text-muted-foreground" data-testid="quick-add-also-pets">
+          This logs {intent.pet.name} only. Log {intent.alsoPets.map((pet) => pet.name).join(' and ')} next, one at a time.
+        </p>
+      )}
       {intent.kind === 'chore' && intent.repeatNote && (
         <p className="mt-2 text-sm text-muted-foreground" data-testid="quick-add-repeat-note">{intent.repeatNote}</p>
       )}
@@ -1054,10 +1592,125 @@ function QuickAddPreview({
           type="button"
           onClick={() => onConfirm({ assignee, room, target })}
           disabled={saving || blocker !== null}
+          // Confirm says what it confirms (QA-20).
+          aria-describedby={summaryId}
           data-testid="quick-add-confirm"
         >
           {saving && <Loader2 aria-hidden className="mr-2 h-4 w-4 animate-spin" />}
           {confirmLabel}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** The stacked preview for several things from one sentence (QA-25): one Confirm. */
+function BatchPreview({
+  intents, notes, restricted, self, vehicleCount, indexLoading, failedSections, householdId, timeZone, status, saving, onRetryIndex, onRemove, onBack, onConfirm,
+}: {
+  /** A named assignee was replaced by the viewer (no chores.assign). */
+  restricted: boolean;
+  intents: QuickAddIntent[];
+  /** Why entries were kept or skipped after the last Confirm. */
+  notes: string[];
+  self: QuickAddMember | null;
+  vehicleCount: number;
+  indexLoading: boolean;
+  /** Index sections whose read failed: entries that need them cannot be saved. */
+  failedSections: readonly IndexSection[];
+  householdId: string | null;
+  timeZone: string | null;
+  /** "Still sending…" while stacked shopping entries settle. */
+  status: string | null;
+  saving: boolean;
+  onRetryIndex: () => void;
+  onRemove: (index: number) => void;
+  onBack: () => void;
+  onConfirm: () => void;
+}) {
+  const blocker = batchBlocker(intents, { indexLoading, vehicleCount, failedSections });
+  const indexFailed = !indexLoading && intents.some((intent) => failedSectionsFor(intent, failedSections).length > 0);
+  const summaryId = useId();
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    confirmRef.current?.focus();
+  }, []);
+  // Each feeding's meal and last feeding, as the single preview shows them (PE-22h,
+  // PE-23e): a pet with meal slots logs the slot's portion, so the stack says which.
+  const fedPets = intents.flatMap((intent) => (intent.kind === 'feeding' ? [intent.pet] : []));
+  const fedKey = fedPets.map((pet) => pet.id).join('|');
+  const [fedLines, setFedLines] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!householdId || fedPets.length === 0) return;
+    let active = true;
+    for (const pet of fedPets) {
+      feedingPreviewLine(householdId, pet.id, timeZone, pet.profile)
+        .then((line) => { if (active) setFedLines((current) => ({ ...current, [pet.id]: line })); })
+        .catch(() => { if (active) setFedLines((current) => ({ ...current, [pet.id]: 'Last feeding unavailable' })); });
+    }
+    return () => {
+      active = false;
+    };
+    // fedKey stands for the pets being fed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [householdId, timeZone, fedKey]);
+  return (
+    <div className="p-4" data-testid="quick-add-batch">
+      <p className="text-xs font-medium text-muted-foreground">Check before saving</p>
+      {/* A long stack scrolls on its own; Back and Confirm stay in view below it. */}
+      <div className="mt-2 max-h-[min(50vh,calc(var(--dialog-max-h,90vh)_-_var(--keyboard-inset,0px)_-_12rem))] overflow-y-auto overscroll-contain" data-testid="quick-add-batch-scroll">
+        <ul id={summaryId} className="space-y-2" aria-label="To add">
+          {intents.map((entry, at) => {
+            const description = describeIntent(entry, self);
+            const fedLine = entry.kind === 'feeding' ? fedLines[entry.pet.id] : undefined;
+            return (
+              <li key={`${entry.kind}-${at}`} className="flex items-start gap-2 rounded-lg border bg-muted/40 p-3">
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium">{description.title}</span>
+                  <span className="block text-sm text-muted-foreground">{description.detail}</span>
+                  {entry.kind === 'feeding' && (
+                    <span className="block text-sm text-muted-foreground" data-testid="quick-add-batch-last-fed">{fedLine ?? 'Checking the last feeding…'}</span>
+                  )}
+                </span>
+                {intents.length > 1 && (
+                  <Button type="button" variant="ghost" size="icon" className="touch-target h-8 w-8 shrink-0" onClick={() => onRemove(at)} disabled={saving} aria-label={`Remove ${description.title}`}>
+                    <X aria-hidden className="h-4 w-4" />
+                  </Button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+        {restricted && (
+          <p className="mt-3 text-sm text-muted-foreground" data-testid="quick-add-assignee-restricted">
+            You can only assign chores to yourself, so those chores will be yours.
+          </p>
+        )}
+        {notes.filter(Boolean).length > 0 && (
+          <ul role="alert" className="mt-3 space-y-1 text-sm text-destructive" data-testid="quick-add-batch-notes">
+            {notes.filter(Boolean).map((note) => <li key={note}>{note}</li>)}
+          </ul>
+        )}
+      </div>
+      {status && <p role="status" className="mt-3 flex items-center gap-2 text-sm text-muted-foreground" data-testid="quick-add-batch-status"><Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" />{status}</p>}
+      {blocker && (
+        <div className="mt-3">
+          <p role="status" className="text-sm text-muted-foreground" data-testid="quick-add-blocker">{blocker}</p>
+          {indexFailed && (
+            <Button type="button" variant="outline" size="sm" className="mt-2" onClick={onRetryIndex} data-testid="quick-add-retry-index">
+              Try again
+            </Button>
+          )}
+        </div>
+      )}
+      <div className="mt-4 flex justify-between gap-2">
+        <Button type="button" variant="ghost" onClick={onBack} disabled={saving}>
+          <ArrowLeft aria-hidden className="mr-2 h-4 w-4" />
+          Back
+        </Button>
+        <Button ref={confirmRef} type="button" onClick={onConfirm} disabled={saving || blocker !== null || intents.length === 0} aria-describedby={summaryId} data-testid="quick-add-confirm">
+          {saving && <Loader2 aria-hidden className="mr-2 h-4 w-4 animate-spin" />}
+          {intents.length > 1 ? `Confirm all ${intents.length}` : 'Confirm'}
         </Button>
       </div>
     </div>

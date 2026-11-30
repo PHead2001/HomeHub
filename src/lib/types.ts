@@ -502,7 +502,11 @@ export type HouseholdPermission =
 export type PermissionOverrides = Partial<Record<HouseholdPermission, boolean>>;
 
 // 'deleting': the household is being deleted; rules grant nothing to non-active members.
-export type HouseholdMemberStatus = 'active' | 'pending' | 'deleting';
+/**
+ * `expired` is never stored: the server and the client derive it for a record whose guest
+ * pass (`accessUntil`) has ended (HO-14), which then counts as inactive everywhere.
+ */
+export type HouseholdMemberStatus = 'active' | 'pending' | 'deleting' | 'expired';
 
 export type HouseholdMember = {
   uid: string;
@@ -534,6 +538,18 @@ export type HouseholdMember = {
    */
   kind?: 'account' | 'identity';
   createdByUid?: string;
+  /**
+   * Guest passes (HO-14, HO-24; `src/lib/guest-pass.ts`): when the pass ends (a Firestore
+   * Timestamp; the client may hold it as one). Server-written; the rules treat the record
+   * as inactive from then on.
+   */
+  accessUntil?: unknown;
+  /** Pending people invited with a guest pass: its length in hours (4, 24 or 168), started at approval. */
+  guestPassHours?: number;
+  /** The colour slot (1-8) the member chose (PR-24); absent: automatic. Server-written. */
+  color?: number;
+  /** Opt-in birthday, month and day only (PR-25), typed by the member. Server-written. */
+  birthday?: { month: number; day: number };
 };
 
 export type HomeAssistantCredentials = {
@@ -569,7 +585,9 @@ export type LegacyProfileTheme = {
 export type User = {
   uid: string; // From Firebase Auth
   email: string;
-  /** IANA timezone captured from the browser; used for daily chore reminders. */
+  /** What the dashboard greeting calls the person (PR-25): one word, up to 20 characters. */
+  nickname?: string | null;
+  /** Legacy: the browser's IANA zone, no longer written or read (reminders use the household's zone, D-6 / PR-5). */
   timeZone?: string;
   firstName: string;
   lastName: string;
@@ -577,17 +595,18 @@ export type User = {
   avatarUrl: string | null;
   role: UserRole;
   permissions?: PermissionOverrides;
-  forcePasswordChange?: boolean;
   householdId: string | null;
   /**
    * Appearance (Profile → Appearance). Version 2 stores curated preset choices;
    * the legacy free-color shape `{ background, accent, backgroundHex, accentHex }`
    * may still exist on old profiles and is ignored.
    */
-  theme?: ProfileAppearance | LegacyProfileTheme | null;
+  theme?: ProfileAppearance | Partial<ProfileAppearance> | LegacyProfileTheme | null;
   choreSettings?: {
     reminderTime: string; // e.g. "17:00"
     reminderEnabled: boolean;
+    /** Pushes about newly overdue chores (NO-4); absent means on. */
+    overdueAlerts?: boolean;
   }
   /**
    * Legacy push tokens. New tokens live in `users/{email}/private/push`, which
@@ -639,6 +658,8 @@ export type InviteCode = {
   useCount?: number;
   /** A role suggested to whoever approves (HO-16); server-written, never granted by itself. */
   suggestedRole?: HouseholdRole;
+  /** A guest-pass invite (HO-14): hours of access from approval as Guest (4, 24 or 168). */
+  guestPassHours?: number;
 };
 
 export type AuditLog = {
@@ -683,6 +704,8 @@ export type Notification = {
   title?: string;
   message: string;
   createdAt: Date;
+  /** First written (upkeep refreshes move createdAt, not this); absent when equal to createdAt. */
+  firstCreatedAt?: Date;
   expiresAt: Date;
   deepLink?: string;
   href?: string;

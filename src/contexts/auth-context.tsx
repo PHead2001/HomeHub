@@ -17,7 +17,6 @@ import {
   onAuthStateChanged,
   onIdTokenChanged,
   signOut,
-  updatePassword,
   signInWithPopup,
   getAdditionalUserInfo,
   type User as FirebaseAuthUser,
@@ -26,6 +25,8 @@ import {
 import { useToast } from '@/hooks/use-toast';
 import { auth, firebaseEmulatorMode } from '@/lib/firebase-app';
 import { getMemberPermissions } from '@/lib/permissions';
+import { accessUntilMs, guestPassEnded } from '@/lib/guest-pass';
+import { useServerClock } from '@/components/household/use-server-now';
 import { normalizeMember, sameProfile } from '@/lib/auth/cached-session';
 import { SESSION_HINT_KEY } from '@/lib/dashboard/session-hint';
 import { deviceStorage } from '@/lib/dashboard/house-snapshot';
@@ -38,6 +39,7 @@ import {
   membershipChangeNotice,
   membershipReducer,
   membershipView,
+  guestPassHolder,
   stalePointerFor,
   MEMBERSHIP_LOAD_TIMEOUT_MS,
   type AccessEnd,
@@ -49,6 +51,7 @@ import { hasPushSubscription } from '@/lib/service-worker';
 import { normalizeInviteCode } from '@/lib/invite-codes';
 import { memberProfileDiffers } from '@/lib/member-directory';
 import { friendlyError } from '@/lib/friendly-error';
+import { mergeProfilePatch } from '@/lib/auth/profile-patch';
 import { createHouseholdAction, deleteHouseholdAction, joinHouseholdWithInvite, leaveHouseholdAction, syncMyMemberProfileAction } from '@/app/household/actions';
 import { hasTabletMarker } from '@/lib/devices/former-tablet';
 import { codeFromSetupFragment } from '@/lib/devices/device-codes';
@@ -97,6 +100,19 @@ const readCached = async (path: string[]) => {
   }
 };
 
+/** Options for `updateUser`. */
+export type UpdateUserOptions = {
+  /** Skip the global loading state and the success toast (background sync). */
+  silent?: boolean;
+  /**
+   * Called after a successful write that changed the name or photo: with the photo URL
+   * the membership record now holds once the server confirmed it, `{ noHousehold: true }`
+   * when no membership record exists to update, or `undefined` when the record could
+   * not be confirmed (the next load heals it).
+   */
+  onMemberSync?: (result: { avatarUrl: string | null; noHousehold?: boolean } | undefined) => void;
+};
+
 interface AuthContextType {
   /** A person or a registered wall tablet (see `Principal`). */
   principal: Principal;
@@ -116,6 +132,20 @@ interface AuthContextType {
   householdLoadFailed: boolean;
   retryHouseholdLoad: () => void;
   /**
+   * Your own active record when it carries a guest pass (HO-14), even while the household
+   * is still loading: an ended pass can no longer read the household document, so
+   * `currentMember` may stay null (`guestPassHolder`).
+   */
+  guestPassMember: HouseholdMember | null;
+  /** Your own guest pass has ended by the server's clock (HO-14); false until that clock is known. */
+  guestPassEnded: boolean;
+  /**
+   * How far the server's clock is ahead of this device's (ms; 0 until known). Client lists
+   * that judge guest passes (approvedPeople) use it, so a device clock that runs ahead
+   * never drops a running pass.
+   */
+  serverClockOffsetMs: number;
+  /**
    * Set when access to a household ended while this session knew the membership
    * (removed, a join request declined, or the household deleted). Its data is already
    * gone from this device; `HouseholdManager` explains it until dismissed.
@@ -124,8 +154,21 @@ interface AuthContextType {
   dismissMembershipEnded: () => void;
   signInWithGoogle: () => Promise<void>;
   logout: () => void;
-  /** `silent` skips the global loading state and the success toast (used for background preference sync). */
-  updateUser: (data: Partial<Omit<User, 'uid' | 'email'>>, newPassword?: string, options?: { silent?: boolean }) => Promise<void>;
+  /** True while a sign-out is flushing queued writes (PR-10). */
+  signingOut: boolean;
+  /**
+   * PR-1: resolves true once the profile write succeeded and false when it failed (the
+   * error toast has then been shown), so callers run their success steps only on true.
+   * `silent` skips the global loading state and the success toast (background sync).
+   */
+  updateUser: (data: Partial<Omit<User, 'uid' | 'email'>>, options?: UpdateUserOptions) => Promise<boolean>;
+  /**
+   * PR-7: true when the signed-in person's profile could not be read from the server
+   * (offline, a server error). `/profile` shows an error with Retry instead of an endless
+   * skeleton; `retryProfileLoad` reads it again (also run automatically on `online`).
+   */
+  profileLoadFailed: boolean;
+  retryProfileLoad: () => Promise<void>;
   createHousehold: (name: string) => Promise<void>;
   joinHousehold: (code: string) => Promise<boolean>;
   leaveHousehold: () => Promise<boolean>;
@@ -172,15 +215,39 @@ const browserTimeZone = () => {
 };
 
 
-/** Copies your profile's name and photo onto your membership record (server action, best effort). */
-async function syncMemberProfile(householdId: string): Promise<void> {
+// PR-10: a full sign-out reloads the page, so its confirmation is shown by the next one.
+const SIGNED_OUT_MARK = 'homehub.signed-out';
+const markSignedOutForNextPage = () => {
+  try { window.sessionStorage.setItem(SIGNED_OUT_MARK, '1'); } catch { /* storage blocked: no toast */ }
+};
+const takeSignedOutMark = (): boolean => {
+  try {
+    if (window.sessionStorage.getItem(SIGNED_OUT_MARK) !== '1') return false;
+    window.sessionStorage.removeItem(SIGNED_OUT_MARK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Copies your profile's name and photo onto your membership record (server action, best
+ * effort). Resolves the photo URL the record now holds, or `undefined` when the sync
+ * could not be confirmed (failed, offline, signed out).
+ */
+async function syncMemberProfile(householdId: string): Promise<{ avatarUrl: string | null } | undefined> {
   try {
     const user = auth.currentUser;
-    if (!user) return;
+    if (!user) return undefined;
     const result = await syncMyMemberProfileAction({ idToken: await user.getIdToken(), householdId });
-    if (!result.ok) console.warn('Your name and photo could not be shared with the household yet.', result.code);
+    if (!result.ok) {
+      console.warn('Your name and photo could not be shared with the household yet.', result.code);
+      return undefined;
+    }
+    return { avatarUrl: result.data.avatarUrl };
   } catch (error) {
     console.warn('Your name and photo could not be shared with the household yet.', error instanceof Error ? error.message : String(error));
+    return undefined;
   }
 }
 
@@ -198,6 +265,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const principalRef = useRef<Principal>(PERSONAL);
   const [loading, setLoading] = useState(true);
   const [profileConfirmed, setProfileConfirmed] = useState(false);
+  const [profileLoadFailed, setProfileLoadFailed] = useState(false);
   // Bumped by "Try again" so every listener of the household is reopened.
   const [listenAttempt, setListenAttempt] = useState(0);
   // The first Auth callback of a page load is the session restore: the only one the cache
@@ -254,7 +322,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     if (docSnap.exists()) {
       const profile = { uid: firebaseUser.uid, ...docSnap.data() } as User;
-      // Daily chore reminders fire at each person's chosen time in their own timezone.
+      // Kept on the profile; upkeep times every reminder in the household's zone (D-6).
       const timeZone = browserTimeZone();
       if (timeZone && profile.timeZone !== timeZone) {
         void setDoc(userDocRef, { timeZone }, { merge: true }).catch(() => undefined);
@@ -264,7 +332,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     if (!googleProfileData) {
       console.warn("Creating user profile with basic info from `onAuthStateChanged`. For full details, user should re-login.");
-       const newUserProfile: Omit<User, 'uid' | 'householdId' | 'forcePasswordChange' | 'role'> = {
+       const newUserProfile: Omit<User, 'uid' | 'householdId' | 'role'> = {
           email: firebaseUser.email,
           displayName: firebaseUser.displayName || firebaseUser.email.split('@')[0],
           firstName: firebaseUser.displayName?.split(' ')[0] || '',
@@ -274,7 +342,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const dataToSave = {
         ...newUserProfile,
         role: 'member',
-        forcePasswordChange: false,
         householdId: null,
       }
       return createProfile(dataToSave);
@@ -287,7 +354,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       lastName: googleProfileData.family_name,
       avatarUrl: googleProfileData.picture || firebaseUser.photoURL,
       role: 'member',
-      forcePasswordChange: false,
       householdId: null,
     };
 
@@ -415,6 +481,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const currentMember = view.member;
   const householdLoading = profile ? view.phase === 'loading' : loading;
   const householdLoadFailed = view.phase === 'failed';
+  const guestPassMember = useMemo(() => guestPassHolder(membership, uid, profileHouseholdId), [membership, profileHouseholdId, uid]);
+  // A guest pass (HO-14) ends by the server's clock, never the device's: `useServerClock`
+  // learns the offset once and moves on every 15 s while the pass runs. Until that answer
+  // (or its failure) a pass counts as running; the rules and server enforce the end anyway.
+  const passHolder = currentMember ?? guestPassMember;
+  const passUntilMs = accessUntilMs(passHolder?.accessUntil);
+  // Learned for every member of a household (one call per load): lists of housemates judge
+  // other people's passes by it too (`serverClockOffsetMs`, approvedPeople). It ticks only
+  // while your own pass runs.
+  const passClock = useServerClock(passUntilMs !== null || Boolean(uid && watchedHouseholdId), (now) => (passUntilMs !== null && now.getTime() < passUntilMs ? String(passUntilMs) : ''));
+  const passNowMs = passClock.settled ? passClock.now.getTime() : Number.NEGATIVE_INFINITY;
+  const guestPassHasEnded = Boolean(passHolder && (passHolder.status ?? 'active') === 'active' && passClock.settled &&
+    guestPassEnded(passHolder, passNowMs));
 
   // Nothing usable in time (a slow or absent connection with nothing cached): offer a retry.
   // The listeners keep running, so a late answer still opens the app.
@@ -584,11 +663,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // SL-12: a failed read (offline with a cold cache, a server error) is retried on
         // its own (backoff, and at once when back online) instead of leaving the page on
         // its skeleton for good; it stops when another account (or nobody) is signed in.
+        // PR-7: meanwhile /profile shows the failure with Try again (`retryProfileLoad`);
+        // only for the account still signed in, so a sign-out never brings it back.
         const fetched = await retryUntil(() => fetchOrCreateUserProfile(firebaseUser), {
           keepGoing: () => auth.currentUser?.uid === firebaseUser.uid,
-          onError: (error) => console.warn('Your profile could not be loaded; retrying.', error instanceof Error ? error.message : String(error)),
+          onError: (error) => {
+            console.warn('Your profile could not be loaded; retrying.', error instanceof Error ? error.message : String(error));
+            if (auth.currentUser?.uid === firebaseUser.uid) setProfileLoadFailed(true);
+          },
         });
         if (fetched.aborted) return;
+        setProfileLoadFailed(false);
         const userProfile = fetched.value;
         if (userProfile) {
           publishProfile(userProfile);
@@ -601,6 +686,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       } else {
         // User is not logged in: nothing of the last user's house stays on this device.
+        setProfileLoadFailed(false);
+        // PR-10: the sign-out that reloaded this page confirms itself here.
+        if (takeSignedOutMark()) toast({ title: 'Signed out', description: 'You have been signed out on this device.' });
         dispatchMembership({ type: 'reset' });
         forgetHouseholdOnDevice(null);
         // A wall tablet whose session ended while its shell was not running (removed while
@@ -619,7 +707,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
 
     return () => unsubscribeAuth();
-  }, [fetchOrCreateUserProfile, publishProfile, switchPrincipal]);
+  }, [fetchOrCreateUserProfile, publishProfile, switchPrincipal, toast]);
 
 
   const signInWithGoogle = useCallback(async (): Promise<void> => {
@@ -661,10 +749,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [fetchOrCreateUserProfile, publishProfile, toast]);
 
   const logoutInFlight = useRef(false);
+  // PR-10: shown while a sign-out flushes (up to about 3 s), so a button can show progress.
+  const [signingOut, setSigningOut] = useState(false);
   const logout = useCallback(async () => {
     // A second tap while the first sign-out is still flushing does nothing.
     if (logoutInFlight.current) return;
     logoutInFlight.current = true;
+    setSigningOut(true);
     // From here on no push registration may complete for this account: one still
     // in flight is discarded and cleaned up (see push-tokens).
     pushSignOutGate.begin();
@@ -690,6 +781,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // instance.)
       const firestoreStopped = !firebaseEmulatorMode && await (await loadData()).clearLocalFirestoreCache();
       reloading = firestoreStopped;
+      // PR-10: the page reloads before a toast could show, so the next page shows it.
+      if (firestoreStopped) markSignedOutForNextPage();
       try {
         await signOut(auth);
       } finally {
@@ -706,47 +799,75 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!reloading) {
         logoutInFlight.current = false;
         pushSignOutGate.end();
+        setSigningOut(false);
       }
     }
   },[toast]);
 
-  const updateUser = useCallback(async (data: Partial<Omit<User, 'uid' | 'email'>>, newPassword?: string, options?: { silent?: boolean }) => {
+  // PR-21: consumers keep one stable `updateUser`; it reads the latest profile from a ref.
+  const currentUserRef = useRef<User | null>(null);
+  useEffect(() => { currentUserRef.current = currentUser; }, [currentUser]);
+  const updateUser = useCallback(async (data: Partial<Omit<User, 'uid' | 'email'>>, options?: UpdateUserOptions): Promise<boolean> => {
     const silent = options?.silent === true;
-    if (!auth.currentUser || !currentUser?.email) {
+    const me = currentUserRef.current;
+    if (!auth.currentUser || !me?.email) {
       if (!silent) toast({ variant: 'destructive', title: 'Not Authenticated', description: 'You must be logged in to update your profile.' });
-      return;
+      return false;
     }
     if (!silent) setLoading(true);
     try {
-      if (newPassword && auth.currentUser.providerData.some(p => p.providerId === 'password')) {
-        toast({title: 'Updating Password...'})
-        await updatePassword(auth.currentUser, newPassword);
-        toast({title: 'Password Updated Successfully!'})
-        data.forcePasswordChange = false;
-      }
-
       const { db, doc, setDoc } = await loadData();
-      const userDocRef = doc(db, 'users', currentUser.email);
+      const userDocRef = doc(db, 'users', me.email);
       await setDoc(userDocRef, data, { merge: true });
-      setProfile(prev => prev ? { ...prev, ...data } : null);
+      // Merged like the write: nested maps (theme, reminders, preferences) key by key.
+      setProfile(prev => prev ? mergeProfilePatch<User>(prev, data) : null);
       // Housemates see the name and photo through the membership record, which only
       // the server may write for you (best effort: the next load heals a failure).
-      if (currentUser.householdId && ('displayName' in data || 'avatarUrl' in data)) void syncMemberProfile(currentUser.householdId);
+      // `onMemberSync` hears whether the record now shows the new photo (PR-9: the old
+      // file is deleted only then); without a household nothing references the photo.
+      if (me.householdId && ('displayName' in data || 'avatarUrl' in data)) {
+        const sync = syncMemberProfile(me.householdId);
+        if (options?.onMemberSync) void sync.then(options.onMemberSync);
+      } else {
+        options?.onMemberSync?.({ avatarUrl: null, noHousehold: true });
+      }
       if (!silent) toast({ title: 'Profile Updated', description: 'Your information has been successfully updated.' });
-
+      return true;
     } catch (error) {
       console.error("Update User Error:", error instanceof Error ? error : String(error));
-      let description = "An unknown error occurred.";
-      if (hasErrorCode(error) && error.code === 'auth/requires-recent-login') {
-          description = "This action requires you to have recently logged in. Please log out and log back in to continue.";
-      } else {
-          description = friendlyError(error);
-      }
-      toast({ variant: 'destructive', title: 'Update Failed', description });
+      toast({ variant: 'destructive', title: 'Update Failed', description: friendlyError(error) });
+      return false;
     } finally {
         if (!silent) setLoading(false);
     }
-  }, [currentUser, toast]);
+  }, [toast]);
+
+  const retryProfileLoad = useCallback(async () => {
+    const firebaseUser = auth.currentUser;
+    if (!firebaseUser || principalRef.current.kind !== 'personal') return;
+    setProfileLoadFailed(false);
+    try {
+      const userProfile = await fetchOrCreateUserProfile(firebaseUser);
+      if (userProfile && auth.currentUser?.uid === firebaseUser.uid) {
+        publishProfile(userProfile);
+        setProfileConfirmed(true);
+        setLoading(false);
+      }
+    } catch (error) {
+      console.warn('Your profile could not be loaded.', error instanceof Error ? error.message : String(error));
+      // Only for the account that asked: a retry failing after sign-out or an account
+      // change must not report the next session's profile as failed.
+      if (auth.currentUser?.uid === firebaseUser.uid) setProfileLoadFailed(true);
+    }
+  }, [fetchOrCreateUserProfile, publishProfile]);
+
+  // Coming back online retries a failed profile load on its own.
+  useEffect(() => {
+    if (!profileLoadFailed) return;
+    const retry = () => { void retryProfileLoad(); };
+    window.addEventListener('online', retry);
+    return () => window.removeEventListener('online', retry);
+  }, [profileLoadFailed, retryProfileLoad]);
 
   const createHousehold = useCallback(async (name: string) => {
     const firebaseUser = auth.currentUser;
@@ -891,7 +1012,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Stable identity while the values are the same: consumers list permissions in effect
   // and callback dependencies, and a membership snapshot that changes nothing else
   // (or another field of the record) must not re-run them.
-  const computedPermissions = useMemo(() => getMemberPermissions(currentMember), [currentMember]);
+  const computedPermissions = useMemo(() => getMemberPermissions(currentMember, passNowMs), [currentMember, passNowMs]);
   const permissionsKey = JSON.stringify(computedPermissions);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const permissions = useMemo(() => computedPermissions, [permissionsKey]);
@@ -905,12 +1026,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     loading,
     householdLoading,
     profileConfirmed,
+    profileLoadFailed,
+    retryProfileLoad,
     householdLoadFailed,
     retryHouseholdLoad,
+    guestPassMember,
+    guestPassEnded: guestPassHasEnded,
+    serverClockOffsetMs: passClock.settled ? passClock.offsetMs : 0,
     membershipEnded: view.ended,
     dismissMembershipEnded,
     signInWithGoogle,
     logout,
+    signingOut,
     updateUser,
     createHousehold,
     joinHousehold,

@@ -12,8 +12,8 @@ import { knownFoodType, newestFirst, parsePortion } from '../pets/care';
 import type { FoodType, PortionUnit, PetProfile } from '../pets/types';
 import { parseQuickAdd as parseShoppingEntries, type QuickAddEntry } from '../shopping/items';
 import { readMileage } from './quick-add-numbers';
+import { escapeRegExp } from '../regexp';
 
-const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** Matches `value` only as whole words (a letter or digit on either side does not count). */
 const wholeToken = (value: string) => new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(value.toLowerCase())}(?![\\p{L}\\p{N}])`, 'u');
 const PORTION_UNIT_WORD = /\b(?:cups?|cans?|tins?|pouch(?:es)?|scoops?)\b/i;
@@ -67,6 +67,10 @@ export type FeedingIntent = {
   pet: QuickAddPet;
   amount: number | null;
   unit: PortionUnit | null;
+  /** The food the sentence names ("wet", "dry", "kibble"); null keeps the latest feeding's (QA-4). */
+  food?: FoodType | null;
+  /** Other pets the same sentence named ("fed Maple and Oreo"): each gets its own feeding (QA-4, QA-25). */
+  alsoPets?: QuickAddPet[];
 };
 
 export type ChoreIntent = {
@@ -113,6 +117,8 @@ const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', '
  * never read as Mar 2 or Dec 2.
  */
 const MONTH_WORDS = '(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)';
+/** Day words that make a shopping verb a chore: never "n/n" or a bare short weekday. */
+
 /** Units after "1/2" that make it a fraction ("1/2 gallon milk"), never a date (QA-3). */
 const FRACTION_UNIT = '(?:gal(?:lon)?s?|cups?|lbs?|pounds?|oz|ounces?|kg|g|grams?|l|lit(?:er|re)s?|ml|tsp|tbsp|teaspoons?|tablespoons?|pints?|quarts?|qt|dozen|cans?|bags?|box(?:es)?|packs?|sticks?|loaf|loaves|inch(?:es)?|ft|feet|bottles?|jars?|bunch(?:es)?|heads?|scoops?|pouch(?:es)?)';
 
@@ -169,7 +175,8 @@ export function firstDateForRepeat(repeat: QuickAddRepeat, now: Date): Date {
   return today;
 }
 
-type DateMatch = { date: Date; consumed: RegExp };
+/** `weak`: a form that also reads as something else ("3/8" bolts, "weekend" plans), so it alone never makes a shopping sentence a chore. */
+type DateMatch = { date: Date; consumed: RegExp; weak?: true };
 
 /** Finds one date phrase in `text`. Returns the date and a pattern that removes it. */
 /**
@@ -195,7 +202,11 @@ export function findDate(text: string, now: Date, rooms: readonly { name: string
   // "day after tomorrow" must win over "tomorrow".
   const ordered = [simple[2], simple[0], simple[1], simple[3], simple[4]];
   for (const [pattern, resolve] of ordered) {
-    if (pattern.test(lower)) return { date: resolve(), consumed: new RegExp(`\\b(on |by |due )?(${pattern.source})`, 'i') };
+    if (pattern.test(lower)) {
+      // A bare "weekend" ("weekend snacks") is weak; "this weekend" is a day.
+      const weak = pattern === simple[4][0] && !/\bthis weekend\b/.test(lower);
+      return { date: resolve(), consumed: new RegExp(`\\b(on |by |due )?(${pattern.source})`, 'i'), ...(weak ? { weak: true as const } : {}) };
+    }
   }
 
   const inDays = /\bin (\d{1,3}) (day|days|week|weeks)\b/.exec(lower);
@@ -204,13 +215,16 @@ export function findDate(text: string, now: Date, rooms: readonly { name: string
     return { date: addLocalDays(now, amount), consumed: /\bin \d{1,3} (day|days|week|weeks)\b/i };
   }
 
-  const weekday = /\b(next |this |on |by |due )?(sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?)\b/.exec(lower);
+  // Full weekday names always; a short one ("sun", "wed") only after on/by/due/next/this,
+  // so "sun dried tomatoes" or "sat nav" is never a date (QA-3).
+  const weekday = /\b(next |this |on |by |due )?(sunday|monday|tues(?:day)?|wednesday|thur(?:s(?:day)?)?|thursday|friday|saturday)\b/.exec(lower)
+    ?? /\b(next |this |on |by |due )(sun|mon|tue|wed|thu|fri|sat)\b/.exec(lower);
   if (weekday && !/\bevery\b/.test(lower.slice(Math.max(0, weekday.index - 12), weekday.index + 1))) {
     const day = weekdayFromWord(weekday[2]);
     if (day !== null) {
       // "friday" is the coming Friday (today if it is Friday); "next friday" skips today.
       const date = nextWeekday(now, day, weekday[1]?.trim() === 'next');
-      return { date, consumed: new RegExp(`\\b(next |this |on |by |due )?${weekday[2]}\\b`, 'i') };
+      return { date, consumed: new RegExp(`\\b(next |this |on |by |due )?${escapeRegExp(weekday[2])}\\b`, 'i') };
     }
   }
 
@@ -223,7 +237,7 @@ export function findDate(text: string, now: Date, rooms: readonly { name: string
     let date = new Date(now.getFullYear(), month, day);
     if (date.getMonth() !== month) return null;
     if (date < startOfLocalDay(now)) date = new Date(now.getFullYear() + 1, month, day);
-    return { date, consumed: new RegExp(monthDay[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') };
+    return { date, consumed: new RegExp(escapeRegExp(monthDay[0]), 'i') };
   }
 
   const numeric = new RegExp(`(?<![\\d.]\\s?)\\b(on |by |due )?(\\d{1,2})\\/(\\d{1,2})\\b(?!\\s*${FRACTION_UNIT}\\b)(?!\\s*${inchesAfter(rooms)})(?!\\/)`, 'u').exec(lower);
@@ -234,50 +248,63 @@ export function findDate(text: string, now: Date, rooms: readonly { name: string
     let date = new Date(now.getFullYear(), month, day);
     if (date.getMonth() !== month) return null;
     if (date < startOfLocalDay(now)) date = new Date(now.getFullYear() + 1, month, day);
-    return { date, consumed: new RegExp(numeric[0].replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'), 'i') };
+    return { date, consumed: new RegExp(escapeRegExp(numeric[0]), 'i'), weak: true };
   }
   return null;
 }
 
-type RepeatMatch = { repeat: QuickAddRepeat; consumed: RegExp; firstDate: Date };
+type RepeatMatch = { repeat: QuickAddRepeat; consumed: RegExp; firstDate: Date; /** The monthly day asked for (before moving 29-31 to the 28th). */ askedDay?: number };
+
+const WEEKDAY_WORD = '(sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?)';
 
 export function findRepeat(text: string, now: Date): RepeatMatch | null {
   const lower = text.toLowerCase();
-  if (/\b(every day|daily|each day)\b/.test(lower)) {
-    return { repeat: { frequency: 'daily' }, consumed: /\b(every day|daily|each day)\b/i, firstDate: startOfLocalDay(now) };
+  // Each pattern removes exactly what it matched (QA-4), never the first "every X".
+  const exact = (match: RegExpExecArray) => new RegExp(escapeRegExp(match[0]), 'i');
+  const daily = /\b(every day|daily|each day)\b/.exec(lower);
+  if (daily) return { repeat: { frequency: 'daily' }, consumed: exact(daily), firstDate: startOfLocalDay(now) };
+  const weekly = (match: RegExpExecArray, word: string, other: boolean): RepeatMatch | null => {
+    const day = weekdayFromWord(word);
+    return day === null ? null : { repeat: { frequency: other ? 'biweekly' : 'weekly', dayOfWeek: day }, consumed: exact(match), firstDate: nextWeekday(now, day) };
+  };
+  // "every week on Saturday", "every other week on Friday", "weekly on Monday".
+  const weekOn = new RegExp(`\\b(?:(?:every|each)( other)? week|(bi)?weekly|fortnightly)\\s+on\\s+${WEEKDAY_WORD}s?\\b`).exec(lower);
+  if (weekOn) {
+    const found = weekly(weekOn, weekOn[3], Boolean(weekOn[1] || weekOn[2] || weekOn[0].startsWith('fortnightly')));
+    if (found) return found;
   }
-  const weekday = /\b(every|each)( other)? (sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?)s?\b/.exec(lower);
-  if (weekday) {
-    const day = weekdayFromWord(weekday[3]);
-    if (day !== null) {
-      return {
-        repeat: { frequency: weekday[2] ? 'biweekly' : 'weekly', dayOfWeek: day },
-        consumed: /\b(every|each)( other)? [a-z]+\b/i,
-        firstDate: nextWeekday(now, day),
-      };
+  const everyDay = new RegExp(`\\b(every|each)( other)? ${WEEKDAY_WORD}s?\\b`).exec(lower);
+  if (everyDay) {
+    const found = weekly(everyDay, everyDay[3], Boolean(everyDay[2]));
+    if (found) return found;
+  }
+  // "every weekend" repeats on Saturdays (QA-4); "this weekend" stays one date.
+  const weekend = /\b(?:every|each) weekend\b|\b(?:on )?weekends\b/.exec(lower);
+  if (weekend) return { repeat: { frequency: 'weekly', dayOfWeek: 6 }, consumed: exact(weekend), firstDate: nextWeekday(now, 6) };
+  // Plural weekdays repeat: "on Tuesdays", "trash mondays" (QA-4).
+  const plural = /\b(?:on )?(sundays|mondays|tuesdays|wednesdays|thursdays|fridays|saturdays)\b/.exec(lower);
+  if (plural) {
+    const found = weekly(plural, plural[1], false);
+    if (found) return found;
+  }
+  const week = /\b(every week|weekly|each week)\b/.exec(lower);
+  if (week) return { repeat: { frequency: 'weekly', dayOfWeek: now.getDay() as Weekday }, consumed: exact(week), firstDate: startOfLocalDay(now) };
+  const otherWeek = /\b(every other week|biweekly|fortnightly)\b/.exec(lower);
+  if (otherWeek) return { repeat: { frequency: 'biweekly', dayOfWeek: now.getDay() as Weekday }, consumed: exact(otherWeek), firstDate: startOfLocalDay(now) };
+  // "every month on the 15th", "monthly on the 1st", "on the 15th of every month" (QA-4).
+  const monthOn = /\b(?:(?:every|each) month|monthly)\s+on\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?\b/.exec(lower)
+    ?? /\b(?:on\s+)?the\s+(\d{1,2})(?:st|nd|rd|th)?\s+of\s+(?:every|each)\s+month\b/.exec(lower);
+  if (monthOn) {
+    const asked = Number(monthOn[1]);
+    if (asked >= 1 && asked <= 31) {
+      const repeat = normalizeRepeat({ frequency: 'monthly', dayOfMonth: asked }).repeat;
+      return { repeat, consumed: exact(monthOn), firstDate: firstDateForRepeat(repeat, now), askedDay: asked };
     }
   }
-  if (/\b(every week|weekly|each week)\b/.test(lower)) {
-    return {
-      repeat: { frequency: 'weekly', dayOfWeek: now.getDay() as Weekday },
-      consumed: /\b(every week|weekly|each week)\b/i,
-      firstDate: startOfLocalDay(now),
-    };
-  }
-  if (/\b(every other week|biweekly|fortnightly)\b/.test(lower)) {
-    return {
-      repeat: { frequency: 'biweekly', dayOfWeek: now.getDay() as Weekday },
-      consumed: /\b(every other week|biweekly|fortnightly)\b/i,
-      firstDate: startOfLocalDay(now),
-    };
-  }
-  if (/\b(every month|monthly|each month)\b/.test(lower)) {
+  const month = /\b(every month|monthly|each month)\b/.exec(lower);
+  if (month) {
     const repeat = normalizeRepeat({ frequency: 'monthly', dayOfMonth: now.getDate() }).repeat;
-    return {
-      repeat,
-      consumed: /\b(every month|monthly|each month)\b/i,
-      firstDate: firstDateForRepeat(repeat, now),
-    };
+    return { repeat, consumed: exact(month), firstDate: firstDateForRepeat(repeat, now), askedDay: now.getDate() };
   }
   return null;
 }
@@ -289,18 +316,19 @@ export function findRepeat(text: string, now: Date): RepeatMatch | null {
  * is null and `ambiguous` holds the name, so the preview asks who it is for.
  */
 export function findAssignee(text: string, context: QuickAddContext): { member: QuickAddMember | null; consumed: RegExp; ambiguous?: string } | null {
-  for (const mention of text.matchAll(/(?:^|\s)(?:for\s+|to\s+|@)@?([a-z][a-z.'-]*)\b/gi)) {
-    const word = mention[1].toLowerCase().replace(/[.'-]+$/, '');
-    const consumed = new RegExp(mention[0].trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+  for (const mention of text.matchAll(/(?:^|\s)(?:for\s+|to\s+|@)@?(\p{L}[\p{L}.'-]*)(?![\p{L}\p{N}])/giu)) {
+    // Accented names are matched with or without their accents (QA-4).
+    const word = foldAccents(mention[1]).replace(/[.'-]+$/, '');
+    const consumed = new RegExp(escapeRegExp(mention[0].trim()), 'i');
     if (word === 'me' || word === 'myself') {
       const self = context.members.find((member) => member.uid === context.viewer.uid);
       if (self) return { member: self, consumed };
       continue;
     }
     const matches = context.members.filter((candidate) => {
-      const first = candidate.name.trim().split(/\s+/)[0]?.toLowerCase();
+      const first = foldAccents(candidate.name.trim().split(/\s+/)[0] ?? '');
       const local = candidate.email?.split('@')[0]?.toLowerCase();
-      return first === word || candidate.name.toLowerCase() === word || local === word || local?.split(/[._-]/)[0] === word;
+      return first === word || foldAccents(candidate.name) === word || local === word || local?.split(/[._-]/)[0] === word;
     });
     if (matches.length === 1) return { member: matches[0], consumed };
     if (matches.length > 1) return { member: null, consumed, ambiguous: mention[1].replace(/[.'-]+$/, '') };
@@ -450,17 +478,58 @@ function parseFeeding(text: string, context: QuickAddContext): FeedingIntent | n
   const match = /^(?:i\s+)?(?:fed|feed|fed up|feeding)\s+(.+)$/i.exec(text) ?? /^(.+?)\s+(?:ate|was fed|has eaten|got fed)\b(.*)$/i.exec(text);
   if (!match) return null;
   const rest = match[1].toLowerCase();
-  const pet = [...context.pets]
-    .sort((a, b) => b.name.length - a.name.length)
-    .find((candidate) => wholeToken(candidate.name).test(rest));
-  if (!pet) return null;
+  const pets = namedPets(rest, context.pets);
+  if (pets.length === 0) return null;
+  const [pet, ...alsoPets] = pets;
   // The Pets module's portion parser reads amounts whole (".5 cups", "1/2 cup",
   // "1 1/2 cups", "one can"), never the digits at the end of a decimal or fraction.
   const portion = parsePortion(text);
   // A unit with an amount the parser cannot read is rejected (falls back to search), never guessed.
   if (!portion && PORTION_UNIT_WORD.test(text)) return null;
-  return { kind: 'feeding', pet, amount: portion?.amount ?? null, unit: portion?.unit ?? null };
+  return {
+    kind: 'feeding',
+    pet,
+    amount: portion?.amount ?? null,
+    unit: portion?.unit ?? null,
+    ...(foodFromText(rest) ? { food: foodFromText(rest) } : {}),
+    ...(alsoPets.length > 0 ? { alsoPets } : {}),
+  };
 }
+
+/** The food a feeding sentence names, or null (QA-4). */
+export function foodFromText(text: string): FoodType | null {
+  const lower = text.toLowerCase();
+  if (/\b(?:mix|mixed)\b|\bwet and dry\b|\bdry and wet\b/.test(lower)) return 'Mix';
+  if (/\b(?:wet|canned|can food)\b/.test(lower)) return 'Wet';
+  if (/\b(?:dry|kibble|biscuits?)\b/.test(lower)) return 'Dry';
+  return null;
+}
+
+/**
+ * Every pet a feeding sentence names, in the order they appear (QA-4): full names
+ * first (longest wins), then a single word of a pet's name ("Rex" for "Audit Rex")
+ * when that word belongs to exactly one pet. Names are compared without accents.
+ */
+export function namedPets(text: string, pets: readonly QuickAddPet[]): QuickAddPet[] {
+  const folded = foldAccents(text);
+  const found = new Map<string, { pet: QuickAddPet; at: number }>();
+  let rest = folded;
+  for (const pet of [...pets].sort((a, b) => b.name.length - a.name.length)) {
+    const match = wholeToken(foldAccents(pet.name)).exec(rest);
+    if (!match) continue;
+    found.set(pet.id, { pet, at: match.index });
+    rest = rest.slice(0, match.index) + ' '.repeat(match[0].length) + rest.slice(match.index + match[0].length);
+  }
+  const words = rest.split(/[^\p{L}\p{N}]+/u).filter((word) => word.length >= 2);
+  for (const word of words) {
+    const owners = pets.filter((pet) => !found.has(pet.id) && foldAccents(pet.name).split(/[^\p{L}\p{N}]+/u).includes(word));
+    if (owners.length === 1) found.set(owners[0].id, { pet: owners[0], at: rest.indexOf(word) });
+  }
+  return [...found.values()].sort((a, b) => a.at - b.at).map((entry) => entry.pet);
+}
+
+/** Lower case without accents, so "José" and "jose" match (QA-4). */
+export const foldAccents = (value: string) => value.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase();
 
 const MAINTENANCE_WORDS = /\b(oil change|tire rotation|tyre rotation|brakes?|filters?|inspections?|service[sd]?|tune[- ]?up|alignment|repair(?:ed|s)?|replaced?|maintenance|miles|mi|odometer)\b/i;
 
@@ -541,6 +610,12 @@ export function bareCommandVerb(input: string): CommandVerbKind | null {
 
 /** A chore sentence ("vacuum Friday for Sam"; "chore …" also works). Exported for the palette's Chore mode. */
 export function parseChore(text: string, context: QuickAddContext): ChoreIntent | null {
+  // "remind Sam to take out the trash Tuesday": a chore for Sam (QA-25).
+  const remindSomeone = /^remind\s+(\p{L}[\p{L}.'-]*)\s+to\s+(.+)$/iu.exec(text);
+  if (remindSomeone && !/^(?:me|us)$/i.test(remindSomeone[1])) {
+    const named = findAssignee(`for ${remindSomeone[1]}`, context);
+    if (named) return parseChore(`chore ${remindSomeone[2]} for ${remindSomeone[1]}`, context);
+  }
   const explicit = /^(?:chore|task|todo|to do|remind (?:me|us) to)[:\s]+(.+)$/i.exec(text);
   let body = explicit ? explicit[1] : text;
   const repeat = findRepeat(body, context.now);
@@ -563,8 +638,8 @@ export function parseChore(text: string, context: QuickAddContext): ChoreIntent 
     assignee: assignee?.member ?? null,
     assigneeQuery: assignee?.ambiguous ?? null,
     repeat: repeat?.repeat ?? null,
-    repeatNote: repeat?.repeat.frequency === 'monthly' && context.now.getDate() > MONTHLY_MAX_DAY
-      ? normalizeRepeat({ frequency: 'monthly', dayOfMonth: context.now.getDate() }).note
+    repeatNote: repeat?.repeat.frequency === 'monthly' && (repeat.askedDay ?? 0) > MONTHLY_MAX_DAY
+      ? normalizeRepeat({ frequency: 'monthly', dayOfMonth: repeat.askedDay ?? MONTHLY_MAX_DAY }).note
       : null,
     room: room?.room ?? null,
   };
@@ -599,7 +674,11 @@ export function parseQuickAdd(input: string, context: QuickAddContext): QuickAdd
     // tomorrow"), unless the sentence named a shopping list (QA-3).
     if (!shopping?.listNamed) {
       const chore = parseChore(text, context);
-      if (chore) return chore;
+      // Only a person, a repeat or a day the chore parser itself reads (other than a
+      // weak form) flips it ("pick up dry cleaning for Sam tomorrow", "… this evening",
+      // "… on May 3"); "add 3/8 bolts" stays an item (QA-3).
+      const day = findDate(text, context.now, context.rooms ?? []);
+      if (chore && (chore.assignee || chore.assigneeQuery || chore.repeat || (day && !day.weak))) return chore;
     }
     return shopping?.intent ?? null;
   }
@@ -620,6 +699,9 @@ export function parseQuickAdd(input: string, context: QuickAddContext): QuickAdd
   const lower = normalize(text);
   if ((context.rooms ?? []).some((room) => normalize(room.name) === lower)) return null;
   if (context.members.some((member) => normalize(member.name) === lower || normalize(member.name.split(/\s+/)[0] ?? '') === lower)) return null;
+  // Nor a pet (or one word of its name: "rex" for "Audit Rex"), a vehicle or an asset.
+  if (namedPets(text, context.pets).length > 0 && context.pets.some((pet) => normalize(pet.name) === lower || normalize(pet.name).split(' ').includes(lower))) return null;
+  if ([...(context.vehicles ?? []).map((vehicle) => vehicle.name), ...(context.assets ?? []).map((asset) => asset.name)].some((name) => normalize(name) === lower)) return null;
   return shopping;
 }
 
@@ -758,4 +840,60 @@ export function quickAddRetryMessage(failed: readonly QuickAddEntry[]): string |
  */
 export function foodTypeFromLatest(lists: Array<Array<{ id: string; date: unknown; foodType?: unknown }>>): FoodType {
   return knownFoodType(newestFirst(lists, 1)[0]?.foodType) ?? 'Dry';
+}
+
+const CLAUSE_SPLIT = /\s*;\s*|,?\s+and then\s+|,\s+then\s+|,\s*(?:and\s+)?(?:also\s+)?(?=(?:remind|fed|feed|add|buy|get|grab|pick up|chore|task|log|logged|did|done|we need|i need)\b)/i;
+
+/**
+ * Several things in one sentence (QA-25): "milk and eggs, and remind Sam to take out
+ * the trash Tuesday" or "fed Maple and Oreo". Splits into clauses at ";", "and then"
+ * or a comma before a command word, and gives one intent per clause (one feeding per
+ * pet named), but only when every clause reads on its own; otherwise null and the
+ * single reading stands. A shopping list alone is never split here ("milk, eggs and
+ * bread" is one shopping intent).
+ */
+export function parseQuickAddClauses(input: string, context: QuickAddContext): QuickAddIntent[] | null {
+  const text = collapse(input).replace(/[.!?]+$/, '');
+  if (text.length < 2 || text.length > 200) return null;
+  const parts = text.split(CLAUSE_SPLIT).map((part) => part.trim()).filter(Boolean);
+  if (parts.length < 2) return expandPets(parseQuickAdd(text, context), text, context.pets);
+  const intents: Array<{ intent: QuickAddIntent; part: string }> = [];
+  for (const part of parts) {
+    const one = parseQuickAdd(part, context);
+    // A clause that reads as nothing makes the whole sentence a single reading: never
+    // feedings for pets named in another clause ("fed Maple; gave Oreo his pill").
+    if (!one) return null;
+    intents.push({ intent: one, part });
+  }
+  if (intents.every(({ intent }) => intent.kind === 'shopping')) return null;
+  const expanded = intents.flatMap(({ intent, part }) => expandPets(intent, part, context.pets) ?? [intent]);
+  return expanded.length >= 2 ? expanded : null;
+}
+
+/**
+ * A feeding that named several pets as one list ("fed Maple and Oreo", "fed Maple,
+ * Oreo and Rex"), as one feeding per pet; null for anything else, including pets
+ * named elsewhere in the sentence ("fed Maple and gave Oreo his pill").
+ */
+function expandPets(intent: QuickAddIntent | null, text: string, pets: readonly QuickAddPet[]): QuickAddIntent[] | null {
+  if (!intent || intent.kind !== 'feeding' || !intent.alsoPets?.length) return null;
+  const { alsoPets, ...first } = intent;
+  if (!petsListed(text, [first.pet, ...alsoPets], pets)) return null;
+  return [first, ...alsoPets.map((pet) => ({ ...first, pet }))];
+}
+
+/** True when `named` appear together as one list ("Maple and Oreo", "Maple, Oreo & Rex"). */
+function petsListed(text: string, named: readonly QuickAddPet[], pets: readonly QuickAddPet[]): boolean {
+  const words = [...new Set(named.flatMap((pet) => {
+    const full = foldAccents(pet.name);
+    return [full, ...full.split(/[^\p{L}\p{N}]+/u).filter((word) => word.length >= 2)];
+  }))].sort((a, b) => b.length - a.length).map(escapeRegExp);
+  if (words.length === 0) return false;
+  const name = `(?:${words.join('|')})`;
+  const run = new RegExp(`(?<![\\p{L}\\p{N}])${name}(?:\\s*(?:,\\s*(?:and\\s+|&\\s*)?|\\s(?:and|&)\\s+)${name})+(?![\\p{L}\\p{N}])`, 'gu');
+  const folded = foldAccents(text);
+  for (const match of folded.matchAll(run)) {
+    if (namedPets(match[0], pets).length === named.length) return true;
+  }
+  return false;
 }

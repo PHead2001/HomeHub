@@ -28,7 +28,7 @@ import { useToast } from '@/hooks/use-toast';
 import { UNDO_WINDOW_MS } from '@/lib/undo-window';
 import { syncHouseholdUpkeep } from '@/app/chores/actions';
 import { auth, db } from '@/lib/firebase';
-import { buildNotificationDocument, getDeterministicNotificationId } from '@/lib/notifications';
+import { assignmentNotificationId, buildNotificationDocument, getDeterministicNotificationId } from '@/lib/notifications';
 import { playFeedback } from '@/lib/feedback';
 import { memberColorMap } from '@/lib/member-colors';
 import { addDaysToKey, choreDueKey, completionInstant, dayFromKey, type ChoreRecord } from '@/lib/chores/dates';
@@ -110,7 +110,7 @@ const SETTLE_WAIT_MS = 5000;
 const REOPEN_REFUSED = 'Only the person who did it, the person it is assigned to, or someone who can edit chores can reopen it.';
 
 export function ChoreChartClient() {
-  const { currentUser, currentMember, household, permissions } = useAuth();
+  const { currentUser, currentMember, household, permissions, serverClockOffsetMs } = useAuth();
   // Completion eligibility follows the household's day, as on the server (CH-2); so do
   // skips and repeat edits (CH-3, CH-4).
   const householdDay = useHouseholdToday(household?.timeZone);
@@ -182,7 +182,7 @@ export function ChoreChartClient() {
   const roomsById = useMemo(() => new Map(rooms.map(room => [room.id, room])), [rooms]);
   const templatesById = useMemo(() => new Map(choreTemplates.map(template => [template.id, template])), [choreTemplates]);
   const usersByUid = useMemo(() => new Map(householdUsers.map(user => [user.uid, user])), [householdUsers]);
-  const memberColors = useMemo(() => memberColorMap(householdUsers.map(user => ({ uid: user.uid, joinedAt: user.joinedAt }))), [householdUsers]);
+  const memberColors = useMemo(() => memberColorMap(householdUsers.map(user => ({ uid: user.uid, joinedAt: user.joinedAt, color: user.color }))), [householdUsers]);
 
   const getCollectionRef = useCallback((collectionName: string) => {
     if (!currentUser?.householdId) return null;
@@ -232,7 +232,7 @@ export function ChoreChartClient() {
     if (!currentUser || !docs.members || !docs.chores || !docs['chore-templates'] || !docs.rooms) return;
     // Assignees are the approved membership records: their public fields (name, photo,
     // role) are all this page shows. Housemates' profiles are never read.
-    const usersData = approvedPeople(docs.members)
+    const usersData = approvedPeople(docs.members, { clockOffsetMs: serverClockOffsetMs })
       // The viewer always knows their own email, which matches their older chores.
       .map(person => person.uid === currentUser.uid ? { ...person, email: person.email || currentUser.email || '' } : person);
     setHouseholdUsers(usersData);
@@ -258,7 +258,7 @@ export function ChoreChartClient() {
     }
     // CH-26: unchanged chores keep their object, so only changed rows re-render.
     setAssignedChores(previous => keepUnchangedRows(mergeLiveRows(serverChores, previous, new Set([...held.current.keys(), ...settledAt.current.keys()])), previous));
-  }, [live.state, currentUser, settleTick]);
+  }, [live.state, currentUser, settleTick, serverClockOffsetMs]);
 
   const loading = Boolean(liveKey) && live.status === 'loading';
 
@@ -384,7 +384,7 @@ export function ChoreChartClient() {
           createdByUid: currentUser.uid,
         });
         if (shouldNotify(assignee.uid)) {
-          await setDoc(doc(notificationsCollection), buildNotificationDocument({
+          await setDoc(doc(notificationsCollection, assignmentNotificationId(templateId, assignee.uid)), buildNotificationDocument({
             householdId: currentUser.householdId,
             category: 'chores',
             title: 'New chore assigned',
@@ -483,6 +483,9 @@ export function ChoreChartClient() {
     }
     const assignedToDisplayName = memberName(user);
     const fields = assigneeFields(user);
+    // This assignment's own identity (an auto ID): its notification is keyed on it, so
+    // assigning the same chores to the same member again notifies again (NO-11).
+    const assignmentId = doc(choresCollection).id;
     const batch = writeBatch(db);
     let commit = () => batch.commit();
     if (schedule.type === 'recurring') {
@@ -551,7 +554,7 @@ export function ChoreChartClient() {
       await commit();
       if (shouldNotify(user.uid)) {
         try {
-          await setDoc(doc(collection(db, 'households', currentUser.householdId, 'notifications')), buildNotificationDocument({
+          await setDoc(doc(db, 'households', currentUser.householdId, 'notifications', assignmentNotificationId(templatesToAssign.map(template => template.id).join(','), user.uid, assignmentId)), buildNotificationDocument({
             householdId: currentUser.householdId,
             category: 'chores',
             title: templatesToAssign.length > 1 ? 'New chores assigned' : 'New chore assigned',
@@ -559,6 +562,10 @@ export function ChoreChartClient() {
             deepLink: '/chores',
             sourceType: 'chore-assignment',
             sourceId: templatesToAssign.map(template => template.id).join(','),
+            // The assignment is part of the notice's identity too, so the bell never
+            // merges it with an earlier assignment of the same chores (and its read or
+            // dismissed state).
+            stateKey: assignmentId,
             targetUser: user,
           }));
         } catch (notificationError) {
@@ -1311,6 +1318,7 @@ export function ChoreChartClient() {
         chores={assignedChores}
         template={detailTemplate}
         roomNames={(detailChore?.roomIds ?? []).map(roomId => roomsById.get(roomId)?.name ?? REMOVED_ROOM)}
+        timeZone={household?.timeZone}
         usersByUid={usersByUid}
         colors={memberColors}
         capabilities={capabilities}
