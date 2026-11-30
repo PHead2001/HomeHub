@@ -90,7 +90,8 @@ export type UndoResult =
   /** The completion's log has attached files: nothing changes (remove them first, or keep it done). */
   | { status: 'has_attachments' };
 
-export type SaveResult = { status: 'saved'; id: string; created: boolean; replay: boolean };
+/** `undoMs`: what is left of a new log's Undo window when the answer leaves the server (a replay of an older save gets less, or 0). */
+export type SaveResult = { status: 'saved'; id: string; created: boolean; replay: boolean; undoMs?: number };
 
 type OpKind = 'complete' | 'snooze' | 'renew' | 'save_asset' | 'save_vehicle' | 'save_log' | 'update_mileage';
 
@@ -1192,15 +1193,16 @@ export async function saveMaintenanceLogAs(
   if (targetType === 'vehicle' && !values.vehicleId) throw invalid();
   if (!existingId && !values.date) throw invalid();
 
-  return db.runTransaction(async tx => {
+  const startedReal = Date.now();
+  const outcome = await db.runTransaction(async (tx): Promise<{ result: SaveResult; appliedAtMs?: number }> => {
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
-    if (replay) return replay.summary.result as SaveResult;
+    if (replay) return { result: replay.summary.result as SaveResult };
     const id = existingId ?? newRecordId(String(values.title ?? ''), opId, 'log');
     const ref = house.collection('maintenance').doc(id);
     const [home, member, ledger, current] = await tx.getAll(house, house.collection('members').doc(ctx.actor.uid), ledgerRef(house, opId), ref);
     const { today } = householdDay(home, ctx.now);
     const stored = replayOf(ledger, 'save_log', ctx);
-    if (stored) return { ...(stored as SaveResult), replay: true };
+    if (stored) return { result: { ...(stored as SaveResult), replay: true }, appliedAtMs: appliedAtOf(ledger) };
     const name = actorName(member, ctx);
     const nowIso = ctx.now.toISOString();
     if (!existingId && current.exists) throw new MaintenanceOperationError('conflict');
@@ -1286,8 +1288,10 @@ export async function saveMaintenanceLogAs(
       ...(created ? { undoneAt: null, vehicle: vehicleChange } : {}),
     });
     ctx.hooks?.finalize(tx, { targetPath: ref.path, summary: { result } });
-    return result;
+    return { result, appliedAtMs: ctx.now.getTime() };
   });
+  // What is left of the Undo window, as for completions (a replayed or slow answer has less).
+  return { ...outcome.result, undoMs: undoRemainingMs(outcome.appliedAtMs, ctx.now, startedReal) };
 }
 
 /* -------------------------------------------------------------------------- */

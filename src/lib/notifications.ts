@@ -136,11 +136,14 @@ export const getNotificationLink = (notification: Notification) => notification.
 export const notificationSince = (notification: Notification) => notification.firstCreatedAt ?? notification.createdAt;
 
 /**
- * The ID of a chore-assignment notification (NO-11): fixed per source and
- * recipient, so a retried write updates nothing instead of adding a duplicate.
+ * The ID of a chore-assignment notification (NO-11): fixed per source, recipient and
+ * assignment, so a retried write updates nothing instead of adding a duplicate. Pass
+ * `assignmentId` when the source can be assigned again (library templates): a later
+ * assignment of the same chores to the same member is a new notification, never an
+ * update of the old one (which the rules refuse).
  */
-export const assignmentNotificationId = (sourceId: string, targetUid: string) =>
-  getDeterministicNotificationId({ sourceType: 'chore-assignment', sourceId, stateKey: targetUid });
+export const assignmentNotificationId = (sourceId: string, targetUid: string, assignmentId?: string) =>
+  getDeterministicNotificationId({ sourceType: 'chore-assignment', sourceId, stateKey: assignmentId ? `${targetUid}:${assignmentId}` : targetUid });
 
 const hashNotificationIdentity = (value: string) => {
   let hash = 2166136261;
