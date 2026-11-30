@@ -27,6 +27,7 @@ import {
   pushDeviceLabel,
 } from '@/lib/push-tokens';
 import { pushTokenMissing } from '@/lib/push-status';
+import { notifyPushRegistrationChange } from '@/lib/push-changes';
 
 /** Failures worded for people; anything else goes through friendlyError. */
 export class PushSetupError extends Error {}
@@ -152,6 +153,7 @@ async function register(user: { email: string; fcmTokens?: unknown }): Promise<v
     throw new PushSetupError(SIGNING_OUT);
   }
   writePushDevice(storage, token, user.email, Date.now());
+  notifyPushRegistrationChange();
 }
 
 /**
@@ -189,6 +191,7 @@ async function removeThisDeviceRegistration(): Promise<boolean> {
   ]);
   const removed = accountDone && deviceDone;
   if (removed) clearPushDevice(storage);
+  notifyPushRegistrationChange();
   return removed;
 }
 

@@ -77,4 +77,12 @@ describe('rotating repeating chores', () => {
     const days = await byDay();
     assert.deepEqual(['2026-11-02', '2026-11-04', '2026-11-06'].map(day => days.get(day)), ['a', 'a', 'a']);
   });
+
+  test('a guest whose pass has ended passes the turn on, even before the sweep removes them (HO-14)', async () => {
+    await member('b', { role: 'guest', accessUntil: Timestamp.fromDate(new Date('2026-11-01T00:00:00Z')) });
+    await member('c', { role: 'guest', accessUntil: Timestamp.fromDate(new Date('2026-12-01T00:00:00Z')) });
+    await run('2026-11-02T15:00:00Z');
+    const days = await byDay();
+    assert.deepEqual(['2026-11-02', '2026-11-04', '2026-11-06'].map(day => days.get(day)), ['a', 'c', 'c']);
+  });
 });

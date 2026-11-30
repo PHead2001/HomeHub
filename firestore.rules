@@ -98,9 +98,20 @@ service cloud.firestore {
       return get(memberPath(householdId, request.auth.uid)).data;
     }
 
+    // A guest pass (HO-14, src/lib/guest-pass.ts) ends at `accessUntil`, a timestamp the
+    // server writes, and only ever on a Guest record (a role change away from Guest clears
+    // it); from then on the record grants nothing, before any sweep removes it. Only guests
+    // pay for the check: these functions run on every permission check, and the heavy pet
+    // rules are close to the 1000-expression evaluation limit.
     function isApprovedMemberData(member) {
-      return member.role in ['owner', 'admin', 'member', 'child', 'guest'] &&
+      return (member.role in ['owner', 'admin', 'member', 'child'] ||
+          (member.role == 'guest' && guestPassCurrent(member))) &&
         member.get('status', 'active') == 'active';
+    }
+
+    function guestPassCurrent(member) {
+      return member.get('accessUntil', null) == null ||
+        (member.accessUntil is timestamp && member.accessUntil > request.time);
     }
 
     function isApprovedMember(householdId) {
@@ -204,11 +215,20 @@ service cloud.firestore {
           'gender',
           'preferences',
           'timeZone',
-          'forcePasswordChange'
+          'nickname'
         ]) &&
+        validNickname() &&
         (!('uid' in request.resource.data) || request.resource.data.uid == request.auth.uid) &&
         noNewDemographics() &&
         legacyPushTokensOnlyShrink();
+    }
+
+    // PR-25: what the greeting calls the person: one short word, or removed (null).
+    function validNickname() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(['nickname']) ||
+        !('nickname' in request.resource.data) ||
+        request.resource.data.nickname == null ||
+        (request.resource.data.nickname is string && request.resource.data.nickname.size() <= 20);
     }
 
     // Google birthday and gender are no longer collected. Profiles that still

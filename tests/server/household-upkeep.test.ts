@@ -265,6 +265,14 @@ describe('household upkeep', () => {
     }
   });
 
+  test('chore reminders follow the household time zone, not the profile zone a device left (PR-5, D-6)', async () => {
+    // A travelling phone once wrote Tokyo; at 5:30pm Chicago it is 8:30am in Tokyo.
+    await adminDb.collection('users').doc('owner@example.test').set({ timeZone: 'Asia/Tokyo' }, { merge: true });
+    await run(new Date('2026-11-05T23:30:00Z'));
+    const reminders = await house().collection('notifications').where('sourceType', '==', 'chore-reminder').get();
+    assert.deepEqual(reminders.docs.map(d => d.id), ['o1-reminder-2026-11-05']);
+  });
+
   test('a maintenance reminder resolved while its schedule is still actionable is reopened', async () => {
     const now = new Date('2026-11-05T15:00:00Z');
     await run(now);
@@ -697,6 +705,9 @@ describe('household upkeep', () => {
     const courses = () => house().collection('pets').doc('maple').collection('medication-courses');
     const logs = () => house().collection('pets').doc('maple').collection('medication-logs');
     const open = async () => (await meds()).docs.filter(d => !d.data().resolvedAt);
+    // The owner's daily digest (reminder time 17:00) counts the doses due (NO-22): it is
+    // resolved alongside the dose reminder when nothing is left.
+    const digest = async (day: string) => (await house().collection('notifications').doc(`o1-reminder-${day}`).get()).data();
     const given = (logId: string, occurrence: string, occurrenceAt: string) => ({
       logId, occurrence, occurrenceAt: Timestamp.fromDate(new Date(occurrenceAt)), givenAt: Timestamp.fromDate(new Date(occurrenceAt)), byUid: 'o1', byName: 'Owner',
     });
@@ -725,8 +736,13 @@ describe('household upkeep', () => {
       assert.equal(note.data().deepLink, '/pets/maple?tab=medication&dose=apoquel');
       assert.equal(note.id, deterministicNotificationId('pet_medication', 'maple:course:apoquel', 'due|2026-11-06T20:00'));
       // The dose is given: the reminder resolves; the next morning's dose reminds on its own.
+      assert.equal((await digest('2026-11-06'))?.title, '1 pet dose due today');
+      assert.equal((await digest('2026-11-06'))?.category, 'pets', 'a pet-only digest is a Pets notice');
+      assert.equal((await digest('2026-11-06'))?.deepLink, '/pets');
       await giveDose('evening', '2026-11-06T20:00', '2026-11-07T02:00:00Z');
-      assert.equal((await run(new Date('2026-11-07T03:00:00Z'))).resolvedNotifications, 1);
+      // The dose reminder and the owner's digest, now empty.
+      assert.equal((await run(new Date('2026-11-07T03:00:00Z'))).resolvedNotifications, 2);
+      assert.ok((await digest('2026-11-06'))?.resolvedAt);
       await run(new Date('2026-11-07T14:30:00Z')); // 8:30 AM Nov 7
       const reminders = await open();
       assert.equal(reminders.length, 1);
@@ -745,7 +761,9 @@ describe('household upkeep', () => {
       await run(new Date('2026-11-07T02:30:00Z'));
       assert.equal((await open()).length, 1);
       await courses().doc('apoquel').update({ status: 'finished', finishedAt: Timestamp.now(), finishedByUid: 'o1', finishedByName: 'Owner' });
-      assert.equal((await run(new Date('2026-11-07T03:00:00Z'))).resolvedNotifications, 1);
+      // The dose reminder and the owner's digest, now empty.
+      assert.equal((await run(new Date('2026-11-07T03:00:00Z'))).resolvedNotifications, 2);
+      assert.ok((await digest('2026-11-06'))?.resolvedAt);
       await run(new Date('2026-11-08T15:00:00Z'));
       await run(new Date('2026-11-09T15:00:00Z'));
       assert.equal((await open()).length, 0);
@@ -773,7 +791,8 @@ describe('household upkeep', () => {
       await run(new Date('2026-11-07T02:30:00Z'));
       await courses().doc('apoquel').update({ schedule: { kind: 'days', everyDays: 1, times: ['08:00', '21:00'] } });
       const result = await run(new Date('2026-11-07T02:40:00Z')); // 8:40 PM: 9:00 PM not reached yet
-      assert.equal(result.resolvedNotifications, 1);
+      // The 8:00 PM reminder and the owner's digest (no dose due until 9:00 PM).
+      assert.equal(result.resolvedNotifications, 2);
       assert.equal((await open()).length, 0);
       await run(new Date('2026-11-07T03:10:00Z')); // 9:10 PM
       assert.deepEqual((await open()).map(d => d.data().stateKey), ['due|2026-11-06T21:00']);

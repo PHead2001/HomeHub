@@ -136,11 +136,14 @@ export const getNotificationLink = (notification: Notification) => notification.
 export const notificationSince = (notification: Notification) => notification.firstCreatedAt ?? notification.createdAt;
 
 /**
- * The ID of a chore-assignment notification (NO-11): fixed per source and
- * recipient, so a retried write updates nothing instead of adding a duplicate.
+ * The ID of a chore-assignment notification (NO-11): fixed per source, recipient and
+ * assignment, so a retried write updates nothing instead of adding a duplicate. Pass
+ * `assignmentId` when the source can be assigned again (library templates): a later
+ * assignment of the same chores to the same member is a new notification, never an
+ * update of the old one (which the rules refuse).
  */
-export const assignmentNotificationId = (sourceId: string, targetUid: string) =>
-  getDeterministicNotificationId({ sourceType: 'chore-assignment', sourceId, stateKey: targetUid });
+export const assignmentNotificationId = (sourceId: string, targetUid: string, assignmentId?: string) =>
+  getDeterministicNotificationId({ sourceType: 'chore-assignment', sourceId, stateKey: assignmentId ? `${targetUid}:${assignmentId}` : targetUid });
 
 const hashNotificationIdentity = (value: string) => {
   let hash = 2166136261;
@@ -231,6 +234,8 @@ export const buildNotificationDocument = ({
   // Kid profiles (`kid_…`, docs/modules/devices/README.md) have no account: nobody could
   // ever read a notice targeted to one, so none is ever created.
   if (targetUser?.uid.startsWith('kid_')) throw new Error('Kid profiles cannot receive targeted notifications.');
+  // Tablet guest passes (`guest_…`, HO-24) have no account either.
+  if (targetUser?.uid.startsWith('guest_')) throw new Error('Tablet guest passes cannot receive targeted notifications.');
   const createdAt = new Date();
 
   const document = {

@@ -15,6 +15,7 @@
  */
 import { normalizeMember } from '@/lib/auth/cached-session';
 import { pendingHouseholdView } from '@/lib/member-directory';
+import { hasGuestPass } from '@/lib/guest-pass';
 import type { Household, HouseholdMember, HouseholdRole, User } from '@/lib/types';
 
 /** How long the membership may load (nothing cached, no server answer) before the retry screen. */
@@ -325,6 +326,21 @@ export function membershipView(state: LiveMembershipState, profileUid: string | 
       return { phase, household, member: state.member, ended: null };
     }
   }
+}
+
+/**
+ * The signed-in person's own active record when it carries a guest pass (HO-14), whatever
+ * the phase: once the pass has ended the rules refuse the household document, so the
+ * phase may never leave `loading` (or turns `failed`) and `membershipView` shows no
+ * member, while the record itself stays readable to its owner. The household screen uses
+ * this to explain the end of the pass instead of waiting. Null for another account,
+ * another household, a pending or ended membership, and records without a pass.
+ */
+export function guestPassHolder(state: LiveMembershipState, profileUid: string | null, profileHouseholdId: string | null): HouseholdMember | null {
+  if ((profileUid ?? null) !== state.uid || (profileHouseholdId ?? null) !== state.householdId || state.ended) return null;
+  const { member } = state;
+  if (!member || isPending(member) || (member.status ?? 'active') !== 'active' || !hasGuestPass(member)) return null;
+  return member;
 }
 
 const ROLE_NAMES: Record<HouseholdRole, string> = {

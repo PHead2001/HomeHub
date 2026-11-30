@@ -12,7 +12,8 @@ import {
   addDays, localDay, localMinutes, safeTimeZone,
 } from "./shared/calendar";
 import {
-  choreNotificationsFor, dailyDigestFor, overdueChoresFor, UPKEEP_INTERVAL_MS,
+  choreNotificationsFor, dailyDigestFor, digestChoresFor, overdueChoresFor,
+  UPKEEP_INTERVAL_MS,
   type ChoreInput,
 } from "./shared/chore-reminders";
 import {memberCanView} from "./shared/push-audience";
@@ -58,6 +59,7 @@ import {
 } from "./shared/medication-reminders";
 import {normalizeRecurrence, upcomingOccurrences} from "./shared/recurrence";
 import {withContactEmails} from "./shared/member-contact";
+import {guestPassCurrent} from "./push-policy";
 import {
   DEVICE_UID_PREFIX, finishRevocationForRecord, type DeviceAuthClient,
 } from "./shared/device-revocation";
@@ -436,7 +438,10 @@ export const runHouseholdReminders = async (
     .map((d) => ({uid: d.id, ...d.data()}))
     .filter((m: Record<string, unknown>) =>
       APPROVED.has(String(m.role)) &&
-      (m.status === undefined || m.status === "active")) as Array<{
+      (m.status === undefined || m.status === "active") &&
+      // A guest pass that has ended (HO-14) is no member any more, even
+      // before the sweep removes it: no rotation turn, no reminder.
+      guestPassCurrent(m.accessUntil, now.getTime())) as Array<{
         uid: string; email?: string; displayName?: string;
       }>;
   // Emails come only from each member's contact document. When that read
@@ -858,9 +863,14 @@ export const runHouseholdReminders = async (
       return "resolved";
     }
     if (!resolved && snap.get("title") === digest.title &&
-        snap.get("message") === digest.message) return "unchanged";
+        snap.get("message") === digest.message &&
+        snap.get("category") === digest.category &&
+        snap.get("deepLink") === digest.deepLink) return "unchanged";
+    // Category and link follow the contents: a digest left with pet doses
+    // only is a Pets notice that opens Pets (NO-22).
     tx.update(ref, {
       title: digest.title, message: digest.message,
+      category: digest.category, deepLink: digest.deepLink,
       ...(resolved ? {resolvedAt: null, resolvedBy: null} : {}),
     });
     return resolved ? "reopened" : "updated";
@@ -901,17 +911,22 @@ export const runHouseholdReminders = async (
     };
     // NO-22: the daily reminder is the person's digest, pet doses included
     // when they can see pets.
-    const doses = memberCanView(member as {role?: unknown;
-      permissions?: unknown}, "pets.view") ? medicationDue.length : 0;
-    const notes = choreNotificationsFor(person, chores, now,
+    const access = member as {role?: unknown; permissions?: unknown};
+    const doses = memberCanView(access, "pets.view") ? medicationDue.length : 0;
+    // Only chores they may see: an assigned chore hidden from them must not
+    // make their pet-dose digest a Chores notice they cannot see.
+    const digestChores = digestChoresFor(access, chores);
+    const notes = choreNotificationsFor(person, digestChores, now,
       UPKEEP_INTERVAL_MS, doses);
     let reminderSent = false;
     for (const note of notes) {
       const kept = await ensure(note.id, {
-        category: "chores",
+        // A digest of pet doses only is a Pets notice that opens Pets, so a
+        // member who may see pets but not chores gets it (NO-22).
+        category: note.category,
         title: note.title,
         message: note.message,
-        deepLink: "/chores",
+        deepLink: note.deepLink,
         sourceType: "chore-reminder",
         sourceId: note.sourceId,
         targetUserUid: note.targetUserUid,
@@ -923,7 +938,7 @@ export const runHouseholdReminders = async (
     // (no push) as chores are done or doses given, resolved when nothing is
     // left, active again if something comes back (an Undo).
     const digest = await syncDigest(member.uid,
-      dailyDigestFor(person, chores, today, today, doses));
+      dailyDigestFor(person, digestChores, today, today, doses));
     if (digest === "stopped") return result;
     if (digest === "resolved") result.resolvedNotifications++;
     if (digest === "reopened") result.reopenedNotifications++;

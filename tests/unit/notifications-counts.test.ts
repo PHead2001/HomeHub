@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { BELL_LIMIT, activeBellNotifications, activeNotifications, unreadBellCount, unreadCount } from '../../src/lib/dashboard/notification-display';
+import { BELL_LIMIT, activeBellNotifications, activeNotifications, unreadBellCount, unreadCount, unreadNotificationIds } from '../../src/lib/dashboard/notification-display';
 import { assignmentNotificationId, buildNotificationDocument, notificationSince, parseNotificationDoc } from '../../src/lib/notifications';
 import { pushTtlSeconds } from '../../functions/src/shared/push-hold';
 import type { Notification } from '../../src/lib/types';
@@ -25,6 +25,20 @@ describe('NO-7: counts agree', () => {
     assert.equal(unreadBellCount(many, user, NOW), 14, 'the dashboard tile says the same');
   });
 
+  test('Mark all read takes every active unread notification in the window, past any cap (NO-14)', () => {
+    const window = [
+      ...Array.from({ length: 120 }, (_, i) => note(`n${i + 1}`)),
+      note('r1', { readBy: { u1: { at: NOW } } }),
+      note('d1', { dismissedBy: { u1: { at: NOW } } }),
+      note('s1', { resolvedAt: NOW }),
+      note('p1', { category: 'pets' }),
+    ];
+    const ids = unreadNotificationIds(window, { ...user, canView: (permission) => permission !== 'pets.view' }, NOW);
+    assert.equal(ids.length, 120, 'older ones beyond a page of 100 or the bell\'s 30 too');
+    assert.ok(!ids.includes('r1') && !ids.includes('d1') && !ids.includes('s1'));
+    assert.ok(!ids.includes('p1'), 'a category the member may not see is left alone');
+  });
+
   test('resolved notifications are not active and not unread', () => {
     const list = [note('n1'), note('n2', { resolvedAt: NOW }), note('n3', { readBy: { u1: { at: NOW } } })];
     const active = activeNotifications(list, user, NOW);
@@ -45,10 +59,14 @@ describe('NO-11: smaller bugs', () => {
     assert.equal('firstCreatedAt' in plain, false);
   });
 
-  test('chore-assignment notifications have a fixed ID per source and recipient', () => {
+  test('chore-assignment notifications have a fixed ID per source, recipient and assignment', () => {
     assert.equal(assignmentNotificationId('tpl-1', 'u2'), assignmentNotificationId('tpl-1', 'u2'));
     assert.notEqual(assignmentNotificationId('tpl-1', 'u2'), assignmentNotificationId('tpl-1', 'u3'));
     assert.match(assignmentNotificationId('a,b,c', 'u2'), /^chore-assignment-[0-9a-z]+$/);
+    // A retry of one assignment keeps its ID; assigning the same chores to the same
+    // member again is a new notification, never an update the rules would refuse.
+    assert.equal(assignmentNotificationId('tpl-1', 'u2', 'op-1'), assignmentNotificationId('tpl-1', 'u2', 'op-1'));
+    assert.notEqual(assignmentNotificationId('tpl-1', 'u2', 'op-1'), assignmentNotificationId('tpl-1', 'u2', 'op-2'));
   });
 
   test('the member who caused a notification is recorded, so the push skips them', () => {
@@ -63,5 +81,9 @@ describe('NO-11: smaller bugs', () => {
     assert.equal(pushTtlSeconds(false, NOW, 'America/Chicago'), 86400);
     // 23:30: at least an hour.
     assert.equal(pushTtlSeconds(true, new Date('2026-11-13T05:30:00Z'), 'America/Chicago'), 3600);
+    // The day's last minute: still the coming midnight (an hour at least), never the next one.
+    assert.equal(pushTtlSeconds(true, new Date('2026-11-12T23:59:30Z'), 'UTC'), 3600);
+    // Spring forward (Chicago, Mar 8): 01:00 CST to midnight is 22 hours, not 23.
+    assert.equal(pushTtlSeconds(true, new Date('2026-03-08T07:00:00Z'), 'America/Chicago'), 22 * 3600);
   });
 });

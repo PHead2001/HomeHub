@@ -53,6 +53,10 @@ export const postHouseAnnouncement = async (
       expiresAt: Timestamp.fromDate(expiresAt),
       sourceType: HOUSE_ANNOUNCEMENT_SOURCE_TYPE,
       sourceId: caller.uid,
+      // Each message is its own notice: without a per-message state key, the poster's later
+      // messages would merge with (and inherit read/dismissed state from) the earlier ones in
+      // deduplicateNotifications.
+      stateKey: ref.id,
       // The poster is never pushed about their own message (NO-11).
       createdByUid: caller.uid,
       audience: notificationAudience({}),

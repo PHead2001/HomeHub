@@ -1,6 +1,7 @@
 // Chore reminder rules shared by the scheduled Cloud Function. Pure: callers
 // pass the current instant and each person's timezone and settings.
 import {isAssignedTo} from "./assignee";
+import {memberCanView} from "./push-audience";
 import {
   isDayString, localDay, localMinutes, parseTimeOfDay, toDay,
 } from "./calendar";
@@ -41,6 +42,14 @@ export type ChoreNotification = {
   title: string;
   message: string;
   sourceId: string;
+  /**
+   * Where it is listed and who may see it: "pets" for a digest of pet doses
+   * only (NO-22), so a member who may see pets but not chores gets it and it
+   * opens Pets; "chores" otherwise.
+   */
+  category: "chores" | "pets";
+  /** Where tapping it goes: /pets for a pet-only digest, else /chores. */
+  deepLink: "/chores" | "/pets";
 };
 
 const plural = (count: number, word: string) =>
@@ -141,6 +150,20 @@ export const dailyReminderTitle = (
     `${plural(doses, "pet dose")} due ${when}`;
 
 /**
+ * The chores a member's daily digest may count: none without `chores.view`
+ * (chores assigned before the permission was revoked stay assigned), so a
+ * chore they cannot see never turns a pet-dose digest into a hidden Chores
+ * notice (NO-22).
+ * @param {object} member Membership record (role and overrides).
+ * @param {ChoreInput[]} chores Household chores.
+ * @return {ChoreInput[]} The chores, or none.
+ */
+export const digestChoresFor = (
+  member: {role?: unknown; permissions?: unknown},
+  chores: ChoreInput[],
+): ChoreInput[] => memberCanView(member, "chores.view") ? chores : [];
+
+/**
  * One person's daily digest for `day` (NO-22): their chores due that day and
  * overdue, and the pet doses due or overdue that day when they can see pets.
  * Null when there is nothing. The same document (`<uid>-reminder-<day>`) is
@@ -179,12 +202,15 @@ export const dailyDigestFor = (
         `${plural(late.length, "chore")} still overdue.`;
   const dosePart = doses > 0 ?
     `${plural(doses, "pet dose")} due ${when}.` : "";
+  const petsOnly = chorePart === "";
   return {
     id: `${person.uid}-${sourceId}`,
     targetUserUid: person.uid,
     title: dailyReminderTitle(onDay.length, late.length, when, doses),
     message: [chorePart, dosePart].filter(Boolean).join(" "),
     sourceId,
+    category: petsOnly ? "pets" : "chores",
+    deepLink: petsOnly ? "/pets" : "/chores",
   };
 };
 

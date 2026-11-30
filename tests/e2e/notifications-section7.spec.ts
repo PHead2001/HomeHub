@@ -16,36 +16,31 @@ const MESSAGE = 'A notification for the section 7 test.';
 
 const desktopOnly = (testInfo: TestInfo) => test.skip(testInfo.project.name !== 'desktop-chromium');
 
-async function seed(testInfo: TestInfo, label: string, fields: Record<string, unknown> = {}) {
+async function seed(testInfo: TestInfo, label: string, fields: Record<string, unknown> = {}, createdAt = new Date(fixedNow.getTime() - 30 * 60 * 1000)) {
   const id = `e2e-no7-${label}-${testInfo.project.name}`;
   const title = `Section seven ${label} ${testInfo.project.name}`;
   await notifications.doc(id).set({
     householdId, category: 'general', title, message: MESSAGE,
-    createdAt: Timestamp.fromDate(new Date(fixedNow.getTime() - 30 * 60 * 1000)),
+    createdAt: Timestamp.fromDate(createdAt),
     expiresAt: Timestamp.fromDate(new Date(fixedNow.getTime() + 6 * 24 * 60 * 60 * 1000)),
     audience: ['*'], readBy: {}, dismissedBy: {}, ...fields,
   });
   return { id, title };
 }
 
-// Mark all read touches every notice the owner can see in the shared emulator; the
-// ones that were unread are put back afterwards so other specs' counts hold.
-const markedByThisSpec: string[] = [];
 const readByOwner = async (id: string) => Boolean((await notifications.doc(id).get()).data()?.readBy?.[ownerUid]);
 
 test.describe('notifications (audit section 7)', () => {
   test.afterAll(async () => {
     const seeded = await notifications.where('message', '==', MESSAGE).get();
     await Promise.all(seeded.docs.map((doc) => doc.ref.delete()));
-    await Promise.all(markedByThisSpec.map(async (id) => {
-      const ref = notifications.doc(id);
-      if ((await ref.get()).exists) await ref.update({ [`readBy.${ownerUid}`]: FieldValue.delete() });
-    }));
   });
 
   test('the bell: Tab reaches each dismiss button, and Mark all read clears the badge', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
-    const { id, title } = await seed(testInfo, 'bell', { deepLink: '/chores' });
+    // The bell lists the newest 10. Other specs write notifications with the emulator's
+    // real clock (months after fixedNow), so this one is dated after all of them.
+    const { id, title } = await seed(testInfo, 'bell', { deepLink: '/chores' }, new Date(Date.now() + 24 * 60 * 60 * 1000));
     await page.clock.setFixedTime(fixedNow);
     await page.goto('/');
     await page.getByTestId('notification-bell').click();
@@ -54,10 +49,18 @@ test.describe('notifications (audit section 7)', () => {
     await panel.getByRole('link', { name: new RegExp(title) }).focus();
     await page.keyboard.press('Tab');
     await expect(panel.getByRole('button', { name: `Dismiss ${title}` })).toBeFocused();
-    const before = await notifications.get();
-    markedByThisSpec.push(...before.docs.filter((d) => !d.data().readBy?.[ownerUid]).map((d) => d.id));
-    await panel.getByRole('button', { name: 'Mark all read' }).click();
-    await expect.poll(() => readByOwner(id)).toBe(true);
+    // Mark all read marks every unread notice in the owner's seven-day window (NO-14),
+    // including seeded ones other specs expect unread (tablet-pages waits for one in the
+    // center's Unread filter): put the owner's unread state back afterwards.
+    const unreadBefore = (await notifications.get()).docs
+      .filter((doc) => doc.id !== id && !doc.data().readBy?.[ownerUid])
+      .map((doc) => doc.ref);
+    try {
+      await panel.getByRole('button', { name: 'Mark all read' }).click();
+      await expect.poll(() => readByOwner(id)).toBe(true);
+    } finally {
+      await Promise.all(unreadBefore.map((ref) => ref.update({ [`readBy.${ownerUid}`]: FieldValue.delete() })));
+    }
   });
 
   test('the center: a Household filter, and a notice without a link is a button that marks it read', async ({ page }, testInfo) => {

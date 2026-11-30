@@ -34,4 +34,11 @@ describe('the pinned message on a wall tablet', () => {
     const spoof = notice('spoof', { category: 'pets', sourceType: 'house-announcement', message: 'Fake', createdAt: '2026-11-13T17:59:00Z' });
     assert.equal(pinnedAnnouncement([...list, spoof], now)?.id, 'new');
   });
+
+  test('only a general notice pins: a chores notice copying the source type never does', () => {
+    const forged = notice('forged', { category: 'chores', sourceType: 'house-announcement', message: 'Fake', createdAt: '2026-11-13T17:59:00Z' });
+    const real = notice('real', { sourceType: 'house-announcement', message: 'Real', createdAt: '2026-11-13T17:00:00Z' });
+    assert.equal(pinnedAnnouncement([forged, real], now)?.id, 'real');
+    assert.equal(pinnedAnnouncement([forged], now), null);
+  });
 });
