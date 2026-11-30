@@ -65,23 +65,31 @@ describe('away / sick pause (CH-32)', () => {
     const scheduled = new Map([['dishes', ['dishes|general|2026-11-28', 'dishes|general|2026-11-29']]]);
     const open = [
       // Scheduled in the range, moved out of it: left alone.
-      { key: 'dishes|general|2026-11-28', templateId: 'dishes', due: '2026-12-05', mine: true },
+      { id: 'd28', key: 'dishes|general|2026-11-28', templateId: 'dishes', due: '2026-12-05', mine: true },
       // Scheduled in the range, still there.
-      { key: 'dishes|general|2026-11-29', templateId: 'dishes', due: '2026-11-29', mine: true },
+      { id: 'd29', key: 'dishes|general|2026-11-29', templateId: 'dishes', due: '2026-11-29', mine: true },
+      // A legacy duplicate of that day (kept under a numbered id): judged on its own.
+      { id: 'd29-2', key: 'dishes|general|2026-11-29', templateId: 'dishes', due: '2026-11-29', mine: true },
       // Scheduled later, moved into the range.
-      { key: 'dishes|general|2026-11-30', templateId: 'dishes', due: '2026-11-28', mine: true },
+      { id: 'd30', key: 'dishes|general|2026-11-30', templateId: 'dishes', due: '2026-11-28', mine: true },
       // Someone else's series, reassigned to the member.
-      { key: 'mow|general|2026-11-29', templateId: 'mow', due: '2026-11-29', mine: true },
+      { id: 'm29', key: 'mow|general|2026-11-29', templateId: 'mow', due: '2026-11-29', mine: true },
       // Someone else's day in the range.
-      { key: 'bins|general|2026-11-29', templateId: 'bins', due: '2026-11-29', mine: false },
+      { id: 'b29', key: 'bins|general|2026-11-29', templateId: 'bins', due: '2026-11-29', mine: false },
     ];
     const plan = pausePlan(scheduled, open, range, false);
-    assert.deepEqual(plan.remove, ['dishes|general|2026-11-29', 'dishes|general|2026-11-30', 'mow|general|2026-11-29']);
+    assert.deepEqual(plan.remove, ['d29', 'd29-2', 'd30', 'm29']);
     assert.deepEqual(Object.fromEntries(plan.keys), { dishes: ['dishes|general|2026-11-29', 'dishes|general|2026-11-30'], mow: ['mow|general|2026-11-29'] });
     assert.equal(plan.days, 2);
     // A swapped day is neither deleted nor skipped.
-    const swapped = pausePlan(scheduled, [{ key: 'dishes|general|2026-11-29', templateId: 'dishes', due: '2026-11-29', mine: false }], range, false);
+    const swapped = pausePlan(scheduled, [{ id: 'd29', key: 'dishes|general|2026-11-29', templateId: 'dishes', due: '2026-11-29', mine: false }], range, false);
     assert.deepEqual(swapped, { keys: new Map([['dishes', ['dishes|general|2026-11-28']]]), remove: [], days: 1 });
+    // Duplicates with one key: the member's is deleted even when the other one is someone else's.
+    const mixed = pausePlan(scheduled, [
+      { id: 'other', key: 'dishes|general|2026-11-29', templateId: 'dishes', due: '2026-11-29', mine: false },
+      { id: 'theirs', key: 'dishes|general|2026-11-29', templateId: 'dishes', due: '2026-11-29', mine: true },
+    ], range, false);
+    assert.deepEqual(mixed.remove, ['theirs']);
     // Resume removes the member's scheduled keys only.
     const resumed = pausePlan(scheduled, [], range, true);
     assert.deepEqual(resumed, { keys: new Map([['dishes', ['dishes|general|2026-11-28', 'dishes|general|2026-11-29']]]), remove: [], days: 2 });

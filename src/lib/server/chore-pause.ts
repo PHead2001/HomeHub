@@ -81,15 +81,15 @@ export async function pauseChoresAs(db: Firestore, householdId: string, caller: 
     };
     // Open generated days of repeating chores, judged by the day they are due now.
     const open = await tx.get(house.collection('chores').where('isCompleted', '==', false));
-    const docByKey = new Map<string, (typeof open.docs)[number]>();
     const openDays: PauseOpenDay[] = open.docs.flatMap(doc => {
       const data = doc.data();
       if (data.sourceType !== undefined && data.sourceType !== null) return [];
       const key = storedOccurrenceKey(doc.id, data);
       const templateId = typeof data.templateId === 'string' && data.templateId ? data.templateId : key?.slice(0, key.indexOf('|'));
-      if (!key || !templateId || !repeating(templateId) || docByKey.has(key)) return [];
-      docByKey.set(key, doc);
-      return [{ key, templateId, due: effectiveDueDay(data, timeZone), mine: assignedToMember(data, memberUid, memberEmail) }];
+      // Each document on its own: a legacy household can hold several open chores with one
+      // key (scripts/ops/chore-id-move.mjs keeps collisions under numbered ids).
+      if (!key || !templateId || !repeating(templateId)) return [];
+      return [{ id: doc.id, key, templateId, due: effectiveDueDay(data, timeZone), mine: assignedToMember(data, memberUid, memberEmail) }];
     });
     const { keys, remove, days } = pausePlan(scheduled, openDays, checked.range, resume);
 
@@ -108,7 +108,7 @@ export async function pauseChoresAs(db: Firestore, householdId: string, caller: 
       const snap = byId.get(templateId)!;
       tx.update(snap.ref, { skippedOccurrences: withSkippedOccurrences(snap.get('skippedOccurrences'), add, today) });
     }
-    remove.forEach(key => tx.delete(docByKey.get(key)!.ref));
+    remove.forEach(id => tx.delete(house.collection('chores').doc(id)));
     return { status: 'paused', templates: keys.size, removed: remove.length, days };
   });
 }

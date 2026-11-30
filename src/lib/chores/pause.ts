@@ -99,6 +99,8 @@ export function pauseKeys(
 
 /** An open generated day of a repeating chore, as the pause sees it. */
 export type PauseOpenDay = {
+  /** The stored chore's id (a legacy household can hold several open chores with one key). */
+  id: string;
   /** Its occurrence key ("templateId|roomId|day"); the day in it is the scheduled day. */
   key: string;
   /** The template whose series it belongs to. */
@@ -112,7 +114,7 @@ export type PauseOpenDay = {
 export type PausePlan = {
   /** Keys to add to (pause) or remove from (resume) each template's skipped list. */
   keys: Map<string, string[]>;
-  /** Keys of the open days to delete (pause only). */
+  /** Ids of the open chores to delete (pause only), each judged on its own. */
   remove: string[];
   /** How many days of the range those keys cover (a moved day counts on its due day). */
   days: number;
@@ -133,8 +135,8 @@ export type PausePlan = {
 export function pausePlan(scheduled: ReadonlyMap<string, readonly string[]>, open: readonly PauseOpenDay[], range: PauseRange, resume: boolean): PausePlan {
   const inRange = (day: PauseOpenDay) => day.due !== null && day.due >= range.from && day.due <= range.to;
   const removeDays = resume ? [] : open.filter(day => day.mine && inRange(day));
-  const removing = new Set(removeDays.map(day => day.key));
-  const elsewhere = new Set(open.filter(day => !removing.has(day.key) && !(resume && day.mine && inRange(day))).map(day => day.key));
+  const removing = new Set(removeDays.map(day => day.id));
+  const elsewhere = new Set(open.filter(day => !removing.has(day.id) && !(resume && day.mine && inRange(day))).map(day => day.key));
   const keys = new Map<string, string[]>();
   const add = (templateId: string, key: string) => {
     const list = keys.get(templateId) ?? [];

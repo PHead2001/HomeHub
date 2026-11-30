@@ -102,6 +102,18 @@ describe('pausing chores (CH-32)', () => {
     assert.deepEqual((await openDays('dishes')).filter(d => d >= '2026-11-28' && d <= '2026-11-30'), [], 'nothing comes back in the range');
   });
 
+  test('every open chore sharing an occurrence key is judged on its own (legacy duplicates)', async () => {
+    const first = (await chores().where('templateId', '==', 'dishes').where('originalDueDate', '==', '2026-11-29').get()).docs[0];
+    // A collision kept under a numbered id with the same occurrence key (scripts/ops/chore-id-move.mjs).
+    const duplicate = chores().doc(`${first.id}-2`);
+    await duplicate.set({ ...first.data() });
+    await first.ref.update({ assignedToUid: 'owner', assignedToDisplayName: 'Olive' });
+    const outcome = await pauseChoresAs(adminDb, HOUSE, { uid: 'sam' }, { memberUid: 'sam', from: '2026-11-29', to: '2026-11-29' }, NOW);
+    assert.equal(outcome.status, 'paused');
+    assert.equal((await duplicate.get()).exists, false, 'the member\'s copy goes');
+    assert.equal((await first.ref.get()).exists, true, 'someone else\'s copy stays');
+  });
+
   test('a day of someone else\'s repeating chore reassigned to the member is paused too', async () => {
     const lent = (await chores().where('templateId', '==', 'mow').where('originalDueDate', '==', '2026-11-29').get()).docs[0];
     await lent.ref.update({ assignedToUid: 'sam', assignedToDisplayName: 'Sam' });
