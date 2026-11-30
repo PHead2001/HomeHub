@@ -47,6 +47,7 @@ describe('message the house (NO-25)', () => {
     assert.equal(data.message, 'Dinner at 6');
     assert.equal(data.createdByUid, owner.uid);
     assert.equal(data.silent, true);
+    assert.equal(data.stateKey, result.id, 'each message has its own identity');
     assert.equal(data.expiresAt.toMillis(), NOW.getTime() + 12 * 3600_000);
     assert.equal(result.expiresAt, new Date(NOW.getTime() + 12 * 3600_000).toISOString());
     const logs = (await house().collection('auditLogs').get()).docs.map((d) => d.data());
@@ -61,6 +62,14 @@ describe('message the house (NO-25)', () => {
     assert.equal('silent' in data, false);
     assert.equal(data.title, 'House message');
     assert.equal(JSON.stringify(data).includes('@'), false);
+  });
+
+  test('a second message from the same poster stays a separate notice', async () => {
+    const first = await post(owner);
+    const second = await postHouseAnnouncement(owner, { householdId: HOUSE, message: 'Plumber at 2', hours: 6, push: false }, new Date(NOW.getTime() + 60_000));
+    const docs = await Promise.all([first.id, second.id].map((id) => house().collection('notifications').doc(id).get()));
+    assert.notEqual(first.id, second.id);
+    assert.notEqual(docs[0].get('stateKey'), docs[1].get('stateKey'));
   });
 
   test('members, guests, pending people and outsiders are refused', async () => {

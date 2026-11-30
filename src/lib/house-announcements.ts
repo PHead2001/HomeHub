@@ -33,12 +33,17 @@ export function validateHouseAnnouncement(input: unknown): HouseAnnouncementVali
   return { ok: true, value: { message: text, hours, push } };
 }
 
-/** The newest house message still up, for the tablet's top bar (NO-25). */
-export function pinnedAnnouncement<T extends { sourceType?: string | null; createdAt: Date | null; expiresAt?: Date | null }>(
+/**
+ * The newest house message still up, for the tablet's top bar (NO-25). Only `general`
+ * notices count: that category is the one only owners and admins may write, so a member
+ * allowed to send other categories (for example `chores`) cannot pin a banner by copying
+ * the source type.
+ */
+export function pinnedAnnouncement<T extends { category?: string | null; sourceType?: string | null; createdAt: Date | null; expiresAt?: Date | null }>(
   notices: T[],
   nowMs: number,
 ): T | null {
-  const live = notices.filter((notice) => notice.sourceType === HOUSE_ANNOUNCEMENT_SOURCE_TYPE
+  const live = notices.filter((notice) => notice.category === 'general' && notice.sourceType === HOUSE_ANNOUNCEMENT_SOURCE_TYPE
     && (!notice.expiresAt || notice.expiresAt.getTime() > nowMs));
   live.sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
   return live[0] ?? null;

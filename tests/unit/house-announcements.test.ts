@@ -31,4 +31,11 @@ describe('the pinned message on a wall tablet', () => {
     assert.equal(pinnedAnnouncement(list, Date.parse('2026-11-13T19:30:00Z'))?.id, 'old', 'an expired one unpins while the screen stays on');
     assert.equal(pinnedAnnouncement([list[2]], now), null);
   });
+
+  test('only a general notice pins: a chores notice copying the source type never does', () => {
+    const forged = notice('forged', { category: 'chores', sourceType: 'house-announcement', message: 'Fake', createdAt: '2026-11-13T17:59:00Z' });
+    const real = notice('real', { sourceType: 'house-announcement', message: 'Real', createdAt: '2026-11-13T17:00:00Z' });
+    assert.equal(pinnedAnnouncement([forged, real], now)?.id, 'real');
+    assert.equal(pinnedAnnouncement([forged], now), null);
+  });
 });
