@@ -6,7 +6,7 @@ import { mileageInText, portionInText, readMileage } from '../../src/lib/dashboa
 import { householdWallClock } from '../../src/lib/household-zone';
 import { groupContiguous, resultsAnnouncement, indexCacheKey, recentUse, searchScore, withinOneEdit } from '../../src/lib/dashboard/command-search';
 import { redactPersonal } from '../../src/ai/redact';
-import { choreUndoPlan, chunkItemUndos, itemUndoPlan, maintenanceUndoToast, MAX_ITEM_UNDOS, parseItemUndos, QUICK_ADD_UNDO_GRACE_MS, undoKeptToast } from '../../src/lib/dashboard/quick-add-undo';
+import { choreUndoPlan, chunkItemUndos, editStampOf, itemUndoPlan, maintenanceUndoToast, MAX_ITEM_UNDOS, parseItemUndos, QUICK_ADD_UNDO_GRACE_MS, undoKeptToast } from '../../src/lib/dashboard/quick-add-undo';
 import { intentFromAiParse, mentionsDay, buildAiParseRequest } from '../../src/lib/dashboard/quick-add-ai';
 import { recognitionLanguage, voiceAutoPreview, voiceErrorMessage } from '../../src/lib/dashboard/voice';
 
@@ -366,9 +366,15 @@ describe('QA-9: what quick-add Undo may take back', () => {
     assert.deepEqual(itemUndoPlan({ ...item, purchaseOpId: 'op1' }, ask, 'sam', now), { action: 'keep', reason: 'changed' });
     // The late category answer (category, categorySource: 'ai') carries no edit stamp.
     assert.deepEqual(itemUndoPlan({ ...item, category: 'Dairy', categorySource: 'ai' } as typeof item, ask, 'sam', now), { action: 'delete' });
-    // A merge target edited long ago still gives this entry's quantity back.
-    const merged = { exists: true, addedByUid: 'alex', status: 'needed', quantity: 3, createdMs: now - 86_400_000, editedByUid: 'alex', editedAt: { seconds: 1 } };
-    assert.deepEqual(itemUndoPlan(merged, { itemId: 'i', merged: true, quantity: 1 }, 'sam', now), { action: 'decrement', by: 1 });
+    // A merge target edited before the merge still gives this entry's quantity back;
+    // one edited after it (another stamp than the merge read) keeps the member's quantity.
+    const editedAt = { seconds: 1_700_000_000, nanoseconds: 123_456_000 };
+    const merged = { exists: true, addedByUid: 'alex', status: 'needed', quantity: 3, createdMs: now - 86_400_000, editedByUid: 'alex', editedAt };
+    assert.equal(editStampOf(editedAt), '1700000000.123456000');
+    assert.deepEqual(itemUndoPlan(merged, { itemId: 'i', merged: true, quantity: 1, editStamp: editStampOf(editedAt) }, 'sam', now), { action: 'decrement', by: 1 });
+    assert.deepEqual(itemUndoPlan(merged, { itemId: 'i', merged: true, quantity: 1, editStamp: null }, 'sam', now), { action: 'keep', reason: 'changed' });
+    assert.deepEqual(itemUndoPlan({ ...merged, editedAt: { seconds: 1_700_000_100, nanoseconds: 0 } }, { itemId: 'i', merged: true, quantity: 1, editStamp: editStampOf(editedAt) }, 'sam', now), { action: 'keep', reason: 'changed' });
+    assert.equal(editStampOf(undefined), null);
   });
   it('undoes a save of any size in batches the server accepts', () => {
     const many = Array.from({ length: 21 }, (_, index) => ({ itemId: `i${index}`, merged: false, quantity: 1 }));
@@ -398,7 +404,9 @@ describe('QA-9: what quick-add Undo may take back', () => {
     assert.match(kept.description ?? '', /52,000 miles/);
   });
   it('validates the request', () => {
-    assert.deepEqual(parseItemUndos([{ itemId: 'a', merged: false, quantity: 2 }]), [{ itemId: 'a', merged: false, quantity: 2 }]);
+    assert.deepEqual(parseItemUndos([{ itemId: 'a', merged: false, quantity: 2 }]), [{ itemId: 'a', merged: false, quantity: 2, editStamp: null }]);
+    assert.deepEqual(parseItemUndos([{ itemId: 'a', merged: true, quantity: 1, editStamp: '1.5' }]), [{ itemId: 'a', merged: true, quantity: 1, editStamp: '1.5' }]);
+    assert.equal(parseItemUndos([{ itemId: 'a', merged: true, quantity: 1, editStamp: 5 }]), null);
     for (const bad of [[], [{ itemId: 'a/b', merged: false, quantity: 1 }], [{ itemId: 'a', merged: 'no', quantity: 1 }], [{ itemId: 'a', merged: false, quantity: 0 }], 'x', Array.from({ length: 21 }, () => ({ itemId: 'a', merged: false, quantity: 1 }))]) {
       assert.equal(parseItemUndos(bad), null);
     }

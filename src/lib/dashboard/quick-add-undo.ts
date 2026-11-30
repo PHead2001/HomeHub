@@ -11,8 +11,22 @@
 export const QUICK_ADD_UNDO_MS = 10_000;
 export const QUICK_ADD_UNDO_GRACE_MS = 60_000;
 
-/** One saved entry to take back: the created item, or the still-needed item it merged into. */
-export type ItemUndo = { itemId: string; merged: boolean; quantity: number };
+/**
+ * One saved entry to take back: the created item, or the still-needed item it merged
+ * into. A merge carries the item's edit stamp as the merge read it (`editStamp`), so an
+ * edit made since keeps the item as it is.
+ */
+export type ItemUndo = { itemId: string; merged: boolean; quantity: number; editStamp?: string | null };
+
+/**
+ * An item's `editedAt` as an exact, SDK-independent key ("seconds.nanoseconds"; the
+ * client and Admin SDKs round `toMillis` differently); null without one.
+ */
+export function editStampOf(value: unknown): string | null {
+  const stamp = value as { seconds?: unknown; nanoseconds?: unknown } | null | undefined;
+  if (!stamp || typeof stamp !== 'object' || typeof stamp.seconds !== 'number' || typeof stamp.nanoseconds !== 'number') return null;
+  return `${stamp.seconds}.${stamp.nanoseconds}`;
+}
 
 /** The server's cap per undo request; the client sends larger saves in batches (`chunkItemUndos`). */
 export const MAX_ITEM_UNDOS = 20;
@@ -26,7 +40,8 @@ export type ItemUndoPlan =
  * What undoing one entry does. A created item is deleted when the member added it,
  * it is still needed and it is younger than the grace window; if someone merged
  * more into it since, only this entry's quantity comes off. A merge takes its
- * quantity back off while more than that remains. A created item someone edited
+ * quantity back off while more than that remains, unless someone edited the item
+ * since the merge (its edit stamp differs from the one the merge read). A created item someone edited
  * since (the item sheet's `editedByUid`/`editedAt`) or ticked (`purchaseOpId`,
  * which an un-tick leaves) stays: Undo never erases another change. The automatic
  * category answer carries no such stamp, so it does not block Undo.
@@ -44,6 +59,7 @@ export function itemUndoPlan(
   if (current.status !== 'needed') return { action: 'keep', reason: 'bought' };
   const quantity = typeof current.quantity === 'number' && Number.isFinite(current.quantity) ? current.quantity : 1;
   if (request.merged) {
+    if (editStampOf(current.editedAt) !== (request.editStamp ?? null)) return { action: 'keep', reason: 'changed' };
     return quantity > request.quantity ? { action: 'decrement', by: request.quantity } : { action: 'keep', reason: 'changed' };
   }
   if (current.addedByUid !== uid) return { action: 'keep', reason: 'not-yours' };
@@ -85,7 +101,9 @@ export function parseItemUndos(value: unknown): ItemUndo[] | null {
     const candidate = entry as Partial<ItemUndo> | null;
     if (!candidate || !isDocId(candidate.itemId) || typeof candidate.merged !== 'boolean') return null;
     if (typeof candidate.quantity !== 'number' || !Number.isInteger(candidate.quantity) || candidate.quantity < 1 || candidate.quantity > 999) return null;
-    out.push({ itemId: candidate.itemId, merged: candidate.merged, quantity: candidate.quantity });
+    const stamp = candidate.editStamp ?? null;
+    if (stamp !== null && (typeof stamp !== 'string' || stamp.length > 40)) return null;
+    out.push({ itemId: candidate.itemId, merged: candidate.merged, quantity: candidate.quantity, editStamp: stamp });
   }
   return out;
 }

@@ -102,6 +102,15 @@ describe('undoQuickAddItems', () => {
     assert.equal((await items.doc('milk').get()).get('quantity'), 1);
   });
 
+  test('keeps a merge target someone edited after the merge', async () => {
+    await items.doc('milk').set({ name: 'Milk', quantity: 3, status: 'needed', addedByUid: CALLERS.owner.uid });
+    // The merge read no edit stamp; the owner then set the quantity in the item sheet.
+    await items.doc('milk').update({ quantity: 4, editedByUid: CALLERS.owner.uid, editedAt: new Date() });
+    const result = await undoItems('editor', [{ itemId: 'milk', merged: true, quantity: 2, editStamp: null }]);
+    assert.deepEqual(result, { ok: true, undone: 0, kept: 1 });
+    assert.equal((await items.doc('milk').get()).get('quantity'), 4);
+  });
+
   test('needs shopping.edit and a valid request', async () => {
     await items.doc('milk').set({ name: 'Milk', quantity: 1, status: 'needed', addedByUid: CALLERS.viewer.uid });
     const denied = await undoItems('viewer', [{ itemId: 'milk', merged: false, quantity: 1 }]);

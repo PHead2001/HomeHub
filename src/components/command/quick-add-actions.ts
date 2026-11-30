@@ -100,7 +100,7 @@ export async function addShoppingItems(
   }));
   // Only entries the server confirmed can be taken back (QA-9); queued ones cannot.
   const confirmed = outcomes.filter((entry) => entry.state === 'saved' && entry.itemId);
-  const undo = confirmed.map((entry) => ({ itemId: entry.itemId as string, merged: entry.merged, quantity: entry.entry.quantity }));
+  const undo = confirmed.map((entry) => ({ itemId: entry.itemId as string, merged: entry.merged, quantity: entry.entry.quantity, ...(entry.merged ? { editStamp: entry.editStamp ?? null } : {}) }));
   // "Already on the list" (QA-9): entries merged into a still-needed item.
   const mergedNames = confirmed.filter((entry) => entry.merged).map((entry) => entry.name);
   return { ...outcome, settled, undo, mergedNames };
