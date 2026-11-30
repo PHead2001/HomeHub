@@ -66,6 +66,11 @@ export type DashboardRaw = {
   leaderboard?: 'on' | 'off';
   /** Household membership records, for streaks. */
   members?: RawDoc[];
+  /**
+   * Household membership records for the birthday greeting (PR-25), read for every
+   * member whatever their module permissions (any approved member may list members).
+   */
+  birthdayMembers?: RawDoc[];
   /** Missed days upkeep expired (CH-7, `stats/missed-recent`): they still break fair streaks. */
   missedRecent?: MissedEntry[];
 };
@@ -75,6 +80,8 @@ export const STREAKS_FAILURE = 'streaks';
 /** The leaderboard setting could not be read: the ranking stays hidden. */
 export const LEADERBOARD_FAILURE = 'leaderboard';
 export const HEALTH_FAILURE = 'health';
+/** The birthday membership read failed: no greeting, nothing else hidden. */
+export const BIRTHDAYS_FAILURE = 'birthdays';
 
 export type DashboardAccess = Record<DashboardSection, boolean>;
 
@@ -159,9 +166,10 @@ export function assembleDashboardFacts(
     facts.streaks = streakTileModel(computeChoreStats([...merged.values()] as unknown as ChoreRecord[], streakMembersFrom(raw.members), context.now, { today, timeZone: zone, missed: raw.missedRecent, weekStartsOn: context.weekStartsOn ?? 1 }));
   }
 
-  // PR-25: members whose opt-in birthday is today, on the household day (D-6).
-  if (access.chores && !failed.has(STREAKS_FAILURE) && raw.members) {
-    const names = birthdayNamesOn(raw.members as unknown as Array<Record<string, unknown>>, today);
+  // PR-25: members whose opt-in birthday is today, on the household day (D-6). Its own
+  // listener, so a member without Chores access still sees the household's birthdays.
+  if (!failed.has(BIRTHDAYS_FAILURE) && raw.birthdayMembers) {
+    const names = birthdayNamesOn(raw.birthdayMembers as unknown as Array<Record<string, unknown>>, today);
     if (names.length > 0) facts.birthdays = names;
   }
 
