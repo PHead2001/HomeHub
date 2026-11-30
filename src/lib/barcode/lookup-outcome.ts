@@ -6,6 +6,19 @@
  * tests/unit/barcode-lookup.test.ts.
  */
 
+const OPEN_FOOD_FACTS_FIELDS = 'product_name,quantity,product_quantity,product_quantity_unit,image_front_url,allergens_tags,nutriscore_grade';
+
+/**
+ * The Open Food Facts v3 product URL for a barcode, or null when the code is not
+ * 6 to 32 digits (then nothing is fetched and the lookup is "not found"). Only a
+ * digits-only product code ever reaches the request path, encoded, on the fixed
+ * world.openfoodfacts.org host.
+ */
+export function openFoodFactsProductUrl(code: string): string | null {
+  if (!/^\d{6,32}$/.test(code)) return null;
+  return `https://world.openfoodfacts.org/api/v3/product/${encodeURIComponent(code)}.json?fields=${OPEN_FOOD_FACTS_FIELDS}`;
+}
+
 export type UnavailableReason = 'timeout' | 'rate_limited' | 'error';
 
 export type OpenFoodFactsOutcome<P> =
