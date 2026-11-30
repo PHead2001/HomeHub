@@ -1,6 +1,6 @@
 import { expect, test, type TestInfo } from '@playwright/test';
 import { getApps, initializeApp } from 'firebase-admin/app';
-import { Timestamp, getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import { fixedNow } from './test-helpers';
 
 // Audit section 7 in the browser: the bell is a real list reachable with Tab and has
@@ -49,8 +49,18 @@ test.describe('notifications (audit section 7)', () => {
     await panel.getByRole('link', { name: new RegExp(title) }).focus();
     await page.keyboard.press('Tab');
     await expect(panel.getByRole('button', { name: `Dismiss ${title}` })).toBeFocused();
-    await panel.getByRole('button', { name: 'Mark all read' }).click();
-    await expect.poll(() => readByOwner(id)).toBe(true);
+    // Mark all read marks every unread notice in the owner's seven-day window (NO-14),
+    // including seeded ones other specs expect unread (tablet-pages waits for one in the
+    // center's Unread filter): put the owner's unread state back afterwards.
+    const unreadBefore = (await notifications.get()).docs
+      .filter((doc) => doc.id !== id && !doc.data().readBy?.[ownerUid])
+      .map((doc) => doc.ref);
+    try {
+      await panel.getByRole('button', { name: 'Mark all read' }).click();
+      await expect.poll(() => readByOwner(id)).toBe(true);
+    } finally {
+      await Promise.all(unreadBefore.map((ref) => ref.update({ [`readBy.${ownerUid}`]: FieldValue.delete() })));
+    }
   });
 
   test('the center: a Household filter, and a notice without a link is a button that marks it read', async ({ page }, testInfo) => {
