@@ -33,6 +33,7 @@ import {
   type PolicyRefusal,
 } from '@/lib/household-policy';
 import { assignableRoles, householdPermissions } from '@/lib/permissions';
+import { ACCOUNT_DELETION_IN_PROGRESS, accountDeletionHolds } from '@/lib/profile/account-data';
 import {
   PENDING_REMINDER_SOURCE_TYPE,
   householdIdFor,
@@ -97,6 +98,20 @@ const memberContactRef = (householdRef: FirebaseFirestore.DocumentReference, uid
   householdRef.collection('members').doc(uid).collection('private').doc('contact');
 
 const memberContact = (email: string, now: Date) => ({ email, updatedAt: now.toISOString() });
+
+/**
+ * The server-only marker "Delete my account" writes before it looks for the person's
+ * memberships (`accountDeletions/{uid}`, no client access; see src/lib/server/my-account.ts).
+ * Creating or joining a household reads it inside its transaction and refuses while it
+ * holds, so a household made in another tab cannot end up owned by a deleted account.
+ */
+export const accountDeletionRef = (uid: string) => adminDb.collection('accountDeletions').doc(uid);
+
+const refuseWhileDeletingAccount = (marker: FirebaseFirestore.DocumentSnapshot, now: Date) => {
+  if (marker.exists && accountDeletionHolds(marker.data(), now.getTime())) {
+    throw new MembershipError(ACCOUNT_DELETION_IN_PROGRESS, 'conflict');
+  }
+};
 
 /**
  * A member's tablet PIN documents (`private/pin`, `private/pinGuard`; written only by
@@ -219,13 +234,15 @@ export const redeemInvite = async (caller: VerifiedCaller, rawCode: string, now 
     if (!householdId || !creatorUid) throw new MembershipError(INVITE_NO_LONGER_VALID);
     const householdRef = adminDb.collection('households').doc(householdId);
     const memberRef = householdRef.collection('members').doc(caller.uid);
-    const [householdSnap, memberSnap, profileSnap, approversSnap, creatorSnap] = await Promise.all([
+    const [householdSnap, memberSnap, profileSnap, approversSnap, creatorSnap, deletionSnap] = await Promise.all([
       transaction.get(householdRef),
       transaction.get(memberRef),
       transaction.get(profileRef),
       transaction.get(householdRef.collection('members').where('role', 'in', ['owner', 'admin'])),
       transaction.get(householdRef.collection('members').doc(creatorUid)),
+      transaction.get(accountDeletionRef(caller.uid)),
     ]);
+    refuseWhileDeletingAccount(deletionSnap, now);
     if (!householdSnap.exists) throw new MembershipError('That household no longer exists.');
     if (householdSnap.get('deletingAt')) throw new MembershipError('That household is being deleted.');
     if (memberSnap.exists) throw new MembershipError('You are already part of this household.');
@@ -807,7 +824,8 @@ export const createHousehold = async (
   const profileRef = adminDb.collection('users').doc(caller.email);
 
   return adminDb.runTransaction(async transaction => {
-    const profileSnap = await transaction.get(profileRef);
+    const [profileSnap, deletionSnap] = await Promise.all([transaction.get(profileRef), transaction.get(accountDeletionRef(caller.uid))]);
+    refuseWhileDeletingAccount(deletionSnap, now);
     const profile = profileSnap.exists ? profileSnap.data() || {} : {};
     const currentHouseholdId = profile.householdId;
     if (typeof currentHouseholdId === 'string' && currentHouseholdId && !currentHouseholdId.includes('/')) {
@@ -923,6 +941,8 @@ export const remindPendingMembers = async (caller: VerifiedCaller, householdId: 
           sourceType: PENDING_REMINDER_SOURCE_TYPE,
           sourceId: person.id,
           stateKey,
+          // Whoever opened the page that sent it is not pushed about it (NO-11).
+          createdByUid: caller.uid,
           // Only the people who may approve (HO-7).
           targetUserUid: recipient,
           audience: notificationAudience({ targetUserUid: recipient }),
@@ -1465,6 +1485,8 @@ export const transferOwnership = async (caller: VerifiedCaller, householdId: str
       sourceType: 'household-ownership-transfer',
       sourceId: target.uid,
       stateKey: String(now.getTime()),
+      // The owner who tapped it is not pushed about it (NO-11).
+      createdByUid: caller.uid,
       audience: notificationAudience({}),
       readBy: {},
       dismissedBy: {},

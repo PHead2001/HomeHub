@@ -359,6 +359,7 @@ const AUDIT_LABELS: Record<string, string> = {
   'member.guest_pass_ended': 'Guest pass ended; access removed',
   'guest.created': 'Added a tablet guest pass',
   'guest.removed': 'Removed a tablet guest pass',
+  'member.color_changed': "Changed a member's colour",
   'ownership.transferred': 'Transferred ownership',
   'device.code_created': 'Created a wall-tablet code',
   'device.repair_code_created': 'Created a code to re-pair a wall tablet',
