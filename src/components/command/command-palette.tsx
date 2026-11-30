@@ -68,7 +68,7 @@ import { useCommandIndex } from './use-command-index';
 import { groupContiguous, resultsAnnouncement, recentItemsKey, recentPicksKey, recentUse, searchScore } from '@/lib/dashboard/command-search';
 import { highlightRowWhenShown } from './search-hit';
 import { addShoppingItems, createOneTimeChore, createRepeatingChore, feedingPreviewLine, logFeeding, logMaintenance, undoOneTimeChore, undoQuickMaintenance, undoShoppingAdd } from './quick-add-actions';
-import { QUICK_ADD_UNDO_MS, maintenanceUndoToast, undoKeptToast, type ItemUndo } from '@/lib/dashboard/quick-add-undo';
+import { QUICK_ADD_UNDO_MS, maintenanceUndoToast, shoppingSavedCopy, undoKeptToast, type ItemUndo } from '@/lib/dashboard/quick-add-undo';
 import { useVoiceInput } from './use-voice-input';
 import { VOICE_DISCLOSURE, voiceAutoPreview } from '@/lib/dashboard/voice';
 import { ChoreMode, FeedingMode, ItemMode } from './palette-modes';
@@ -504,21 +504,20 @@ export function CommandPalette({
    * The "Added to the list" toast, for entries confirmed at once or late: entries merged
    * into an item still needed say so ("already on the list", QA-9), and what the server
    * confirmed can be undone for 10 seconds. Only a durable local copy may say "saved on
-   * this device", and it gets no Undo.
+   * this device", and it gets no Undo; in a save that holds both, Undo takes back only
+   * the entries the server confirmed, and says which (`undoNames`).
    */
-  const shoppingSavedToast = (householdId: string, list: { id: string; name: string }, names: string[], saved: { undo: ItemUndo[]; mergedNames: string[]; queued: boolean }) => {
-    const already = saved.mergedNames.length > 0 ? ` Already on the list: ${saved.mergedNames.join(', ')} (count raised).` : '';
-    const undoItems = saved.queued ? [] : saved.undo;
+  const shoppingSavedToast = (householdId: string, list: { id: string; name: string }, names: string[], saved: { undo: ItemUndo[]; undoNames?: string[]; mergedNames: string[]; queued: boolean }) => {
+    const undoItems = saved.undo;
+    const copy = shoppingSavedCopy({ names, listName: list.name, undoNames: saved.undoNames ?? names, mergedNames: saved.mergedNames, queued: saved.queued });
     const { dismiss } = toast({
-      title: saved.queued ? 'Saved, will sync' : 'Added to the list',
-      description: saved.queued
-        ? `${names.join(', ')} saved on this device for ${list.name}; syncs when the connection is back.`
-        : `${names.join(', ')} on ${list.name}.${already}`,
+      title: copy.title,
+      description: copy.description,
       ...(undoItems.length > 0 ? {
         duration: QUICK_ADD_UNDO_MS,
         action: (
           <ToastAction
-            altText={`Undo adding ${names.join(', ')}`}
+            altText={copy.undoLabel}
             onClick={async () => {
               dismiss();
               try {

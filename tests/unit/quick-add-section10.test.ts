@@ -6,7 +6,7 @@ import { mileageInText, portionInText, readMileage } from '../../src/lib/dashboa
 import { householdWallClock } from '../../src/lib/household-zone';
 import { groupContiguous, resultsAnnouncement, indexCacheKey, recentUse, searchScore, withinOneEdit } from '../../src/lib/dashboard/command-search';
 import { redactPersonal } from '../../src/ai/redact';
-import { choreUndoPlan, chunkItemUndos, editStampOf, itemUndoPlan, maintenanceUndoToast, MAX_ITEM_UNDOS, parseItemUndos, QUICK_ADD_UNDO_GRACE_MS, undoKeptToast } from '../../src/lib/dashboard/quick-add-undo';
+import { choreUndoPlan, chunkItemUndos, editStampOf, shoppingSavedCopy, itemUndoPlan, maintenanceUndoToast, MAX_ITEM_UNDOS, parseItemUndos, QUICK_ADD_UNDO_GRACE_MS, undoKeptToast } from '../../src/lib/dashboard/quick-add-undo';
 import { intentFromAiParse, mentionsDay, buildAiParseRequest } from '../../src/lib/dashboard/quick-add-ai';
 import { recognitionLanguage, voiceAutoPreview, voiceErrorMessage } from '../../src/lib/dashboard/voice';
 
@@ -384,6 +384,19 @@ describe('QA-9: what quick-add Undo may take back', () => {
     assert.deepEqual(chunks.flat(), many);
     assert.deepEqual(chunkItemUndos([]), []);
   });
+  it('keeps Undo for the confirmed entries of a save that also queued some', () => {
+    const mixed = shoppingSavedCopy({ names: ['Milk', 'Eggs'], listName: 'Groceries', undoNames: ['Milk'], mergedNames: [], queued: true });
+    assert.equal(mixed.title, 'Saved, will sync');
+    assert.equal(mixed.offerUndo, true);
+    assert.match(mixed.description, /Undo takes back Milk\.$/);
+    assert.equal(mixed.undoLabel, 'Undo adding Milk');
+    const queuedOnly = shoppingSavedCopy({ names: ['Eggs'], listName: 'Groceries', undoNames: [], mergedNames: [], queued: true });
+    assert.equal(queuedOnly.offerUndo, false);
+    assert.doesNotMatch(queuedOnly.description, /Undo/);
+    const online = shoppingSavedCopy({ names: ['Milk'], listName: 'Groceries', undoNames: ['Milk'], mergedNames: ['Milk'], queued: false });
+    assert.equal(online.description, 'Milk on Groceries. Already on the list: Milk (count raised).');
+  });
+
   it('says what an Undo kept', () => {
     assert.equal(undoKeptToast({ undone: 2, kept: 0 }, 'items'), null);
     assert.equal(undoKeptToast({ undone: 1, kept: 1 }, 'items')?.title, 'Partly undone');

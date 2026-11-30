@@ -63,7 +63,7 @@ export async function addShoppingItems(
   list: QuickAddList,
   items: QuickAddEntry[],
   onLateError: (error: unknown) => void,
-): Promise<ShoppingAddOutcome & { settled: Promise<LateShoppingSettlement>; undo: ItemUndo[]; mergedNames: string[] }> {
+): Promise<ShoppingAddOutcome & { settled: Promise<LateShoppingSettlement>; undo: ItemUndo[]; undoNames: string[]; mergedNames: string[] }> {
   const categoriesSnapshot = await getDocOfflineAware(doc(db, 'households', householdId, 'shopping-lists', list.id, 'config', 'categories')).catch(() => null);
   const categories = (categoriesSnapshot?.exists() ? normalizeStoredCategories(categoriesSnapshot.data()) : null) ?? DEFAULT_SHOPPING_CATEGORIES;
   const itemsRef = collection(db, 'households', householdId, 'shopping-lists', list.id, 'items');
@@ -103,7 +103,9 @@ export async function addShoppingItems(
   const undo = confirmed.map((entry) => ({ itemId: entry.itemId as string, merged: entry.merged, quantity: entry.entry.quantity, ...(entry.merged ? { editStamp: entry.editStamp ?? null } : {}) }));
   // "Already on the list" (QA-9): entries merged into a still-needed item.
   const mergedNames = confirmed.filter((entry) => entry.merged).map((entry) => entry.name);
-  return { ...outcome, settled, undo, mergedNames };
+  // Who the Undo takes back when the save also holds entries only stored on this device.
+  const undoNames = confirmed.map((entry) => entry.name);
+  return { ...outcome, settled, undo, undoNames, mergedNames };
 }
 
 /** How unconfirmed entries ended: the late failures, and Undo for the late confirmations. */

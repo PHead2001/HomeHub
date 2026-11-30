@@ -158,3 +158,24 @@ export function maintenanceUndoToast(result: MaintenanceLogUndo): { undone: bool
     case 'changed': return { undone: false, title: "Can't undo", description: 'The log was edited or removed since, so it stays as it is.' };
   }
 }
+
+/**
+ * The quick-add shopping toast's words: "Added to the list" with the entries already on
+ * it, or "Saved, will sync" when some are only stored on this device. Undo is offered for
+ * the entries the server confirmed (`undoNames`), even in a save that also holds queued
+ * ones; then the toast says which ones Undo takes back.
+ */
+export function shoppingSavedCopy(input: { names: string[]; listName: string; undoNames: string[]; mergedNames: string[]; queued: boolean }) {
+  const already = input.mergedNames.length > 0 ? ` Already on the list: ${input.mergedNames.join(', ')} (count raised).` : '';
+  const offerUndo = input.undoNames.length > 0;
+  if (!input.queued) {
+    return { title: 'Added to the list', description: `${input.names.join(', ')} on ${input.listName}.${already}`, offerUndo, undoLabel: `Undo adding ${input.undoNames.join(', ')}` };
+  }
+  const scoped = offerUndo ? ` Undo takes back ${input.undoNames.join(', ')}.` : '';
+  return {
+    title: 'Saved, will sync',
+    description: `${input.names.join(', ')} saved on this device for ${input.listName}; syncs when the connection is back.${scoped}`,
+    offerUndo,
+    undoLabel: `Undo adding ${input.undoNames.join(', ')}`,
+  };
+}
