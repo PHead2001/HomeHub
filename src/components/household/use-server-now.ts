@@ -1,7 +1,9 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { auth } from '@/lib/firebase';
+// Auth only (`firebase-app`), never `@/lib/firebase`: HouseholdManager uses this hook for
+// signed-out visitors too, who must never download Firestore or App Check (H03).
+import { auth } from '@/lib/firebase-app';
 import { householdServerTimeAction } from '@/app/household/actions';
 
 /** How often the time moves on while something on the page depends on it. */
