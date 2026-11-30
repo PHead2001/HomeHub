@@ -421,6 +421,15 @@ describe('activity filters and invite history (HO-20, HO-22, HO-28)', () => {
     assert.deepEqual(mergeInviteLists([], []), []);
   });
 
+  it('reads unexpired codes from a cutoff that a fast device clock cannot pass', async () => {
+    const { unexpiredInviteCutoffMs } = await import('../../src/components/household/household-model');
+    const serverNow = Date.parse('2026-08-01T12:00:00.000Z');
+    const expiresAt = serverNow + 60_000; // still redeemable by the server's clock
+    for (const skewMs of [0, 45 * 60_000, 6 * 3_600_000, -3_600_000]) {
+      assert.ok(expiresAt > unexpiredInviteCutoffMs(serverNow + skewMs), `device clock off by ${skewMs} ms`);
+    }
+  });
+
   it('shows the exact time beside the relative one, in the household zone', async () => {
     const { absoluteTime } = await import('../../src/components/household/household-model');
     assert.equal(absoluteTime('2026-08-01T15:05:00.000Z', 'America/Chicago'), 'Aug 1, 10:05 AM');

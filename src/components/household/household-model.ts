@@ -471,6 +471,17 @@ export const AUDIT_PAGE_SIZE = 50;
  */
 export const INVITE_LIST_LIMIT = 25;
 
+/**
+ * How far before the device's time the unexpired-codes query starts (one day): a device
+ * clock that runs ahead of the server's by less than that never hides a code the server
+ * would still accept. Codes last 30 minutes and expired ones are removed by TTL, so the
+ * extra codes read are few.
+ */
+export const UNEXPIRED_INVITE_MARGIN_MS = 24 * 60 * 60 * 1000;
+
+/** The `expiresAt >` cutoff for the unexpired-codes query, from the device's time. */
+export const unexpiredInviteCutoffMs = (deviceNowMs: number): number => deviceNowMs - UNEXPIRED_INVITE_MARGIN_MS;
+
 /** The bounded history and the still-unexpired codes as one list, each code once, newest first. */
 export function mergeInviteLists<T extends { id: string; createdAt: string }>(recent: readonly T[], unexpired: readonly T[]): T[] {
   const byId = new Map<string, T>();

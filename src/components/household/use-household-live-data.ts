@@ -6,7 +6,7 @@ import { db } from '@/lib/firebase';
 import { inviteDateToIso } from '@/lib/invite-codes';
 import type { AuditLog, HouseholdMember, InviteCode } from '@/lib/types';
 import { withContactEmails } from '@functions/shared/member-contact';
-import { AUDIT_PAGE_SIZE, INVITE_LIST_LIMIT, choreStatsByMember, mergeInviteLists, mergeChoresById, sortMembers, startOfNextWeek, startOfWeek, type ChoreLike, type MemberChoreStats } from './household-model';
+import { AUDIT_PAGE_SIZE, INVITE_LIST_LIMIT, choreStatsByMember, mergeInviteLists, unexpiredInviteCutoffMs, mergeChoresById, sortMembers, startOfNextWeek, startOfWeek, type ChoreLike, type MemberChoreStats } from './household-model';
 
 type ChoreParts = { key: string; open?: ChoreLike[]; server?: ChoreLike[]; legacy?: ChoreLike[]; failed?: boolean };
 
@@ -135,8 +135,11 @@ export function useHouseholdLiveData({ householdId: requestedHouseholdId, enable
       read('recent', query(codes, where('householdId', '==', householdId), orderBy('createdAt', 'desc'), limit(INVITE_LIST_LIMIT))),
       // Every code that has not expired yet, however many were made since (composite index
       // householdId + expiresAt), so an active code is never cut off by the history limit.
-      // Codes with a legacy ISO-string expiry are not matched; they expired long ago.
-      read('unexpired', query(codes, where('householdId', '==', householdId), where('expiresAt', '>', Timestamp.now()))),
+      // The cutoff is a day before the device's time, so a device clock that runs ahead (by
+      // up to a day) still reads every code the server would accept; the codes that ended in
+      // that day are shown as history, and Firestore TTL removes them. Codes with a legacy
+      // ISO-string expiry are not matched; they expired long ago.
+      read('unexpired', query(codes, where('householdId', '==', householdId), where('expiresAt', '>', Timestamp.fromMillis(unexpiredInviteCutoffMs(Date.now()))))),
     ];
     return () => stops.forEach((stop) => stop());
   }, [canListInvites, householdId]);
