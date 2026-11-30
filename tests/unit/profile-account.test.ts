@@ -5,6 +5,7 @@ import {
   ACCOUNT_DELETION_HOLD_MS,
   accountDeletionBlocker,
   accountDeletionHolds,
+  accountDeletionRunning,
   exportableProfile,
   isMyAssignedChore,
   isMyCompletedChore,
@@ -106,5 +107,13 @@ describe('delete my account: who is refused (PR-26 review)', () => {
     assert.equal(accountDeletionHolds({ startedAtMs: now - ACCOUNT_DELETION_HOLD_MS }, now), false);
     assert.equal(accountDeletionHolds({ startedAtMs: now - ACCOUNT_DELETION_HOLD_MS * 10, completedAtMs: now - 5 }, now), true);
     assert.equal(accountDeletionHolds({ startedAtMs: 'soon' }, now), false);
+  });
+
+  it('a second attempt waits only for a recent unfinished one', () => {
+    const now = Date.parse('2026-08-01T12:00:00.000Z');
+    assert.equal(accountDeletionRunning({ startedAtMs: now - 1000 }, now), true);
+    assert.equal(accountDeletionRunning({ startedAtMs: now - 1000, completedAtMs: now - 500 }, now), false);
+    assert.equal(accountDeletionRunning({ startedAtMs: now - ACCOUNT_DELETION_HOLD_MS }, now), false);
+    assert.equal(accountDeletionRunning(null, now), false);
   });
 });

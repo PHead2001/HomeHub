@@ -192,6 +192,16 @@ describe('delete my account (PR-26)', () => {
     await adminAuth.deleteUser(me.uid);
   });
 
+  test('a second attempt while one is running is refused and leaves the other attempt\'s hold (review)', async () => {
+    await ensureAuthUser(me);
+    await accountDeletionRef(me.uid).set({ startedAtMs: NOW.getTime(), attempt: 'first-tab' });
+    await assert.rejects(deleteMyAccount(me, NOW), /already being deleted/);
+    assert.equal((await accountDeletionRef(me.uid).get()).get('attempt'), 'first-tab');
+    assert.equal((await house().collection('members').doc(me.uid).get()).exists, true);
+    assert.equal(await authUserExists(me.uid), true);
+    await adminAuth.deleteUser(me.uid);
+  });
+
   test('an owner whose record predates the uid field is found through ownerUid with the pointer cleared (review)', async () => {
     await ensureAuthUser(other);
     await house().collection('members').doc(other.uid).set({ role: 'owner', status: 'active', displayName: 'Other' });

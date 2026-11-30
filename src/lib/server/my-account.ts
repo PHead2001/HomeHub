@@ -2,8 +2,11 @@ import 'server-only';
 
 import { adminAuth, adminDb, adminStorageBucket } from '@/lib/server/firebase-admin';
 import { MembershipError, accountDeletionRef, leaveHousehold, type VerifiedCaller } from '@/lib/server/household-membership';
+import { randomUUID } from 'node:crypto';
 import {
+  ACCOUNT_DELETION_ALREADY_RUNNING,
   DELETION_BLOCKER_COPY,
+  accountDeletionRunning,
   accountDeletionBlocker,
   exportableProfile,
   isMyAssignedChore,
@@ -175,8 +178,8 @@ async function callerMemberships(caller: VerifiedCaller, pointedHouseholdId: str
  * transactions) and no membership can appear after the search below. Refused while
  * ANY household lists the caller as its owner (hand the household on, or delete it,
  * first), whatever the profile's household pointer says, and for a child account
- * (an owner or admin removes them first); a refusal or failure removes the marker
- * again. Otherwise, in an order that can be run again after a partial failure:
+ * (an owner or admin removes them first); a refusal or failure removes this
+ * attempt's marker again. A second attempt while one is running is refused. Otherwise, in an order that can be run again after a partial failure:
  * 1. leave every household found with the existing `leaveHousehold` (membership
  *    record, contact document, tablet PINs and sessions, open chores unassigned,
  *    stats kept under a former-member key, owners and admins notified); a household
@@ -191,12 +194,24 @@ async function callerMemberships(caller: VerifiedCaller, pointedHouseholdId: str
  */
 export async function deleteMyAccount(caller: VerifiedCaller, now = new Date()): Promise<AccountDeletion> {
   const markerRef = accountDeletionRef(caller.uid);
-  await markerRef.set({ startedAtMs: now.getTime() }, { merge: true });
+  // Taken in a transaction, with an id for this attempt: a second attempt (another
+  // tab) is refused while this one runs, and only this attempt removes its own marker.
+  const attempt = randomUUID();
+  await adminDb.runTransaction(async (transaction) => {
+    const marker = await transaction.get(markerRef);
+    if (marker.exists && accountDeletionRunning(marker.data(), now.getTime())) {
+      throw new MembershipError(ACCOUNT_DELETION_ALREADY_RUNNING, 'conflict');
+    }
+    transaction.set(markerRef, { startedAtMs: now.getTime(), attempt }, { merge: true });
+  });
   let result: AccountDeletion;
   try {
     result = await removeAccount(caller, now);
   } catch (error) {
-    await markerRef.delete().catch(() => undefined);
+    await adminDb.runTransaction(async (transaction) => {
+      const marker = await transaction.get(markerRef);
+      if (marker.exists && marker.get('attempt') === attempt) transaction.delete(markerRef);
+    }).catch(() => undefined);
     throw error;
   }
   await markerRef.set({ completedAtMs: now.getTime() }, { merge: true });

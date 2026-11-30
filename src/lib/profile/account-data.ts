@@ -142,6 +142,18 @@ export function accountDeletionHolds(
   return typeof started === 'number' && Number.isFinite(started) && nowMs - started < ACCOUNT_DELETION_HOLD_MS;
 }
 
+/**
+ * Whether another deletion attempt is still running (held and not finished). A new
+ * attempt is refused then, so two tabs cannot run at once and one failing cannot lift
+ * the other's hold; a finished or stale marker may be taken over.
+ */
+export const accountDeletionRunning = (
+  marker: { startedAtMs?: unknown; completedAtMs?: unknown } | null | undefined,
+  nowMs: number,
+): boolean => Boolean(marker) && typeof marker?.completedAtMs !== 'number' && accountDeletionHolds(marker, nowMs);
+
+export const ACCOUNT_DELETION_ALREADY_RUNNING = 'Your account is already being deleted. Try again in a few minutes.';
+
 export const ACCOUNT_DELETION_IN_PROGRESS = 'Your account is being deleted, so you cannot create or join a household.';
 
 /** The words typed to confirm deletion. */
