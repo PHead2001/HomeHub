@@ -58,6 +58,17 @@ export function nextPassEndAt(docs: ReadonlyArray<RosterDoc>, nowMs: number): nu
   return next;
 }
 
+/**
+ * How far the server's clock is ahead of this tablet's (ms), from a server time read about
+ * halfway through a request sent at `sentAt` and answered at `receivedAt`; 0 when unreadable.
+ * Pass ends are judged by the server's clock, so a tablet clock that runs ahead never drops
+ * a running pass from "Who's here?".
+ */
+export function serverClockOffsetMs(serverNow: unknown, sentAt: number, receivedAt: number): number {
+  const serverMs = typeof serverNow === 'string' ? Date.parse(serverNow) : NaN;
+  return Number.isFinite(serverMs) ? serverMs - (sentAt + receivedAt) / 2 : 0;
+}
+
 export function rosterFrom(docs: ReadonlyArray<RosterDoc>, nowMs: number = Date.now()): RosterPerson[] {
   const people: RosterPerson[] = [];
   for (const { id, data } of docs) {

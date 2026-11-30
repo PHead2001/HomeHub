@@ -16,7 +16,7 @@ import {
 } from '../../src/lib/guest-pass';
 import { canTransferOwnership } from '../../src/lib/household-policy';
 import { guestPassCurrent, isApprovedMemberAt } from '../../functions/src/push-policy';
-import { nextPassEndAt } from '../../src/lib/devices/roster';
+import { nextPassEndAt, rosterFrom, serverClockOffsetMs } from '../../src/lib/devices/roster';
 import { guestPassHolder, initialMembershipState, membershipView, type LiveMembershipState } from '../../src/lib/auth/live-membership';
 import { departedIdentityFields, departingStatsUpdates, ownedAssignments } from '../../functions/src/shared/departure';
 import { formerMemberKey } from '../../functions/src/shared/former-member';
@@ -166,5 +166,17 @@ describe('guest passes (HO-14, HO-24)', () => {
     assert.equal(getMemberPermissions(guest, NOW - 1)['shopping.edit'], true);
     assert.equal(getMemberPermissions(guest, Number.NEGATIVE_INFINITY)['shopping.edit'], true, 'before the server clock is known');
     assert.equal(getMemberPermissions(guest, NOW)['shopping.edit'], false);
+  });
+
+  test('a wall tablet judges pass ends by the server\'s clock, not its own (WT-21)', () => {
+    // Server read 12:00:00 halfway through a request sent at device 12:59:59 and answered at 13:00:01.
+    const offset = serverClockOffsetMs(new Date(NOW).toISOString(), NOW + 3_600_000 - 1000, NOW + 3_600_000 + 1000);
+    assert.equal(offset, -3_600_000);
+    assert.equal(serverClockOffsetMs('nonsense', 1, 2), 0);
+    assert.equal(serverClockOffsetMs(undefined, 1, 2), 0);
+    const docs = [{ id: 'guest_ABCDEFGHIJKLMNOPQRST', data: { role: 'guest', kind: 'identity', displayName: 'Sitter', accessUntil: ts(NOW + 30 * 60_000) } }];
+    const deviceNow = NOW + 3_600_000; // the tablet's clock runs an hour ahead
+    assert.equal(rosterFrom(docs, deviceNow).length, 0, 'by its own clock the pass looks ended');
+    assert.equal(rosterFrom(docs, deviceNow + offset).length, 1, 'by the server\'s it still runs');
   });
 });
