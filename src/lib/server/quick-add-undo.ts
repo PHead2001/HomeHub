@@ -29,6 +29,8 @@ export async function undoQuickAddItemsOnServer(
         editedByUid: data.editedByUid,
         editedAt: data.editedAt,
         purchaseOpId: data.purchaseOpId,
+        restoredAt: data.restoredAt,
+        restoreOpId: data.restoreOpId,
         createdMs: snapshot.createTime?.toMillis() ?? null,
       }, request, input.uid, input.nowMs ?? Date.now());
       if (plan.action === 'delete') transaction.delete(ref);

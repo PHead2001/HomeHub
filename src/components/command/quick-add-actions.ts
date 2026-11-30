@@ -395,7 +395,11 @@ export async function createRepeatingChore({
 
 export type QuickMaintenanceOutcome =
   /** The server saved it (or had saved it: a replay of the same op id). */
-  | { status: 'saved'; logId: string; values: QuickMaintenanceValues; /** Present when the server saved it: its Undo (QA-9). */ opId?: string }
+  | {
+    status: 'saved'; logId: string; values: QuickMaintenanceValues;
+    /** Present when the server saved it: its Undo (QA-9), offered only for what is left of the server's window (`undoMs`). */
+    opId?: string; undoMs?: number;
+  }
   /** Offline before sending: the client write is queued and syncs on reconnect. */
   | { status: 'queued'; logId: string; values: QuickMaintenanceValues }
   /** No answer in time: it may have been saved. Confirm resends `request` (same op id). */
@@ -436,7 +440,7 @@ export async function logMaintenance({
   const outcome = await callMaintenanceAction(householdId, (context) => saveMaintenanceLog({ ...context, save: { opId: request.opId, values: request.values } }));
   const next = quickMaintenanceNext(outcome.kind, held !== null);
   // The values actually sent (a resent request keeps the target it was first confirmed with).
-  if (next === 'saved' && outcome.kind === 'ok') return { status: 'saved', logId: outcome.data.id, values: request.values, opId: request.opId };
+  if (next === 'saved' && outcome.kind === 'ok') return { status: 'saved', logId: outcome.data.id, values: request.values, opId: request.opId, undoMs: outcome.data.undoMs };
   if (next === 'failed' && outcome.kind === 'failed') return { status: 'failed', message: outcome.message };
   if (next === 'hold') return { status: 'no_answer', request };
   if (next === 'needs_connection') return { status: 'needs_connection', request };

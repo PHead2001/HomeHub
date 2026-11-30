@@ -86,10 +86,12 @@ describe('undoQuickAddItems', () => {
     await items.doc('edited').set({ name: 'Edited', quantity: 1, status: 'needed', addedByUid: CALLERS.editor.uid });
     await items.doc('edited').update({ name: 'Oat milk', editedByUid: CALLERS.owner.uid, editedAt: new Date() });
     await items.doc('ticked').set({ name: 'Ticked', quantity: 1, status: 'needed', addedByUid: CALLERS.editor.uid, purchaseOpId: 'op1' });
+    await items.doc('restored').set({ name: 'Restored', quantity: 1, status: 'needed', addedByUid: CALLERS.editor.uid, restoredByUid: CALLERS.owner.uid, restoreOpId: 'r1', restoredAt: new Date() });
     await items.doc('sorted').set({ name: 'Sorted', quantity: 1, status: 'needed', addedByUid: CALLERS.editor.uid, category: 'Other', categorySource: 'pending' });
     await items.doc('sorted').update({ category: 'Dairy', categorySource: 'ai' });
-    const result = await undoItems('editor', ['edited', 'ticked', 'sorted'].map((itemId) => ({ itemId, merged: false, quantity: 1 })));
-    assert.deepEqual(result, { ok: true, undone: 1, kept: 2 });
+    const result = await undoItems('editor', ['edited', 'ticked', 'restored', 'sorted'].map((itemId) => ({ itemId, merged: false, quantity: 1 })));
+    assert.deepEqual(result, { ok: true, undone: 1, kept: 3 });
+    assert.equal((await items.doc('restored').get()).exists, true);
     assert.equal((await items.doc('edited').get()).exists, true);
     assert.equal((await items.doc('ticked').get()).exists, true);
     assert.equal((await items.doc('sorted').get()).exists, false);

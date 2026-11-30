@@ -364,6 +364,8 @@ describe('QA-9: what quick-add Undo may take back', () => {
     assert.deepEqual(itemUndoPlan({ ...item, editedAt: { seconds: 1 } }, ask, 'sam', now), { action: 'keep', reason: 'changed' });
     // Ticked and un-ticked: the purchase op id stays behind.
     assert.deepEqual(itemUndoPlan({ ...item, purchaseOpId: 'op1' }, ask, 'sam', now), { action: 'keep', reason: 'changed' });
+    // Deleted and restored by someone since: their restore stays.
+    assert.deepEqual(itemUndoPlan({ ...item, restoredAt: { seconds: 1, nanoseconds: 0 }, restoreOpId: 'r1' }, ask, 'sam', now), { action: 'keep', reason: 'changed' });
     // The late category answer (category, categorySource: 'ai') carries no edit stamp.
     assert.deepEqual(itemUndoPlan({ ...item, category: 'Dairy', categorySource: 'ai' } as typeof item, ask, 'sam', now), { action: 'delete' });
     // A merge target edited before the merge still gives this entry's quantity back;

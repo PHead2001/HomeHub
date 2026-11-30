@@ -54,6 +54,7 @@ import { assignableMembers, describeRepeat, parseQuickAdd, createSettlementGuard
 import { buildAiParseRequest, createRevisionGuard, intentFromAiParse, shouldOfferAiParse } from '@/lib/dashboard/quick-add-ai';
 import { mileageNote, type QuickMaintenanceRequest } from '@/lib/dashboard/quick-add-writes';
 import { NO_ANSWER_MESSAGE } from '@/components/maintenance/maintenance-action-client';
+import { undoOfferMs } from '@/lib/maintenance/action-call';
 import { canSplitChip, joinChips, removeChip, splitChip } from '@/lib/dashboard/quick-add-preview';
 import { defaultMaintenanceTarget, describeIntent, failedSectionsFor, feedingPortion, maintenanceTargetName as targetName, quickAddConfirmBlocker, type IndexSection } from '@/lib/dashboard/quick-add-preview';
 import { choreCapabilities } from '@/lib/chores/list';
@@ -710,13 +711,15 @@ export function CommandPalette({
         // Named only when it is the record the log was saved for (a resent request keeps its first target).
         const chosenId = choices.target?.kind === 'vehicle' ? choices.target.vehicle.id : choices.target?.kind === 'asset' ? choices.target.asset.id : undefined;
         const where = (values.vehicleId ?? values.assetId) === chosenId ? targetName(choices.target) : null;
-        const opId = result.status === 'saved' ? result.opId : undefined;
-        // Maintenance's own log Undo (by op id) for 10 seconds when the server saved it (QA-9).
+        // Maintenance's own log Undo (by op id) when the server saved it (QA-9), only for what is
+        // left of the server's window: a resent request answered by a replay, or a slow answer, has less.
+        const undoFor = result.status === 'saved' && result.opId ? undoOfferMs(result.undoMs) : null;
+        const opId = undoFor !== null && result.status === 'saved' ? result.opId : undefined;
         const { dismiss } = toast({
           title: status === 'queued' ? 'Saved offline' : 'Maintenance logged',
           description: `${current.title}${where ? ` for ${where}` : ''}${current.mileage ? ` at ${current.mileage.toLocaleString()} miles` : ''}.`,
-          ...(opId ? {
-            duration: QUICK_ADD_UNDO_MS,
+          ...(opId && undoFor !== null ? {
+            duration: undoFor,
             action: (
               <ToastAction
                 altText={`Undo logging ${current.title}`}

@@ -43,13 +43,14 @@ export type ItemUndoPlan =
  * quantity back off while more than that remains, unless someone edited the item
  * since the merge (its edit stamp differs from the one the merge read). A created item someone edited
  * since (the item sheet's `editedByUid`/`editedAt`) or ticked (`purchaseOpId`,
- * which an un-tick leaves) stays: Undo never erases another change. The automatic
+ * which an un-tick leaves) or deleted and restored (`restoredAt`/`restoreOpId`) stays:
+ * Undo never erases another change. The automatic
  * category answer carries no such stamp, so it does not block Undo.
  */
 export function itemUndoPlan(
   current: {
     exists: boolean; addedByUid?: unknown; status?: unknown; quantity?: unknown; createdMs?: number | null;
-    editedByUid?: unknown; editedAt?: unknown; purchaseOpId?: unknown;
+    editedByUid?: unknown; editedAt?: unknown; purchaseOpId?: unknown; restoredAt?: unknown; restoreOpId?: unknown;
   },
   request: ItemUndo,
   uid: string,
@@ -65,6 +66,8 @@ export function itemUndoPlan(
   if (current.addedByUid !== uid) return { action: 'keep', reason: 'not-yours' };
   if (typeof current.createdMs !== 'number' || nowMs - current.createdMs > QUICK_ADD_UNDO_GRACE_MS) return { action: 'keep', reason: 'too-late' };
   if (present(current.editedByUid) || present(current.editedAt) || present(current.purchaseOpId)) return { action: 'keep', reason: 'changed' };
+  // Deleted and restored since (a restore keeps `addedByUid` and makes a new document): the restore stays.
+  if (present(current.restoredAt) || present(current.restoreOpId)) return { action: 'keep', reason: 'changed' };
   if (quantity > request.quantity) return { action: 'decrement', by: request.quantity };
   return quantity === request.quantity ? { action: 'delete' } : { action: 'keep', reason: 'changed' };
 }
