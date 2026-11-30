@@ -23,6 +23,7 @@ import { formerMemberKey } from '../../functions/src/shared/former-member';
 import { choreStatsAssigneeKey, choreStatsMemberKey } from '../../functions/src/shared/ids';
 import type { HouseholdMember } from '../../src/lib/types';
 import { getMemberPermissions } from '../../src/lib/permissions';
+import { approvedPeople } from '../../src/lib/member-directory';
 
 const NOW = Date.parse('2026-08-01T12:00:00.000Z');
 const ts = (ms: number) => ({ toMillis: () => ms });
@@ -178,5 +179,13 @@ describe('guest passes (HO-14, HO-24)', () => {
     const deviceNow = NOW + 3_600_000; // the tablet's clock runs an hour ahead
     assert.equal(rosterFrom(docs, deviceNow).length, 0, 'by its own clock the pass looks ended');
     assert.equal(rosterFrom(docs, deviceNow + offset).length, 1, 'by the server\'s it still runs');
+  });
+
+  test('housemate lists judge other people\'s passes by the server\'s clock (clockOffsetMs)', () => {
+    const guest = { id: 'g', data: { uid: 'g', role: 'guest', status: 'active', displayName: 'Vee', accessUntil: ts(Date.now() + 30 * 60_000) } };
+    assert.deepEqual(approvedPeople([guest]).map(p => p.uid), ['g']);
+    // This device runs an hour ahead: by its clock the pass looks ended, by the server's it runs.
+    assert.deepEqual(approvedPeople([guest], { clockOffsetMs: 3_600_000 }).map(p => p.uid), [], 'an hour ahead of the server');
+    assert.deepEqual(approvedPeople([guest], { clockOffsetMs: 0 }).map(p => p.uid), ['g']);
   });
 });

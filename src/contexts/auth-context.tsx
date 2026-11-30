@@ -140,6 +140,12 @@ interface AuthContextType {
   /** Your own guest pass has ended by the server's clock (HO-14); false until that clock is known. */
   guestPassEnded: boolean;
   /**
+   * How far the server's clock is ahead of this device's (ms; 0 until known). Client lists
+   * that judge guest passes (approvedPeople) use it, so a device clock that runs ahead
+   * never drops a running pass.
+   */
+  serverClockOffsetMs: number;
+  /**
    * Set when access to a household ended while this session knew the membership
    * (removed, a join request declined, or the household deleted). Its data is already
    * gone from this device; `HouseholdManager` explains it until dismissed.
@@ -481,7 +487,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // (or its failure) a pass counts as running; the rules and server enforce the end anyway.
   const passHolder = currentMember ?? guestPassMember;
   const passUntilMs = accessUntilMs(passHolder?.accessUntil);
-  const passClock = useServerClock(passUntilMs !== null, (now) => (passUntilMs !== null && now.getTime() < passUntilMs ? String(passUntilMs) : ''));
+  // Learned for every member of a household (one call per load): lists of housemates judge
+  // other people's passes by it too (`serverClockOffsetMs`, approvedPeople). It ticks only
+  // while your own pass runs.
+  const passClock = useServerClock(passUntilMs !== null || Boolean(uid && watchedHouseholdId), (now) => (passUntilMs !== null && now.getTime() < passUntilMs ? String(passUntilMs) : ''));
   const passNowMs = passClock.settled ? passClock.now.getTime() : Number.NEGATIVE_INFINITY;
   const guestPassHasEnded = Boolean(passHolder && (passHolder.status ?? 'active') === 'active' && passClock.settled &&
     guestPassEnded(passHolder, passNowMs));
@@ -1023,6 +1032,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     retryHouseholdLoad,
     guestPassMember,
     guestPassEnded: guestPassHasEnded,
+    serverClockOffsetMs: passClock.settled ? passClock.offsetMs : 0,
     membershipEnded: view.ended,
     dismissMembershipEnded,
     signInWithGoogle,

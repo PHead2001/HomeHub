@@ -27,7 +27,7 @@ export function useServerNow(enabled: boolean, liveKeyAt: (now: Date) => string)
  * for it failed (the device clock is then all there is). A decision that must not trust a
  * wrong device clock, such as ending a guest pass on screen (HO-14), waits for it.
  */
-export function useServerClock(enabled: boolean, liveKeyAt: (now: Date) => string): { now: Date; settled: boolean } {
+export function useServerClock(enabled: boolean, liveKeyAt: (now: Date) => string): { now: Date; settled: boolean; offsetMs: number } {
   const [offsetMs, setOffsetMs] = useState(0);
   const [settled, setSettled] = useState(false);
   const [tick, setTick] = useState(() => Date.now());
@@ -79,5 +79,5 @@ export function useServerClock(enabled: boolean, liveKeyAt: (now: Date) => strin
     };
   }, [enabled, liveKey]);
 
-  return { now, settled };
+  return { now, settled, offsetMs };
 }
