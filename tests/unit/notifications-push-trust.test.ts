@@ -231,6 +231,10 @@ describe('NO-23: action buttons open in-app links only', () => {
     assert.equal(pushActionsFor({ sourceType: 'chore-reminder', sourceId: 'overdue', deepLink: '/chores?due=overdue' })[0].action, 'overdue');
     assert.deepEqual(pushActionsFor({ sourceType: 'chore-reminder', sourceId: 'reminder-2026-11-11', deepLink: '/chores' }), []);
     assert.deepEqual(pushActionsFor({ sourceType: 'maintenance_asset_schedule', deepLink: '//evil.example' }), [], 'no safe link, no button');
+    assert.equal(pushActionsFor({ sourceType: 'maintenance_vehicle_service', deepLink: '/maintenance?vehicle=v&schedule=s' })[0].action, 'schedule');
+    for (const sourceType of ['maintenance_asset_warranty', 'maintenance_vehicle_registration', 'maintenance_vehicle_inspection']) {
+      assert.deepEqual(pushActionsFor({ sourceType, deepLink: '/maintenance?asset=a' }), [], `${sourceType} can be neither done nor snoozed`);
+    }
   });
 
   test('the worker shows the buttons and opens the chosen link with the notification ID', async () => {

@@ -25,6 +25,7 @@ import {
   nextPushDevices,
   pushDeviceKey,
   pushDeviceLabel,
+  PUSH_REGISTRATION_FIELDS,
 } from '@/lib/push-tokens';
 import { pushTokenMissing } from '@/lib/push-status';
 import { notifyPushRegistrationChange } from '@/lib/push-changes';
@@ -123,7 +124,8 @@ async function register(user: { email: string; fcmTokens?: unknown }): Promise<v
   if (step('token') === 'discard') await discard();
   const batch = writeBatch(db);
   const tokens = nextPushTokens(withoutPushToken(stored.get('fcmTokens'), replaced), withoutPushToken(user.fcmTokens, replaced), token);
-  const prefs = stored.get('prefs');
+  // Only these fields are written, so the member's `prefs` (NO-24), which Profile may
+  // save between the read above and this write, are never put back to an older value.
   batch.set(pushRef, {
     fcmTokens: tokens,
     updatedAt: serverTimestamp(),
@@ -132,9 +134,7 @@ async function register(user: { email: string; fcmTokens?: unknown }): Promise<v
       label: pushDeviceLabel(typeof navigator === 'undefined' ? '' : navigator.userAgent),
       lastSeenAt: serverTimestamp(),
     }),
-    // NO-24: the member's preferences are kept as they are.
-    ...(prefs && typeof prefs === 'object' ? { prefs } : {}),
-  });
+  }, { mergeFields: [...PUSH_REGISTRATION_FIELDS] });
   if (user.fcmTokens) {
     batch.update(doc(db, 'users', user.email), { fcmTokens: deleteField() });
   }

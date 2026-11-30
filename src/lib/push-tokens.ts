@@ -375,3 +375,20 @@ export async function runPushSignOut(input: {
   if (result === 'unfinished') markPushSignOutUnfinished(storage);
   return result;
 }
+
+/**
+ * The fields a device registration writes to users/{email}/private/push. `prefs` is
+ * left out on purpose: the registration's read-then-write must never restore an
+ * older copy of the member's preferences (NO-24).
+ */
+export const PUSH_REGISTRATION_FIELDS = ['fcmTokens', 'updatedAt', 'devices'] as const;
+
+/**
+ * The toast after "Turn off" in My devices (NO-26). Turning off this device can be
+ * left unfinished (offline, or the browser subscription could not be ended): it then
+ * finishes on a later load, and the toast says so instead of claiming it is done.
+ */
+export const pushTurnOffMessage = (label: string, thisDevice: boolean, removed: boolean): { title: string; description: string } =>
+  !removed && thisDevice
+    ? { title: 'Turned off on this device', description: 'It finishes the next time this device is online.' }
+    : { title: 'Turned off', description: `${label} no longer gets your notifications.` };

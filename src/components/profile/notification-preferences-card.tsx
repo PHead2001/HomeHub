@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useId, useMemo, useState } from 'react';
-import { doc, getDoc, onSnapshot, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { useEffect, useId, useState } from 'react';
+import { doc, onSnapshot, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { Loader2, Smartphone } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { useAuth } from '@/hooks/use-auth';
@@ -16,7 +16,8 @@ import { Switch } from '@/components/ui/switch';
 import { notificationCategories, notificationCategoryLabels } from '@/lib/notifications';
 import { canSeeCategory } from '@functions/shared/push-audience';
 import { readPushPrefs, validatePushPrefs } from '@functions/shared/push-prefs';
-import { myPushDevices, readPushDevice, type MyPushDevice } from '@/lib/push-tokens';
+import { myPushDevices, pushTurnOffMessage, readPushDevice, type MyPushDevice } from '@/lib/push-tokens';
+import { onPushRegistrationChange } from '@/lib/push-changes';
 import { deviceStorage } from '@/lib/dashboard/house-snapshot';
 import { removePushDevice, turnOffPushOnThisDevice } from '@/lib/push-registration';
 import { friendlyError } from '@/lib/friendly-error';
@@ -55,7 +56,15 @@ export function NotificationPreferencesCard() {
   const startValue = start ?? prefs.quietHours?.start ?? '21:00';
   const endValue = end ?? prefs.quietHours?.end ?? '07:00';
   const categories = notificationCategories.filter((category) => canSeeCategory(category, (permission) => Boolean(permissions[permission])));
-  const thisToken = useMemo(() => (typeof window === 'undefined' ? null : readPushDevice(deviceStorage())?.token ?? null), []);
+  // This device's token, re-read whenever its registration changes (a subscribe from
+  // the push panel, the silent registration after sign-in, a turn-off), so a device
+  // registered after this card opened is still recognised as this one.
+  const [thisToken, setThisToken] = useState<string | null>(null);
+  useEffect(() => {
+    const read = () => setThisToken(readPushDevice(deviceStorage())?.token ?? null);
+    read();
+    return onPushRegistrationChange(read);
+  }, []);
   const devices: MyPushDevice[] = myPushDevices(stored?.fcmTokens, stored?.devices, thisToken);
 
   const save = async () => {
@@ -69,8 +78,12 @@ export function NotificationPreferencesCard() {
     try {
       const ref = doc(db, 'users', email, 'private', 'push');
       const value = { prefs: { mutedCategories: next.mutedCategories, quietHours: next.quietHours }, updatedAt: serverTimestamp() };
-      if ((await getDoc(ref)).exists()) await updateDoc(ref, value);
-      else await setDoc(ref, { fcmTokens: [], ...value });
+      // A transaction, so a registration that creates the document in between is
+      // kept: only a still-missing document starts with an empty token list.
+      await runTransaction(db, async (transaction) => {
+        if ((await transaction.get(ref)).exists()) transaction.update(ref, value);
+        else transaction.set(ref, { fcmTokens: [], ...value });
+      });
       setMuted(null);
       setQuietOn(null);
       setStart(null);
@@ -87,9 +100,12 @@ export function NotificationPreferencesCard() {
     if (!email) return;
     setRemoving(device.key);
     try {
-      if (device.thisDevice) await turnOffPushOnThisDevice(email);
+      // Decided at the click, from the device's own record, not from the list.
+      const thisDevice = device.thisDevice || readPushDevice(deviceStorage())?.token === device.token;
+      let removed = true;
+      if (thisDevice) removed = await turnOffPushOnThisDevice(email);
       else await removePushDevice(email, device.token);
-      toast({ title: 'Turned off', description: `${device.label} no longer gets your notifications.` });
+      toast(pushTurnOffMessage(device.label, thisDevice, removed));
     } catch (error) {
       toast({ variant: 'destructive', title: 'Could not turn it off', description: friendlyError(error) });
     } finally {

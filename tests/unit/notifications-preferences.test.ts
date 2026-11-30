@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { mutesCategory, readPushPrefs, validatePushPrefs } from '../../functions/src/shared/push-prefs';
 import { pushHoldUntil } from '../../functions/src/shared/push-hold';
-import { myPushDevices, nextPushDevices, pushDeviceKey, pushDeviceLabel } from '../../src/lib/push-tokens';
+import { PUSH_REGISTRATION_FIELDS, myPushDevices, nextPushDevices, pushDeviceKey, pushDeviceLabel, pushTurnOffMessage } from '../../src/lib/push-tokens';
 
 // NO-24 (per-member push preferences) and NO-26 (My devices).
 describe('NO-24: push preferences', () => {
@@ -58,5 +58,15 @@ describe('NO-26: My devices', () => {
     const list = myPushDevices(['a', 'b', 'c'], devices, 'a');
     assert.deepEqual(list.map((d) => d.label), ['Safari on iPhone', 'Chrome on Mac', 'Unknown device']);
     assert.equal(list.find((d) => d.token === 'a')?.thisDevice, true);
+  });
+
+  test('a registration never writes the preferences, so it cannot undo a save', () => {
+    assert.deepEqual([...PUSH_REGISTRATION_FIELDS], ['fcmTokens', 'updatedAt', 'devices']);
+  });
+
+  test('Turn off says when this device finishes later', () => {
+    assert.equal(pushTurnOffMessage('Chrome on Mac', true, true).description, 'Chrome on Mac no longer gets your notifications.');
+    assert.equal(pushTurnOffMessage('Chrome on Mac', true, false).description, 'It finishes the next time this device is online.');
+    assert.equal(pushTurnOffMessage('Safari on iPhone', false, true).title, 'Turned off');
   });
 });
