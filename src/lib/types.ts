@@ -544,6 +544,10 @@ export type HouseholdMember = {
   accessUntil?: unknown;
   /** Pending people invited with a guest pass: its length in hours (4, 24 or 168), started at approval. */
   guestPassHours?: number;
+  /** The colour slot (1-8) the member chose (PR-24); absent: automatic. Server-written. */
+  color?: number;
+  /** Opt-in birthday, month and day only (PR-25), typed by the member. Server-written. */
+  birthday?: { month: number; day: number };
 };
 
 export type HomeAssistantCredentials = {
@@ -579,7 +583,9 @@ export type LegacyProfileTheme = {
 export type User = {
   uid: string; // From Firebase Auth
   email: string;
-  /** IANA timezone captured from the browser; used for daily chore reminders. */
+  /** What the dashboard greeting calls the person (PR-25): one word, up to 20 characters. */
+  nickname?: string | null;
+  /** Legacy: the browser's IANA zone, no longer written or read (reminders use the household's zone, D-6 / PR-5). */
   timeZone?: string;
   firstName: string;
   lastName: string;
