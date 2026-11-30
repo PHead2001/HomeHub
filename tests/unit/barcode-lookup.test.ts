@@ -6,6 +6,7 @@ import {
   lookupErrorMiss,
   lookupMiss,
   lookupMissCopy,
+  openFoodFactsProductUrl,
 } from '../../src/lib/barcode/lookup-outcome';
 
 describe('Open Food Facts replies (BL-9)', () => {
@@ -63,6 +64,23 @@ describe('lookup misses on screen', () => {
       assert.equal(copy.title, 'Lookup unavailable');
       assert.doesNotMatch(copy.description, /not found|No product matches/i);
       assert.match(copy.description, /Try the scan again/);
+    }
+  });
+});
+
+describe('Open Food Facts request URL (CodeQL js/request-forgery)', () => {
+  test('a digits-only code of 6 to 32 digits goes into the fixed product path', () => {
+    const url = new URL(openFoodFactsProductUrl('0012345678905')!);
+    assert.equal(url.origin, 'https://world.openfoodfacts.org');
+    assert.equal(url.pathname, '/api/v3/product/0012345678905.json');
+    assert.equal(url.searchParams.get('fields'), 'product_name,quantity,product_quantity,product_quantity_unit,image_front_url,allergens_tags,nutriscore_grade');
+    assert.ok(openFoodFactsProductUrl('123456'));
+    assert.ok(openFoodFactsProductUrl('1'.repeat(32)));
+  });
+
+  test('anything else is never fetched', () => {
+    for (const code of ['', '12345', '1'.repeat(33), '0-36000 29145-2', '../../admin', '123456/../x', '123456?x=1', '123456#x', '１２３４５６', 'https://evil.example/']) {
+      assert.equal(openFoodFactsProductUrl(code), null, code);
     }
   });
 });
