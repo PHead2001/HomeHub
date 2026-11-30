@@ -18,7 +18,7 @@ import { resumedUndo } from '@/lib/devices/tablet-toasts';
 import { ToastAction } from '@/components/ui/toast';
 import { toast } from '@/hooks/use-toast';
 import type { DeviceCapability, DeviceRefusal, PointsPinPolicy } from '@/lib/devices/action-policy';
-import { choreAnswerMeaning, confirmCheckOf, intentFields, queuedSendResult, UNDO_CAPABILITY_OF, type ConfirmCheck } from '@/lib/devices/device-action-answers';
+import { choreAnswerMeaning, confirmCheckOf, intentFields, queuedFollowUp, queuedSendResult, UNDO_CAPABILITY_OF, type ConfirmCheck } from '@/lib/devices/device-action-answers';
 import { createRevertRegistry, performAction, QUEUE_REFUSAL_COPY, queueRefusal, runUndo, undoReoffer } from '@/lib/devices/undo-flow';
 import { deviceStore } from '@/lib/devices/device-store';
 import {
@@ -87,7 +87,11 @@ import {
 } from '@/app/maintenance/device-actions';
 import {
   addShoppingItemsFromTabletAction,
+  restockPantryItemFromTabletAction,
   tickShoppingItemFromTabletAction,
+  undoPantryRestockFromTabletAction,
+  undoPantryTakeFromTabletAction,
+  takePantryItemFromTabletAction,
   undoShoppingAddFromTabletAction,
   undoShoppingTickFromTabletAction,
 } from '@/app/shopping/device-actions';
@@ -151,6 +155,12 @@ const SENDERS: Partial<Record<DeviceCapability, (base: Base, intent: Readonly<Re
   'shopping.add.undo': (base) => undoShoppingAddFromTabletAction(base),
   'shopping.tick': (base, intent) => tickShoppingItemFromTabletAction({ ...base, listId: String(intent.listId ?? ''), itemId: String(intent.itemId ?? '') }),
   'shopping.tick.undo': (base) => undoShoppingTickFromTabletAction(base),
+  // The pantry from a scan (BL-20): Used up and Restock with their Undo (face). An Undo that
+  // finds the batch changed since is refused `changed_since` by the server.
+  'pantry.useUp': (base, intent) => takePantryItemFromTabletAction({ ...base, barcode: String(intent.barcode ?? ''), name: String(intent.name ?? '') }),
+  'pantry.useUp.undo': (base) => undoPantryTakeFromTabletAction(base),
+  'pantry.restock': (base, intent) => restockPantryItemFromTabletAction({ ...base, barcode: String(intent.barcode ?? ''), name: String(intent.name ?? '') }),
+  'pantry.restock.undo': (base) => undoPantryRestockFromTabletAction(base),
 };
 
 export const canSend = (capability: DeviceCapability): boolean => Boolean(SENDERS[capability]);
@@ -285,6 +295,9 @@ export function useDeviceActions(deps: {
             opId: entry.kind === 'undo' && entry.original ? entry.original.opId : entry.opId,
             queued: { createdAt: entry.createdAt, generation: entry.generation },
           }, entry.intent);
+          // A replayed Used up that took the last package says so (the scan could not ask "Add to list?" then).
+          const followUp = entry.kind === 'action' ? queuedFollowUp(entry.capability, answer) : null;
+          if (followUp) toast({ description: followUp });
           // Domain refusals answered "ok" (not due yet, gone, already done by someone) are dropped with a notice.
           return queuedSendResult(entry.capability, answer);
         },
