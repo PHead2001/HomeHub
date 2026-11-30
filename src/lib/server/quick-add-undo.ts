@@ -5,7 +5,8 @@ import { choreUndoPlan, itemUndoPlan, type ItemUndo } from '@/lib/dashboard/quic
 
 /**
  * Takes back quick-add shopping entries (QA-9), each in its own transaction so one
- * changed item never blocks the others. Returns how many were taken back and which
+ * changed item never blocks the others. An edited or ticked item is kept
+ * (`itemUndoPlan`). Returns how many were taken back and which
  * were kept (bought, changed or no longer this member's to undo).
  */
 export async function undoQuickAddItemsOnServer(
@@ -25,6 +26,9 @@ export async function undoQuickAddItemsOnServer(
         addedByUid: data.addedByUid,
         status: data.status,
         quantity: data.quantity,
+        editedByUid: data.editedByUid,
+        editedAt: data.editedAt,
+        purchaseOpId: data.purchaseOpId,
         createdMs: snapshot.createTime?.toMillis() ?? null,
       }, request, input.uid, input.nowMs ?? Date.now());
       if (plan.action === 'delete') transaction.delete(ref);
@@ -39,7 +43,8 @@ export async function undoQuickAddItemsOnServer(
 
 /**
  * Takes back a one-time chore the member added from quick add a moment ago (QA-9),
- * with its assignment notifications. Returns false when it was kept.
+ * with its assignment notifications, only while nobody has changed it since it was
+ * created (`choreUndoPlan`). Returns false when it was kept.
  */
 export async function undoQuickAddChoreOnServer(
   db: Firestore,
@@ -58,6 +63,7 @@ export async function undoQuickAddChoreOnServer(
       sourceType: data.sourceType,
       isCompleted: data.isCompleted,
       createdMs: snapshot.createTime?.toMillis() ?? null,
+      updatedMs: snapshot.updateTime?.toMillis() ?? null,
     }, input.uid, input.nowMs ?? Date.now());
     if (plan.action !== 'delete') return false;
     transaction.delete(ref);

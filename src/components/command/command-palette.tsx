@@ -68,7 +68,7 @@ import { useCommandIndex } from './use-command-index';
 import { groupContiguous, resultsAnnouncement, recentItemsKey, recentPicksKey, recentUse, searchScore } from '@/lib/dashboard/command-search';
 import { highlightRowWhenShown } from './search-hit';
 import { addShoppingItems, createOneTimeChore, createRepeatingChore, feedingPreviewLine, logFeeding, logMaintenance, undoOneTimeChore, undoQuickMaintenance, undoShoppingAdd } from './quick-add-actions';
-import { QUICK_ADD_UNDO_MS } from '@/lib/dashboard/quick-add-undo';
+import { QUICK_ADD_UNDO_MS, maintenanceUndoToast, undoKeptToast, type ItemUndo } from '@/lib/dashboard/quick-add-undo';
 import { useVoiceInput } from './use-voice-input';
 import { VOICE_DISCLOSURE, voiceAutoPreview } from '@/lib/dashboard/voice';
 import { ChoreMode, FeedingMode, ItemMode } from './palette-modes';
@@ -500,6 +500,44 @@ export function CommandPalette({
     if (!open && voice.listening) voice.stop();
   }, [open, voice]);
 
+  /**
+   * The "Added to the list" toast, for entries confirmed at once or late: entries merged
+   * into an item still needed say so ("already on the list", QA-9), and what the server
+   * confirmed can be undone for 10 seconds. Only a durable local copy may say "saved on
+   * this device", and it gets no Undo.
+   */
+  const shoppingSavedToast = (householdId: string, list: { id: string; name: string }, names: string[], saved: { undo: ItemUndo[]; mergedNames: string[]; queued: boolean }) => {
+    const already = saved.mergedNames.length > 0 ? ` Already on the list: ${saved.mergedNames.join(', ')} (count raised).` : '';
+    const undoItems = saved.queued ? [] : saved.undo;
+    const { dismiss } = toast({
+      title: saved.queued ? 'Saved, will sync' : 'Added to the list',
+      description: saved.queued
+        ? `${names.join(', ')} saved on this device for ${list.name}; syncs when the connection is back.`
+        : `${names.join(', ')} on ${list.name}.${already}`,
+      ...(undoItems.length > 0 ? {
+        duration: QUICK_ADD_UNDO_MS,
+        action: (
+          <ToastAction
+            altText={`Undo adding ${names.join(', ')}`}
+            onClick={async () => {
+              dismiss();
+              try {
+                const undone = await undoShoppingAdd(householdId, list.id, undoItems);
+                notifyDataChanged({ module: 'shopping', householdId, listId: list.id });
+                const kept = undoKeptToast(undone, 'items');
+                if (kept) toast(kept);
+              } catch (error) {
+                toastError(error, "Couldn't undo");
+              }
+            }}
+          >
+            Undo
+          </ToastAction>
+        ),
+      } : {}),
+    });
+  };
+
   // `entry` is what to save when it is not yet the state's `pending` (Item mode
   // saves on Enter: it shows the preview for the save status and calls this).
   const confirm = async (choices: PreviewChoices, entry?: QuickAddIntent) => {
@@ -515,37 +553,7 @@ export function CommandPalette({
         if (outcome.saved.length > 0) {
           recentItems.record(outcome.saved.map((item) => item.name));
           notifyDataChanged({ module: 'shopping', householdId, listId: list.id });
-          // Only a durable local copy may say "saved on this device". Entries merged into
-          // an item still needed say so ("already on the list", QA-9), and what the server
-          // confirmed can be undone for 10 seconds.
-          const already = outcome.mergedNames.length > 0 ? ` Already on the list: ${outcome.mergedNames.join(', ')} (count raised).` : '';
-          const undoItems = outcome.queued ? [] : outcome.undo;
-          const { dismiss } = toast({
-            title: outcome.queued ? 'Saved, will sync' : 'Added to the list',
-            description: outcome.queued
-              ? `${outcome.saved.map((item) => item.name).join(', ')} saved on this device for ${list.name}; syncs when the connection is back.`
-              : `${outcome.saved.map((item) => item.name).join(', ')} on ${list.name}.${already}`,
-            ...(undoItems.length > 0 ? {
-              duration: QUICK_ADD_UNDO_MS,
-              action: (
-                <ToastAction
-                  altText={`Undo adding ${outcome.saved.map((item) => item.name).join(', ')}`}
-                  onClick={async () => {
-                    dismiss();
-                    try {
-                      const undone = await undoShoppingAdd(householdId, list.id, undoItems);
-                      notifyDataChanged({ module: 'shopping', householdId, listId: list.id });
-                      if (undone.kept > 0) toast({ title: 'Partly undone', description: 'Someone bought or changed some of them, so those stay.' });
-                    } catch (error) {
-                      toastError(error, "Couldn't undo");
-                    }
-                  }}
-                >
-                  Undo
-                </ToastAction>
-              ),
-            } : {}),
-          });
+          shoppingSavedToast(householdId, list, outcome.saved.map((item) => item.name), outcome);
           playFeedback('add');
         }
         if (outcome.unconfirmed.length > 0) {
@@ -556,14 +564,15 @@ export function CommandPalette({
           setPending({ ...current, items: [...outcome.unconfirmed, ...outcome.failed] });
           setUnconfirmedMessage(unconfirmedShoppingMessage(outcome));
           setRetryMessage(outcome.failed.length > 0 ? `${quickAddRetryMessage(outcome.failed)} ${friendlyError(outcome.firstError)}` : null);
-          void outcome.settled.then(({ failed: lateFailed }) => {
+          void outcome.settled.then(({ failed: lateFailed, undo: lateUndo, mergedNames: lateMerged }) => {
             // The toast is always delivered; the preview is updated (or the palette
             // closed) only while this is still the active preview of this instance,
             // so a palette dismissed and reopened meanwhile is never closed by it.
             const plan = planUnconfirmedSettlement(outcome.unconfirmed, outcome.failed, lateFailed, shoppingSettles.isActive(token));
             if (plan.confirmed.length > 0) {
               notifyDataChanged({ module: 'shopping', householdId, listId: list.id });
-              toast({ title: 'Added to the list', description: `${plan.confirmed.map((item) => item.name).join(', ')} on ${list.name}.` });
+              // Late confirmations get the same toast, with Undo (QA-9).
+              shoppingSavedToast(householdId, list, plan.confirmed.map((item) => item.name), { undo: lateUndo, mergedNames: lateMerged, queued: false });
             }
             if (plan.next === 'ignore') return;
             setUnconfirmedMessage(null);
@@ -666,7 +675,8 @@ export function CommandPalette({
                     try {
                       const undone = await undoOneTimeChore(householdId, choreId);
                       notifyDataChanged({ module: 'chores', householdId, choreId });
-                      if (undone.kept > 0) toast({ title: 'Kept', description: `${task} was already completed or changed, so it stays.` });
+                      const kept = undoKeptToast(undone, 'chore', task);
+                      if (kept) toast(kept);
                     } catch (error) {
                       toastError(error, "Couldn't undo");
                     }
@@ -714,8 +724,10 @@ export function CommandPalette({
                 onClick={async () => {
                   dismiss();
                   try {
-                    await undoQuickMaintenance(householdId, opId);
-                    notifyDataChanged({ module: 'maintenance', householdId });
+                    // A refusal (edited, files attached, too late) is said, never shown as done.
+                    const answer = maintenanceUndoToast(await undoQuickMaintenance(householdId, opId));
+                    if (answer.undone) notifyDataChanged({ module: 'maintenance', householdId });
+                    toast({ title: answer.title, description: answer.description });
                   } catch (error) {
                     toastError(error, "Couldn't undo");
                   }

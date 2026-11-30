@@ -48,6 +48,12 @@ export type EntryOutcome = {
   error?: unknown;
   /** Final answer for entries that were still pending (resolves at once otherwise). */
   settled: Promise<SettledState>;
+  /**
+   * Where the entry ended up once `settled` says saved: the created item, or the
+   * still-needed item it merged into (a timed-out merge may end as a create).
+   * Null when it failed. Quick add's Undo reads it for late confirmations (QA-9).
+   */
+  saveTarget?: Promise<{ itemId: string; merged: boolean } | null>;
 };
 
 export type CategorizationReport = {
@@ -161,7 +167,8 @@ export async function addItemsToList({
       return result.state;
     });
     if (categorySource === 'pending' && tracked.state !== 'failed') toCategorize.push({ itemId, name: entry.name, settled });
-    return { entry, name: entry.name, merged: false, itemId, state: tracked.state, category, categorySource, error: tracked.error, settled };
+    const saveTarget = settled.then((state) => (state === 'saved' ? { itemId, merged: false } : null));
+    return { entry, name: entry.name, merged: false, itemId, state: tracked.state, category, categorySource, error: tracked.error, settled, saveTarget };
   };
 
   const saveEntry = async (entry: AddEntry): Promise<EntryOutcome> => {
@@ -169,7 +176,10 @@ export async function addItemsToList({
     if (!target) return create(entry, !offline);
     const tracked = await trackWrite(mergeIntoNeededItem(itemsRef(target.id), entry.quantity), trackDeps('transaction'));
     if (tracked.state === 'saved' && tracked.value) {
-      return { entry, name: target.name, merged: true, itemId: target.id, state: 'saved', category: target.category, settled: Promise.resolve('saved') };
+      return {
+        entry, name: target.name, merged: true, itemId: target.id, state: 'saved', category: target.category,
+        settled: Promise.resolve('saved'), saveTarget: Promise.resolve({ itemId: target.id, merged: true }),
+      };
     }
     if (tracked.state === 'saved') return create(entry, !offline); // bought or deleted meanwhile
     if (tracked.state === 'failed') {
@@ -178,12 +188,20 @@ export async function addItemsToList({
     // No answer in time: show it pending; when it settles, a "not merged" answer
     // still creates the item (without asking the model again). Every late
     // failure, including a fallback create refused at once, reaches onLateError.
+    let fallback: EntryOutcome | null = null;
     const settled = tracked.settled.then((result) => settleTimedOutMerge(
       result,
-      () => create(entry, false),
+      async () => (fallback = await create(entry, false)),
       (error) => onLateError?.(entry.name, error),
     ));
-    return { entry, name: target.name, merged: true, state: tracked.state, category: target.category, settled };
+    // The fallback create's own item when it was not merged after all.
+    const saveTarget = settled.then((state) => {
+      if (state !== 'saved') return null;
+      const created = fallback as EntryOutcome | null;
+      if (!created) return { itemId: target.id, merged: true };
+      return created.itemId ? { itemId: created.itemId, merged: false } : null;
+    });
+    return { entry, name: target.name, merged: true, state: tracked.state, category: target.category, settled, saveTarget };
   };
 
   // Each entry is its own write, so one failure never hides which were saved.

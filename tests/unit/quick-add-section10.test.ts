@@ -6,7 +6,7 @@ import { mileageInText, portionInText, readMileage } from '../../src/lib/dashboa
 import { householdWallClock } from '../../src/lib/household-zone';
 import { groupContiguous, resultsAnnouncement, indexCacheKey, recentUse, searchScore, withinOneEdit } from '../../src/lib/dashboard/command-search';
 import { redactPersonal } from '../../src/ai/redact';
-import { choreUndoPlan, itemUndoPlan, parseItemUndos, QUICK_ADD_UNDO_GRACE_MS } from '../../src/lib/dashboard/quick-add-undo';
+import { choreUndoPlan, chunkItemUndos, itemUndoPlan, maintenanceUndoToast, MAX_ITEM_UNDOS, parseItemUndos, QUICK_ADD_UNDO_GRACE_MS, undoKeptToast } from '../../src/lib/dashboard/quick-add-undo';
 import { intentFromAiParse, mentionsDay, buildAiParseRequest } from '../../src/lib/dashboard/quick-add-ai';
 import { recognitionLanguage, voiceAutoPreview, voiceErrorMessage } from '../../src/lib/dashboard/voice';
 
@@ -345,12 +345,57 @@ describe('QA-9: what quick-add Undo may take back', () => {
     assert.equal(itemUndoPlan({ ...merged, quantity: 2 }, { itemId: 'i', merged: true, quantity: 2 }, 'sam', now).action, 'keep');
   });
   it('removes only a fresh, open, quick one-time chore the member added', () => {
-    const chore = { exists: true, createdByUid: 'sam', sourceType: 'temporary', isCompleted: false, createdMs: fresh };
+    const chore = { exists: true, createdByUid: 'sam', sourceType: 'temporary', isCompleted: false, createdMs: fresh, updatedMs: fresh };
     assert.deepEqual(choreUndoPlan(chore, 'sam', now), { action: 'delete' });
     assert.equal(choreUndoPlan({ ...chore, isCompleted: true }, 'sam', now).action, 'keep');
     assert.equal(choreUndoPlan({ ...chore, createdByUid: 'alex' }, 'sam', now).action, 'keep');
     assert.equal(choreUndoPlan({ ...chore, sourceType: 'template' }, 'sam', now).action, 'keep');
     assert.equal(choreUndoPlan({ ...chore, createdMs: now - QUICK_ADD_UNDO_GRACE_MS - 1 }, 'sam', now).action, 'keep');
+  });
+  it('keeps a chore someone reassigned, rescheduled or otherwise changed since it was created', () => {
+    const chore = { exists: true, createdByUid: 'sam', sourceType: 'temporary', isCompleted: false, createdMs: fresh, updatedMs: fresh + 2_000 };
+    assert.deepEqual(choreUndoPlan(chore, 'sam', now), { action: 'keep', reason: 'changed' });
+    assert.deepEqual(choreUndoPlan({ ...chore, updatedMs: null }, 'sam', now), { action: 'keep', reason: 'changed' });
+  });
+  it('keeps an item someone edited or ticked since, but not one only the AI sorted', () => {
+    const item = { exists: true, addedByUid: 'sam', status: 'needed', quantity: 1, createdMs: fresh };
+    const ask = { itemId: 'i', merged: false, quantity: 1 };
+    assert.deepEqual(itemUndoPlan({ ...item, editedByUid: 'alex', editedAt: { seconds: 1 } }, ask, 'sam', now), { action: 'keep', reason: 'changed' });
+    assert.deepEqual(itemUndoPlan({ ...item, editedAt: { seconds: 1 } }, ask, 'sam', now), { action: 'keep', reason: 'changed' });
+    // Ticked and un-ticked: the purchase op id stays behind.
+    assert.deepEqual(itemUndoPlan({ ...item, purchaseOpId: 'op1' }, ask, 'sam', now), { action: 'keep', reason: 'changed' });
+    // The late category answer (category, categorySource: 'ai') carries no edit stamp.
+    assert.deepEqual(itemUndoPlan({ ...item, category: 'Dairy', categorySource: 'ai' } as typeof item, ask, 'sam', now), { action: 'delete' });
+    // A merge target edited long ago still gives this entry's quantity back.
+    const merged = { exists: true, addedByUid: 'alex', status: 'needed', quantity: 3, createdMs: now - 86_400_000, editedByUid: 'alex', editedAt: { seconds: 1 } };
+    assert.deepEqual(itemUndoPlan(merged, { itemId: 'i', merged: true, quantity: 1 }, 'sam', now), { action: 'decrement', by: 1 });
+  });
+  it('undoes a save of any size in batches the server accepts', () => {
+    const many = Array.from({ length: 21 }, (_, index) => ({ itemId: `i${index}`, merged: false, quantity: 1 }));
+    const chunks = chunkItemUndos(many);
+    assert.deepEqual(chunks.map((chunk) => chunk.length), [MAX_ITEM_UNDOS, 1]);
+    assert.ok(chunks.every((chunk) => parseItemUndos(chunk) !== null));
+    assert.deepEqual(chunks.flat(), many);
+    assert.deepEqual(chunkItemUndos([]), []);
+  });
+  it('says what an Undo kept', () => {
+    assert.equal(undoKeptToast({ undone: 2, kept: 0 }, 'items'), null);
+    assert.equal(undoKeptToast({ undone: 1, kept: 1 }, 'items')?.title, 'Partly undone');
+    assert.equal(undoKeptToast({ undone: 0, kept: 2 }, 'items')?.title, "Can't undo");
+    assert.match(undoKeptToast({ undone: 0, kept: 1 }, 'chore', 'Vacuum')?.description ?? '', /^Vacuum /);
+  });
+  it('reports maintenance Undo refusals instead of treating them as done', () => {
+    for (const status of ['changed', 'has_attachments', 'expired'] as const) {
+      const answer = maintenanceUndoToast({ status });
+      assert.equal(answer.undone, false, status);
+      assert.equal(answer.title, "Can't undo", status);
+      assert.ok(answer.description, status);
+    }
+    assert.deepEqual(maintenanceUndoToast({ status: 'undone', kept: [] }), { undone: true, title: 'Undone' });
+    assert.equal(maintenanceUndoToast({ status: 'already_undone' }).undone, true);
+    const kept = maintenanceUndoToast({ status: 'undone', kept: [{ field: 'currentMileage', value: 52000 }] });
+    assert.equal(kept.undone, true);
+    assert.match(kept.description ?? '', /52,000 miles/);
   });
   it('validates the request', () => {
     assert.deepEqual(parseItemUndos([{ itemId: 'a', merged: false, quantity: 2 }]), [{ itemId: 'a', merged: false, quantity: 2 }]);
