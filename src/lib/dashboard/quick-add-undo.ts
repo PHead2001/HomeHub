@@ -197,19 +197,23 @@ export function shoppingSavedCopy(input: { names: string[]; listName: string; un
   };
 }
 
-/** One saved entry of a stacked quick add (QA-25) that Undo can take back, and for how long. */
-export type BatchUndoEntry = { name: string; windowMs: number };
+/**
+ * One saved entry of a stacked quick add (QA-25) that Undo can take back, and until when:
+ * its window starts when that entry was saved, not when the stack's toast appears.
+ */
+export type BatchUndoEntry = { name: string; expiresAtMs: number };
 
 /**
- * The stack's one Undo (QA-25), in one toast: offered for the shortest window among the
- * entries it takes back (each entry's own Undo window, as the single preview offers it),
- * naming them when the stack also saved things Undo cannot take back. Null when nothing can.
+ * The stack's one Undo (QA-25), in one toast: only entries whose own Undo window (as the
+ * single preview offers it, counted from when each was saved) is still open at `nowMs`,
+ * for the shortest time left among them, naming them when the stack also saved things
+ * Undo cannot take back. Null when nothing can.
  */
-export function batchUndoOffer(entries: readonly BatchUndoEntry[], savedCount: number): { durationMs: number; note: string | null } | null {
-  const live = entries.filter((entry) => entry.windowMs > 0);
+export function batchUndoOffer<T extends BatchUndoEntry>(entries: readonly T[], savedCount: number, nowMs: number): { durationMs: number; note: string | null; live: T[] } | null {
+  const live = entries.filter((entry) => entry.expiresAtMs - nowMs > 0);
   if (live.length === 0) return null;
-  const durationMs = Math.min(...live.map((entry) => entry.windowMs));
-  return { durationMs, note: live.length < savedCount ? `Undo takes back ${live.map((entry) => entry.name).join(', ')}.` : null };
+  const durationMs = Math.min(...live.map((entry) => entry.expiresAtMs - nowMs));
+  return { durationMs, note: live.length < savedCount ? `Undo takes back ${live.map((entry) => entry.name).join(', ')}.` : null, live };
 }
 
 /** How undoing one stacked entry ended: taken back, kept (with why), or failed (with the error). */

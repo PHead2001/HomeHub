@@ -827,7 +827,7 @@ export function CommandPalette({
             if (outcome.undo.length > 0) {
               const name = outcome.undoNames.join(', ');
               undos.push({
-                name, windowMs: QUICK_ADD_UNDO_MS, modules: ['shopping'],
+                name, expiresAtMs: Date.now() + QUICK_ADD_UNDO_MS, modules: ['shopping'],
                 run: async () => {
                   const kept = undoKeptToast(await undoShoppingAdd(householdId, list.id, outcome.undo), 'items');
                   return kept ? { name, outcome: 'kept', reason: kept.description } : { name, outcome: 'undone' };
@@ -840,7 +840,9 @@ export function CommandPalette({
             notes.push(`${quickAddRetryMessage(outcome.failed) ?? ''} ${friendlyError(outcome.firstError)}`.trim());
           }
           if (outcome.unconfirmed.length > 0) waits.push({ entry, list, outcome, waiting: { ...entry, items: outcome.unconfirmed } });
-          else if (outcome.failed.length === 0) saved.push(title);
+          // What was saved is announced (with its Undo) even when the rest of the clause stays to retry.
+          if (outcome.unconfirmed.length === 0 && outcome.failed.length === 0) saved.push(title);
+          else if (outcome.saved.length > 0) saved.push(`${outcome.saved.map((item) => item.name).join(', ')} on ${list.name}`);
         } else if (entry.kind === 'feeding') {
           const portion = feedingPortion(entry);
           const pet = entry.pet;
@@ -856,7 +858,7 @@ export function CommandPalette({
             notifyDataChanged({ module: 'pets', householdId, petId: pet.id });
             saved.push(title);
             undos.push({
-              name: title, windowMs: FEED_UNDO_MS, modules: ['pets'],
+              name: title, expiresAtMs: Date.now() + FEED_UNDO_MS, modules: ['pets'],
               run: async () => {
                 await undoFeed({ householdId, petId: pet.id, logId: result.logId, timeZone, onLateError: lateError });
                 return { name: title, outcome: 'undone' };
@@ -874,7 +876,7 @@ export function CommandPalette({
             if (status === 'saved') {
               const task = entry.task;
               undos.push({
-                name: task, windowMs: QUICK_ADD_UNDO_MS, modules: ['chores'],
+                name: task, expiresAtMs: Date.now() + QUICK_ADD_UNDO_MS, modules: ['chores'],
                 run: async () => {
                   const kept = undoKeptToast(await undoOneTimeChore(householdId, choreId), 'chore', task);
                   return kept ? { name: task, outcome: 'kept', reason: kept.description } : { name: task, outcome: 'undone' };
@@ -894,7 +896,7 @@ export function CommandPalette({
             if (result.status === 'saved' && result.opId && windowMs !== null) {
               const opId = result.opId;
               undos.push({
-                name: title, windowMs, modules: ['maintenance'],
+                name: title, expiresAtMs: Date.now() + windowMs, modules: ['maintenance'],
                 run: async () => {
                   const answer = maintenanceUndoToast(await undoQuickMaintenance(householdId, opId));
                   return answer.undone ? { name: title, outcome: 'undone' } : { name: title, outcome: 'kept', reason: answer.description ?? answer.title };
@@ -913,7 +915,9 @@ export function CommandPalette({
     }
     setSaving(false);
     if (saved.length > 0) {
-      const offer = batchUndoOffer(undos, saved.length);
+      // Each window started when its entry was saved, so a slow entry after it shortens it.
+      const offer = batchUndoOffer(undos, saved.length, Date.now());
+      const live = offer?.live ?? [];
       const { dismiss } = toast({
         title: `Added ${saved.length} ${saved.length === 1 ? 'thing' : 'things'}`,
         description: [saved.join(' · '), offer?.note].filter(Boolean).join(' '),
@@ -921,18 +925,18 @@ export function CommandPalette({
           duration: offer.durationMs,
           action: (
             <ToastAction
-              altText={`Undo adding ${undos.map((entry) => entry.name).join(', ')}`}
+              altText={`Undo adding ${live.map((entry) => entry.name).join(', ')}`}
               onClick={async () => {
                 dismiss();
                 const results: BatchUndoResult[] = [];
-                for (const entry of undos) {
+                for (const entry of live) {
                   try {
                     results.push(await entry.run());
                   } catch (error) {
                     results.push({ name: entry.name, outcome: 'failed', reason: friendlyError(error) });
                   }
                 }
-                for (const changed of new Set(undos.flatMap((entry) => entry.modules))) notifyDataChanged({ module: changed, householdId });
+                for (const changed of new Set(live.flatMap((entry) => entry.modules))) notifyDataChanged({ module: changed, householdId });
                 const answer = batchUndoToast(results);
                 toast({ title: answer.title, description: answer.description, ...(answer.failed ? { variant: 'destructive' as const } : {}) });
               }}

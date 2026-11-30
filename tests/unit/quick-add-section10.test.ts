@@ -478,9 +478,14 @@ describe('QA-25: several things in one sentence', () => {
     assert.deepEqual(clause?.map((intent) => (intent.kind === 'feeding' ? intent.pet.id : intent.kind)), ['chore', 'maple', 'oreo']);
   });
   it('offers one Undo for the shortest window and says what stayed', () => {
-    assert.equal(batchUndoOffer([], 2), null);
-    assert.deepEqual(batchUndoOffer([{ name: 'Milk', windowMs: 10_000 }, { name: 'Oil change', windowMs: 4_000 }], 2), { durationMs: 4_000, note: null });
-    assert.deepEqual(batchUndoOffer([{ name: 'Milk', windowMs: 10_000 }], 3), { durationMs: 10_000, note: 'Undo takes back Milk.' });
+    assert.equal(batchUndoOffer([], 2, 0), null);
+    const milk = { name: 'Milk', expiresAtMs: 10_000 };
+    const oil = { name: 'Oil change', expiresAtMs: 4_000 };
+    assert.deepEqual(batchUndoOffer([milk, oil], 2, 0), { durationMs: 4_000, note: null, live: [milk, oil] });
+    assert.deepEqual(batchUndoOffer([milk], 3, 0), { durationMs: 10_000, note: 'Undo takes back Milk.', live: [milk] });
+    // Windows count from each save: one that ran out while later entries saved is left out.
+    assert.deepEqual(batchUndoOffer([milk, oil], 2, 6_000), { durationMs: 4_000, note: 'Undo takes back Milk.', live: [milk] });
+    assert.equal(batchUndoOffer([milk, oil], 2, 10_000), null);
     assert.deepEqual(batchUndoToast([{ name: 'Milk', outcome: 'undone' }]), { title: 'Undone', failed: false });
     const partly = batchUndoToast([{ name: 'Milk', outcome: 'undone' }, { name: 'Vacuum', outcome: 'kept', reason: 'It was completed.' }]);
     assert.equal(partly.title, 'Partly undone');
