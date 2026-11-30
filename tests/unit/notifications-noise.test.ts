@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { decideOverdue } from '../../functions/src/shared/overdue-notification';
 import { runHouseholdReminders } from '../../functions/src/reminders';
-import { choreNotificationsFor, dailyDigestFor, dailyReminderTitle, overdueChoresFor, overdueTitle } from '../../functions/src/shared/chore-reminders';
+import { choreNotificationsFor, dailyDigestFor, dailyReminderTitle, digestChoresFor, overdueChoresFor, overdueTitle } from '../../functions/src/shared/chore-reminders';
 
 // Section 7 "stop the noise": NO-4 (overdue pushes respect a setting) and NO-19 (specific titles).
 const TODAY = '2026-11-11';
@@ -112,6 +112,16 @@ describe('NO-22: the daily reminder is a digest', () => {
     const left = dailyDigestFor(person, [{ ...chore('a', 'Sweep', TODAY), isCompleted: true }], TODAY, TODAY, 1);
     assert.equal(left?.category, 'pets');
     assert.equal(left?.deepLink, '/pets');
+  });
+
+  test('chores the member may not see never make their pet digest a Chores notice', () => {
+    const chores = [chore('a', 'Sweep', TODAY)];
+    const noChores = { role: 'member', permissions: { 'chores.view': false, 'pets.view': true } };
+    const digest = dailyDigestFor(person, digestChoresFor(noChores, chores), TODAY, TODAY, 1);
+    assert.equal(digest?.category, 'pets');
+    assert.equal(digest?.message, '1 pet dose due today.');
+    assert.equal(digestChoresFor({ role: 'member' }, chores).length, 1, 'members see chores by default');
+    assert.equal(digestChoresFor({ role: 'owner', permissions: { 'chores.view': false } }, chores).length, 1, 'the owner sees everything');
   });
 
   test("yesterday's late reminder carries chores only", () => {

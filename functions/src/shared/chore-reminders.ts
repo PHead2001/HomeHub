@@ -1,6 +1,7 @@
 // Chore reminder rules shared by the scheduled Cloud Function. Pure: callers
 // pass the current instant and each person's timezone and settings.
 import {isAssignedTo} from "./assignee";
+import {memberCanView} from "./push-audience";
 import {
   isDayString, localDay, localMinutes, parseTimeOfDay, toDay,
 } from "./calendar";
@@ -147,6 +148,20 @@ export const dailyReminderTitle = (
   `${plural(onDay, "chore")} due ${when}` :
   late > 0 ? `${plural(late, "chore")} still overdue` :
     `${plural(doses, "pet dose")} due ${when}`;
+
+/**
+ * The chores a member's daily digest may count: none without `chores.view`
+ * (chores assigned before the permission was revoked stay assigned), so a
+ * chore they cannot see never turns a pet-dose digest into a hidden Chores
+ * notice (NO-22).
+ * @param {object} member Membership record (role and overrides).
+ * @param {ChoreInput[]} chores Household chores.
+ * @return {ChoreInput[]} The chores, or none.
+ */
+export const digestChoresFor = (
+  member: {role?: unknown; permissions?: unknown},
+  chores: ChoreInput[],
+): ChoreInput[] => memberCanView(member, "chores.view") ? chores : [];
 
 /**
  * One person's daily digest for `day` (NO-22): their chores due that day and

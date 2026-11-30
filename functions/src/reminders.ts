@@ -12,7 +12,8 @@ import {
   addDays, localDay, localMinutes, safeTimeZone,
 } from "./shared/calendar";
 import {
-  choreNotificationsFor, dailyDigestFor, overdueChoresFor, UPKEEP_INTERVAL_MS,
+  choreNotificationsFor, dailyDigestFor, digestChoresFor, overdueChoresFor,
+  UPKEEP_INTERVAL_MS,
   type ChoreInput,
 } from "./shared/chore-reminders";
 import {memberCanView} from "./shared/push-audience";
@@ -906,9 +907,12 @@ export const runHouseholdReminders = async (
     };
     // NO-22: the daily reminder is the person's digest, pet doses included
     // when they can see pets.
-    const doses = memberCanView(member as {role?: unknown;
-      permissions?: unknown}, "pets.view") ? medicationDue.length : 0;
-    const notes = choreNotificationsFor(person, chores, now,
+    const access = member as {role?: unknown; permissions?: unknown};
+    const doses = memberCanView(access, "pets.view") ? medicationDue.length : 0;
+    // Only chores they may see: an assigned chore hidden from them must not
+    // make their pet-dose digest a Chores notice they cannot see.
+    const digestChores = digestChoresFor(access, chores);
+    const notes = choreNotificationsFor(person, digestChores, now,
       UPKEEP_INTERVAL_MS, doses);
     let reminderSent = false;
     for (const note of notes) {
@@ -930,7 +934,7 @@ export const runHouseholdReminders = async (
     // (no push) as chores are done or doses given, resolved when nothing is
     // left, active again if something comes back (an Undo).
     const digest = await syncDigest(member.uid,
-      dailyDigestFor(person, chores, today, today, doses));
+      dailyDigestFor(person, digestChores, today, today, doses));
     if (digest === "stopped") return result;
     if (digest === "resolved") result.resolvedNotifications++;
     if (digest === "reopened") result.reopenedNotifications++;
