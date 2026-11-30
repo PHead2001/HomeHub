@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { parseQuickAddClauses } from '../../src/lib/dashboard/quick-add';
+import { scanLookupErrorMessage, scanLookupOutcome, scannedShoppingIntent } from '../../src/lib/dashboard/quick-add-scan';
+import { batchBlocker } from '../../src/lib/dashboard/quick-add-preview';
+import { matchLocalIntents } from '../../src/lib/devices/quick-add-local';
 import { parseQuickAdd, splitItems, looksLikeItems, namedPets, foodFromText, type QuickAddContext } from '../../src/lib/dashboard/quick-add';
 import { canSplitChip, describeIntent, joinChips, removeChip, splitChip } from '../../src/lib/dashboard/quick-add-preview';
 import { mileageInText, portionInText, readMileage } from '../../src/lib/dashboard/quick-add-numbers';
 import { householdWallClock } from '../../src/lib/household-zone';
-import { groupContiguous, resultsAnnouncement, indexCacheKey, recentUse, searchScore, withinOneEdit } from '../../src/lib/dashboard/command-search';
+import { forgetPaletteHistory, exactResultHidesGuess, groupContiguous, resultsAnnouncement, indexCacheKey, recentUse, searchScore, withinOneEdit } from '../../src/lib/dashboard/command-search';
 import { redactPersonal } from '../../src/ai/redact';
-import { choreUndoPlan, chunkItemUndos, editStampOf, mergeStampOf, shoppingSavedCopy, itemUndoPlan, maintenanceUndoToast, MAX_ITEM_UNDOS, parseItemUndos, QUICK_ADD_UNDO_GRACE_MS, undoKeptToast } from '../../src/lib/dashboard/quick-add-undo';
+import { batchUndoOffer, batchUndoToast, choreUndoPlan, chunkItemUndos, editStampOf, mergeStampOf, shoppingSavedCopy, itemUndoPlan, maintenanceUndoToast, MAX_ITEM_UNDOS, parseItemUndos, QUICK_ADD_UNDO_GRACE_MS, undoKeptToast } from '../../src/lib/dashboard/quick-add-undo';
 import { intentFromAiParse, mentionsDay, buildAiParseRequest } from '../../src/lib/dashboard/quick-add-ai';
 import { recognitionLanguage, voiceAutoPreview, voiceErrorMessage } from '../../src/lib/dashboard/voice';
 
@@ -430,5 +434,144 @@ describe('QA-9: what quick-add Undo may take back', () => {
     for (const bad of [[], [{ itemId: 'a/b', merged: false, quantity: 1 }], [{ itemId: 'a', merged: 'no', quantity: 1 }], [{ itemId: 'a', merged: false, quantity: 0 }], 'x', Array.from({ length: 21 }, () => ({ itemId: 'a', merged: false, quantity: 1 }))]) {
       assert.equal(parseItemUndos(bad), null);
     }
+  });
+});
+
+describe('QA-25: several things in one sentence', () => {
+  it('splits clauses only when each reads on its own', () => {
+    const both = parseQuickAddClauses('milk and eggs, and remind Sam to take out the trash Tuesday', context);
+    assert.equal(both?.length, 2);
+    assert.ok(both?.[0].kind === 'shopping' && both[0].items.length === 2);
+    assert.ok(both?.[1].kind === 'chore' && both[1].assignee?.uid === 'sam' && both[1].task === 'Take out the trash' && both[1].dueDate === '2026-08-04');
+    const semi = parseQuickAddClauses('vacuum tomorrow; fed maple', context);
+    assert.deepEqual(semi?.map((intent) => intent.kind), ['chore', 'feeding']);
+  });
+  it('leaves single sentences and plain lists alone', () => {
+    assert.equal(parseQuickAddClauses('milk, eggs and bread', context), null);
+    assert.equal(parseQuickAddClauses('milk and eggs', context), null);
+    assert.equal(parseQuickAddClauses('vacuum tomorrow, and xyzzy nothing', context), null);
+  });
+  it('logs every pet a feeding names', () => {
+    const fed = parseQuickAddClauses('fed Maple and Oreo', context);
+    assert.deepEqual(fed?.map((intent) => intent.kind === 'feeding' && intent.pet.id), ['maple', 'oreo']);
+  });
+  it('blocks a stack that needs a choice it does not ask for', () => {
+    assert.equal(batchBlocker([parse('vacuum tomorrow')!], { indexLoading: false, vehicleCount: 0 }), null);
+    assert.match(batchBlocker([parse('vacuum tomorrow')!], { indexLoading: true, vehicleCount: 0 }) ?? '', /Loading/);
+    const reading = { kind: 'maintenance' as const, title: 'Oil change', mileage: 48_000, target: null };
+    assert.match(batchBlocker([reading], { indexLoading: false, vehicleCount: 2 }) ?? '', /vehicle/);
+    const ambiguous = { kind: 'chore' as const, task: 'Mop', dueDate: '2026-08-02', assignee: null, repeat: null, assigneeQuery: 'Sam' };
+    assert.match(batchBlocker([ambiguous], { indexLoading: false, vehicleCount: 0 }) ?? '', /more than one person/);
+  });
+  it('never reads a section that failed to load as none', () => {
+    const stack = [parse('log oil change 48000 miles')!, parse('vacuum tomorrow')!];
+    assert.match(batchBlocker(stack, { indexLoading: false, vehicleCount: 0, failedSections: ['vehicles'] }) ?? '', /Couldn't load your household's vehicles/);
+    // A failure the entries do not depend on blocks nothing.
+    assert.equal(batchBlocker([parse('vacuum tomorrow')!], { indexLoading: false, vehicleCount: 0, failedSections: ['vehicles'] }), null);
+  });
+  it('never turns a clause that reads as nothing into feedings for pets it names', () => {
+    assert.equal(parseQuickAddClauses('fed Maple; gave Oreo his pill', context), null);
+    assert.equal(parseQuickAddClauses('fed Maple and gave Oreo his pill', context), null);
+    const listed = parseQuickAddClauses('fed Maple, Oreo and Rex', context);
+    assert.deepEqual(listed?.map((intent) => intent.kind === 'feeding' && intent.pet.id), ['maple', 'oreo', 'rex']);
+    const clause = parseQuickAddClauses('vacuum tomorrow; fed Maple & Oreo', context);
+    assert.deepEqual(clause?.map((intent) => (intent.kind === 'feeding' ? intent.pet.id : intent.kind)), ['chore', 'maple', 'oreo']);
+  });
+  it('offers one Undo for the shortest window and says what stayed', () => {
+    assert.equal(batchUndoOffer([], 2, 0), null);
+    const milk = { name: 'Milk', expiresAtMs: 10_000 };
+    const oil = { name: 'Oil change', expiresAtMs: 4_000 };
+    assert.deepEqual(batchUndoOffer([milk, oil], 2, 0), { durationMs: 4_000, note: null, live: [milk, oil] });
+    assert.deepEqual(batchUndoOffer([milk], 3, 0), { durationMs: 10_000, note: 'Undo takes back Milk.', live: [milk] });
+    // Windows count from each save: one that ran out while later entries saved is left out.
+    assert.deepEqual(batchUndoOffer([milk, oil], 2, 6_000), { durationMs: 4_000, note: 'Undo takes back Milk.', live: [milk] });
+    assert.equal(batchUndoOffer([milk, oil], 2, 10_000), null);
+    assert.deepEqual(batchUndoToast([{ name: 'Milk', outcome: 'undone' }]), { title: 'Undone', failed: false });
+    const partly = batchUndoToast([{ name: 'Milk', outcome: 'undone' }, { name: 'Vacuum', outcome: 'kept', reason: 'It was completed.' }]);
+    assert.equal(partly.title, 'Partly undone');
+    assert.match(partly.description ?? '', /Vacuum: It was completed\./);
+    assert.equal(batchUndoToast([{ name: 'Milk', outcome: 'failed', reason: 'Offline.' }]).title, "Can't undo");
+  });
+});
+
+describe('QA-24: scan into quick add', () => {
+  it('turns a scanned product into a shopping preview for the Grocery list', () => {
+    const intent = scannedShoppingIntent('oat milk', context.lists);
+    assert.deepEqual(intent, { kind: 'shopping', items: [{ name: 'Oat milk', quantity: 1 }], list: context.lists[0], explicit: true });
+    assert.equal(scannedShoppingIntent(null, context.lists), null);
+    assert.equal(scannedShoppingIntent('Milk', []), null);
+  });
+  it('says a lookup that could not answer is unavailable, never that the product is unknown', () => {
+    const found = scanLookupOutcome({ source: 'open_food_facts', productName: 'oat milk' }, context.lists);
+    assert.ok('intent' in found && found.intent.items[0].name === 'Oat milk');
+    const unavailable = scanLookupOutcome({ source: 'unavailable', productName: null, unavailableReason: 'timeout' }, context.lists);
+    assert.ok('message' in unavailable && /took too long/.test(unavailable.message) && !/No product matches/.test(unavailable.message));
+    const unknown = scanLookupOutcome({ source: 'none', productName: null }, context.lists);
+    assert.ok('message' in unknown && /No product matches/.test(unknown.message));
+    const noList = scanLookupOutcome({ source: 'household', productName: 'Milk' }, []);
+    assert.ok('message' in noList && /no shopping list/.test(noList.message));
+    assert.match(scanLookupErrorMessage({ code: 'rate_limited' }, false) ?? '', /busy/);
+    assert.match(scanLookupErrorMessage(new Error('x'), true) ?? '', /not answering/);
+    assert.equal(scanLookupErrorMessage(new Error('permission'), false), null);
+  });
+});
+
+describe('QA-23: the tablet offers its own room first', () => {
+  it('ranks the tablet room chores first', () => {
+    const chores = [{ id: 'a', title: 'Wipe counters', roomName: 'Bathroom' }, { id: 'b', title: 'Wipe table', roomName: 'Kitchen' }];
+    const sections = { home: true, chores: true, shopping: true, pets: true, calendar: true, maintenance: true } as never;
+    const labels = (room?: string) => matchLocalIntents('wipe', { pets: [], chores, sections, room }).map((intent) => intent.kind === 'complete' && intent.choreId);
+    assert.deepEqual(labels(), ['a', 'b']);
+    assert.deepEqual(labels('kitchen'), ['b', 'a']);
+  });
+});
+
+describe('QA-3 follow-up: shopping verbs flip to chores only on clear day words', () => {
+  it('keeps fractions and short weekday words in items', () => {
+    const bolts = parse('add 3/8 bolts');
+    assert.ok(bolts?.kind === 'shopping' && bolts.items[0].name === '3/8 bolts');
+    const sun = parse('buy sun dried tomatoes');
+    assert.ok(sun?.kind === 'shopping' && sun.items[0].name === 'Sun dried tomatoes');
+    assert.equal(parse('sun dried tomatoes')?.kind, 'shopping');
+    const sat = parse('vacuum on sat');
+    assert.ok(sat?.kind === 'chore' && sat.dueDate === '2026-08-01');
+  });
+  it('leaves the e2e AI-fallback sentence to the AI reader', () => {
+    assert.equal(parse('could sam deal with the recycling, a tuesdayish job'), null);
+    assert.equal(parseQuickAddClauses('could sam deal with the recycling, a tuesdayish job', context), null);
+  });
+});
+
+describe('QA-2 follow-up: when a grocery guess gives way to search', () => {
+  it('only to an exact, non-pantry result', () => {
+    assert.equal(exactResultHidesGuess('eggs', [{ label: 'Eggs', group: 'Shopping' }]), true);
+    assert.equal(exactResultHidesGuess('milk', [{ label: 'Milk', group: 'Pantry' }]), false);
+    assert.equal(exactResultHidesGuess('soap', [{ label: 'Soup', group: 'Shopping' }]), false);
+    assert.equal(exactResultHidesGuess('milk', [{ label: 'Oat milk', group: 'Shopping' }]), false);
+  });
+  it('never guesses a pet, vehicle or asset name', () => {
+    for (const text of ['rex', 'maple', 'civic']) assert.equal(parse(text), null, text);
+  });
+});
+
+describe('palette history is forgotten with the household', () => {
+  it('removes one household, or every household at sign-out', () => {
+    const values = new Map([['homehub.palette.picks.h1', '{}'], ['homehub.palette.items.h1', '{}'], ['homehub.palette.items.h2', '{}'], ['homehub.appearance', 'x']]);
+    const storage = { get length() { return values.size; }, key: (index: number) => [...values.keys()][index] ?? null, removeItem: (key: string) => void values.delete(key) };
+    forgetPaletteHistory(storage, 'h1');
+    assert.deepEqual([...values.keys()], ['homehub.palette.items.h2', 'homehub.appearance']);
+    forgetPaletteHistory(storage, null);
+    assert.deepEqual([...values.keys()], ['homehub.appearance']);
+  });
+});
+
+describe('QA-3: a dated errand stays a chore', () => {
+  it('reads every day the chore parser reads, except the weak forms', () => {
+    assert.equal(parse('pick up dry cleaning this evening')?.kind, 'chore');
+    assert.equal(parse('buy a birthday present on May 3')?.kind, 'chore');
+    assert.equal(parse('pick up dry cleaning tomorrow')?.kind, 'chore');
+    assert.equal(parse('add 3/8 bolts')?.kind, 'shopping');
+    assert.equal(parse('add sun dried tomatoes')?.kind, 'shopping');
+    assert.equal(parse('buy weekend snacks')?.kind, 'shopping');
   });
 });
