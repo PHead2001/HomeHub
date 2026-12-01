@@ -12,6 +12,7 @@
  * not manage members; use `canSeeMemberEmails` before displaying it.
  */
 import type { Household, HouseholdMember, HouseholdMemberStatus, HouseholdPermission, HouseholdRole, User } from '@/lib/types';
+import { memberIsCurrent } from '@/lib/guest-pass';
 
 export type HouseholdPerson = {
   uid: string;
@@ -29,6 +30,8 @@ export type HouseholdPerson = {
    * chore assignees yet (HO-15d): use `assignablePeople` for pickers.
    */
   kind?: 'account' | 'identity';
+  /** The colour slot the member chose (1-8, PR-24); absent: automatic. */
+  color?: number;
 };
 
 /** Shown for someone who has no usable display name. */
@@ -89,14 +92,20 @@ export function personFromMemberRecord(data: Record<string, unknown>, docId?: st
     ...(typeof data.joinedAt === 'string' ? { joinedAt: data.joinedAt } : {}),
     ...(typeof data.email === 'string' && data.email ? { email: data.email } : {}),
     ...(data.kind === 'identity' ? { kind: 'identity' as const } : {}),
+    ...(typeof data.color === 'number' && Number.isInteger(data.color) && data.color >= 1 && data.color <= 8 ? { color: data.color } : {}),
   };
 }
 
-/** Approved, active members (pending people and departing households excluded). */
-export function approvedPeople(records: ReadonlyArray<{ id: string; data: Record<string, unknown> }>): HouseholdPerson[] {
+/**
+ * Approved, active members (pending people, departing households and ended guest passes
+ * excluded). A pass's end is judged by the server's clock: server callers use their own;
+ * a browser passes `clockOffsetMs` (AuthProvider's `serverClockOffsetMs`).
+ */
+export function approvedPeople(records: ReadonlyArray<{ id: string; data: Record<string, unknown> }>, options: { clockOffsetMs?: number } = {}): HouseholdPerson[] {
+  const nowMs = Date.now() + (options.clockOffsetMs ?? 0);
   return records
     // A missing status means active (older records); any other value is not approved.
-    .filter(record => record.data.status === undefined || record.data.status === 'active')
+    .filter(record => memberIsCurrent(record.data, nowMs))
     .map(record => personFromMemberRecord(record.data, record.id))
     .filter((person): person is HouseholdPerson => Boolean(person) && person!.role !== 'newuser' && person!.status === 'active');
 }

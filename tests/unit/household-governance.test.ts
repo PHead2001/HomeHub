@@ -362,3 +362,77 @@ describe('who sees custom permissions (HO-12)', () => {
     assert.equal(canSeeMemberOverrides(null, 'b'), false);
   });
 });
+
+describe('Roles matrix rows (HO-18)', () => {
+  it('every permission has a one-line description, without internal names', async () => {
+    const { householdPermissions, permissionDescriptions } = await import('../../src/lib/permissions');
+    for (const permission of householdPermissions) {
+      const text = permissionDescriptions[permission];
+      assert.ok(text && text.length > 10 && text.length < 110, permission);
+      assert.doesNotMatch(text, /household\.[a-z]|chores\.[a-z]|newuser/, permission);
+    }
+  });
+});
+
+describe('activity filters and invite history (HO-20, HO-22, HO-28)', () => {
+  it('sorts each action into one filter; household-wide changes only under All', async () => {
+    const { auditCategory, filterAuditLogs } = await import('../../src/components/household/household-model');
+    assert.equal(auditCategory('member.role_changed'), 'roles');
+    assert.equal(auditCategory('member.permissions_changed'), 'roles');
+    assert.equal(auditCategory('member.approved'), 'people');
+    assert.equal(auditCategory('member.guest_pass_ended'), 'people');
+    assert.equal(auditCategory('child.created'), 'people');
+    assert.equal(auditCategory('guest.created'), 'people');
+    assert.equal(auditCategory('ownership.transferred'), 'people');
+    assert.equal(auditCategory('invite.generated'), 'invites');
+    assert.equal(auditCategory('device.paired'), 'tablets');
+    assert.equal(auditCategory('pin.set'), 'tablets');
+    assert.equal(auditCategory('household.renamed'), 'other');
+    const logs = [{ action: 'invite.generated' }, { action: 'member.role_changed' }, { action: 'household.renamed' }];
+    assert.equal(filterAuditLogs(logs, 'all').length, 3);
+    assert.deepEqual(filterAuditLogs(logs, 'invites'), [{ action: 'invite.generated' }]);
+    assert.deepEqual(filterAuditLogs(logs, 'tablets'), []);
+  });
+
+  it('keeps every active code and the newest few others', async () => {
+    const { inviteHistory } = await import('../../src/components/household/household-model');
+    const now = new Date('2026-08-01T12:00:00.000Z');
+    const active = { code: 'A', expiresAt: '2026-08-01T12:20:00.000Z', useCount: 0, maxUses: 1 };
+    const old = Array.from({ length: 8 }, (_, i) => ({ code: `O${i}`, expiresAt: '2026-07-01T00:00:00.000Z', useCount: 0, maxUses: 1 }));
+    const { shown, hidden } = inviteHistory([active, ...old], now);
+    assert.deepEqual(shown.map((invite) => invite.code), ['A', 'O0', 'O1', 'O2', 'O3', 'O4']);
+    assert.equal(hidden, 3);
+    assert.equal(inviteHistory([active, ...old], now, true).hidden, 0);
+  });
+
+  it('keeps an active code that the bounded history query cut off', async () => {
+    const { mergeInviteLists, inviteHistory, INVITE_LIST_LIMIT } = await import('../../src/components/household/household-model');
+    const now = new Date('2026-08-01T12:00:00.000Z');
+    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000).toISOString();
+    // The oldest code is still usable; 25 newer ones (used or revoked) fill the history window.
+    const activeOld = { id: 'A', createdAt: at(-20), expiresAt: at(10), useCount: 0, maxUses: 1 };
+    const recent = Array.from({ length: INVITE_LIST_LIMIT }, (_, i) => ({ id: `R${i}`, createdAt: at(-19 + i * 0.5), expiresAt: at(11), useCount: 0, maxUses: 1, revokedAt: at(-1) }))
+      .reverse();
+    const unexpired = [activeOld, ...recent.slice(0, 3)];
+    const merged = mergeInviteLists(recent, unexpired);
+    assert.equal(merged.length, INVITE_LIST_LIMIT + 1, 'each code once');
+    assert.equal(merged[merged.length - 1].id, 'A', 'newest first');
+    assert.ok(inviteHistory(merged, now).shown.some((invite) => invite.id === 'A'), 'the active code is listed');
+    assert.deepEqual(mergeInviteLists([], []), []);
+  });
+
+  it('reads unexpired codes from a cutoff that a fast device clock cannot pass', async () => {
+    const { unexpiredInviteCutoffMs } = await import('../../src/components/household/household-model');
+    const serverNow = Date.parse('2026-08-01T12:00:00.000Z');
+    const expiresAt = serverNow + 60_000; // still redeemable by the server's clock
+    for (const skewMs of [0, 45 * 60_000, 6 * 3_600_000, -3_600_000]) {
+      assert.ok(expiresAt > unexpiredInviteCutoffMs(serverNow + skewMs), `device clock off by ${skewMs} ms`);
+    }
+  });
+
+  it('shows the exact time beside the relative one, in the household zone', async () => {
+    const { absoluteTime } = await import('../../src/components/household/household-model');
+    assert.equal(absoluteTime('2026-08-01T15:05:00.000Z', 'America/Chicago'), 'Aug 1, 10:05 AM');
+    assert.equal(absoluteTime('nope'), '');
+  });
+});

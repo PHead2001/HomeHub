@@ -6,6 +6,7 @@ import {
   createHousehold,
   createInvite,
   deleteHousehold,
+  expireGuestPasses,
   leaveHousehold,
   redeemInvite,
   remindPendingMembers,
@@ -14,6 +15,8 @@ import {
   revokeAllInvites,
   revokeInvite,
   syncMemberProfile,
+  setMemberColor,
+  setMyBirthday,
   transferOwnership,
   updateHouseholdTimeZone,
   updateMemberPermissions,
@@ -105,8 +108,22 @@ export async function updateHouseholdTimeZoneAction(input: { idToken: string; ho
   return manage(input?.idToken, caller => updateHouseholdTimeZone(caller, input.householdId, input.timeZone));
 }
 
-export async function createInviteAction(input: { idToken: string; householdId: string; suggestedRole?: HouseholdRole | null }): Promise<HouseholdActionResult<InviteCode>> {
-  return manage(input?.idToken, caller => createInvite(caller, input.householdId, new Date(), { suggestedRole: input?.suggestedRole }));
+export async function createInviteAction(input: {
+  idToken: string;
+  householdId: string;
+  suggestedRole?: HouseholdRole | null;
+  /** A guest pass (HO-14): 4, 24 or 168 hours from approval as Guest. */
+  guestPassHours?: number | null;
+}): Promise<HouseholdActionResult<InviteCode>> {
+  return manage(input?.idToken, caller => createInvite(caller, input.householdId, new Date(), {
+    suggestedRole: input?.suggestedRole,
+    guestPassHours: input?.guestPassHours,
+  }));
+}
+
+/** Removes guest passes that have ended (HO-14); any approved member may trigger it. */
+export async function expireGuestPassesAction(input: { idToken: string; householdId: string }): Promise<HouseholdActionResult<{ count: number }>> {
+  return manage(input?.idToken, caller => expireGuestPasses(caller, input.householdId));
 }
 
 export async function revokeInviteAction(input: { idToken: string; householdId: string; code: string }): Promise<HouseholdActionResult<{ code: string }>> {
@@ -160,4 +177,14 @@ export async function householdServerTimeAction(input: { idToken: string }): Pro
  */
 export async function syncMyMemberProfileAction(input: { idToken: string; householdId: string }): Promise<HouseholdActionResult<MemberProfileSync>> {
   return manage(input?.idToken, caller => syncMemberProfile(caller, input.householdId));
+}
+
+/** PR-24: your own member colour (or, for an owner or admin, another member's when two clash). */
+export async function setMemberColorAction(input: { idToken: string; householdId: string; memberUid?: string | null; color: number | null }): Promise<HouseholdActionResult<{ color: number | null }>> {
+  return manage(input?.idToken, caller => setMemberColor(caller, input.householdId, input.memberUid ?? null, input.color));
+}
+
+/** PR-25: your own opt-in birthday (month and day), or null to remove it. */
+export async function setMyBirthdayAction(input: { idToken: string; householdId: string; birthday: { month: number; day: number } | null }): Promise<HouseholdActionResult<{ birthday: { month: number; day: number } | null }>> {
+  return manage(input?.idToken, caller => setMyBirthday(caller, input.householdId, input.birthday));
 }

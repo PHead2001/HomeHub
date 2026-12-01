@@ -356,6 +356,10 @@ const AUDIT_LABELS: Record<string, string> = {
   'member.removed': 'Removed a member',
   'member.left': 'Left the household',
   'member.request_cancelled': 'Cancelled a request to join',
+  'member.guest_pass_ended': 'Guest pass ended; access removed',
+  'guest.created': 'Added a tablet guest pass',
+  'guest.removed': 'Removed a tablet guest pass',
+  'member.color_changed': "Changed a member's colour",
   'ownership.transferred': 'Transferred ownership',
   'device.code_created': 'Created a wall-tablet code',
   'device.repair_code_created': 'Created a code to re-pair a wall tablet',
@@ -424,13 +428,93 @@ export function describeAuditAction(log: Pick<AuditLog, 'action' | 'details'>): 
     if (parts.length > 0) return `Customized permissions: ${parts.join('; ')}`;
   }
   if (log.action === 'member.approved' && typeof details.role === 'string') {
-    return `Approved a member as ${roleLabel(details.role as HouseholdRole)}`;
+    const pass = typeof details.accessUntil === 'string' && details.accessUntil ? ' with a guest pass' : '';
+    return `Approved a member as ${roleLabel(details.role as HouseholdRole)}${pass}`;
   }
   if (log.action === 'member.removed' && details.pending === true) return 'Denied a request to join';
   if (log.action === 'pet.deleted' && typeof details.petName === 'string' && details.petName.trim()) return `Deleted the pet ${details.petName.trim()}`;
   if (base) return base;
   const words = log.action.replace(/[._]+/g, ' ').trim();
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : 'Household activity';
+}
+
+/** Activity filters (HO-28). */
+export type AuditFilter = 'all' | 'people' | 'invites' | 'roles' | 'tablets';
+
+export const AUDIT_FILTERS: ReadonlyArray<{ value: AuditFilter; label: string }> = [
+  { value: 'all', label: 'All' },
+  { value: 'people', label: 'People' },
+  { value: 'invites', label: 'Invites' },
+  { value: 'roles', label: 'Roles and permissions' },
+  { value: 'tablets', label: 'Tablets' },
+];
+
+/** Which filter an activity entry belongs to; household-wide changes (rename, time zone, pets) show under All only. */
+export function auditCategory(action: string): Exclude<AuditFilter, 'all'> | 'other' {
+  if (action === 'member.role_changed' || action === 'member.permissions_changed') return 'roles';
+  if (action.startsWith('invite.')) return 'invites';
+  if (action.startsWith('device.') || action.startsWith('pin.')) return 'tablets';
+  if (action.startsWith('member.') || action === 'ownership.transferred' || action.startsWith('child.') || action.startsWith('guest.')) return 'people';
+  return 'other';
+}
+
+export function filterAuditLogs<T extends Pick<AuditLog, 'action'>>(logs: readonly T[], filter: AuditFilter): T[] {
+  return filter === 'all' ? [...logs] : logs.filter((log) => auditCategory(log.action) === filter);
+}
+
+/** Entries the Activity tab reads per page; "Load more" asks for the next page (HO-22). */
+export const AUDIT_PAGE_SIZE = 50;
+/**
+ * Newest invite codes the Invite Codes tab reads as history (HO-22). Codes that can still
+ * be redeemed are read by a second, unbounded query (`expiresAt` in the future), so a burst
+ * of new codes never pushes an active one out of the list.
+ */
+export const INVITE_LIST_LIMIT = 25;
+
+/**
+ * How far before the device's time the unexpired-codes query starts (one day): a device
+ * clock that runs ahead of the server's by less than that never hides a code the server
+ * would still accept. Codes last 30 minutes and expired ones are removed by TTL, so the
+ * extra codes read are few.
+ */
+export const UNEXPIRED_INVITE_MARGIN_MS = 24 * 60 * 60 * 1000;
+
+/** The `expiresAt >` cutoff for the unexpired-codes query, from the device's time. */
+export const unexpiredInviteCutoffMs = (deviceNowMs: number): number => deviceNowMs - UNEXPIRED_INVITE_MARGIN_MS;
+
+/** The bounded history and the still-unexpired codes as one list, each code once, newest first. */
+export function mergeInviteLists<T extends { id: string; createdAt: string }>(recent: readonly T[], unexpired: readonly T[]): T[] {
+  const byId = new Map<string, T>();
+  for (const invite of recent) byId.set(invite.id, invite);
+  // The unexpired listener's copy wins: both read the same document, and it is the one
+  // that is never cut off by the history limit.
+  for (const invite of unexpired) byId.set(invite.id, invite);
+  return [...byId.values()].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+}
+/** Used, expired or revoked codes shown before "Show older" (HO-20). */
+export const INVITE_HISTORY_SHOWN = 5;
+
+/**
+ * The invite list (HO-20): every active code, then the newest few that can no longer be
+ * used; the rest wait behind "Show older".
+ */
+export function inviteHistory<T extends Pick<InviteCode, 'revokedAt' | 'expiresAt' | 'maxUses' | 'useCount'>>(
+  invites: readonly T[],
+  now: Date,
+  showAll = false,
+  keep = INVITE_HISTORY_SHOWN,
+): { shown: T[]; hidden: number } {
+  const active = invites.filter((invite) => isActiveInvite(invite, now));
+  const inactive = invites.filter((invite) => !isActiveInvite(invite, now));
+  const kept = showAll ? inactive : inactive.slice(0, keep);
+  return { shown: [...active, ...kept], hidden: inactive.length - kept.length };
+}
+
+/** The exact time of an entry, shown beside "2 hours ago" (HO-20: not hover-only). */
+export function absoluteTime(iso: string, timeZone?: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('en-US', { timeZone: timeZone || undefined, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(date);
 }
 
 /**

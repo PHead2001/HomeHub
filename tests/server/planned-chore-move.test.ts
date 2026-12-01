@@ -43,6 +43,20 @@ after(async () => {
 });
 
 describe('moving a planned day of a repeating chore', () => {
+  test('a guest whose pass has ended is no assignee and takes no rotation turn, even before the sweep (HO-14)', async () => {
+    await house().collection('members').doc('pm-guest').set({ uid: 'pm-guest', role: 'guest', status: 'active', displayName: 'Vee', accessUntil: Timestamp.fromDate(new Date(NOW.getTime() - 1000)) });
+    await house().collection('members').doc('pm-member').set({ uid: 'pm-member', role: 'member', status: 'active', displayName: 'Max' });
+    await house().collection('chore-templates').doc('guest-only').set({ task: 'Water', assignedToUid: 'pm-guest', roomIds: [], recurrence: { frequency: 'daily' } });
+    assert.equal(await code(movePlannedOccurrence(adminDb, HOUSE, { templateId: 'guest-only', roomId: 'general', day: FAR, toDay: '2027-01-12' }, NOW, 'pm-owner')), 'invalid');
+    await house().collection('chore-templates').doc('turns').set({
+      task: 'Dishes', assignedToUid: 'pm-guest', roomIds: [], recurrence: { frequency: 'daily' },
+      rotation: ['pm-guest', 'pm-member'], rotationStart: '2027-01-10',
+    });
+    // Day 0 of the rotation is the guest's turn: it passes to the next person.
+    const outcome = await movePlannedOccurrence(adminDb, HOUSE, { templateId: 'turns', roomId: 'general', day: FAR, toDay: '2027-01-12' }, NOW, 'pm-owner');
+    assert.equal((await chores().doc(outcome.choreId).get()).get('assignedToUid'), 'pm-member');
+  });
+
   test('creates the occurrence with upkeep\'s id and fields, due on the new day; upkeep never makes the old day again', async () => {
     const outcome = await movePlannedOccurrence(adminDb, HOUSE, { templateId: 'trash', roomId: 'general', day: FAR, toDay: '2027-01-12' }, NOW, 'pm-owner');
     const id = occurrenceChoreId('trash', 'general', FAR);
