@@ -14,8 +14,8 @@ import { ChorePauseError, pauseChoresAs, type PauseOutcome } from '@/lib/server/
 import { ChoreProofError, reviewChoreProofAs, submitChoreProofAs, type ProofBucket } from '@/lib/server/chore-proof';
 import { adminStorageBucket } from '@/lib/server/firebase-admin';
 import type { ReviewOutcome, SubmitOutcome } from '@/lib/chores/proof';
-import { ChoreSwapError, answerSwapAs, offerSwapAs } from '@/lib/server/chore-swap';
-import type { AnswerOutcome, OfferOutcome } from '@/lib/chores/swap';
+import { ChoreSwapError, answerSwapAs, listSwapOffersAs, offerSwapAs } from '@/lib/server/chore-swap';
+import type { AnswerOutcome, ListedSwapOffer, OfferOutcome } from '@/lib/chores/swap';
 
 // functions/ pins its own firebase-admin version; the Firestore calls used are
 // identical across versions, so the instance is passed through untyped.
@@ -221,11 +221,25 @@ export async function offerChoreSwap(input: ChoreActionContext & { myChoreId: st
   }
 }
 
-/** Accepts or declines a swap offered to you, or cancels one you offered. */
+/**
+ * Accepts or declines a swap offered to you, or cancels one you offered. Accepting needs
+ * `chores.complete`; declining and withdrawing need only an approved membership (and to be
+ * the person the offer names), so an offer that can no longer be accepted can be cleared.
+ */
 export async function answerChoreSwap(input: ChoreActionContext & { offerId: string; answer: 'accept' | 'decline' | 'cancel' }): Promise<ChoreActionResult<AnswerOutcome>> {
   try {
-    const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, 'chores.complete');
+    const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, input?.answer === 'accept' ? 'chores.complete' : undefined);
     return { ok: true, data: await answerSwapAs(adminDb, user.householdId, { uid: user.uid }, input, upkeepNow()) };
+  } catch (error) {
+    return swapFailure(error);
+  }
+}
+
+/** Your open swap offers, sent and received, for the Chores page's Swap offers list. */
+export async function listChoreSwaps(input: ChoreActionContext): Promise<ChoreActionResult<{ offers: ListedSwapOffer[] }>> {
+  try {
+    const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId });
+    return { ok: true, data: { offers: await listSwapOffersAs(adminDb, user.householdId, { uid: user.uid }, upkeepNow()) } };
   } catch (error) {
     return swapFailure(error);
   }

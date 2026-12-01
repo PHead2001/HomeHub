@@ -6,7 +6,7 @@ import {
   initializeTestEnvironment,
   type RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
+import { Timestamp, doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
 
 // CH-31: swap offers are written only by the server; the two people in one and members
 // who may edit chores read it.
@@ -20,6 +20,8 @@ const users = {
   sam: { uid: 'csr-sam', email: 'csr.sam@example.test' },
   ada: { uid: 'csr-ada', email: 'csr.ada@example.test' },
   kid: { uid: 'csr-kid', email: 'csr.kid@example.test' },
+  guest: { uid: 'csr-guest', email: 'csr.guest@example.test' },
+  pastGuest: { uid: 'csr-past-guest', email: 'csr.past-guest@example.test' },
 } satisfies Record<string, Identity>;
 
 const offerRef = (user: Identity, id = 'offer-1') => doc(environment.authenticatedContext(user.uid, { email: user.email }).firestore(), 'households', HOUSE, 'chore-swaps', id);
@@ -37,6 +39,12 @@ before(async () => {
       await setDoc(doc(db, 'households', HOUSE, 'members', user.uid), { uid: user.uid, role, status: 'active', displayName: user.uid });
     }
     await setDoc(doc(db, 'households', HOUSE, 'chore-swaps', 'offer-1'), offer);
+    // Guests on a pass (HO-14) who may tick chores can take part in swaps while the pass runs.
+    const hour = 60 * 60 * 1000;
+    for (const [user, until] of [[users.guest, Date.now() + 24 * hour], [users.pastGuest, Date.now() - hour]] as const) {
+      await setDoc(doc(db, 'households', HOUSE, 'members', user.uid), { uid: user.uid, role: 'guest', status: 'active', displayName: user.uid, accessUntil: Timestamp.fromMillis(until), permissions: { 'chores.complete': true } });
+      await setDoc(doc(db, 'households', HOUSE, 'chore-swaps', `to-${user.uid}`), { ...offer, toUid: user.uid });
+    }
   });
 });
 
@@ -50,6 +58,11 @@ describe('chore swap offers (CH-31)', () => {
     await assertSucceeds(getDoc(offerRef(users.ada)));
     await assertSucceeds(getDoc(offerRef(users.owner)));
     await assertFails(getDoc(offerRef(users.kid)));
+  });
+
+  test('a guest in the offer reads it while their pass runs, not after it ends', async () => {
+    await assertSucceeds(getDoc(offerRef(users.guest, `to-${users.guest.uid}`)));
+    await assertFails(getDoc(offerRef(users.pastGuest, `to-${users.pastGuest.uid}`)));
   });
 
   test('no client writes one, not even the people in it', async () => {

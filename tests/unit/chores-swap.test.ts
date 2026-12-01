@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { SWAP_REFUSED, isUpForGrabs, maySwapAway, readSwapOffer, swapTargets } from '../../src/lib/chores/swap';
+import { SWAP_REFUSED, isUpForGrabs, maySwapAsMember, maySwapAway, openSwapOffers, readSwapOffer, swapAssignee, swapTargets } from '../../src/lib/chores/swap';
 import type { ChoreRecord } from '../../src/lib/chores/dates';
 import { earnsPoints } from '../../functions/src/shared/chore-points';
 
@@ -52,5 +52,49 @@ describe('up for grabs and swaps (CH-31)', () => {
     assert.match(rules, /match \/chore-swaps\/\{offerId\} \{[\s\S]*?allow write: if false;/);
     const server = readFileSync(resolve(process.cwd(), 'src/lib/server/chore-swap.ts'), 'utf8');
     assert.match(server, /deepLink: `\/chores\?swap=\$\{offerId\}`/);
+  });
+
+  it('who may take part: approved accounts that may tick chores, guests while their pass runs (same clock as the caller)', () => {
+    const now = Date.parse('2026-11-27T18:00:00Z');
+    const until = new Date(now + 60 * 60 * 1000).toISOString();
+    assert.equal(maySwapAsMember({ role: 'member', status: 'active' }, now), true);
+    assert.equal(maySwapAsMember({ role: 'child', status: 'active' }, now), true);
+    assert.equal(maySwapAsMember({ role: 'guest', status: 'active', accessUntil: until, permissions: { 'chores.complete': true } }, now), true);
+    assert.equal(maySwapAsMember({ role: 'guest', status: 'active', accessUntil: until, permissions: { 'chores.complete': true } }, now + 2 * 60 * 60 * 1000), false, 'pass ended');
+    assert.equal(maySwapAsMember({ role: 'guest', status: 'active', accessUntil: until }, now), false, 'a guest cannot tick chores by default');
+    assert.equal(maySwapAsMember({ role: 'member', status: 'active', permissions: { 'chores.complete': false } }, now), false);
+    assert.equal(maySwapAsMember({ role: 'child', status: 'active', kind: 'identity' }, now), false, 'kid profile');
+    assert.equal(maySwapAsMember({ role: 'newuser', status: 'pending' }, now), false);
+    assert.equal(maySwapAsMember({ role: 'member', status: 'deleting' }, now), false);
+    assert.equal(maySwapAsMember(null, now), false);
+  });
+
+  it('whose a chore is follows the shared assignee rule: email-only records count, a contradicted uid does not', () => {
+    const people = [{ uid: 'sam', email: 'sam@example.test' }, { uid: 'ada', email: 'ada@example.test' }, { uid: 'max', email: null }];
+    assert.equal(swapAssignee({ assignedToUid: 'sam' }, people), 'sam');
+    assert.equal(swapAssignee({ assignedToEmail: 'SAM@example.test' }, people), 'sam');
+    assert.equal(swapAssignee({ assignedToUid: 'sam', assignedToEmail: 'ada@example.test' }, people), 'ada');
+    assert.equal(swapAssignee({ assignedToUid: 'sam', assignedToEmail: 'gone@example.test' }, people), null);
+    assert.equal(swapAssignee({ assignedToUid: 'max', assignedToEmail: 'max@example.test' }, people), 'max', 'email unknown to the reader: the uid decides');
+    assert.equal(swapAssignee({ assignedToUid: 'left' }, people), null);
+    assert.equal(swapAssignee({ assignedToUid: '' }, people), null);
+  });
+
+  it('open offers are pending and not expired', () => {
+    const offers = [
+      { id: 'a', status: 'pending' as const, expiresAt: '2026-11-30T00:00:00.000Z' },
+      { id: 'b', status: 'pending' as const, expiresAt: '2026-11-26T00:00:00.000Z' },
+      { id: 'c', status: 'declined' as const, expiresAt: '2026-11-30T00:00:00.000Z' },
+    ];
+    assert.deepEqual(openSwapOffers(offers, '2026-11-27T00:00:00.000Z').map(offer => offer.id), ['a']);
+  });
+
+  it('the page lists your open offers so a sent one can be withdrawn, and only accepting needs chores.complete', () => {
+    const page = readFileSync(resolve(process.cwd(), 'src/components/chore-chart-client.tsx'), 'utf8');
+    assert.match(page, /<SwapOffersList offers=\{swapOffers\}/);
+    assert.match(page, /listSwapsOnServer\(/);
+    const actions = readFileSync(resolve(process.cwd(), 'src/app/chores/actions.ts'), 'utf8');
+    assert.match(actions, /input\?\.answer === 'accept' \? 'chores\.complete' : undefined/);
+    assert.match(actions, /export async function listChoreSwaps/);
   });
 });

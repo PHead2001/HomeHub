@@ -10,7 +10,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Label } from '@/components/ui/label';
 import { db } from '@/lib/firebase';
 import { choreDueKey, dayFromKey, type ChoreRecord } from '@/lib/chores/dates';
-import { readSwapOffer, type SwapOffer } from '@/lib/chores/swap';
+import { readSwapOffer, type ListedSwapOffer, type SwapOffer } from '@/lib/chores/swap';
 import type { HouseholdPerson } from '@/lib/member-directory';
 import { memberName } from './assignee-select';
 
@@ -135,5 +135,42 @@ export function SwapAnswerDialog({ householdId, offerId, currentUid, onClose, on
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * CH-31: your open swap offers at the top of To Do, sent and received, so an offer can be
+ * withdrawn or answered without its notification (also after a reload). Each opens the
+ * Chore swap dialog.
+ */
+export function SwapOffersList({ offers, currentUid, onOpen }: {
+  offers: readonly ListedSwapOffer[];
+  currentUid: string;
+  onOpen: (offerId: string) => void;
+}) {
+  if (offers.length === 0) return null;
+  return (
+    <section aria-labelledby="swap-offers-heading" className="mb-3 rounded-md border p-3">
+      <h3 id="swap-offers-heading" className="mb-2 flex items-center gap-2 text-sm font-semibold">
+        <ArrowLeftRight aria-hidden className="h-4 w-4" /> Swap offers
+      </h3>
+      <ul className="space-y-2">
+        {offers.map(offer => {
+          const sent = offer.fromUid === currentUid;
+          return (
+            <li key={offer.id} className="flex items-center gap-3">
+              <span className="min-w-0 flex-1 text-sm">
+                {sent
+                  ? `You offered ${offer.fromTask} for ${offer.toName || 'their'}'s ${offer.toTask}.`
+                  : `${offer.fromName || 'Someone'} does ${offer.toTask} if you do ${offer.fromTask}.`}
+              </span>
+              <Button variant="outline" size="sm" className="min-h-[var(--target-min)]" onClick={() => onOpen(offer.id)}>
+                {sent ? 'Withdraw…' : 'Answer…'}
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }

@@ -9,6 +9,9 @@
  *   accepts or declines. The server swaps the two assignees only while both chores are
  *   still open and still assigned as offered, and the offer is pending and not expired.
  */
+import { resolveAssigneeUid, type AssigneePerson, type AssigneeRecord } from '@functions/shared/assignee';
+import { getMemberPermissions } from '@/lib/permissions';
+import type { HouseholdMember } from '@/lib/types';
 import type { ChoreRecord } from './dates';
 
 /** The Add Chore "Who" value for a chore anyone may do. */
@@ -57,6 +60,34 @@ export function swapTargets<T extends Pick<ChoreRecord, 'id' | 'isCompleted' | '
     .sort((a, b) => (a.originalDueDate || '').localeCompare(b.originalDueDate || '') || a.task.localeCompare(b.task));
 }
 
+/**
+ * Whether a membership record may take part in a swap (offer, be asked, accept): an
+ * account (not a kid or tablet-pass profile, `kind: 'identity'`) whose effective
+ * permissions at `nowMs` include `chores.complete`. That is the household's own
+ * definition of an approved member (`getMemberPermissions`: active, approved role,
+ * guests included while their pass runs) plus the right the swap actions need.
+ */
+export function maySwapAsMember(member: Record<string, unknown> | null | undefined, nowMs: number): boolean {
+  if (!member || member.kind === 'identity') return false;
+  return getMemberPermissions(member as Pick<HouseholdMember, 'role' | 'status' | 'permissions'>, nowMs)['chores.complete'] === true;
+}
+
+/**
+ * Whose a chore is for a swap, by the shared assignee rule
+ * (`functions/src/shared/assignee.ts`): an older record carrying an email is matched by
+ * the email on the members' contact documents, and a uid that email contradicts is stale.
+ * Null when unassigned or assigned to nobody among `people`.
+ */
+export const swapAssignee = (chore: AssigneeRecord, people: readonly AssigneePerson[]): string | null =>
+  resolveAssigneeUid({ assignedToUid: chore.assignedToUid, assignedToEmail: chore.assignedToEmail }, people);
+
+/** The offers still open at `nowIso`: pending and not expired. */
+export const openSwapOffers = <T extends Pick<SwapOffer, 'status' | 'expiresAt'>>(offers: readonly T[], nowIso: string): T[] =>
+  offers.filter(offer => offer.status === 'pending' && offer.expiresAt > nowIso);
+
+/** An open offer as the Chores page lists it (CH-31): the offers you sent and the ones waiting for you. */
+export type ListedSwapOffer = SwapOffer & { id: string };
+
 /** Reads a stored offer, or null. */
 export function readSwapOffer(value: unknown): SwapOffer | null {
   if (!value || typeof value !== 'object') return null;
@@ -84,8 +115,8 @@ export const SWAP_REFUSED: Record<string, string> = {
   'not-theirs': 'That chore is not assigned to someone who can answer.',
   'same-person': 'Both chores are already yours.',
   'kid-profile': 'Kid profiles cannot answer swaps.',
-  'not-member': 'Swaps are only between members with an approved account.',
-  'too-many': `You already have ${MAX_PENDING_SWAPS} swap offers waiting. Wait for an answer or withdraw one first.`,
+  'not-member': 'Swaps are only between members with an approved account who may tick chores.',
+  'too-many': `You already have ${MAX_PENDING_SWAPS} swap offers waiting. Wait for an answer, or withdraw one under Swap offers in To Do.`,
   done: 'One of those chores is already done.',
   'not-for-you': 'This swap is not yours to answer.',
   answered: 'This swap was already answered.',

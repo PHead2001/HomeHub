@@ -48,9 +48,9 @@ import { oneTimeChoreRooms } from '@/lib/chores/add-chore';
 import { mayRemoveChore, splitOpenChoresOnTemplateDelete, templateRights } from '@/lib/chores/rights';
 import { needsPhotoProof, pendingProofs, readProof } from '@/lib/chores/proof';
 import { PhotoProofDialog, ProofReviewList } from '@/components/chores/photo-proof';
-import { OfferSwapDialog, SwapAnswerDialog } from '@/components/chores/swap-dialogs';
-import { ANYONE, swapTargets } from '@/lib/chores/swap';
-import { SWAP_REFUSED, answerSwapOnServer, offerSwapOnServer } from '@/lib/chores/swap-client';
+import { OfferSwapDialog, SwapAnswerDialog, SwapOffersList } from '@/components/chores/swap-dialogs';
+import { ANYONE, swapTargets, type ListedSwapOffer } from '@/lib/chores/swap';
+import { SWAP_REFUSED, answerSwapOnServer, listSwapsOnServer, offerSwapOnServer } from '@/lib/chores/swap-client';
 import { PauseChoresDialog } from '@/components/chores/pause-dialog';
 import { pauseChoresOnServer, pauseMessage, type PauseRequest } from '@/lib/chores/pause-client';
 import { isQuietAt, readQuietHours } from '@/lib/devices/quiet-hours';
@@ -800,14 +800,36 @@ export function ChoreChartClient() {
     celebrate('celebrate');
   }, [currentUser, today, rooms, celebrate]);
 
-  // CH-31: swaps. The offer is answered from its notification (`/chores?swap=<offerId>`).
-  const swapOfferId = searchParams.get('swap');
+  // CH-31: swaps. An offer is answered from its notification (`/chores?swap=<offerId>`) or
+  // from Swap offers at the top of To Do, which lists your open offers, sent and received,
+  // so you can withdraw one you sent (also after a reload).
+  const [swapOffers, setSwapOffers] = useState<ListedSwapOffer[]>([]);
+  const [openedSwapId, setOpenedSwapId] = useState<string | null>(null);
+  const swapOfferId = openedSwapId ?? searchParams.get('swap');
+  const swapHouseholdId = currentUser?.householdId;
+  const refreshSwapOffers = useCallback(async () => {
+    if (!swapHouseholdId) return;
+    const result = await listSwapsOnServer(swapHouseholdId);
+    if (result.ok) setSwapOffers(result.data.offers);
+  }, [swapHouseholdId]);
+  useEffect(() => {
+    if (!swapHouseholdId) return;
+    let live = true;
+    void listSwapsOnServer(swapHouseholdId).then(result => {
+      if (live && result.ok) setSwapOffers(result.data.offers);
+    });
+    return () => { live = false; };
+  }, [swapHouseholdId]);
   const closeSwapOffer = useCallback(() => {
+    setOpenedSwapId(null);
     const params = new URLSearchParams(window.location.search);
-    params.delete('swap');
-    const search = params.toString();
-    window.history.replaceState(null, '', `${window.location.pathname}${search ? `?${search}` : ''}`);
-  }, []);
+    if (params.has('swap')) {
+      params.delete('swap');
+      const search = params.toString();
+      window.history.replaceState(null, '', `${window.location.pathname}${search ? `?${search}` : ''}`);
+    }
+    void refreshSwapOffers();
+  }, [refreshSwapOffers]);
   const handleOfferSwap = useCallback(async (mine: ChoreRecord, theirs: ChoreRecord) => {
     const householdId = currentUser?.householdId;
     if (!householdId) return false;
@@ -822,8 +844,9 @@ export function ChoreChartClient() {
     }
     const person = theirs.assignedToUid ? usersByUid.get(theirs.assignedToUid) : undefined;
     toast({ title: 'Swap offered', description: `${person ? memberName(person) : 'They'} can say yes or no from their notifications.` });
+    void refreshSwapOffers();
     return true;
-  }, [currentUser?.householdId, toast, usersByUid]);
+  }, [currentUser?.householdId, toast, usersByUid, refreshSwapOffers]);
   const handleAnswerSwap = useCallback(async (offerId: string, answer: 'accept' | 'decline' | 'cancel') => {
     const householdId = currentUser?.householdId;
     if (!householdId) return false;
@@ -1691,6 +1714,7 @@ export function ChoreChartClient() {
                       You can see chores here but not tick them. Ask an admin if you should.
                     </p>
                   )}
+                  <SwapOffersList offers={swapOffers} currentUid={currentUser.uid} onOpen={setOpenedSwapId} />
                   {capabilities.canEdit && currentUser.householdId && (
                     <ProofReviewList
                       chores={pendingProofs(assignedChores)}

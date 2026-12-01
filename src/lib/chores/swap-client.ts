@@ -2,9 +2,9 @@
  * The client side of chore swaps (CH-31): the server actions with the signed-in
  * user's ID token. Offline nothing is queued.
  */
-import { answerChoreSwap, offerChoreSwap } from '@/app/chores/actions';
+import { answerChoreSwap, listChoreSwaps, offerChoreSwap } from '@/app/chores/actions';
 import { auth } from '@/lib/firebase';
-import type { AnswerOutcome, OfferOutcome } from './swap';
+import type { AnswerOutcome, ListedSwapOffer, OfferOutcome } from './swap';
 
 export { SWAP_REFUSED } from './swap';
 
@@ -29,3 +29,5 @@ export const offerSwapOnServer = (householdId: string, myChoreId: string, theirC
 export const answerSwapOnServer = (householdId: string, offerId: string, answer: 'accept' | 'decline' | 'cancel'): Promise<Result<AnswerOutcome>> =>
   run(idToken => answerChoreSwap({ idToken, householdId, offerId, answer }));
 
+export const listSwapsOnServer = (householdId: string): Promise<Result<{ offers: ListedSwapOffer[] }>> =>
+  run(idToken => listChoreSwaps({ idToken, householdId }));
