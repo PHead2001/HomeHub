@@ -193,14 +193,28 @@ describe('photo proof for kids (CH-30)', () => {
       [neverSent, '2026-11-27T18:00:00.000Z'],
       [fresh, '2026-11-28T11:30:00.000Z'],
     ]);
+    // More unused photos than one listing page: the sweep walks every page.
+    for (let index = 0; index < 205; index++) {
+      const extra = upload('dishes-tomorrow', kid.uid, {}, `OlDpHoTo${String(index).padStart(4, '0')}`);
+      created.set(extra, '2026-11-27T18:00:00.000Z');
+    }
+    let pages = 0;
     const sweepBucket: ProofSweepBucket = {
-      getFiles: async ({ prefix }) => [[...files.keys()].filter(name => name.startsWith(prefix)).map(name => ({
-        name,
-        metadata: { timeCreated: created.get(name) },
-        delete: async () => { deleted.push(name); files.delete(name); },
-      }))],
+      getFiles: async ({ prefix, maxResults = 1000, pageToken }) => {
+        pages++;
+        // Listed in name order, continuing after the page token (the last name), as GCS does.
+        const names = [...files.keys()].filter(name => name.startsWith(prefix) && (!pageToken || name > pageToken)).sort();
+        const page = names.slice(0, maxResults);
+        const next = names.length > maxResults ? { prefix, maxResults, pageToken: page[page.length - 1] } : null;
+        return [page.map(name => ({
+          name,
+          metadata: { timeCreated: created.get(name) },
+          delete: async () => { deleted.push(name); files.delete(name); },
+        })), next];
+      },
     };
-    assert.equal(await sweepOrphanProofPhotos(adminDb, sweepBucket, HOUSE, new Date('2026-11-28T12:00:00Z')), 2);
+    assert.equal(await sweepOrphanProofPhotos(adminDb, sweepBucket, HOUSE, new Date('2026-11-28T12:00:00Z')), 207);
+    assert.ok(pages >= 2, 'more than one page');
     assert.equal(files.has(waiting), true, 'the waiting photo stays');
     assert.equal(files.has(fresh), true, 'a send may still be on its way');
     assert.equal(files.has(deletedChore), false);

@@ -168,9 +168,9 @@ export function ProofReviewList({ chores, householdId, currentUid, onReviewed }:
               <p className="text-xs text-muted-foreground">{proof.submittedByName || 'A kid'} sent a photo · {format(new Date(proof.submittedAt), 'EEE, MMM d, h:mm a')}</p>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               {url && <img src={url} alt={`Photo for ${chore.task}`} className="mt-2 max-h-56 w-full rounded-md object-contain" />}
-              {url === null && <p className="mt-1 text-xs text-destructive">The photo could not be loaded.</p>}
+              {url === null && <p className="mt-1 text-xs text-destructive">The photo could not be loaded. Try again.</p>}
               <div className="mt-2 flex flex-wrap gap-2">
-                {proof.photoPath && url === undefined && <Button size="sm" variant="outline" onClick={() => void show(proof.photoPath!)}>View photo</Button>}
+                {proof.photoPath && !url && <Button size="sm" variant="outline" onClick={() => void show(proof.photoPath!)}>{url === null ? 'Try again' : 'View photo'}</Button>}
                 {!own && proof.photoPath && (
                   <>
                     <Button size="sm" disabled={busy === chore.id} onClick={() => void review(chore, proof.photoPath!, true)}><Check className="mr-1 h-4 w-4" /> Approve</Button>

@@ -4,6 +4,8 @@ import { resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { PHOTO_REFUSAL, isProofPathFor, needsPhotoProof, pendingProofs, proofPath, readProof } from '../../src/lib/chores/proof';
 import { chorePoints } from '../../src/lib/chores/stats';
+import { collapseMissedRecurring } from '../../src/lib/chores/list';
+import type { ChoreRecord } from '../../src/lib/chores/dates';
 import { awaitingPhotoReview } from '../../functions/src/shared/missed';
 import { photoWaitingInWeek } from '../../functions/src/shared/chore-points';
 import { ORPHAN_PROOF_GRACE_MS, orphanProofPhotos, proofPhotoChoreId } from '../../functions/src/shared/proof-photos';
@@ -122,5 +124,24 @@ describe('photo proof for kids (CH-30)', () => {
     ]);
     const upkeep = readFileSync(resolve(process.cwd(), 'functions/src/index.ts'), 'utf8');
     assert.match(upkeep, /await sweepOrphanProofPhotos\(db, proofBucket,/);
+  });
+
+  it('never folds a day with a photo into a later day\'s missed count, so a photo sent back can be sent again', () => {
+    const day = (id: string, originalDueDate: string, proof?: unknown) => ({
+      id, task: 'Dishes', templateId: 'dishes', roomIds: ['kitchen'], assignedToUid: 'kid', isCompleted: false, dueDate: '', originalDueDate, ...(proof ? { proof } : {}),
+    }) as unknown as ChoreRecord;
+    const entries = collapseMissedRecurring([
+      day('mon', '2026-11-23'),
+      day('tue', '2026-11-24', { status: 'rejected', submittedByUid: 'kid', submittedAt: '2026-11-24T18:00:00.000Z', photoPath: null }),
+      day('wed', '2026-11-25', { status: 'pending', submittedByUid: 'kid', submittedAt: '2026-11-25T18:00:00.000Z', photoPath: 'p' }),
+      day('thu', '2026-11-26'),
+    ], new Set(['dishes']));
+    assert.deepEqual(entries.map(entry => [entry.chore.id, entry.missed.map(missed => missed.id)]), [['tue', []], ['wed', []], ['thu', ['mon']]]);
+  });
+
+  it('keeps a Try again on a photo that failed to load', () => {
+    const list = readFileSync(resolve(process.cwd(), 'src/components/chores/photo-proof.tsx'), 'utf8');
+    assert.match(list, /proof\.photoPath && !url && <Button/);
+    assert.match(list, /url === null \? 'Try again' : 'View photo'/);
   });
 });
