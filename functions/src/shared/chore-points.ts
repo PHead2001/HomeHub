@@ -321,6 +321,32 @@ export const photoWaitingInWeek = (
 };
 
 /**
+ * Weeks after a week closes that its snapshot is held at most for a photo
+ * still waiting (CH-30); well inside the 90-day retention of completed
+ * chores, so the week's other completions are still there when it is
+ * written. A photo approved later counts in the page's live figures only.
+ */
+export const PHOTO_HOLD_WEEKS = 4;
+
+/**
+ * Whether the week starting `weekStart` is held for a kid's photo on
+ * `today`: a photo sent in it waits, and the week closed less than
+ * PHOTO_HOLD_WEEKS weeks ago.
+ * @param {object[]} chores Retained chores.
+ * @param {string} weekStart First day of the week.
+ * @param {string} today Household day.
+ * @param {DayOf} dayOf Day of an instant (household time zone).
+ * @return {boolean} The snapshot waits.
+ */
+export const photoHoldsWeek = (
+  chores: readonly {isCompleted?: unknown; proof?: unknown}[],
+  weekStart: string,
+  today: string,
+  dayOf: DayOf,
+): boolean => today < addDays(weekStart, 7 * (PHOTO_HOLD_WEEKS + 1)) &&
+  photoWaitingInWeek(chores, weekStart, dayOf);
+
+/**
  * A stored week snapshot, read defensively; null when it is not one.
  * @param {unknown} data Stored document data.
  * @return {WeekSummary | null} The summary.

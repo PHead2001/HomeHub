@@ -42,7 +42,7 @@ import {
   occurrenceNumber, rotationAnchor, rotationOf, rotationTurn,
 } from "./shared/rotation";
 import {
-  centsPerPointFrom, photoWaitingInWeek, weekSnapshotDocId, weekStartDay,
+  centsPerPointFrom, photoHoldsWeek, weekSnapshotDocId, weekStartDay,
   weekSummary,
 } from "./shared/chore-points";
 import {
@@ -1015,7 +1015,9 @@ type WeekSnapshotStatus = "written" | "kept" | "empty" | "stopped" | "waiting";
  * approval counts in that week. The hold is recorded as
  * stats/week-deferred-{weekStart}, and every run finishes the held weeks
  * whose photos no longer wait, also after later weeks have closed (at the
- * rate set when it is written). The page computes a held week live.
+ * rate set when it is written), and at the latest PHOTO_HOLD_WEEKS weeks
+ * after the week closed, without a photo still waiting. The page computes a
+ * held week live.
  * @param {Db} db Firestore (Admin SDK).
  * @param {DocumentReference} house Household document.
  * @param {WeekSnapshotInput} input Today, zone, chores and members.
@@ -1066,7 +1068,7 @@ const snapshotWeek = async (
   if (!held && (await ref.get()).exists) return "kept";
   // A kid's photo from that week still waiting (CH-30): its approval counts
   // in that week, so the snapshot waits for the review.
-  const waiting = photoWaitingInWeek(input.chores, weekStart,
+  const waiting = photoHoldsWeek(input.chores, weekStart, input.today,
     (instant) => localDay(instant, input.timeZone));
   const prefs = await house.collection("chore-settings").doc("preferences")
     .get();

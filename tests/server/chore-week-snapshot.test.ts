@@ -112,4 +112,18 @@ describe('closed-week snapshot', () => {
     assert.deepEqual(readWeekSummary((await week().get()).data())?.members.map(m => [m.uid, m.points]), [['kid', 30], ['mom', 15]]);
     assert.equal((await house().collection('stats').doc('week-deferred-2026-11-02').get()).exists, false);
   });
+
+  test('a held week is written without a photo still waiting four weeks after it closed', async () => {
+    await house().collection('chores').doc('photo').set({
+      task: 'photo', assignedToUid: 'kid', dueDate: '2026-11-08', originalDueDate: '2026-11-08', isCompleted: false,
+      templateId: 'lib', sourceType: 'template', subTasks: [],
+      proof: { status: 'pending', photoPath: 'p', submittedByUid: 'kid', submittedAt: '2026-11-08T18:00:00.000Z' },
+    });
+    await run('2026-11-09T15:00:00Z');
+    await run('2026-12-06T20:00:00Z'); // Sunday Dec 6: still inside the four weeks after the week closed
+    assert.equal((await week().get()).exists, false);
+    await run('2026-12-07T15:00:00Z'); // Monday Dec 7: four weeks after it closed, the hold is over
+    assert.deepEqual(readWeekSummary((await week().get()).data())?.members.map(m => [m.uid, m.points]), [['kid', 30], ['mom', 15]]);
+    assert.equal((await house().collection('stats').doc('week-deferred-2026-11-02').get()).exists, false);
+  });
 });

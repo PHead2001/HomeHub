@@ -7,7 +7,7 @@ import { chorePoints } from '../../src/lib/chores/stats';
 import { collapseMissedRecurring } from '../../src/lib/chores/list';
 import type { ChoreRecord } from '../../src/lib/chores/dates';
 import { awaitingPhotoReview } from '../../functions/src/shared/missed';
-import { photoWaitingInWeek } from '../../functions/src/shared/chore-points';
+import { PHOTO_HOLD_WEEKS, photoHoldsWeek, photoWaitingInWeek } from '../../functions/src/shared/chore-points';
 import { ORPHAN_PROOF_GRACE_MS, orphanProofPhotos, proofPhotoChoreId } from '../../functions/src/shared/proof-photos';
 
 describe('photo proof for kids (CH-30)', () => {
@@ -80,7 +80,14 @@ describe('photo proof for kids (CH-30)', () => {
     assert.equal(photoWaitingInWeek([{ isCompleted: false, proof: { status: 'rejected', submittedAt: '2026-11-27T09:00:00.000Z' } }], '2026-11-23', dayOf), false);
     assert.equal(photoWaitingInWeek([{ isCompleted: false, proof: { status: 'pending', submittedAt: 'nope' } }], '2026-11-23', dayOf), false);
     const upkeep = readFileSync(resolve(process.cwd(), 'functions/src/reminders.ts'), 'utf8');
-    assert.match(upkeep, /const waiting = photoWaitingInWeek\(input\.chores, weekStart,/);
+    assert.match(upkeep, /const waiting = photoHoldsWeek\(input\.chores, weekStart, input\.today,/);
+    // Held at most PHOTO_HOLD_WEEKS weeks after the week closed (inside the 90-day retention).
+    const sunday = [waiting('2026-11-29T18:00:00.000Z')];
+    assert.equal(PHOTO_HOLD_WEEKS, 4);
+    assert.equal(photoHoldsWeek(sunday, '2026-11-23', '2026-11-30', dayOf), true);
+    assert.equal(photoHoldsWeek(sunday, '2026-11-23', '2026-12-27', dayOf), true);
+    assert.equal(photoHoldsWeek(sunday, '2026-11-23', '2026-12-28', dayOf), false);
+    assert.ok(7 * (PHOTO_HOLD_WEEKS + 1) < 90);
     assert.match(upkeep, /\.where\("kind", "==", "week-deferred"\)/, 'held weeks are finished later');
   });
 
