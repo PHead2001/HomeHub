@@ -80,7 +80,8 @@ describe('photo proof for kids (CH-30)', () => {
     assert.equal(photoWaitingInWeek([{ isCompleted: false, proof: { status: 'rejected', submittedAt: '2026-11-27T09:00:00.000Z' } }], '2026-11-23', dayOf), false);
     assert.equal(photoWaitingInWeek([{ isCompleted: false, proof: { status: 'pending', submittedAt: 'nope' } }], '2026-11-23', dayOf), false);
     const upkeep = readFileSync(resolve(process.cwd(), 'functions/src/reminders.ts'), 'utf8');
-    assert.match(upkeep, /if \(photoWaitingInWeek\(input\.chores, weekStart,/);
+    assert.match(upkeep, /const waiting = photoWaitingInWeek\(input\.chores, weekStart,/);
+    assert.match(upkeep, /\.where\("kind", "==", "week-deferred"\)/, 'held weeks are finished later');
   });
 
   it('tells a kid on the dashboard and the calendar that the chore needs a photo, never that it was deleted', () => {

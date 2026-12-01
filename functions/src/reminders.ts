@@ -9,7 +9,7 @@ import type {
   Timestamp as FirestoreTimestamp,
 } from "firebase-admin/firestore";
 import {
-  addDays, localDay, localMinutes, safeTimeZone,
+  addDays, isDayString, localDay, localMinutes, safeTimeZone,
 } from "./shared/calendar";
 import {
   choreNotificationsFor, dailyDigestFor, digestChoresFor, overdueChoresFor,
@@ -993,6 +993,16 @@ export type WeekSnapshotInput = {
 };
 
 /**
+ * Id of the marker of a week whose snapshot waits for a kid's photo (CH-30).
+ * @param {string} weekStart First day of the week.
+ * @return {string} Document id under households/{id}/stats.
+ */
+export const weekDeferredDocId = (weekStart: string): string =>
+  `week-deferred-${weekStart}`;
+
+type WeekSnapshotStatus = "written" | "kept" | "empty" | "stopped" | "waiting";
+
+/**
  * Writes the snapshot of the last closed week (CH-29) unless it exists:
  * each member's capped points, completions and payout at the household's
  * current allowance rate (chore-settings/preferences `centsPerPoint`).
@@ -1000,43 +1010,93 @@ export type WeekSnapshotInput = {
  * being deleted gets nothing). A week where nobody earned points writes
  * nothing. Writing one also deletes snapshots older than
  * WEEK_SNAPSHOT_KEEP_WEEKS weeks.
+ *
+ * A week with a kid's photo still waiting for a parent (CH-30) is held: its
+ * approval counts in that week. The hold is recorded as
+ * stats/week-deferred-{weekStart}, and every run finishes the held weeks
+ * whose photos no longer wait, also after later weeks have closed (at the
+ * rate set when it is written). The page computes a held week live.
  * @param {Db} db Firestore (Admin SDK).
  * @param {DocumentReference} house Household document.
  * @param {WeekSnapshotInput} input Today, zone, chores and members.
  * @return {Promise<string>} "written", "kept", "empty", "stopped" or
- * "waiting" (a kid's photo from that week waits for a parent, CH-30).
+ * "waiting" (a kid's photo from that week waits for a parent), for the
+ * week that just closed.
  */
 export const snapshotClosedWeek = async (
   db: Db,
   house: DocumentReference,
   input: WeekSnapshotInput,
-): Promise<"written" | "kept" | "empty" | "stopped" | "waiting"> => {
+): Promise<WeekSnapshotStatus> => {
   const weekStart = addDays(
     weekStartDay(input.today, input.weekStartsOn ?? 1), -7);
-  const ref = house.collection("stats").doc(weekSnapshotDocId(weekStart));
-  if ((await ref.get()).exists) return "kept";
+  const status = await snapshotWeek(db, house, input, weekStart, false);
+  if (status === "stopped") return status;
+  const held = await house.collection("stats")
+    .where("kind", "==", "week-deferred").limit(20).get();
+  for (const marker of held.docs) {
+    const start = marker.get("weekStart");
+    if (!isDayString(start) || start === weekStart) continue;
+    if (await snapshotWeek(db, house, input, start, true) === "stopped") {
+      return "stopped";
+    }
+  }
+  return status;
+};
+
+/**
+ * Writes one week's snapshot unless it exists or a photo from it waits.
+ * @param {Db} db Firestore (Admin SDK).
+ * @param {DocumentReference} house Household document.
+ * @param {WeekSnapshotInput} input Today, zone, chores and members.
+ * @param {string} weekStart First day of the week.
+ * @param {boolean} held The week was held for a photo (its marker exists).
+ * @return {Promise<string>} What happened.
+ */
+const snapshotWeek = async (
+  db: Db,
+  house: DocumentReference,
+  input: WeekSnapshotInput,
+  weekStart: string,
+  held: boolean,
+): Promise<WeekSnapshotStatus> => {
+  const stats = house.collection("stats");
+  const ref = stats.doc(weekSnapshotDocId(weekStart));
+  const marker = stats.doc(weekDeferredDocId(weekStart));
+  if (!held && (await ref.get()).exists) return "kept";
   // A kid's photo from that week still waiting (CH-30): its approval counts
-  // in that week, so the snapshot waits for the review (a later run writes
-  // it; the page computes the week live until then).
-  if (photoWaitingInWeek(input.chores, weekStart,
-    (instant) => localDay(instant, input.timeZone))) return "waiting";
+  // in that week, so the snapshot waits for the review.
+  const waiting = photoWaitingInWeek(input.chores, weekStart,
+    (instant) => localDay(instant, input.timeZone));
   const prefs = await house.collection("chore-settings").doc("preferences")
     .get();
   const summary = weekSummary(input.chores, input.members, weekStart,
     (instant) => localDay(instant, input.timeZone),
     centsPerPointFrom(prefs.data()));
-  if (summary.members.length === 0) return "empty";
+  if (!held && !waiting && summary.members.length === 0) return "empty";
   const status = await db.runTransaction(async (tx) => {
-    const [home, existing] = await Promise.all([tx.get(house), tx.get(ref)]);
+    const [home, existing, mark] = await tx.getAll(house, ref, marker);
     if (!home.exists || home.get("deletingAt")) return "stopped" as const;
-    if (existing.exists) return "kept" as const;
+    if (existing.exists) {
+      if (mark.exists) tx.delete(marker);
+      return "kept" as const;
+    }
+    if (waiting) {
+      if (!mark.exists) {
+        tx.create(marker, {
+          kind: "week-deferred", weekStart, createdAt: input.ts(input.now),
+        });
+      }
+      return "waiting" as const;
+    }
+    if (mark.exists) tx.delete(marker);
+    if (summary.members.length === 0) return "empty" as const;
     tx.create(ref, {kind: "week", ...summary, createdAt: input.ts(input.now)});
     return "written" as const;
   });
   if (status === "written") {
     const cutoff = addDays(weekStart, -7 * WEEK_SNAPSHOT_KEEP_WEEKS);
-    const old = await house.collection("stats")
-      .where("weekStart", "<", cutoff).limit(50).get();
+    const old = await stats.where("weekStart", "<", cutoff).limit(50).get();
     if (!old.empty) {
       const batch = db.batch();
       old.docs.forEach((d) => batch.delete(d.ref));
