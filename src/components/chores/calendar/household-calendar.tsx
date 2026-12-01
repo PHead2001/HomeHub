@@ -34,6 +34,7 @@ import { useChoreLiveData } from '@/components/chores/use-chore-live-data';
 import { useConfetti } from '@/components/chores/confetti';
 import { addDaysToKey, dayFromKey, type ChoreRecord } from '@/lib/chores/dates';
 import { isDueAfterHouseholdDay } from '@/lib/chores/completion';
+import { PHOTO_REFUSAL } from '@/lib/chores/proof';
 import {
   completedChoreFields, completeChoresOnServer, completionFailureMessage, reopenedChoreFields, undoCompletionOnServer, undoTicket,
 } from '@/lib/chores/complete-client';
@@ -385,6 +386,7 @@ export function HouseholdCalendar() {
       patchChore(chore.id, { ...reopenedChoreFields(), completedSubTasks: chore.completedSubTasks });
       releaseChore(chore.id);
       if (outcome?.status === 'already') fail(`${chore.task} was already done${outcome.completion.completedByName ? ` by ${outcome.completion.completedByName}` : ''}.`);
+      else if (outcome?.status === 'refused' && outcome.refused === 'photo') fail(`${PHOTO_REFUSAL.title}: ${PHOTO_REFUSAL.description(chore.task)}`);
       else if (outcome?.status === 'refused' && outcome.refused === 'early') fail(`Not due yet: ${chore.task} can be completed from ${format(dayFromKey(outcome.dueDay), 'EEE, MMM d')}.`);
       else fail("Couldn't complete. Try again.");
       return;

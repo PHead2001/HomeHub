@@ -34,15 +34,16 @@ import {
   skippedOccurrenceKeys, withSkippedOccurrences,
 } from "./shared/skips";
 import {
-  MISSED_DOC_ID, effectiveDueDay, missedDayExpired, readMissedEntries,
-  withMissedEntries, type MissedEntry,
+  MISSED_DOC_ID, awaitingPhotoReview, effectiveDueDay, missedDayExpired,
+  readMissedEntries, withMissedEntries, type MissedEntry,
 } from "./shared/missed";
 import {generatedOccurrence} from "./shared/occurrence-chore";
 import {
   occurrenceNumber, rotationAnchor, rotationOf, rotationTurn,
 } from "./shared/rotation";
 import {
-  centsPerPointFrom, weekSnapshotDocId, weekStartDay, weekSummary,
+  centsPerPointFrom, photoWaitingInWeek, weekSnapshotDocId, weekStartDay,
+  weekSummary,
 } from "./shared/chore-points";
 import {
   actionableReminders, buildMaintenanceReminders,
@@ -333,6 +334,7 @@ export const runHouseholdReminders = async (
           const data = snap.exists ? snap.data() ?? {} : null;
           const dueNow = data ? effectiveDueDay(data, timeZone) : null;
           if (data && data.isCompleted !== true &&
+              !awaitingPhotoReview(data) &&
               (data.sourceType === undefined || data.sourceType === null) &&
               storedOccurrenceKey(snap.id, data) === op.key &&
               dueNow !== null && missedDayExpired(dueNow, today)) {
@@ -569,6 +571,8 @@ export const runHouseholdReminders = async (
     const chore = choreDoc.data();
     if (chore.isCompleted === true || choreOps.length >= 450) continue;
     if (chore.sourceType !== undefined && chore.sourceType !== null) continue;
+    // A kid's photo waiting for a parent (CH-30) keeps the day until reviewed.
+    if (awaitingPhotoReview(chore)) continue;
     const key = storedOccurrenceKey(choreDoc.id, chore);
     // The day it is due now (a moved chore keeps its key but not its day).
     const day = effectiveDueDay(chore, timeZone);
@@ -999,17 +1003,23 @@ export type WeekSnapshotInput = {
  * @param {Db} db Firestore (Admin SDK).
  * @param {DocumentReference} house Household document.
  * @param {WeekSnapshotInput} input Today, zone, chores and members.
- * @return {Promise<string>} "written", "kept", "empty" or "stopped".
+ * @return {Promise<string>} "written", "kept", "empty", "stopped" or
+ * "waiting" (a kid's photo from that week waits for a parent, CH-30).
  */
 export const snapshotClosedWeek = async (
   db: Db,
   house: DocumentReference,
   input: WeekSnapshotInput,
-): Promise<"written" | "kept" | "empty" | "stopped"> => {
+): Promise<"written" | "kept" | "empty" | "stopped" | "waiting"> => {
   const weekStart = addDays(
     weekStartDay(input.today, input.weekStartsOn ?? 1), -7);
   const ref = house.collection("stats").doc(weekSnapshotDocId(weekStart));
   if ((await ref.get()).exists) return "kept";
+  // A kid's photo from that week still waiting (CH-30): its approval counts
+  // in that week, so the snapshot waits for the review (a later run writes
+  // it; the page computes the week live until then).
+  if (photoWaitingInWeek(input.chores, weekStart,
+    (instant) => localDay(instant, input.timeZone))) return "waiting";
   const prefs = await house.collection("chore-settings").doc("preferences")
     .get();
   const summary = weekSummary(input.chores, input.members, weekStart,

@@ -291,6 +291,36 @@ export const weekSummary = (
 };
 
 /**
+ * Whether a kid's photo sent during the week starting `weekStart` still
+ * waits for a parent (CH-30). Its approval completes the chore at the time
+ * the photo was sent, inside that week, so upkeep holds the week's snapshot
+ * until no such photo waits (the page computes the week live meanwhile).
+ * @param {object[]} chores Retained chores.
+ * @param {string} weekStart First day of the week.
+ * @param {DayOf} dayOf Day of an instant (household time zone).
+ * @return {boolean} A photo from that week is waiting.
+ */
+export const photoWaitingInWeek = (
+  chores: readonly {isCompleted?: unknown; proof?: unknown}[],
+  weekStart: string,
+  dayOf: DayOf,
+): boolean => {
+  const weekEnd = addDays(weekStart, 6);
+  return chores.some((chore) => {
+    if (chore.isCompleted === true || !chore.proof ||
+        typeof chore.proof !== "object") return false;
+    const proof = chore.proof as Record<string, unknown>;
+    if (proof.status !== "pending" || typeof proof.submittedAt !== "string") {
+      return false;
+    }
+    const sent = new Date(proof.submittedAt);
+    if (Number.isNaN(sent.getTime())) return false;
+    const day = dayOf(sent);
+    return day >= weekStart && day <= weekEnd;
+  });
+};
+
+/**
  * A stored week snapshot, read defensively; null when it is not one.
  * @param {unknown} data Stored document data.
  * @return {WeekSummary | null} The summary.

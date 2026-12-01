@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { isProofPathFor, needsPhotoProof, pendingProofs, proofPath, readProof } from '../../src/lib/chores/proof';
+import { PHOTO_REFUSAL, isProofPathFor, needsPhotoProof, pendingProofs, proofPath, readProof } from '../../src/lib/chores/proof';
 import { chorePoints } from '../../src/lib/chores/stats';
+import { awaitingPhotoReview } from '../../functions/src/shared/missed';
+import { photoWaitingInWeek } from '../../functions/src/shared/chore-points';
 
 describe('photo proof for kids (CH-30)', () => {
   it('asks only kids, only for library chores that want a photo', () => {
@@ -52,5 +54,44 @@ describe('photo proof for kids (CH-30)', () => {
     assert.match(storage, /match \/households\/\{householdId\}\/chore-proofs\/\{choreId\}\/\{fileName\}/);
     const page = readFileSync(resolve(process.cwd(), 'src/components/chore-chart-client.tsx'), 'utf8');
     assert.match(page, /else if \(needsPhoto\(chore\)\) \{/);
+  });
+
+  it('keeps a day with a waiting photo from expiring as missed, in both upkeep checks', () => {
+    assert.equal(awaitingPhotoReview({ proof: { status: 'pending' } }), true);
+    assert.equal(awaitingPhotoReview({ proof: { status: 'rejected' } }), false);
+    assert.equal(awaitingPhotoReview({ proof: null }), false);
+    assert.equal(awaitingPhotoReview({}), false);
+    const upkeep = readFileSync(resolve(process.cwd(), 'functions/src/reminders.ts'), 'utf8');
+    assert.match(upkeep, /data\.isCompleted !== true &&\s+!awaitingPhotoReview\(data\)/, 'the guarded delete');
+    assert.match(upkeep, /if \(awaitingPhotoReview\(chore\)\) continue;/, 'the selection');
+  });
+
+  it('holds a closed week\'s snapshot while a photo sent that week waits', () => {
+    const dayOf = (instant: Date) => instant.toISOString().slice(0, 10);
+    const waiting = (submittedAt: string, extra: Record<string, unknown> = {}) => ({ isCompleted: false, proof: { status: 'pending', submittedAt }, ...extra });
+    assert.equal(photoWaitingInWeek([waiting('2026-11-29T18:00:00.000Z')], '2026-11-23', dayOf), true, 'Sunday of that week');
+    assert.equal(photoWaitingInWeek([waiting('2026-11-23T00:30:00.000Z')], '2026-11-23', dayOf), true, 'its Monday');
+    assert.equal(photoWaitingInWeek([waiting('2026-11-30T09:00:00.000Z')], '2026-11-23', dayOf), false, 'sent the week after');
+    assert.equal(photoWaitingInWeek([waiting('2026-11-22T09:00:00.000Z')], '2026-11-23', dayOf), false, 'sent the week before');
+    assert.equal(photoWaitingInWeek([waiting('2026-11-27T09:00:00.000Z', { isCompleted: true })], '2026-11-23', dayOf), false);
+    assert.equal(photoWaitingInWeek([{ isCompleted: false, proof: { status: 'rejected', submittedAt: '2026-11-27T09:00:00.000Z' } }], '2026-11-23', dayOf), false);
+    assert.equal(photoWaitingInWeek([{ isCompleted: false, proof: { status: 'pending', submittedAt: 'nope' } }], '2026-11-23', dayOf), false);
+    const upkeep = readFileSync(resolve(process.cwd(), 'functions/src/reminders.ts'), 'utf8');
+    assert.match(upkeep, /if \(photoWaitingInWeek\(input\.chores, weekStart,/);
+  });
+
+  it('tells a kid on the dashboard and the calendar that the chore needs a photo, never that it was deleted', () => {
+    assert.match(PHOTO_REFUSAL.description('Dishes'), /^Dishes needs a photo\./);
+    for (const file of ['src/components/dashboard/one-tap.tsx', 'src/components/chores/calendar/household-calendar.tsx']) {
+      const source = readFileSync(resolve(process.cwd(), file), 'utf8');
+      assert.match(source, /outcome\.refused === 'photo'\) [\s\S]{0,160}PHOTO_REFUSAL/, file);
+    }
+  });
+
+  it('reviews the photo the reviewer saw, and caches images by photo, not by chore', () => {
+    const list = readFileSync(resolve(process.cwd(), 'src/components/chores/photo-proof.tsx'), 'utf8');
+    assert.match(list, /urls\[proof\.photoPath\]/);
+    assert.doesNotMatch(list, /urls\[chore\.id\]/);
+    assert.match(list, /reviewProofOnServer\(householdId, chore\.id, approve, photoPath\)/);
   });
 });

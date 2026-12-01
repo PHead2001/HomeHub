@@ -111,26 +111,28 @@ export function ProofReviewList({ chores, householdId, currentUid, onReviewed }:
   currentUid: string;
   onReviewed: (title: string, description?: string, failed?: boolean) => void;
 }) {
+  // Keyed by the photo's path: a photo sent again after Send back is a new entry, never the old image.
   const [urls, setUrls] = useState<Record<string, string | null>>({});
   const [busy, setBusy] = useState<string | null>(null);
   if (chores.length === 0) return null;
-  const show = async (chore: ChoreRecord, path: string) => {
+  const show = async (path: string) => {
     try {
       const url = await getDownloadURL(storageRef(storage, path));
-      setUrls(previous => ({ ...previous, [chore.id]: url }));
+      setUrls(previous => ({ ...previous, [path]: url }));
     } catch {
-      setUrls(previous => ({ ...previous, [chore.id]: null }));
+      setUrls(previous => ({ ...previous, [path]: null }));
     }
   };
-  const review = async (chore: ChoreRecord, approve: boolean) => {
+  const review = async (chore: ChoreRecord, photoPath: string, approve: boolean) => {
     setBusy(chore.id);
     try {
-      const result = await reviewProofOnServer(householdId, chore.id, approve);
+      // The photo this reviewer saw: a newer one sent meanwhile is refused as `changed`.
+      const result = await reviewProofOnServer(householdId, chore.id, approve, photoPath);
       if (!result.ok) return onReviewed(completionFailureMessage(result, 'complete'), undefined, true);
       const outcome = result.data;
       if (outcome.status === 'approved') onReviewed('Approved', `${chore.task} is done and its points are counted.`);
       else if (outcome.status === 'sent-back') onReviewed('Sent back', `${chore.task} is open again.`);
-      else if (outcome.status === 'refused') onReviewed("Couldn't review", outcome.refused === 'own-photo' ? 'Someone else has to approve your own photo.' : 'It changed meanwhile.', true);
+      else if (outcome.status === 'refused') onReviewed("Couldn't review", outcome.refused === 'own-photo' ? 'Someone else has to approve your own photo.' : outcome.refused === 'changed' ? 'A new photo came in. Look at it first.' : 'It changed meanwhile.', true);
     } finally {
       setBusy(null);
     }
@@ -141,7 +143,7 @@ export function ProofReviewList({ chores, householdId, currentUid, onReviewed }:
       <ul className="mt-2 space-y-2">
         {chores.map(chore => {
           const proof = readProof(chore.proof)!;
-          const url = urls[chore.id];
+          const url = proof.photoPath ? urls[proof.photoPath] : undefined;
           const own = proof.submittedByUid === currentUid;
           return (
             <li key={chore.id} className="rounded-md border p-2">
@@ -151,11 +153,11 @@ export function ProofReviewList({ chores, householdId, currentUid, onReviewed }:
               {url && <img src={url} alt={`Photo for ${chore.task}`} className="mt-2 max-h-56 w-full rounded-md object-contain" />}
               {url === null && <p className="mt-1 text-xs text-destructive">The photo could not be loaded.</p>}
               <div className="mt-2 flex flex-wrap gap-2">
-                {proof.photoPath && url === undefined && <Button size="sm" variant="outline" onClick={() => void show(chore, proof.photoPath!)}>View photo</Button>}
-                {!own && (
+                {proof.photoPath && url === undefined && <Button size="sm" variant="outline" onClick={() => void show(proof.photoPath!)}>View photo</Button>}
+                {!own && proof.photoPath && (
                   <>
-                    <Button size="sm" disabled={busy === chore.id} onClick={() => void review(chore, true)}><Check className="mr-1 h-4 w-4" /> Approve</Button>
-                    <Button size="sm" variant="ghost" disabled={busy === chore.id} onClick={() => void review(chore, false)}><Undo2 className="mr-1 h-4 w-4" /> Send back</Button>
+                    <Button size="sm" disabled={busy === chore.id} onClick={() => void review(chore, proof.photoPath!, true)}><Check className="mr-1 h-4 w-4" /> Approve</Button>
+                    <Button size="sm" variant="ghost" disabled={busy === chore.id} onClick={() => void review(chore, proof.photoPath!, false)}><Undo2 className="mr-1 h-4 w-4" /> Send back</Button>
                   </>
                 )}
               </div>
