@@ -3,6 +3,7 @@
  * recurring instances collapse, and what the signed-in member may do.
  */
 import type { HouseholdPermission } from '../types';
+import { readProof } from './proof';
 import { choreDueKey, type ChoreRecord } from './dates';
 import { stableSlugify } from '../../../functions/src/shared/ids';
 import { isAssignedTo, resolveAssigneeUid, type AssigneePerson } from '../../../functions/src/shared/assignee';
@@ -79,7 +80,9 @@ const seriesAssignee = (chore: ChoreRecord, people?: readonly AssigneePerson[]) 
  * the older incomplete ones are returned as `missed` so the page can say
  * "2 earlier missed" instead of piling up Aug 1, Aug 2, Aug 3 next to today.
  * Instances due on the same day are never folded into each other, and one-time
- * and temporary chores are never collapsed.
+ * and temporary chores are never collapsed. A day with a kid's photo on it (CH-30:
+ * waiting for a parent or sent back) is never folded either: it stays its own row, so
+ * a photo sent back can be sent again, and is no other day's "missed".
  */
 export function collapseMissedRecurring<T extends ChoreRecord>(
   dueChores: readonly T[],
@@ -91,7 +94,7 @@ export function collapseMissedRecurring<T extends ChoreRecord>(
   const entries: ToDoEntry<T>[] = [];
   const sorted = [...dueChores].sort((a, b) => choreDueKey(a).localeCompare(choreDueKey(b)));
   for (const chore of sorted) {
-    const key = seriesKey(chore, recurringTemplateIds, people);
+    const key = readProof(chore.proof) ? null : seriesKey(chore, recurringTemplateIds, people);
     if (!key) {
       entries.push({ chore, missed: [] });
       continue;
