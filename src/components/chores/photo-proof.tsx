@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { format } from 'date-fns';
 import { Camera, Check, Loader2, Undo2 } from 'lucide-react';
 import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
@@ -40,8 +40,25 @@ export function PhotoProofDialog({ chore, householdId, uid, onClose, onSent }: {
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const preview = useMemo(() => (file ? URL.createObjectURL(file) : null), [file]);
-  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  // The preview is drawn on a canvas from the decoded image: the chosen file never
+  // becomes a URL in the page.
+  useEffect(() => {
+    if (!file) return;
+    let cancelled = false;
+    createImageBitmap(file).then(bitmap => {
+      const target = canvas.current;
+      if (!cancelled && target) {
+        const scale = Math.min(1, 800 / Math.max(bitmap.width, bitmap.height, 1));
+        target.width = Math.max(1, Math.round(bitmap.width * scale));
+        target.height = Math.max(1, Math.round(bitmap.height * scale));
+        target.getContext('2d')?.drawImage(bitmap, 0, 0, target.width, target.height);
+      }
+      bitmap.close();
+    }).catch(() => { if (!cancelled) setPreviewFailed(true); });
+    return () => { cancelled = true; };
+  }, [file]);
   const close = () => { if (busy) return; setFile(null); setError(null); onClose(); };
 
   const send = async () => {
@@ -84,11 +101,11 @@ export function PhotoProofDialog({ chore, householdId, uid, onClose, onSent }: {
               capture="environment"
               className="sr-only"
               aria-describedby={error ? 'chore-proof-photo-error' : undefined}
-              onChange={event => { setFile(event.target.files?.[0] ?? null); setError(null); }}
+              onChange={event => { setFile(event.target.files?.[0] ?? null); setPreviewFailed(false); setError(null); }}
             />
           </label>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          {preview && <img src={preview} alt="The photo to send" className="max-h-64 w-full rounded-lg object-contain" />}
+          {file && !previewFailed && <canvas ref={canvas} role="img" aria-label="The photo to send" className="max-h-64 w-full rounded-lg object-contain" />}
+          {file && previewFailed && <p className="text-sm text-muted-foreground">No preview for this photo. It can still be sent.</p>}
           <FieldError id="chore-proof-photo">{error}</FieldError>
         </div>
         <DialogFooter className="gap-2">

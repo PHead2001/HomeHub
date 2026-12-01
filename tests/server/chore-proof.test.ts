@@ -5,6 +5,7 @@ import { adminDb } from '../../src/lib/server/firebase-admin';
 import { completeChoresAs, completionProofPhotos } from '../../src/lib/server/chore-completion';
 import { reviewChoreProofAs, submitChoreProofAs, type ProofBucket } from '../../src/lib/server/chore-proof';
 import { proofPath } from '../../src/lib/chores/proof';
+import { sweepOrphanProofPhotos, type ProofSweepBucket } from '../../functions/src/chore-proof-sweep';
 import { chorePoints } from '../../src/lib/chores/stats';
 import type { ChoreRecord } from '../../src/lib/chores/dates';
 
@@ -177,5 +178,33 @@ describe('photo proof for kids (CH-30)', () => {
     assert.deepEqual(await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-tomorrow', photoPath: gone }, SENT), { choreId: 'dishes-tomorrow', status: 'refused', refused: 'missing' });
     assert.equal(files.has(gone), false);
     assert.equal(files.has(path), true, 'the waiting photo is untouched');
+  });
+
+  test('hourly upkeep deletes photos nothing points at once they are an hour old, never a waiting one', async () => {
+    const waiting = upload('dishes-day');
+    await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: waiting }, SENT);
+    const deletedChore = upload('dishes-tomorrow');
+    await chores().doc('dishes-tomorrow').delete();
+    const neverSent = upload('bins-day', kid.uid, {}, 'NeVeRsEnT123');
+    const fresh = upload('bins-day', kid.uid, {}, 'FrEsH0000001');
+    const created = new Map<string, string>([
+      [waiting, '2026-11-27T18:00:00.000Z'],
+      [deletedChore, '2026-11-27T18:00:00.000Z'],
+      [neverSent, '2026-11-27T18:00:00.000Z'],
+      [fresh, '2026-11-28T11:30:00.000Z'],
+    ]);
+    const sweepBucket: ProofSweepBucket = {
+      getFiles: async ({ prefix }) => [[...files.keys()].filter(name => name.startsWith(prefix)).map(name => ({
+        name,
+        metadata: { timeCreated: created.get(name) },
+        delete: async () => { deleted.push(name); files.delete(name); },
+      }))],
+    };
+    assert.equal(await sweepOrphanProofPhotos(adminDb, sweepBucket, HOUSE, new Date('2026-11-28T12:00:00Z')), 2);
+    assert.equal(files.has(waiting), true, 'the waiting photo stays');
+    assert.equal(files.has(fresh), true, 'a send may still be on its way');
+    assert.equal(files.has(deletedChore), false);
+    assert.equal(files.has(neverSent), false);
+    assert.equal(await sweepOrphanProofPhotos(adminDb, null, HOUSE, new Date('2026-11-28T12:00:00Z')), 0);
   });
 });

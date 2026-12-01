@@ -17,6 +17,9 @@ import {
   readMemberContacts, runHouseholdReminders, sweepDeviceRevocations,
 } from "./reminders";
 import {sweepEndedGuestPasses} from "./guest-pass-sweep";
+import {
+  sweepOrphanProofPhotos, type ProofSweepBucket,
+} from "./chore-proof-sweep";
 import {getAuth} from "firebase-admin/auth";
 import {getStorage} from "firebase-admin/storage";
 import {resumePetDeletions, type PetPhotoBucket} from "./shared/pet-delete";
@@ -323,6 +326,8 @@ export const householdUpkeep = onSchedule(
     const now = new Date();
     const ts = (d: Date) => Timestamp.fromDate(d);
     const households = await db.collection("households").select().get();
+    const proofBucket = getApp().options.storageBucket ?
+      getStorage().bucket() as unknown as ProofSweepBucket : null;
     const totals = {households: 0, failed: 0, generatedChores: 0,
       purgedChores: 0, expiredChores: 0, createdNotifications: 0,
       refreshedNotifications: 0,
@@ -342,6 +347,23 @@ export const householdUpkeep = onSchedule(
       } catch (error) {
         totals.failed++;
         logger.error("Guest pass sweep failed.", {
+          householdId: household.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      // Kids' proof photos nothing points at any more (CH-30): a chore deleted,
+      // paused or skipped while its photo waited, or a send that never came.
+      try {
+        const removed = await sweepOrphanProofPhotos(db, proofBucket,
+          household.id, now);
+        if (removed > 0) {
+          logger.info("Removed unused chore proof photos.", {
+            householdId: household.id, removed,
+          });
+        }
+      } catch (error) {
+        totals.failed++;
+        logger.error("Chore proof photo sweep failed.", {
           householdId: household.id,
           error: error instanceof Error ? error.message : String(error),
         });

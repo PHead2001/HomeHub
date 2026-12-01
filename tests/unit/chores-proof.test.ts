@@ -6,6 +6,7 @@ import { PHOTO_REFUSAL, isProofPathFor, needsPhotoProof, pendingProofs, proofPat
 import { chorePoints } from '../../src/lib/chores/stats';
 import { awaitingPhotoReview } from '../../functions/src/shared/missed';
 import { photoWaitingInWeek } from '../../functions/src/shared/chore-points';
+import { ORPHAN_PROOF_GRACE_MS, orphanProofPhotos, proofPhotoChoreId } from '../../functions/src/shared/proof-photos';
 
 describe('photo proof for kids (CH-30)', () => {
   it('asks only kids, only for library chores that want a photo', () => {
@@ -93,5 +94,33 @@ describe('photo proof for kids (CH-30)', () => {
     assert.match(list, /urls\[proof\.photoPath\]/);
     assert.doesNotMatch(list, /urls\[chore\.id\]/);
     assert.match(list, /reviewProofOnServer\(householdId, chore\.id, approve, photoPath\)/);
+  });
+
+  it('finds the photos nothing points at, past the grace period', () => {
+    const now = Date.parse('2026-11-28T12:00:00.000Z');
+    const old = now - ORPHAN_PROOF_GRACE_MS;
+    const path = (chore: string, file: string) => `households/h1/chore-proofs/${chore}/${file}`;
+    assert.equal(proofPhotoChoreId(path('dishes', 'kid-AbCdEf.jpg'), 'h1'), 'dishes');
+    assert.equal(proofPhotoChoreId(path('dishes', 'kid-AbCdEf.jpg'), 'h2'), null);
+    assert.equal(proofPhotoChoreId('households/h1/chore-proofs/dishes/x/y.jpg', 'h1'), null);
+    const chores = new Map<string, unknown>([
+      ['waiting', { isCompleted: false, proof: { status: 'pending', photoPath: path('waiting', 'kid-1.jpg') } }],
+      ['sentBack', { isCompleted: false, proof: { status: 'rejected', photoPath: null } }],
+      ['done', { isCompleted: true, proof: { status: 'pending', photoPath: path('done', 'kid-3.jpg') } }],
+    ]);
+    const files = [
+      { name: path('waiting', 'kid-1.jpg'), createdMs: old },
+      { name: path('waiting', 'kid-2.jpg'), createdMs: old },
+      { name: path('sentBack', 'kid-1.jpg'), createdMs: old },
+      { name: path('done', 'kid-3.jpg'), createdMs: old },
+      { name: path('gone', 'kid-4.jpg'), createdMs: old },
+      { name: path('gone', 'kid-5.jpg'), createdMs: now - 1000 },
+      { name: path('gone', 'kid-6.jpg'), createdMs: null },
+    ];
+    assert.deepEqual(orphanProofPhotos(files, chores, 'h1', now), [
+      path('waiting', 'kid-2.jpg'), path('sentBack', 'kid-1.jpg'), path('done', 'kid-3.jpg'), path('gone', 'kid-4.jpg'),
+    ]);
+    const upkeep = readFileSync(resolve(process.cwd(), 'functions/src/index.ts'), 'utf8');
+    assert.match(upkeep, /await sweepOrphanProofPhotos\(db, proofBucket,/);
   });
 });
