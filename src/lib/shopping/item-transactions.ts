@@ -14,11 +14,14 @@ import { canMergeInto, isStillPurchased } from './items';
  * Raises a still-needed item's quantity by `add`. Resolves false (and writes
  * nothing) when the item is gone or no longer needed, so the caller creates a new
  * needed item instead of folding the addition into one that was already bought.
+ * `seen` gets the item as the merge read it (the last attempt wins), so a caller can
+ * tell later whether someone edited it since (quick add's Undo, QA-9).
  */
-export function mergeIntoNeededItem(itemRef: DocumentReference, add: number): Promise<boolean> {
+export function mergeIntoNeededItem(itemRef: DocumentReference, add: number, seen?: (data: Record<string, unknown> | undefined) => void): Promise<boolean> {
   return runTransaction(db, async (transaction) => {
     const snapshot = await transaction.get(itemRef);
     if (!canMergeInto(snapshot.exists() ? snapshot.data() : undefined)) return false;
+    seen?.(snapshot.data());
     transaction.update(itemRef, quantityIncrement(add));
     return true;
   });

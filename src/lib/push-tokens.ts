@@ -28,6 +28,76 @@ export const withoutPushToken = (tokens: unknown, token: string | null | undefin
   tokenList(tokens).filter(stored => stored !== token);
 
 /**
+ * "My devices" (NO-26): each token's device is described in the owner-only push
+ * document under `devices.<key>` (`{ label, lastSeenAt }`), keyed by a short hash of
+ * the token so the key itself never reveals it. Pure helpers.
+ */
+const fnv = (value: string) => {
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+};
+
+/** The `devices` key for a token: two 32-bit hashes, letters and digits only. */
+export const pushDeviceKey = (token: string): string => `d${fnv(token)}${fnv([...token].reverse().join(''))}`;
+
+/** A plain label for this browser ("Chrome on Android"), never anything identifying. */
+export function pushDeviceLabel(userAgent: string): string {
+  const ua = userAgent || '';
+  const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android'
+    : /Windows/.test(ua) ? 'Windows' : /Mac OS X|Macintosh/.test(ua) ? 'Mac' : /CrOS/.test(ua) ? 'Chromebook' : /Linux/.test(ua) ? 'Linux' : '';
+  const browser = /Edg\//.test(ua) ? 'Edge' : /SamsungBrowser/.test(ua) ? 'Samsung Internet' : /Firefox\/|FxiOS/.test(ua) ? 'Firefox'
+    : /CriOS|Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  return os ? `${browser} on ${os}` : browser;
+}
+
+export type PushDeviceInfo = { label: string; lastSeenAt: unknown };
+export const MAX_PUSH_DEVICE_LABEL = 60;
+
+/**
+ * The `devices` map to store with `tokens`: entries of tokens no longer stored are
+ * dropped, and this device's entry is written fresh.
+ */
+export function nextPushDevices(stored: unknown, tokens: string[], deviceToken: string, info: PushDeviceInfo): Record<string, PushDeviceInfo> {
+  const keep = new Set(tokens.map(pushDeviceKey));
+  const out: Record<string, PushDeviceInfo> = {};
+  if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+    for (const [key, value] of Object.entries(stored as Record<string, unknown>)) {
+      if (!keep.has(key) || !value || typeof value !== 'object') continue;
+      const entry = value as Record<string, unknown>;
+      out[key] = { label: typeof entry.label === 'string' ? entry.label.slice(0, MAX_PUSH_DEVICE_LABEL) : 'Device', lastSeenAt: entry.lastSeenAt ?? null };
+    }
+  }
+  out[pushDeviceKey(deviceToken)] = { label: info.label.slice(0, MAX_PUSH_DEVICE_LABEL), lastSeenAt: info.lastSeenAt };
+  return out;
+}
+
+export type MyPushDevice = { key: string; token: string; label: string; lastSeenAt: Date | null; thisDevice: boolean };
+
+/** The member's devices getting pushes (one per stored token), newest first. */
+export function myPushDevices(storedTokens: unknown, devices: unknown, thisToken: string | null): MyPushDevice[] {
+  const map = devices && typeof devices === 'object' && !Array.isArray(devices) ? devices as Record<string, Record<string, unknown> | undefined> : {};
+  const toDate = (value: unknown): Date | null => {
+    if (value && typeof value === 'object' && typeof (value as { toDate?: unknown }).toDate === 'function') return (value as { toDate: () => Date }).toDate();
+    if (value instanceof Date) return value;
+    return null;
+  };
+  return tokenList(storedTokens).map((token) => {
+    const key = pushDeviceKey(token);
+    const info = map[key];
+    return {
+      key, token,
+      label: typeof info?.label === 'string' && info.label ? info.label : 'Unknown device',
+      lastSeenAt: toDate(info?.lastSeenAt),
+      thisDevice: token === thisToken,
+    };
+  }).sort((a, b) => (b.lastSeenAt?.getTime() ?? 0) - (a.lastSeenAt?.getTime() ?? 0));
+}
+
+/**
  * This device's push registration, remembered on the device
  * (`localStorage["homehub.push-device"]`) so sign-out can remove the token from
  * the account without asking FCM for it. `email` is the account whose private
@@ -38,6 +108,67 @@ export const withoutPushToken = (tokens: unknown, token: string | null | undefin
 export const PUSH_DEVICE_KEY = 'homehub.push-device';
 export type PushDeviceRecord = { v: 1; token: string; email: string; at: number };
 type DeviceStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+/**
+ * "Turn off on this device" (NO-5, NO-24): the accounts that turned push off here,
+ * one entry per account (a shared browser keeps each person's choice). Browser
+ * permission stays granted, so without this the silent registration after sign-in
+ * would turn it back on. Turning push on again clears only that account's entry.
+ * An older build stored a single email as plain text; it is read as a one-entry list.
+ */
+export const PUSH_OFF_KEY = 'homehub.push-off';
+/**
+ * Accounts whose "Turn off" could not finish removing this device's registration
+ * (offline, or the server could not be reached). Retried on the next signed-in load
+ * and when the browser comes back online, until it succeeds.
+ */
+export const PUSH_OFF_PENDING_KEY = 'homehub.push-off-pending';
+
+const readEmailList = (storage: DeviceStorage | null, key: string): string[] => {
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(key);
+    if (!raw) return [];
+    if (!raw.startsWith('[')) return [raw];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === 'string' && value.length > 0) : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeEmailList = (storage: DeviceStorage | null, key: string, emails: string[]): void => {
+  try {
+    if (emails.length === 0) storage?.removeItem(key);
+    else storage?.setItem(key, JSON.stringify([...new Set(emails)]));
+  } catch {
+    // Storage blocked: the setting is not remembered on this device.
+  }
+};
+
+const setInList = (storage: DeviceStorage | null, key: string, email: string, on: boolean): void => {
+  const list = readEmailList(storage, key).filter((entry) => entry !== email);
+  writeEmailList(storage, key, on ? [...list, email] : list);
+};
+
+export function readPushOff(storage: DeviceStorage | null, email: string | null | undefined): boolean {
+  return Boolean(email) && readEmailList(storage, PUSH_OFF_KEY).includes(email as string);
+}
+
+/** Turns push off (`off: true`) or back on for one account on this device; others are untouched. */
+export function writePushOff(storage: DeviceStorage | null, email: string, off: boolean): void {
+  if (!email) return;
+  setInList(storage, PUSH_OFF_KEY, email, off);
+}
+
+export function readPushOffPending(storage: DeviceStorage | null, email: string | null | undefined): boolean {
+  return Boolean(email) && readEmailList(storage, PUSH_OFF_PENDING_KEY).includes(email as string);
+}
+
+export function writePushOffPending(storage: DeviceStorage | null, email: string, pending: boolean): void {
+  if (!email) return;
+  setInList(storage, PUSH_OFF_PENDING_KEY, email, pending);
+}
 
 /** FCM refreshes web tokens weekly; a record older than this is confirmed again. */
 export const PUSH_REFRESH_MS = 7 * 24 * 60 * 60 * 1000;
@@ -80,19 +211,28 @@ export function clearPushDevice(storage: DeviceStorage | null): void {
  * - `register`: permission is granted and no token is remembered (after a
  *   sign-out, or a device subscribed before the record existed), or the
  *   account's token is due its weekly confirmation;
+ * - `cleanup`: the account turned push off here but removing the registration did
+ *   not finish; remove it now (and nothing is registered);
  * - `replace`: the remembered token belongs to another account or to an
  *   unfinished sign-out; it is revoked first so the new account gets a token the
  *   previous account never held.
  */
-export type PushSignInAction = 'none' | 'register' | 'replace';
+export type PushSignInAction = 'none' | 'register' | 'replace' | 'cleanup';
 export function pushSignInAction(input: {
   permission: NotificationPermission | 'unsupported';
   email: string | null | undefined;
   record: PushDeviceRecord | null;
   now: number;
+  /** The member turned push off on this device (`PUSH_OFF_KEY`). */
+  optedOut?: boolean;
+  /** Their "Turn off" did not finish removing the registration (`PUSH_OFF_PENDING_KEY`). */
+  cleanupPending?: boolean;
 }): PushSignInAction {
   const { permission, email, record, now } = input;
-  if (permission !== 'granted' || !email) return 'none';
+  if (!email) return 'none';
+  // Opted out: never register; finish an unfinished removal whatever the permission.
+  if (input.optedOut) return input.cleanupPending ? 'cleanup' : 'none';
+  if (permission !== 'granted') return 'none';
   if (!record) return 'register';
   if (record.email !== email) return 'replace';
   return now - record.at >= PUSH_REFRESH_MS ? 'register' : 'none';
@@ -235,3 +375,20 @@ export async function runPushSignOut(input: {
   if (result === 'unfinished') markPushSignOutUnfinished(storage);
   return result;
 }
+
+/**
+ * The fields a device registration writes to users/{email}/private/push. `prefs` is
+ * left out on purpose: the registration's read-then-write must never restore an
+ * older copy of the member's preferences (NO-24).
+ */
+export const PUSH_REGISTRATION_FIELDS = ['fcmTokens', 'updatedAt', 'devices'] as const;
+
+/**
+ * The toast after "Turn off" in My devices (NO-26). Turning off this device can be
+ * left unfinished (offline, or the browser subscription could not be ended): it then
+ * finishes on a later load, and the toast says so instead of claiming it is done.
+ */
+export const pushTurnOffMessage = (label: string, thisDevice: boolean, removed: boolean): { title: string; description: string } =>
+  !removed && thisDevice
+    ? { title: 'Turned off on this device', description: 'It finishes the next time this device is online.' }
+    : { title: 'Turned off', description: `${label} no longer gets your notifications.` };

@@ -4,6 +4,7 @@ import {
 import {onSchedule} from "firebase-functions/v2/scheduler";
 import {getApp, initializeApp} from "firebase-admin/app";
 import {
+  FieldPath,
   FieldValue,
   getFirestore,
   Timestamp,
@@ -15,6 +16,10 @@ import * as logger from "firebase-functions/logger";
 import {
   readMemberContacts, runHouseholdReminders, sweepDeviceRevocations,
 } from "./reminders";
+import {sweepEndedGuestPasses} from "./guest-pass-sweep";
+import {
+  sweepOrphanProofPhotos, type ProofSweepBucket,
+} from "./chore-proof-sweep";
 import {getAuth} from "firebase-admin/auth";
 import {getStorage} from "firebase-admin/storage";
 import {resumePetDeletions, type PetPhotoBucket} from "./shared/pet-delete";
@@ -27,11 +32,19 @@ import {
   isApprovedMember,
   pushOnCreate,
   pushOnUpdate,
+  releasedUids,
   safeDeepLink,
   selectRecipientEmails,
   type MemberRecord,
 } from "./push-policy";
 import {filterRecipientsByCategory} from "./shared/push-audience";
+import {pushActionsFor} from "./shared/push-actions";
+import {
+  pushHoldUntil, pushTtlSeconds, readLocalWindow,
+} from "./shared/push-hold";
+import {safeTimeZone} from "./shared/calendar";
+import {releaseHeldPushes} from "./held-pushes";
+import {mutesCategory, readPushPrefs} from "./shared/push-prefs";
 import {
   memberCanView,
   resolvePushImage,
@@ -63,12 +76,15 @@ const readDoc = async (path: string) => (await db.doc(path).get()).data();
  * @param {string} householdId Household from the document path.
  * @param {string} notificationId Notification document ID (the push tag).
  * @param {Record<string, unknown>} notificationData The document.
+ * @param {string[]} onlyUids Send only to these members (a held push
+ *   released by upkeep); every addressed member when absent.
  * @return {Promise<unknown>} Settles when sending and cleanup are done.
  */
 const deliverPush = async (
   householdId: string,
   notificationId: string,
   notificationData: Record<string, unknown>,
+  onlyUids?: string[],
 ) => {
   if (notificationData.householdId !== householdId) {
     logger.warn("Notification householdId does not match its path.");
@@ -89,14 +105,81 @@ const deliverPush = async (
     house, records.filter(isApprovedMember).map((m) => m.uid)));
   // Members who cannot see this category in the app (for example no
   // pets.view for a pets reminder) get no push at all, matching the bell.
-  const recipientEmails = filterRecipientsByCategory(
+  const uidByEmail = new Map(members.filter(isApprovedMember)
+    .flatMap((m) => typeof m.email === "string" ?
+      [[m.email.toLowerCase(), m.uid] as const] : []));
+  const only = onlyUids ? new Set(onlyUids) : null;
+  // NO-11: the person who caused it (for example the one who transferred
+  // ownership) is not pushed about it; it is still in their bell.
+  const creator = typeof notificationData.createdByUid === "string" ?
+    notificationData.createdByUid : null;
+  const addressed = filterRecipientsByCategory(
     members.filter(isApprovedMember),
     selectRecipientEmails(members, notificationData),
-    notificationData.category);
-  if (recipientEmails.length === 0) {
+    notificationData.category)
+    .filter((email) => {
+      const uid = uidByEmail.get(email.toLowerCase()) ?? "";
+      return (!only || only.has(uid)) && uid !== creator;
+    });
+  if (addressed.length === 0) {
     logger.log("No approved recipients for notification.");
     return;
   }
+
+  // Each addressed member's push document (tokens and, NO-24, their own
+  // preferences) and legacy profile tokens, read once.
+  const addressedDocs = await Promise.all(
+    addressed.map((email) => {
+      const profileRef = db.collection("users").doc(email);
+      return Promise.all([
+        profileRef.collection("private").doc("push").get(),
+        profileRef.get(),
+      ]);
+    }),
+  );
+  const docsByEmail = new Map(addressed.map((email, index) =>
+    [email, addressedDocs[index]] as const));
+  const prefsOf = (email: string) =>
+    readPushPrefs(docsByEmail.get(email)?.[0].data()?.prefs);
+
+  // NO-3 and household quiet hours (16.3): a push that may not be sent now
+  // is recorded on the notification and sent by hourly upkeep
+  // (./held-pushes.ts). NO-24: a member who muted the category gets no push,
+  // and a member's own quiet hours hold theirs. The notification itself is
+  // already in the bell.
+  const householdData = (await house.get()).data() ?? {};
+  const timeZone = safeTimeZone(householdData.timeZone);
+  const audience = notificationData.audience;
+  const householdWide = Array.isArray(audience) ? audience.includes("*") :
+    !notificationData.targetUserUid && !notificationData.targetUserEmail;
+  const now = new Date();
+  const held = new Map<string, Date>();
+  const recipientEmails = addressed.filter((email) => {
+    const prefs = prefsOf(email);
+    if (mutesCategory(prefs, notificationData.category)) return false;
+    const uid = uidByEmail.get(email.toLowerCase());
+    const until = uid ? pushHoldUntil({
+      now, timeZone, householdWide,
+      morningHold: notificationData.holdUntilMorning === true,
+      householdQuiet: readLocalWindow(householdData.quietHours),
+      memberQuiet: prefs.quietHours,
+    }) : null;
+    if (uid && until) held.set(uid, until);
+    return !until;
+  });
+  if (held.size > 0) {
+    const times = [...held.values()].map((d) => d.getTime());
+    const stored = notificationData.pushHeldNext as Timestamp | undefined;
+    if (stored && typeof stored.toMillis === "function") {
+      times.push(stored.toMillis());
+    }
+    const pairs = [...held].flatMap(([uid, until]) =>
+      [new FieldPath("pushHeld", uid), Timestamp.fromDate(until)]);
+    await house.collection("notifications").doc(notificationId).update(
+      "pushHeldNext", Timestamp.fromMillis(Math.min(...times)), ...pairs);
+    logger.log("Push held for later.", {held: held.size});
+  }
+  if (recipientEmails.length === 0) return;
 
   const image: PushImage | null = await resolvePushImage(
     readDoc, householdId, notificationData,
@@ -111,18 +194,10 @@ const deliverPush = async (
     return member ? memberCanView(member, image.permission) : false;
   };
 
-  const recipientDocs = await Promise.all(
-    recipientEmails.map((email) => {
-      const profileRef = db.collection("users").doc(email);
-      return Promise.all([
-        profileRef.collection("private").doc("push").get(),
-        profileRef.get(),
-      ]);
-    }),
-  );
   const tokenOwners: TokenOwner[] = [];
-  recipientDocs.forEach((docs, index) => {
-    const showImage = canSeeImage(recipientEmails[index]);
+  recipientEmails.forEach((email) => {
+    const docs = docsByEmail.get(email) ?? [];
+    const showImage = canSeeImage(email);
     const byToken = new Map<string, TokenOwner>();
     for (const tokenDoc of docs) {
       const raw = tokenDoc.data()?.fcmTokens;
@@ -146,6 +221,9 @@ const deliverPush = async (
   const body = clampText(
     notificationData.message, "You have a new notification.", 500);
   const tag = notificationId;
+  const actions = pushActionsFor(notificationData);
+  const ttl = pushTtlSeconds(notificationData.holdUntilMorning === true,
+    new Date(), timeZone);
   const groups = [true, false]
     .map((withImage) => tokenOwners.filter((o) => o.showImage === withImage))
     .filter((group) => group.length > 0);
@@ -157,11 +235,16 @@ const deliverPush = async (
     const payload: MulticastMessage = {
       notification: {title, body},
       webpush: {
+        headers: {TTL: String(ttl)},
         fcmOptions: {link: safeDeepLink(notificationData.deepLink)},
         notification: options,
         // The service worker's own display reads these (the SDK does not
-        // pass badge or tag through to onBackgroundMessage).
-        data: {tag: options.tag, badge: options.badge},
+        // pass badge or tag through to onBackgroundMessage). NO-23: action
+        // buttons that open in-app links; the worker re-checks them.
+        data: {
+          tag: options.tag, badge: options.badge,
+          ...(actions.length > 0 ? {actions: JSON.stringify(actions)} : {}),
+        },
       },
       tokens: group.map((entry) => entry.token),
     };
@@ -220,9 +303,16 @@ export const sendPushOnRenotify = onDocumentUpdated(
   async (event) => {
     const before = event.data?.before.data();
     const after = event.data?.after.data();
-    if (!before || !after || !pushOnUpdate(before, after)) return;
+    if (!before || !after) return;
+    if (pushOnUpdate(before, after)) {
+      return deliverPush(event.params.householdId,
+        event.params.notificationId, after);
+    }
+    // A held push whose time has come (released by hourly upkeep).
+    const uids = releasedUids(before, after);
+    if (uids.length === 0) return;
     return deliverPush(event.params.householdId, event.params.notificationId,
-      after);
+      after, uids);
   },
 );
 
@@ -236,13 +326,52 @@ export const householdUpkeep = onSchedule(
     const now = new Date();
     const ts = (d: Date) => Timestamp.fromDate(d);
     const households = await db.collection("households").select().get();
+    const proofBucket = getApp().options.storageBucket ?
+      getStorage().bucket() as unknown as ProofSweepBucket : null;
     const totals = {households: 0, failed: 0, generatedChores: 0,
       purgedChores: 0, expiredChores: 0, createdNotifications: 0,
       refreshedNotifications: 0,
       resolvedNotifications: 0, reopenedNotifications: 0};
     for (const household of households.docs) {
+      // Guest passes that ended (HO-14): removed without anyone opening the
+      // app, before the reminders, so an ended pass never takes a rotation
+      // turn (the reminders also skip it). Isolated, so a failure never
+      // blocks the reminders below.
+      try {
+        const ended = await sweepEndedGuestPasses(db, household.id, now);
+        if (ended > 0) {
+          logger.info("Removed ended guest passes.", {
+            householdId: household.id, removed: ended,
+          });
+        }
+      } catch (error) {
+        totals.failed++;
+        logger.error("Guest pass sweep failed.", {
+          householdId: household.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      // Kids' proof photos nothing points at any more (CH-30): a chore deleted,
+      // paused or skipped while its photo waited, or a send that never came.
+      try {
+        const removed = await sweepOrphanProofPhotos(db, proofBucket,
+          household.id, now);
+        if (removed > 0) {
+          logger.info("Removed unused chore proof photos.", {
+            householdId: household.id, removed,
+          });
+        }
+      } catch (error) {
+        totals.failed++;
+        logger.error("Chore proof photo sweep failed.", {
+          householdId: household.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       try {
         const result = await runHouseholdReminders(db, household.id, now, ts);
+        // Pushes held for the morning or for quiet hours whose time has come.
+        await releaseHeldPushes(db, household.ref, now, ts);
         totals.households++;
         totals.generatedChores += result.generatedChores;
         totals.purgedChores += result.purgedChores;

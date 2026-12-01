@@ -19,7 +19,9 @@ import type { HouseholdMember, HouseholdPermission } from '@/lib/types';
  * by the person who sent the photo: approving completes the chore in one transaction,
  * credited to the kid at the instant they sent it; sending it back leaves it open
  * (`proof.status: 'rejected'`). Either way the photo is then deleted (best effort):
- * it is only kept while someone has to look at it.
+ * it is only kept while someone has to look at it. A review names the photo it saw
+ * (`photoPath`) and is refused as `changed` when another photo is waiting by then. A
+ * refused send deletes its upload, unless a pending proof already holds that photo.
  */
 
 export class ChoreProofError extends Error {
@@ -66,6 +68,12 @@ async function photoIsTheirs(bucket: ProofBucket | null, path: string, uid: stri
   }
 }
 
+/** Deletes proof photos nobody needs any more (best effort: a failure only leaves a file behind). */
+export async function deleteProofPhotos(bucket: ProofBucket | null, paths: readonly string[]): Promise<void> {
+  if (!bucket) return;
+  await Promise.all([...new Set(paths)].map(path => bucket.file(path).delete({ ignoreNotFound: true }).catch(() => undefined)));
+}
+
 export async function submitChoreProofAs(
   db: Firestore,
   bucket: ProofBucket | null,
@@ -79,10 +87,14 @@ export async function submitChoreProofAs(
   if (!isProofPathFor(input.photoPath, householdId, choreId, caller.uid)) throw new ChoreProofError('invalid');
   const photoPath = input.photoPath;
   if (!(await photoIsTheirs(bucket, photoPath, caller.uid))) return { choreId, status: 'refused', refused: 'photo-missing' };
-  return db.runTransaction(async tx => {
+  // The photo a pending proof already points at (a retry of the same send): never deleted.
+  let inUse: string | null = null;
+  const outcome = await db.runTransaction(async (tx): Promise<SubmitOutcome> => {
+    inUse = null;
     const [home, member, chore] = await tx.getAll(house, house.collection('members').doc(caller.uid), house.collection('chores').doc(choreId));
     if (!home.exists || home.get('deletingAt')) throw new ChoreProofError('not-found');
     if (!chore.exists) return { choreId, status: 'refused', refused: 'missing' };
+    inUse = readProof(chore.get('proof'))?.photoPath ?? null;
     if (chore.get('isCompleted') === true) return { choreId, status: 'refused', refused: 'completed' };
     const templateId = chore.get('templateId');
     const template = typeof templateId === 'string' && isDocId(templateId) ? await tx.get(house.collection('chore-templates').doc(templateId)) : null;
@@ -102,6 +114,11 @@ export async function submitChoreProofAs(
     });
     return { choreId, status: 'pending' };
   });
+  // A refused send (the chore was completed, deleted or changed meanwhile) leaves the
+  // uploaded photo with nothing pointing at it, and the kid may not delete it: remove it
+  // here, unless it is the photo a pending proof already holds.
+  if (outcome.status === 'refused' && photoPath !== inUse) await deleteProofPhotos(bucket, [photoPath]);
+  return outcome;
 }
 
 export async function reviewChoreProofAs(
@@ -109,13 +126,17 @@ export async function reviewChoreProofAs(
   bucket: ProofBucket | null,
   householdId: string,
   caller: { uid: string; displayName?: string },
-  input: { choreId?: unknown; approve?: unknown },
+  input: { choreId?: unknown; approve?: unknown; photoPath?: unknown },
 ): Promise<ReviewOutcome> {
   const house = houseOf(db, householdId);
   const choreId = choreIdOf(input?.choreId);
   const approve = input.approve === true;
+  // The photo the reviewer looked at: a review never applies to a later submission.
+  if (typeof input.photoPath !== 'string' || !input.photoPath || input.photoPath.length > 2000) throw new ChoreProofError('invalid');
+  const expectedPath = input.photoPath;
   let photoPath: string | null = null;
   const outcome = await db.runTransaction(async (tx): Promise<ReviewOutcome> => {
+    photoPath = null;
     const [home, reviewer, chore] = await tx.getAll(house, house.collection('members').doc(caller.uid), house.collection('chores').doc(choreId));
     if (!home.exists || home.get('deletingAt')) throw new ChoreProofError('not-found');
     const permissions: Partial<Record<HouseholdPermission, boolean>> = reviewer.exists ? getMemberPermissions(reviewer.data() as HouseholdMember) : {};
@@ -123,6 +144,7 @@ export async function reviewChoreProofAs(
     if (!chore.exists) return { choreId, status: 'refused', refused: 'missing' };
     const proof = readProof(chore.get('proof'));
     if (chore.get('isCompleted') === true || proof?.status !== 'pending') return { choreId, status: 'refused', refused: 'not-pending' };
+    if (proof.photoPath !== expectedPath) return { choreId, status: 'refused', refused: 'changed' };
     if (proof.submittedByUid === caller.uid) return { choreId, status: 'refused', refused: 'own-photo' };
     photoPath = proof.photoPath;
     const reviewedByName = publicDisplayName(reviewer.get('displayName'), '') || publicDisplayName(caller.displayName);
@@ -147,8 +169,6 @@ export async function reviewChoreProofAs(
     });
     return { choreId, status: 'approved' };
   });
-  if (outcome.status !== 'refused' && photoPath && bucket) {
-    await bucket.file(photoPath).delete({ ignoreNotFound: true }).catch(() => undefined);
-  }
+  if (outcome.status !== 'refused' && photoPath) await deleteProofPhotos(bucket, [photoPath]);
   return outcome;
 }

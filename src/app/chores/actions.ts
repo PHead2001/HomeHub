@@ -189,7 +189,7 @@ export async function submitChoreProof(input: ChoreActionContext & { choreId: st
 }
 
 /** A member who may edit chores approves the photo (the chore is completed for the kid) or sends it back. */
-export async function reviewChoreProof(input: ChoreActionContext & { choreId: string; approve: boolean }): Promise<ChoreActionResult<ReviewOutcome>> {
+export async function reviewChoreProof(input: ChoreActionContext & { choreId: string; approve: boolean; photoPath: string }): Promise<ChoreActionResult<ReviewOutcome>> {
   try {
     const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, 'chores.edit');
     return { ok: true, data: await reviewChoreProofAs(adminDb, proofBucket(), user.householdId, { uid: user.uid }, input) };

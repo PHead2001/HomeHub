@@ -71,9 +71,9 @@ export function submitProofOnServer(householdId: string, choreId: string, photoP
   return call(householdId, context => submitChoreProof({ ...context, choreId, photoPath }));
 }
 
-/** CH-30: approve (completes the chore for the kid) or send back a photo. */
-export function reviewProofOnServer(householdId: string, choreId: string, approve: boolean): Promise<Result<ReviewOutcome>> {
-  return call(householdId, context => reviewChoreProof({ ...context, choreId, approve }));
+/** CH-30: approve (completes the chore for the kid) or send back the photo at `photoPath` (the one the reviewer saw). */
+export function reviewProofOnServer(householdId: string, choreId: string, approve: boolean, photoPath: string): Promise<Result<ReviewOutcome>> {
+  return call(householdId, context => reviewChoreProof({ ...context, choreId, approve, photoPath }));
 }
 
 /** The local fields of a completed chore, from what the server recorded. */

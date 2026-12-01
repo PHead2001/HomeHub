@@ -99,8 +99,9 @@ describe('photo proof in Storage (CH-30)', () => {
     await assertSucceeds(getBytes(proofObject(users.owner, 'photo-day', mine)));
     await assertSucceeds(getBytes(proofObject(users.member, 'photo-day', mine)));
     await assertFails(getBytes(proofObject(users.guest, 'photo-day', mine)));
-    // Never overwritten, and only chores.delete removes it.
-    await assertFails(uploadBytes(proofObject(users.kid, 'photo-day', mine), png, asKid(users.kid.uid)));
+    // Only chores.delete removes it. (storage.rules refuses overwrites with `allow update: if
+    // false`; the Storage emulator evaluates an overwrite as a create, so that refusal cannot
+    // be shown here, as in maintenance-receipts.rules.test.ts. Every upload has a fresh name.)
     await assertFails(deleteObject(proofObject(users.kid, 'photo-day', mine)));
     await assertSucceeds(deleteObject(proofObject(users.owner, 'photo-day', mine)));
   });

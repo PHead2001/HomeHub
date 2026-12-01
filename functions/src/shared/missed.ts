@@ -48,6 +48,17 @@ export const missedDayExpired = (
 ): boolean => occurrenceDay < addDays(today, -MISSED_EXPIRY_DAYS);
 
 /**
+ * Whether a kid's photo for this chore is waiting for a parent (CH-30,
+ * `proof.status: "pending"`). Such a day never expires: the kid did the
+ * work, and a parent's approval completes it at the time the photo was sent.
+ * @param {object} chore Stored chore fields.
+ * @return {boolean} A photo is waiting.
+ */
+export const awaitingPhotoReview = (chore: {proof?: unknown}): boolean =>
+  Boolean(chore.proof && typeof chore.proof === "object" &&
+    (chore.proof as Record<string, unknown>).status === "pending");
+
+/**
  * The day a chore is due now: its `originalDueDate` (a move updates it), else
  * its `dueDate` read in the household's timezone.
  * @param {object} chore Stored chore fields.

@@ -29,6 +29,7 @@ import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { playFeedback } from '@/lib/feedback';
 import { dayFromKey } from '@/lib/chores/dates';
+import { PHOTO_REFUSAL } from '@/lib/chores/proof';
 import {
   CHORE_UNDO_MS,
   completeChoresOnServer,
@@ -115,6 +116,9 @@ export function useChoreDone(liveIds?: readonly string[]) {
         if (outcome?.status === 'refused' && outcome.refused === 'early') {
           // CH-2: the server refuses a chore due after the household's today.
           toast({ title: 'Not due yet', description: `${chore.task} is due ${format(dayFromKey(outcome.dueDay), 'EEE, MMM d')}. It can be completed from that day.` });
+        } else if (outcome?.status === 'refused' && outcome.refused === 'photo') {
+          // CH-30: a kid sends a photo for this chore from the Chores page instead.
+          toast({ title: PHOTO_REFUSAL.title, description: PHOTO_REFUSAL.description(chore.task) });
         } else {
           toast({ variant: 'destructive', title: `${chore.task} was not completed.`, description: outcome ? 'It was deleted.' : undefined });
         }

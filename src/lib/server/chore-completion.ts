@@ -25,7 +25,17 @@ import { assertUndoable, type DeviceOp } from '@/lib/server/device-ops';
 import { getMemberPermissions } from '@/lib/permissions';
 import type { HouseholdMember } from '@/lib/types';
 import { mayReopen } from '@/lib/chores/completion';
-import { needsPhotoProof } from '@/lib/chores/proof';
+import { needsPhotoProof, readProof } from '@/lib/chores/proof';
+import { deleteProofPhotos, type ProofBucket } from '@/lib/server/chore-proof';
+import { adminStorageBucket } from '@/lib/server/firebase-admin';
+
+/**
+ * Where a completion deletes a waiting proof photo it made unnecessary (CH-30). Replaced
+ * only by tests, which use a Storage double.
+ */
+export const completionProofPhotos = {
+  bucket: (): ProofBucket | null => adminStorageBucket() as unknown as ProofBucket | null,
+};
 
 /**
  * Chore completion through the Admin SDK (H3). The caller is whoever the ID token
@@ -107,8 +117,12 @@ async function completeWith(db: Firestore, householdId: string, input: CompleteI
   // A device action completes one chore, identified by its opId.
   if (ctx.hooks && choreIds.length !== 1) throw new ChoreCompletionError('invalid');
   const completeSubTasks = input.completeSubTasks === true;
+  // CH-30: photos of proofs this completion dropped (a kid's photo still waiting when an
+  // adult ticks the chore); deleted once the transaction has committed.
+  let droppedPhotos: string[] = [];
 
-  return db.runTransaction(async tx => {
+  const outcomes = await db.runTransaction(async tx => {
+    droppedPhotos = [];
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     if (replay) return replay.summary.outcomes as ChoreCompletionOutcome[];
     // Read after the precheck: a device context's time is the one this attempt re-checked.
@@ -156,10 +170,13 @@ async function completeWith(db: Firestore, householdId: string, input: CompleteI
         // A device completion records the tablet, the person and the level; any older
         // attribution goes (it described an earlier completion).
         deviceAttribution: actor.device ?? FieldValue.delete(),
-        // A photo sent back earlier (CH-30) no longer applies once someone completes it.
+        // A photo waiting or sent back (CH-30) no longer applies once someone completes it;
+        // a waiting photo is deleted after the commit.
         proof: FieldValue.delete(),
       });
       completedPath = snap.ref.path;
+      const waitingPhoto = readProof(snap.get('proof'))?.photoPath;
+      if (waitingPhoto) droppedPhotos.push(waitingPhoto);
       return { choreId, status: 'completed', completion: plan.completion, previousCompletedSubTasks: plan.previousCompletedSubTasks };
     });
     if (ctx.hooks) {
@@ -174,6 +191,8 @@ async function completeWith(db: Firestore, householdId: string, input: CompleteI
     }
     return outcomes;
   });
+  if (droppedPhotos.length > 0) await deleteProofPhotos(completionProofPhotos.bucket(), droppedPhotos);
+  return outcomes;
 }
 
 const restoreOf = (value: unknown): SubTaskRestore | null => {

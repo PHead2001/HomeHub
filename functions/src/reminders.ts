@@ -9,12 +9,14 @@ import type {
   Timestamp as FirestoreTimestamp,
 } from "firebase-admin/firestore";
 import {
-  addDays, localDay, localMinutes, safeTimeZone,
+  addDays, isDayString, localDay, localMinutes, safeTimeZone,
 } from "./shared/calendar";
 import {
-  choreNotificationsFor, overdueChoresFor, UPKEEP_INTERVAL_MS,
+  choreNotificationsFor, dailyDigestFor, digestChoresFor, overdueChoresFor,
+  UPKEEP_INTERVAL_MS,
   type ChoreInput,
 } from "./shared/chore-reminders";
+import {memberCanView} from "./shared/push-audience";
 import {syncOverdueNotification} from "./overdue-chores";
 import {
   addPurgedChores, choreStatsDocId, completionYear, purgeMustWait,
@@ -32,15 +34,16 @@ import {
   skippedOccurrenceKeys, withSkippedOccurrences,
 } from "./shared/skips";
 import {
-  MISSED_DOC_ID, effectiveDueDay, missedDayExpired, readMissedEntries,
-  withMissedEntries, type MissedEntry,
+  MISSED_DOC_ID, awaitingPhotoReview, effectiveDueDay, missedDayExpired,
+  readMissedEntries, withMissedEntries, type MissedEntry,
 } from "./shared/missed";
 import {generatedOccurrence} from "./shared/occurrence-chore";
 import {
   occurrenceNumber, rotationAnchor, rotationOf, rotationTurn,
 } from "./shared/rotation";
 import {
-  centsPerPointFrom, weekSnapshotDocId, weekStartDay, weekSummary,
+  centsPerPointFrom, photoHoldsWeek, weekSnapshotDocId, weekStartDay,
+  weekSummary,
 } from "./shared/chore-points";
 import {
   actionableReminders, buildMaintenanceReminders,
@@ -57,6 +60,7 @@ import {
 } from "./shared/medication-reminders";
 import {normalizeRecurrence, upcomingOccurrences} from "./shared/recurrence";
 import {withContactEmails} from "./shared/member-contact";
+import {guestPassCurrent} from "./push-policy";
 import {
   DEVICE_UID_PREFIX, finishRevocationForRecord, type DeviceAuthClient,
 } from "./shared/device-revocation";
@@ -142,6 +146,9 @@ const notificationBody = (
 ) => ({
   householdId,
   createdAt: ts(now),
+  // When it was first written: a refresh moves createdAt (to stay listed),
+  // the app shows the age from this (NO-11).
+  firstCreatedAt: ts(now),
   expiresAt: ts(new Date(now.getTime() + NOTIFICATION_TTL_DAYS * 86400000)),
   readBy: {},
   dismissedBy: {},
@@ -228,6 +235,11 @@ export const runHouseholdReminders = async (
   now: Date,
   ts: (d: Date) => Timestamp,
 ): Promise<HouseholdRunResult> => {
+  // Every day and reminder time is derived from `now`; an invalid instant
+  // would make localDay throw deep inside the run, so refuse it up front.
+  if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
+    throw new RangeError("runHouseholdReminders needs a valid instant.");
+  }
   const result: HouseholdRunResult = {
     householdId, generatedChores: 0, purgedChores: 0, expiredChores: 0,
     createdNotifications: 0, refreshedNotifications: 0,
@@ -322,6 +334,7 @@ export const runHouseholdReminders = async (
           const data = snap.exists ? snap.data() ?? {} : null;
           const dueNow = data ? effectiveDueDay(data, timeZone) : null;
           if (data && data.isCompleted !== true &&
+              !awaitingPhotoReview(data) &&
               (data.sourceType === undefined || data.sourceType === null) &&
               storedOccurrenceKey(snap.id, data) === op.key &&
               dueNow !== null && missedDayExpired(dueNow, today)) {
@@ -427,7 +440,10 @@ export const runHouseholdReminders = async (
     .map((d) => ({uid: d.id, ...d.data()}))
     .filter((m: Record<string, unknown>) =>
       APPROVED.has(String(m.role)) &&
-      (m.status === undefined || m.status === "active")) as Array<{
+      (m.status === undefined || m.status === "active") &&
+      // A guest pass that has ended (HO-14) is no member any more, even
+      // before the sweep removes it: no rotation turn, no reminder.
+      guestPassCurrent(m.accessUntil, now.getTime())) as Array<{
         uid: string; email?: string; displayName?: string;
       }>;
   // Emails come only from each member's contact document. When that read
@@ -555,6 +571,8 @@ export const runHouseholdReminders = async (
     const chore = choreDoc.data();
     if (chore.isCompleted === true || choreOps.length >= 450) continue;
     if (chore.sourceType !== undefined && chore.sourceType !== null) continue;
+    // A kid's photo waiting for a parent (CH-30) keeps the day until reviewed.
+    if (awaitingPhotoReview(chore)) continue;
     const key = storedOccurrenceKey(choreDoc.id, chore);
     // The day it is due now (a moved chore keeps its key but not its day).
     const day = effectiveDueDay(chore, timeZone);
@@ -626,7 +644,8 @@ export const runHouseholdReminders = async (
       // resolution written while the run was in flight may reflect data the
       // run has not seen. It is an update, so no new push is sent; members
       // already had one for this same reminder, and it is visible in the
-      // bell again. Read and dismissed state is kept, as on refresh.
+      // bell again. It is actionable again, so it is new again for everyone
+      // (NO-11): read and dismissed entries are cleared and its age restarts.
       if (snap.get("resolvedAt")) {
         if (!shouldReopen(snap.updateTime, sourcesReadAt)) {
           return "unchanged";
@@ -636,7 +655,10 @@ export const runHouseholdReminders = async (
           audience,
           resolvedAt: null,
           resolvedBy: null,
+          readBy: {},
+          dismissedBy: {},
           createdAt: ts(now),
+          firstCreatedAt: ts(now),
           expiresAt: freshExpiry,
         });
         return "reopened";
@@ -692,6 +714,8 @@ export const runHouseholdReminders = async (
         sourceType: r.sourceType,
         sourceId: r.sourceId,
         stateKey: r.stateKey,
+        // Due from local midnight: the push waits for the morning (NO-3).
+        holdUntilMorning: true,
       });
     if (!kept) return result;
   }
@@ -760,7 +784,8 @@ export const runHouseholdReminders = async (
     };
   }));
   const clock = {now, timeZone};
-  for (const r of buildMedicationReminders(pets, today, clock)) {
+  const medicationDue = buildMedicationReminders(pets, today, clock);
+  for (const r of medicationDue) {
     const kept = await ensure(
       deterministicNotificationId(r.sourceType, r.sourceId, r.stateKey), {
         category: "pets",
@@ -770,6 +795,9 @@ export const runHouseholdReminders = async (
         sourceType: r.sourceType,
         sourceId: r.sourceId,
         stateKey: r.stateKey,
+        // A dose with a set time pushes at that time; one due on a day
+        // waits for the morning (NO-3).
+        holdUntilMorning: !r.timed,
       }, {refreshCopy: true});
     if (!kept) return result;
   }
@@ -819,7 +847,40 @@ export const runHouseholdReminders = async (
     if (status === "resolved") result.resolvedNotifications++;
   }
 
-  // Chore reminders (per person, in their own timezone). Reminder documents
+  const syncDigest = (
+    uid: string,
+    digest: ReturnType<typeof dailyDigestFor>,
+  ) => db.runTransaction(async (tx) => {
+    const ref = house.collection("notifications")
+      .doc(`${uid}-reminder-${today}`);
+    const [home, snap] = await Promise.all([tx.get(house), tx.get(ref)]);
+    if (!home.exists || home.get("deletingAt")) return "stopped";
+    // Not sent yet (before the reminder time), or written after this run
+    // read its sources: nothing to do.
+    if (!snap.exists || !shouldReopen(snap.updateTime, sourcesReadAt)) {
+      return "unchanged";
+    }
+    const resolved = Boolean(snap.get("resolvedAt"));
+    if (!digest) {
+      if (resolved) return "unchanged";
+      tx.update(ref, {resolvedAt: ts(now)});
+      return "resolved";
+    }
+    if (!resolved && snap.get("title") === digest.title &&
+        snap.get("message") === digest.message &&
+        snap.get("category") === digest.category &&
+        snap.get("deepLink") === digest.deepLink) return "unchanged";
+    // Category and link follow the contents: a digest left with pet doses
+    // only is a Pets notice that opens Pets (NO-22).
+    tx.update(ref, {
+      title: digest.title, message: digest.message,
+      category: digest.category, deepLink: digest.deepLink,
+      ...(resolved ? {resolvedAt: null, resolvedBy: null} : {}),
+    });
+    return resolved ? "reopened" : "updated";
+  });
+
+  // Chore reminders (per person, household zone, D-6). Reminder documents
   // are fixed per day once written, so they must see this run's generated
   // and purged chores: re-read when this run changed any.
   const choreDocs = result.generatedChores > 0 || result.purgedChores > 0 ||
@@ -841,22 +902,35 @@ export const runHouseholdReminders = async (
   for (const [index, member] of reachable.entries()) {
     const profile = profiles[index].data() || {};
     const settings = profile.choreSettings || {};
+    // D-6: the household's zone decides every reminder time and day; the
+    // zone a member's last device wrote to their profile is not used.
     const person = {
       uid: member.uid,
       email: member.email,
-      timeZone: safeTimeZone(profile.timeZone || timeZone),
+      timeZone,
       householdTimeZone: timeZone,
       reminderEnabled: Boolean(settings.reminderEnabled),
       reminderTime: settings.reminderTime,
+      overdueAlerts: settings.overdueAlerts !== false,
     };
-    const notes = choreNotificationsFor(person, chores, now);
+    // NO-22: the daily reminder is the person's digest, pet doses included
+    // when they can see pets.
+    const access = member as {role?: unknown; permissions?: unknown};
+    const doses = memberCanView(access, "pets.view") ? medicationDue.length : 0;
+    // Only chores they may see: an assigned chore hidden from them must not
+    // make their pet-dose digest a Chores notice they cannot see.
+    const digestChores = digestChoresFor(access, chores);
+    const notes = choreNotificationsFor(person, digestChores, now,
+      UPKEEP_INTERVAL_MS, doses);
     let reminderSent = false;
     for (const note of notes) {
       const kept = await ensure(note.id, {
-        category: "chores",
+        // A digest of pet doses only is a Pets notice that opens Pets, so a
+        // member who may see pets but not chores gets it (NO-22).
+        category: note.category,
         title: note.title,
         message: note.message,
-        deepLink: "/chores",
+        deepLink: note.deepLink,
         sourceType: "chore-reminder",
         sourceId: note.sourceId,
         targetUserUid: note.targetUserUid,
@@ -864,6 +938,14 @@ export const runHouseholdReminders = async (
       if (!kept) return result;
       if (kept === "created") reminderSent = true;
     }
+    // Today's digest, once sent, follows what is left: rewritten in place
+    // (no push) as chores are done or doses given, resolved when nothing is
+    // left, active again if something comes back (an Undo).
+    const digest = await syncDigest(member.uid,
+      dailyDigestFor(person, digestChores, today, today, doses));
+    if (digest === "stopped") return result;
+    if (digest === "resolved") result.resolvedNotifications++;
+    if (digest === "reopened") result.reopenedNotifications++;
     // One overdue notification per person, updated in place
     // (./overdue-chores.ts). A daily reminder sent in this run (at any hour),
     // or still to come today, states the overdue count, so it carries the
@@ -911,6 +993,16 @@ export type WeekSnapshotInput = {
 };
 
 /**
+ * Id of the marker of a week whose snapshot waits for a kid's photo (CH-30).
+ * @param {string} weekStart First day of the week.
+ * @return {string} Document id under households/{id}/stats.
+ */
+export const weekDeferredDocId = (weekStart: string): string =>
+  `week-deferred-${weekStart}`;
+
+type WeekSnapshotStatus = "written" | "kept" | "empty" | "stopped" | "waiting";
+
+/**
  * Writes the snapshot of the last closed week (CH-29) unless it exists:
  * each member's capped points, completions and payout at the household's
  * current allowance rate (chore-settings/preferences `centsPerPoint`).
@@ -918,37 +1010,95 @@ export type WeekSnapshotInput = {
  * being deleted gets nothing). A week where nobody earned points writes
  * nothing. Writing one also deletes snapshots older than
  * WEEK_SNAPSHOT_KEEP_WEEKS weeks.
+ *
+ * A week with a kid's photo still waiting for a parent (CH-30) is held: its
+ * approval counts in that week. The hold is recorded as
+ * stats/week-deferred-{weekStart}, and every run finishes the held weeks
+ * whose photos no longer wait, also after later weeks have closed (at the
+ * rate set when it is written), and at the latest PHOTO_HOLD_WEEKS weeks
+ * after the week closed, without a photo still waiting. The page computes a
+ * held week live.
  * @param {Db} db Firestore (Admin SDK).
  * @param {DocumentReference} house Household document.
  * @param {WeekSnapshotInput} input Today, zone, chores and members.
- * @return {Promise<string>} "written", "kept", "empty" or "stopped".
+ * @return {Promise<string>} "written", "kept", "empty", "stopped" or
+ * "waiting" (a kid's photo from that week waits for a parent), for the
+ * week that just closed.
  */
 export const snapshotClosedWeek = async (
   db: Db,
   house: DocumentReference,
   input: WeekSnapshotInput,
-): Promise<"written" | "kept" | "empty" | "stopped"> => {
+): Promise<WeekSnapshotStatus> => {
   const weekStart = addDays(
     weekStartDay(input.today, input.weekStartsOn ?? 1), -7);
-  const ref = house.collection("stats").doc(weekSnapshotDocId(weekStart));
-  if ((await ref.get()).exists) return "kept";
+  const status = await snapshotWeek(db, house, input, weekStart, false);
+  if (status === "stopped") return status;
+  const held = await house.collection("stats")
+    .where("kind", "==", "week-deferred").limit(20).get();
+  for (const marker of held.docs) {
+    const start = marker.get("weekStart");
+    if (!isDayString(start) || start === weekStart) continue;
+    if (await snapshotWeek(db, house, input, start, true) === "stopped") {
+      return "stopped";
+    }
+  }
+  return status;
+};
+
+/**
+ * Writes one week's snapshot unless it exists or a photo from it waits.
+ * @param {Db} db Firestore (Admin SDK).
+ * @param {DocumentReference} house Household document.
+ * @param {WeekSnapshotInput} input Today, zone, chores and members.
+ * @param {string} weekStart First day of the week.
+ * @param {boolean} held The week was held for a photo (its marker exists).
+ * @return {Promise<string>} What happened.
+ */
+const snapshotWeek = async (
+  db: Db,
+  house: DocumentReference,
+  input: WeekSnapshotInput,
+  weekStart: string,
+  held: boolean,
+): Promise<WeekSnapshotStatus> => {
+  const stats = house.collection("stats");
+  const ref = stats.doc(weekSnapshotDocId(weekStart));
+  const marker = stats.doc(weekDeferredDocId(weekStart));
+  if (!held && (await ref.get()).exists) return "kept";
+  // A kid's photo from that week still waiting (CH-30): its approval counts
+  // in that week, so the snapshot waits for the review.
+  const waiting = photoHoldsWeek(input.chores, weekStart, input.today,
+    (instant) => localDay(instant, input.timeZone));
   const prefs = await house.collection("chore-settings").doc("preferences")
     .get();
   const summary = weekSummary(input.chores, input.members, weekStart,
     (instant) => localDay(instant, input.timeZone),
     centsPerPointFrom(prefs.data()));
-  if (summary.members.length === 0) return "empty";
+  if (!held && !waiting && summary.members.length === 0) return "empty";
   const status = await db.runTransaction(async (tx) => {
-    const [home, existing] = await Promise.all([tx.get(house), tx.get(ref)]);
+    const [home, existing, mark] = await tx.getAll(house, ref, marker);
     if (!home.exists || home.get("deletingAt")) return "stopped" as const;
-    if (existing.exists) return "kept" as const;
+    if (existing.exists) {
+      if (mark.exists) tx.delete(marker);
+      return "kept" as const;
+    }
+    if (waiting) {
+      if (!mark.exists) {
+        tx.create(marker, {
+          kind: "week-deferred", weekStart, createdAt: input.ts(input.now),
+        });
+      }
+      return "waiting" as const;
+    }
+    if (mark.exists) tx.delete(marker);
+    if (summary.members.length === 0) return "empty" as const;
     tx.create(ref, {kind: "week", ...summary, createdAt: input.ts(input.now)});
     return "written" as const;
   });
   if (status === "written") {
     const cutoff = addDays(weekStart, -7 * WEEK_SNAPSHOT_KEEP_WEEKS);
-    const old = await house.collection("stats")
-      .where("weekStart", "<", cutoff).limit(50).get();
+    const old = await stats.where("weekStart", "<", cutoff).limit(50).get();
     if (!old.empty) {
       const batch = db.batch();
       old.docs.forEach((d) => batch.delete(d.ref));

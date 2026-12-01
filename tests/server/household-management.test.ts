@@ -7,6 +7,7 @@ import {
   changeMemberRole,
   createInvite,
   deleteHousehold,
+  expireGuestPasses,
   redeemInvite,
   removeMember,
   renameHousehold,
@@ -326,6 +327,32 @@ describe('approve and change role', () => {
     assert.equal((await audits()).length, 0);
   });
 
+  test('HO-6: a missing profile is not created and the role still changes', async () => {
+    // member2 has a membership record but no users/{email} profile.
+    assert.deepEqual(await changeMemberRole(owner, HOUSE, member2.uid, 'guest', NOW), { role: 'guest', approved: false });
+    assert.equal((await memberData(member2))?.role, 'guest');
+    assert.equal((await adminDb.collection('users').doc(member2.email).get()).exists, false);
+    assert.equal((await audits('member.role_changed')).length, 1);
+  });
+
+  test('HO-6: a profile that points at another household keeps its role', async () => {
+    await adminDb.collection('users').doc(member.email).set({ email: member.email, householdId: OTHER, role: 'owner', permissions: { 'shopping.delete': true } });
+    await changeMemberRole(owner, HOUSE, member.uid, 'guest', NOW);
+    assert.equal((await memberData(member))?.role, 'guest');
+    const cached = await profile(member);
+    assert.equal(cached?.householdId, OTHER);
+    assert.equal(cached?.role, 'owner');
+    assert.deepEqual(cached?.permissions, { 'shopping.delete': true });
+  });
+
+  test('HO-6: a member without a display name can be approved and changed', async () => {
+    await memberRef(pending).update({ displayName: FieldValue.delete() });
+    await changeMemberRole(admin, HOUSE, pending.uid, 'member', NOW);
+    const [entry] = await audits('member.approved');
+    assert.equal(entry.targetName, null);
+    assert.equal((await memberData(pending))?.role, 'member');
+  });
+
   test('every policy refusal leaves the member untouched', async () => {
     // No permission.
     await refused(changeMemberRole(member, HOUSE, pending.uid, 'guest', NOW), 'missing_permission');
@@ -386,6 +413,17 @@ describe('edit permissions', () => {
   test('saving what is already stored writes nothing', async () => {
     await updateMemberPermissions(owner, HOUSE, member.uid, {}, 'member', NOW);
     assert.equal((await audits()).length, 0);
+  });
+
+  test('HO-6: a missing or mismatched profile never blocks or receives a permission edit', async () => {
+    await updateMemberPermissions(owner, HOUSE, member2.uid, { 'shopping.delete': true }, 'member', NOW);
+    assert.deepEqual((await memberData(member2))?.permissions, { 'shopping.delete': true });
+    assert.equal((await adminDb.collection('users').doc(member2.email).get()).exists, false);
+    await adminDb.collection('users').doc(member.email).set({ email: member.email, householdId: OTHER, role: 'member', permissions: {} });
+    await updateMemberPermissions(owner, HOUSE, member.uid, { 'shopping.delete': true }, 'member', NOW);
+    assert.deepEqual((await memberData(member))?.permissions, { 'shopping.delete': true });
+    assert.deepEqual((await profile(member))?.permissions, {});
+    assert.equal((await audits('member.permissions_changed')).length, 2);
   });
 
   test('guard: nobody edits their own permissions', async () => {
@@ -605,6 +643,15 @@ describe('transfer ownership and delete', () => {
     // The previous owner is an admin now and cannot take it back.
     await refused(transferOwnership(owner, HOUSE, owner.uid, NOW), 'owner_only');
     await refused(transferOwnership(owner, HOUSE, admin.uid, NOW), 'owner_only');
+  });
+
+  test('HO-6: a transfer goes ahead when the new owner has no profile and the old one points elsewhere', async () => {
+    await adminDb.collection('users').doc(owner.email).set({ email: owner.email, householdId: OTHER, role: 'member', permissions: {} });
+    assert.deepEqual(await transferOwnership(owner, HOUSE, member2.uid, NOW), { ownerUid: member2.uid });
+    assert.equal((await memberData(member2))?.role, 'owner');
+    assert.equal((await memberData(owner))?.role, 'admin');
+    assert.equal((await adminDb.collection('users').doc(member2.email).get()).exists, false);
+    assert.equal((await profile(owner))?.role, 'member');
   });
 
   test('only the owner can transfer, whatever overrides are stored', async () => {
@@ -833,5 +880,70 @@ describe('household time zone (HO-19)', () => {
       await refused(updateHouseholdTimeZone(owner, HOUSE, bad, NOW), 'invalid_input');
     }
     assert.equal((await house().get()).get('timeZone'), undefined);
+  });
+});
+
+describe('guest passes on accounts (HO-14, HO-24)', () => {
+  const HOUR = 60 * 60 * 1000;
+  const later = (ms: number) => new Date(NOW.getTime() + ms);
+
+  test('an invite with a pass suggests Guest; approving as Guest starts it; it ends by time alone', async () => {
+    const invite = await createInvite(admin, HOUSE, NOW, { guestPassHours: 4 });
+    assert.equal(invite.guestPassHours, 4);
+    assert.equal(invite.suggestedRole, 'guest');
+    await redeemInvite(stranger, invite.code, later(60_000));
+    const pendingRecord = (await memberRef(stranger).get()).data();
+    assert.equal(pendingRecord?.guestPassHours, 4);
+    assert.equal(pendingRecord?.accessUntil, undefined, 'the clock starts at approval');
+
+    await changeMemberRole(admin, HOUSE, stranger.uid, 'guest', later(HOUR));
+    const record = (await memberRef(stranger).get()).data();
+    assert.equal(record?.role, 'guest');
+    assert.equal(record?.accessUntil.toMillis(), later(5 * HOUR).getTime());
+    assert.equal(record?.guestPassHours, undefined);
+    const [entry] = await audits('member.approved');
+    assert.equal(entry.details?.accessUntil, later(5 * HOUR).toISOString());
+
+    // After the end the server treats the pass holder as inactive: no transfer target,
+    // and a sweep before the end removes nothing.
+    assert.deepEqual(await expireGuestPasses(member, HOUSE, later(4 * HOUR)), { count: 0 });
+    assert.equal((await memberRef(stranger).get()).exists, true);
+    await refused(transferOwnership(owner, HOUSE, stranger.uid, later(2 * HOUR)), 'target_guest_pass');
+    await refused(transferOwnership(owner, HOUSE, stranger.uid, later(6 * HOUR)), 'target_pending');
+
+    // The sweep after the end removes the record and its contact document, and logs it
+    // with no person as the actor.
+    assert.deepEqual(await expireGuestPasses(member, HOUSE, later(6 * HOUR)), { count: 1 });
+    assert.equal((await memberRef(stranger).get()).exists, false);
+    assert.equal((await memberRef(stranger).collection('private').doc('contact').get()).exists, false);
+    const [ended] = await audits('member.guest_pass_ended');
+    assert.equal(ended.actorUid, null);
+    assert.equal(ended.targetUid, stranger.uid);
+    assert.equal(ended.details?.accessUntil, later(5 * HOUR).toISOString());
+    // Running it again does nothing.
+    assert.deepEqual(await expireGuestPasses(member, HOUSE, later(7 * HOUR)), { count: 0 });
+  });
+
+  test('approving a pass invitee with another role makes them a full member; a promotion clears a running pass', async () => {
+    const invite = await createInvite(owner, HOUSE, NOW, { guestPassHours: 24 });
+    await redeemInvite(stranger, invite.code, NOW);
+    await changeMemberRole(owner, HOUSE, stranger.uid, 'member', NOW);
+    let record = (await memberRef(stranger).get()).data();
+    assert.equal(record?.role, 'member');
+    assert.equal(record?.accessUntil, undefined);
+
+    await memberRef(guest).update({ accessUntil: Timestamp.fromMillis(NOW.getTime() + HOUR) });
+    await changeMemberRole(admin, HOUSE, guest.uid, 'member', NOW);
+    record = (await memberRef(guest).get()).data();
+    assert.equal(record?.accessUntil, undefined, 'promoted: no end time');
+  });
+
+  test('an ended pass holder cannot act; bad pass lengths and guest-or-below creators are refused', async () => {
+    await refused(createInvite(owner, HOUSE, NOW, { guestPassHours: 5 }), 'invalid_input');
+    await grant(guest, { 'household.manageInvites': true, 'household.manageMembers': true });
+    await refused(createInvite(guest, HOUSE, NOW, { guestPassHours: 4 }), 'role_too_high');
+    await memberRef(guest).update({ accessUntil: Timestamp.fromMillis(NOW.getTime() - 1000) });
+    await refused(renameHousehold(guest, HOUSE, 'Hijacked', NOW), 'not_member');
+    await refused(expireGuestPasses(outsider, HOUSE, NOW), 'not_member');
   });
 });

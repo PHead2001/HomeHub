@@ -78,10 +78,16 @@ export function pendingProofs<T extends Pick<ChoreRecord, 'isCompleted'> & { pro
     .sort((a, b) => readProof(a.proof)!.submittedAt.localeCompare(readProof(b.proof)!.submittedAt));
 }
 
+/** What a kid is told when a completion is refused because the chore asks for a photo (`refused: 'photo'`). */
+export const PHOTO_REFUSAL = {
+  title: 'Needs a photo',
+  description: (task: string) => `${task} needs a photo. Tap its box on the Chores page to send one.`,
+} as const;
+
 export type SubmitOutcome =
   | { choreId: string; status: 'pending' }
   | { choreId: string; status: 'refused'; refused: 'missing' | 'completed' | 'early' | 'not-required' | 'photo-missing' | 'already-pending' };
 
 export type ReviewOutcome =
   | { choreId: string; status: 'approved' | 'sent-back' }
-  | { choreId: string; status: 'refused'; refused: 'missing' | 'not-pending' | 'own-photo' | 'forbidden' };
+  | { choreId: string; status: 'refused'; refused: 'missing' | 'not-pending' | 'own-photo' | 'forbidden' | 'changed' };

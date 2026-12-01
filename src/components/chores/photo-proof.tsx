@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { format } from 'date-fns';
 import { Camera, Check, Loader2, Undo2 } from 'lucide-react';
 import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
@@ -40,8 +40,25 @@ export function PhotoProofDialog({ chore, householdId, uid, onClose, onSent }: {
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const preview = useMemo(() => (file ? URL.createObjectURL(file) : null), [file]);
-  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  // The preview is drawn on a canvas from the decoded image: the chosen file never
+  // becomes a URL in the page.
+  useEffect(() => {
+    if (!file) return;
+    let cancelled = false;
+    createImageBitmap(file).then(bitmap => {
+      const target = canvas.current;
+      if (!cancelled && target) {
+        const scale = Math.min(1, 800 / Math.max(bitmap.width, bitmap.height, 1));
+        target.width = Math.max(1, Math.round(bitmap.width * scale));
+        target.height = Math.max(1, Math.round(bitmap.height * scale));
+        target.getContext('2d')?.drawImage(bitmap, 0, 0, target.width, target.height);
+      }
+      bitmap.close();
+    }).catch(() => { if (!cancelled) setPreviewFailed(true); });
+    return () => { cancelled = true; };
+  }, [file]);
   const close = () => { if (busy) return; setFile(null); setError(null); onClose(); };
 
   const send = async () => {
@@ -84,11 +101,11 @@ export function PhotoProofDialog({ chore, householdId, uid, onClose, onSent }: {
               capture="environment"
               className="sr-only"
               aria-describedby={error ? 'chore-proof-photo-error' : undefined}
-              onChange={event => { setFile(event.target.files?.[0] ?? null); setError(null); }}
+              onChange={event => { setFile(event.target.files?.[0] ?? null); setPreviewFailed(false); setError(null); }}
             />
           </label>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          {preview && <img src={preview} alt="The photo to send" className="max-h-64 w-full rounded-lg object-contain" />}
+          {file && !previewFailed && <canvas ref={canvas} role="img" aria-label="The photo to send" className="max-h-64 w-full rounded-lg object-contain" />}
+          {file && previewFailed && <p className="text-sm text-muted-foreground">No preview for this photo. It can still be sent.</p>}
           <FieldError id="chore-proof-photo">{error}</FieldError>
         </div>
         <DialogFooter className="gap-2">
@@ -111,26 +128,28 @@ export function ProofReviewList({ chores, householdId, currentUid, onReviewed }:
   currentUid: string;
   onReviewed: (title: string, description?: string, failed?: boolean) => void;
 }) {
+  // Keyed by the photo's path: a photo sent again after Send back is a new entry, never the old image.
   const [urls, setUrls] = useState<Record<string, string | null>>({});
   const [busy, setBusy] = useState<string | null>(null);
   if (chores.length === 0) return null;
-  const show = async (chore: ChoreRecord, path: string) => {
+  const show = async (path: string) => {
     try {
       const url = await getDownloadURL(storageRef(storage, path));
-      setUrls(previous => ({ ...previous, [chore.id]: url }));
+      setUrls(previous => ({ ...previous, [path]: url }));
     } catch {
-      setUrls(previous => ({ ...previous, [chore.id]: null }));
+      setUrls(previous => ({ ...previous, [path]: null }));
     }
   };
-  const review = async (chore: ChoreRecord, approve: boolean) => {
+  const review = async (chore: ChoreRecord, photoPath: string, approve: boolean) => {
     setBusy(chore.id);
     try {
-      const result = await reviewProofOnServer(householdId, chore.id, approve);
+      // The photo this reviewer saw: a newer one sent meanwhile is refused as `changed`.
+      const result = await reviewProofOnServer(householdId, chore.id, approve, photoPath);
       if (!result.ok) return onReviewed(completionFailureMessage(result, 'complete'), undefined, true);
       const outcome = result.data;
       if (outcome.status === 'approved') onReviewed('Approved', `${chore.task} is done and its points are counted.`);
       else if (outcome.status === 'sent-back') onReviewed('Sent back', `${chore.task} is open again.`);
-      else if (outcome.status === 'refused') onReviewed("Couldn't review", outcome.refused === 'own-photo' ? 'Someone else has to approve your own photo.' : 'It changed meanwhile.', true);
+      else if (outcome.status === 'refused') onReviewed("Couldn't review", outcome.refused === 'own-photo' ? 'Someone else has to approve your own photo.' : outcome.refused === 'changed' ? 'A new photo came in. Look at it first.' : 'It changed meanwhile.', true);
     } finally {
       setBusy(null);
     }
@@ -141,7 +160,7 @@ export function ProofReviewList({ chores, householdId, currentUid, onReviewed }:
       <ul className="mt-2 space-y-2">
         {chores.map(chore => {
           const proof = readProof(chore.proof)!;
-          const url = urls[chore.id];
+          const url = proof.photoPath ? urls[proof.photoPath] : undefined;
           const own = proof.submittedByUid === currentUid;
           return (
             <li key={chore.id} className="rounded-md border p-2">
@@ -149,13 +168,13 @@ export function ProofReviewList({ chores, householdId, currentUid, onReviewed }:
               <p className="text-xs text-muted-foreground">{proof.submittedByName || 'A kid'} sent a photo · {format(new Date(proof.submittedAt), 'EEE, MMM d, h:mm a')}</p>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               {url && <img src={url} alt={`Photo for ${chore.task}`} className="mt-2 max-h-56 w-full rounded-md object-contain" />}
-              {url === null && <p className="mt-1 text-xs text-destructive">The photo could not be loaded.</p>}
+              {url === null && <p className="mt-1 text-xs text-destructive">The photo could not be loaded. Try again.</p>}
               <div className="mt-2 flex flex-wrap gap-2">
-                {proof.photoPath && url === undefined && <Button size="sm" variant="outline" onClick={() => void show(chore, proof.photoPath!)}>View photo</Button>}
-                {!own && (
+                {proof.photoPath && !url && <Button size="sm" variant="outline" onClick={() => void show(proof.photoPath!)}>{url === null ? 'Try again' : 'View photo'}</Button>}
+                {!own && proof.photoPath && (
                   <>
-                    <Button size="sm" disabled={busy === chore.id} onClick={() => void review(chore, true)}><Check className="mr-1 h-4 w-4" /> Approve</Button>
-                    <Button size="sm" variant="ghost" disabled={busy === chore.id} onClick={() => void review(chore, false)}><Undo2 className="mr-1 h-4 w-4" /> Send back</Button>
+                    <Button size="sm" disabled={busy === chore.id} onClick={() => void review(chore, proof.photoPath!, true)}><Check className="mr-1 h-4 w-4" /> Approve</Button>
+                    <Button size="sm" variant="ghost" disabled={busy === chore.id} onClick={() => void review(chore, proof.photoPath!, false)}><Undo2 className="mr-1 h-4 w-4" /> Send back</Button>
                   </>
                 )}
               </div>

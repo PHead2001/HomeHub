@@ -34,6 +34,7 @@ import { useChoreLiveData } from '@/components/chores/use-chore-live-data';
 import { useConfetti } from '@/components/chores/confetti';
 import { addDaysToKey, dayFromKey, type ChoreRecord } from '@/lib/chores/dates';
 import { isDueAfterHouseholdDay } from '@/lib/chores/completion';
+import { PHOTO_REFUSAL } from '@/lib/chores/proof';
 import {
   completedChoreFields, completeChoresOnServer, completionFailureMessage, reopenedChoreFields, undoCompletionOnServer, undoTicket,
 } from '@/lib/chores/complete-client';
@@ -50,6 +51,7 @@ import { liveGroupStatus, useLiveDocs, type LiveSpec } from './use-live-docs';
 import { useIdleReturn } from './use-idle-return';
 import { FairShareStrip } from './fair-share-strip';
 import { AwayDialog } from './away-dialog';
+import { CalendarFeedDialog } from './calendar-feed-dialog';
 
 type View = 'day' | 'week' | 'month';
 
@@ -74,7 +76,7 @@ function useIsPhone(): boolean {
 }
 
 const VIEW_NOUN: Record<View, string> = { day: 'day', week: 'week', month: 'month' };
-type Member = CalendarMember & { avatarUrl?: string | null; joinedAt?: string; role?: string };
+type Member = CalendarMember & { avatarUrl?: string | null; joinedAt?: string; role?: string; color?: number };
 
 const KIND_FILTERS: Record<CalendarEventKind, string> = { chore: 'Chores', maintenance: 'Maintenance', medication: 'Medication', care: 'Pet care', pantry: 'Pantry' };
 /** Week cells show this many items before "+N more" opens the day (CA-14). */
@@ -95,7 +97,7 @@ type Override = { chore: ChoreRecord; held: boolean; snapshot: unknown };
  * docs/modules/chores/README.md, "Calendar".
  */
 export function HouseholdCalendar() {
-  const { currentUser, currentMember, household, permissions, householdLoading, householdLoadFailed, retryHouseholdLoad } = useAuth();
+  const { currentUser, currentMember, household, permissions, householdLoading, householdLoadFailed, retryHouseholdLoad, serverClockOffsetMs } = useAuth();
   const { toast } = useToast();
   const viewerUid = currentUser?.uid ?? '';
   const viewerEmail = currentUser?.email ?? '';
@@ -107,6 +109,7 @@ export function HouseholdCalendar() {
   const canMove = Boolean(permissions['chores.edit']);
   const canComplete = Boolean(permissions['chores.complete']);
   const canSkip = Boolean(permissions['chores.delete']);
+  const isManager = Boolean(currentMember && (currentMember.status ?? 'active') === 'active' && (currentMember.role === 'owner' || currentMember.role === 'admin'));
   const timeZone = safeTimeZone(household?.timeZone);
   const weekStartsOn = readWeekStartsOn(household?.weekStartsOn);
   const weekdayNames = useMemo(() => weekdayLabels(weekStartsOn), [weekStartsOn]);
@@ -147,17 +150,18 @@ export function HouseholdCalendar() {
   useEffect(() => { void runUpkeep(); }, [runUpkeep]);
 
   const memberDocs = canViewChores ? live.state.docs.members : (sources.docs.get('members') ?? null);
-  const members = useMemo<Member[]>(() => approvedPeople(memberDocs ?? []).map(person => ({
+  const members = useMemo<Member[]>(() => approvedPeople(memberDocs ?? [], { clockOffsetMs: serverClockOffsetMs }).map(person => ({
     uid: person.uid,
     // Matching key for older chores only; the viewer always knows their own.
     email: person.uid === viewerUid ? person.email || viewerEmail : person.email,
     name: person.displayName,
     avatarUrl: person.avatarUrl,
     joinedAt: person.joinedAt,
+    color: person.color,
     role: person.role,
     // Kid profiles take no rotation turns yet (CH-28, HO-15d), as on the server.
     ...(person.kind === 'identity' ? { kind: 'identity' } : {}),
-  })), [memberDocs, viewerUid, viewerEmail]);
+  })), [memberDocs, viewerUid, viewerEmail, serverClockOffsetMs]);
   const membersFailed = canViewChores ? Boolean(live.state.failures.members) && !live.state.docs.members : sources.failed.has('members') && !sources.docs.get('members');
 
   const choreDocs = live.state.docs.chores;
@@ -310,7 +314,7 @@ export function HouseholdCalendar() {
   /* Events                                                                  */
   /* ---------------------------------------------------------------------- */
 
-  const colors = useMemo(() => memberColorMap(members.map(m => ({ uid: m.uid, joinedAt: m.joinedAt }))), [members]);
+  const colors = useMemo(() => memberColorMap(members.map(m => ({ uid: m.uid, joinedAt: m.joinedAt, color: m.color }))), [members]);
   const chipMembers = useMemo(() => new Map<string, ChipMember>(members.map(m => [m.uid, { uid: m.uid, name: m.name, avatarUrl: m.avatarUrl }])), [members]);
   // The whole visible range, so repeating chores beyond the server's 30-occurrence
   // lookahead still show.
@@ -382,6 +386,7 @@ export function HouseholdCalendar() {
       patchChore(chore.id, { ...reopenedChoreFields(), completedSubTasks: chore.completedSubTasks });
       releaseChore(chore.id);
       if (outcome?.status === 'already') fail(`${chore.task} was already done${outcome.completion.completedByName ? ` by ${outcome.completion.completedByName}` : ''}.`);
+      else if (outcome?.status === 'refused' && outcome.refused === 'photo') fail(`${PHOTO_REFUSAL.title}: ${PHOTO_REFUSAL.description(chore.task)}`);
       else if (outcome?.status === 'refused' && outcome.refused === 'early') fail(`Not due yet: ${chore.task} can be completed from ${format(dayFromKey(outcome.dueDay), 'EEE, MMM d')}.`);
       else fail("Couldn't complete. Try again.");
       return;
@@ -702,6 +707,7 @@ export function HouseholdCalendar() {
           {canSkip && canViewChores && (
             <AwayDialog today={today} count={(from, to) => awayList(from, to).length} onSkip={(from, to) => skip(awayList(from, to), `Repeating chores from ${format(dayFromKey(from), 'MMM d')} to ${format(dayFromKey(to), 'MMM d')} are skipped.`)} />
           )}
+          {isManager && <CalendarFeedDialog householdId={householdId} />}
           <Button variant="outline" className="min-h-[var(--target-min)]" asChild>
             <Link href="/chores"><ListChecks className="mr-2 h-4 w-4" /> Chores</Link>
           </Button>

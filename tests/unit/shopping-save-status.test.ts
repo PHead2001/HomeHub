@@ -346,6 +346,8 @@ describe('a timed-out merge reports every late failure (SH-4)', () => {
 
   test('add-items routes the timed-out merge through settleTimedOutMerge with onLateError', () => {
     const source = readFileSync(join(__dirname, '..', '..', 'src', 'lib', 'shopping', 'add-items.ts'), 'utf8');
-    assert.match(source, /tracked\.settled\.then\(\(result\) => settleTimedOutMerge\(\s*result,\s*\(\) => create\(entry, false\),\s*\(error\) => onLateError\?\.\(entry\.name, error\),/);
+    // The fallback create is kept, so a late confirmation knows which item it saved (QA-9 Undo).
+    assert.match(source, /tracked\.settled\.then\(\(result\) => settleTimedOutMerge\(\s*result,\s*async \(\) => \(fallback = await create\(entry, false\)\),\s*\(error\) => onLateError\?\.\(entry\.name, error\),/);
+    assert.match(source, /const saveTarget = settled\.then\(\(state\) => \{\s*if \(state !== 'saved'\) return null;/);
   });
 });

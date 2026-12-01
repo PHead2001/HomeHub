@@ -87,11 +87,7 @@ export function quickAddConfirmBlocker({
 }): string | null {
   if (indexLoading) return "Loading your household's members, rooms, lists and vehicles…";
   const missing = failedSectionsFor(intent, failedSections);
-  if (missing.length > 0) {
-    const words = missing.map((section) => SECTION_WORDS[section]);
-    const list = words.length === 1 ? words[0] : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
-    return `Couldn't load your household's ${list}, so this can't be saved yet. Try again, or close the palette and open it again.`;
-  }
+  if (missing.length > 0) return failedSectionsMessage(missing);
   if (intent.kind === 'maintenance' && intent.targetQuery && !intent.target && !chosenTarget) {
     return `More than one ${intent.mileage !== null ? 'vehicle' : 'vehicle or asset'} matches ${intent.targetQuery}. Choose which one.`;
   }
@@ -102,6 +98,13 @@ export function quickAddConfirmBlocker({
     return 'Choose the vehicle this reading belongs to.';
   }
   return null;
+}
+
+/** "Couldn't load your household's vehicles…" for the sections a preview needs but could not read. */
+function failedSectionsMessage(missing: readonly IndexSection[]): string {
+  const words = missing.map((section) => SECTION_WORDS[section]);
+  const list = words.length === 1 ? words[0] : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
+  return `Couldn't load your household's ${list}, so this can't be saved yet. Try again, or close the palette and open it again.`;
 }
 
 export const maintenanceTargetName = (target: MaintenanceTarget | null | undefined) =>
@@ -123,7 +126,8 @@ export function describeIntent(intent: QuickAddIntent, self: QuickAddMember | nu
       };
     case 'feeding': {
       const portion = feedingPortion(intent);
-      return { title: `Log a meal for ${intent.pet.name}`, detail: `${formatPortion(portion.amount, portion.unit)}, now` };
+      // The named food shows, so "wet" is never silently ignored (QA-4).
+      return { title: `Log a meal for ${intent.pet.name}`, detail: `${formatPortion(portion.amount, portion.unit)}${intent.food ? `, ${intent.food.toLowerCase()} food` : ''}, now` };
     }
     case 'chore': {
       if (intent.assigneeQuery && !intent.assignee) {
@@ -145,4 +149,52 @@ export function describeIntent(intent: QuickAddIntent, self: QuickAddMember | nu
       return { title: `Log maintenance: ${intent.title}`, detail: parts.join(' · ') };
     }
   }
+}
+
+type Item = { name: string; quantity: number };
+
+/** Editable preview chips (QA-19): remove one item. At least one always stays. */
+export function removeChip(items: readonly Item[], index: number): Item[] {
+  if (items.length <= 1 || index < 0 || index >= items.length) return [...items];
+  return items.filter((_, at) => at !== index);
+}
+
+/** Splits an item whose name holds "and" or "&" ("Dry cleaning and milk") into one item per part (QA-19). */
+export function splitChip(items: readonly Item[], index: number): Item[] {
+  const item = items[index];
+  if (!item) return [...items];
+  const parts = item.name.split(/\s+(?:and|&)\s+/i).map((part) => part.trim()).filter(Boolean);
+  if (parts.length < 2) return [...items];
+  const pieces = parts.map((part) => ({ name: part.charAt(0).toUpperCase() + part.slice(1), quantity: 1 }));
+  return [...items.slice(0, index), ...pieces, ...items.slice(index + 1)];
+}
+
+/** True when an item can be split ("Mac and cheese" can, on purpose: the member decides). */
+export const canSplitChip = (item: Item) => /\s(?:and|&)\s/i.test(item.name);
+
+/** Joins every item into one ("Mac" + "Cheese" → "Mac and cheese"), as the member asked (QA-19). */
+export function joinChips(items: readonly Item[]): Item[] {
+  if (items.length < 2) return [...items];
+  const names = items.map((item, at) => (at === 0 ? item.name : item.name.charAt(0).toLowerCase() + item.name.slice(1)));
+  return [{ name: `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`, quantity: 1 }];
+}
+
+/**
+ * Why a stacked preview (QA-25) cannot be confirmed yet: the index is still loading,
+ * or an entry needs a choice the stack does not ask for (which Sam, which vehicle for
+ * a reading). Those are added on their own, where the preview asks.
+ */
+export function batchBlocker(intents: readonly QuickAddIntent[], context: { indexLoading: boolean; vehicleCount: number; failedSections?: readonly IndexSection[] }): string | null {
+  if (context.indexLoading) return 'Loading your household…';
+  // A section that failed to load is never read as "none" (a reading saved as a general
+  // log because the vehicles could not be read), exactly as in the single preview.
+  const missing = [...new Set(intents.flatMap((intent) => failedSectionsFor(intent, context.failedSections ?? [])))];
+  if (missing.length > 0) return failedSectionsMessage(missing);
+  for (const intent of intents) {
+    if (intent.kind === 'chore' && intent.assigneeQuery && !intent.assignee) return `"${intent.assigneeQuery}" fits more than one person. Remove "${intent.task}" here and add it on its own to choose.`;
+    if (intent.kind === 'maintenance' && intent.targetQuery && !intent.target) return `"${intent.targetQuery}" fits more than one record. Remove "${intent.title}" here and add it on its own to choose.`;
+    if (intent.kind === 'maintenance' && intent.mileage !== null && !intent.target && context.vehicleCount > 0) return `A reading needs its vehicle. Remove "${intent.title}" here and add it on its own to choose.`;
+    if (intent.kind === 'shopping' && !intent.list) return 'There is no shopping list to add to yet.';
+  }
+  return null;
 }

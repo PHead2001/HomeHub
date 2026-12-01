@@ -13,6 +13,7 @@ import type { BarcodeLibraryItem, PantryItemUnit } from '@/lib/types';
 import {
   classifyOpenFoodFactsError,
   classifyOpenFoodFactsReply,
+  openFoodFactsProductUrl,
   type OpenFoodFactsOutcome,
   type UnavailableReason,
 } from '@/lib/barcode/lookup-outcome';
@@ -89,13 +90,15 @@ const fetchOpenFoodFacts = async (barcode: string): Promise<OpenFoodFactsOutcome
     return fixture ? { kind: 'found', product: fixture } : { kind: 'not-found' };
   }
 
+  const url = openFoodFactsProductUrl(barcode);
+  if (!url) return { kind: 'not-found' };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5_000);
   try {
-    const fields = 'product_name,quantity,product_quantity,product_quantity_unit,image_front_url,allergens_tags,nutriscore_grade';
-    const response = await fetch(`https://world.openfoodfacts.org/api/v3/product/${barcode}.json?fields=${fields}`, {
+    const response = await fetch(url, {
       headers: { 'User-Agent': 'HomeHub/1.0 (private household inventory application)' },
-      redirect: 'follow',
+      // The API answers directly; a redirect is never followed (it fails as "unavailable").
+      redirect: 'error',
       signal: controller.signal,
     });
     const payload = await response.json().catch(() => null);
