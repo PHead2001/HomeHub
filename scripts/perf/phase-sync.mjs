@@ -26,7 +26,7 @@ const ref = db.doc('households/the-foxy-residence-e2e/shopping-lists/weekly-groc
 const orig = (await ref.get()).data().name;
 for (let i = 0; i < 10; i++) {
   const token = 'Butter sync ' + i + '-' + Math.random().toString(36).slice(2, 6);
-  const waits = Object.entries(pages).map(([k, p]) => p.waitForFunction(tok => document.body.innerText.includes(tok), token, { timeout: 15000, polling: 'raf' }).then(() => [k, Date.now()]).catch(() => [k, null]));
+  const waits = Object.entries(pages).map(([k, p]) => p.waitForFunction(tok => document.body.innerText.includes(tok), token, { timeout: 15000, polling: 'raf' }).then(() => [k, Date.now()]).catch(() => { R.errors.push(`sample ${i}: ${k} did not show the update within 15 s`); return [k, null]; }));
   const t0 = Date.now(); await ref.update({ name: token });
   const res = await Promise.all(waits);
   R.samples.push(Object.fromEntries(res.map(([k, t]) => [k, t ? t - t0 : null])));
@@ -34,7 +34,8 @@ for (let i = 0; i < 10; i++) {
 }
 await ref.update({ name: orig });
 await browser.close();
-const S = Object.fromEntries(Object.keys(pages).map(k => [k, stats(R.samples.map(x => x[k]))]));
+// Timeouts are failures, counted per device, never dropped from the picture (stats() skips nulls).
+const S = Object.fromEntries(Object.keys(pages).map(k => [k, { ...stats(R.samples.map(x => x[k])), timeouts: R.samples.filter(x => x[k] === null).length }]));
 save('M-sync', { R, S }); console.log(JSON.stringify({ S, errors: R.errors }));
 
 // A phase that could not complete must fail the run (its JSON keeps the diagnostics).
