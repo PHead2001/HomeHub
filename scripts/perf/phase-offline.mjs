@@ -14,14 +14,14 @@ const state = await login(browser, kind);
   // The persistent cache must be in use, or this measures the emulator's memory cache (PF-8).
   R.persistentCache = await s.page.evaluate(() => indexedDB.databases().then((dbs) => dbs.some((d) => /firestore/i.test(d.name || ''))));
   await s.page.close(); await ctx.setOffline(true);
-  const o = await newPage(ctx, kind, { throttle: false }); await o.page.goto(BASE + '/shopping?list=weekly-groceries', { waitUntil: 'commit' }).catch(() => {});
+  const o = await newPage(ctx, kind, { network: false }); await o.page.goto(BASE + '/shopping?list=weekly-groceries', { waitUntil: 'commit' }).catch(() => {});
   const t = await o.page.evaluate(() => new Promise(res => { const f = () => { const has = document.querySelector('[data-testid^="shopping-item-"]'); if (has) return res(performance.now()); if (performance.now() > 60000) return res(null); requestAnimationFrame(f); }; f(); }));
   R.coldOffline.push({ listItemsVisibleMs: t && Math.round(t), text: (await o.page.evaluate(() => document.body.innerText)).replace(/\s+/g, ' ').slice(0, 200) }); await ctx.close(); }
 // in-session: loaded online, then offline tick and reconnect
 for (let i = 0; i < 5; i++) {
   const rec = {};
   try {
-    const ctx = await newContext(browser, kind, { storageState: state }); const s = await newPage(ctx, kind, { throttle: false });
+    const ctx = await newContext(browser, kind, { storageState: state }); const s = await newPage(ctx, kind, { network: false });
     await s.page.goto(BASE + '/shopping?list=weekly-groceries'); await s.page.locator('[data-testid="shopping-item-eggs"]').waitFor({ timeout: 30000 }); await s.page.waitForTimeout(2000);
     await ctx.setOffline(true); await s.page.waitForTimeout(1500);
     const ref = db.doc('households/the-foxy-residence-e2e/shopping-lists/weekly-groceries/items/eggs'); const before = (await ref.get()).data()?.status;

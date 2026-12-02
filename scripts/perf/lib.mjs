@@ -33,16 +33,16 @@ export async function newContext(browser, kind, extra = {}) {
   await ctx.addInitScript(INIT);
   return ctx;
 }
-export async function newPage(ctx, kind, { throttle = true } = {}) {
+// throttle: CPU and network emulation; network: false keeps the CPU rate but leaves connectivity
+// to the context (the offline phase uses context.setOffline).
+export async function newPage(ctx, kind, { throttle = true, network = throttle } = {}) {
   const P = PROFILES[kind];
   const page = await ctx.newPage();
   const cdp = await ctx.newCDPSession(page);
   await cdp.send('Performance.enable');
   await cdp.send('Network.enable');
-  if (throttle) {
-    await cdp.send('Emulation.setCPUThrottlingRate', { rate: P.cpu });
-    await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: P.net.latency, downloadThroughput: P.net.down, uploadThroughput: P.net.up });
-  }
+  if (throttle) await cdp.send('Emulation.setCPUThrottlingRate', { rate: P.cpu });
+  if (network) await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: P.net.latency, downloadThroughput: P.net.down, uploadThroughput: P.net.up });
   const net = { scripts: 0, scriptBytes: 0, total: 0, bytes: 0, fsListen: 0, fsWrite: 0, fsBytes: 0, addTargets: 0, actions: [] };
   const types = new Map();
   cdp.on('Network.responseReceived', e => types.set(e.requestId, { type: e.type, url: e.response.url }));

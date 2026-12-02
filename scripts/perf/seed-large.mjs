@@ -12,7 +12,9 @@ const shift = (v, ms) => { if (v instanceof Timestamp) return Timestamp.fromMill
 const NOW = Date.now();
 const millisOf = (v) => v instanceof Timestamp ? v.toMillis() : (typeof v === 'string' && ISO.test(v)) ? new Date(v.length === 10 ? v + 'T12:00:00Z' : v).getTime() : null;
 const newestMillis = (v) => { const own = millisOf(v); if (own !== null) return own; if (Array.isArray(v)) return Math.max(-Infinity, ...v.map(newestMillis)); if (v && typeof v === 'object' && !(v instanceof Timestamp) && Object.getPrototypeOf(v) === Object.prototype) return Math.max(-Infinity, ...Object.values(v).map(newestMillis)); return -Infinity; };
-const anchored = (data, offsetMs) => { const newest = newestMillis(data); return shift(data, (Number.isFinite(newest) ? NOW - newest : 0) + offsetMs); };
+// Anchor on the creation time when the document has one (a notification's newest date is its
+// expiry, which must stay in the future), else on its newest date.
+const anchored = (data, offsetMs) => { const created = millisOf(data?.createdAt); const anchor = created ?? newestMillis(data); return shift(data, (Number.isFinite(anchor) ? NOW - anchor : 0) + offsetMs); };
 const fix = (d) => JSON.parse(JSON.stringify(d).replaceAll('the-foxy-residence-e2e', 'the-otter-residence-e2e'));
 const restoreTs = (orig, copy) => copy; // Timestamps survive because we only stringify for id replacement on plain fields
 let writer = db.bulkWriter(); let n = 0;
