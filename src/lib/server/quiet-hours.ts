@@ -13,7 +13,7 @@ import { memberIsCurrent } from '@/lib/guest-pass';
 // null, in the household's time zone. Registered wall tablets dim during them. Set only
 // here, by an active owner or admin (role), in one transaction that re-reads the household
 // and the caller's membership; clients cannot write it (the household update rule allows
-// only `timeZone`, `weekStartsOn` and `updatedAt`). Ships with the devices flag.
+// only `timeZone`, `weekStartsOn` and `updatedAt`). Refused while the server kill switch is off.
 
 export type QuietHoursRefusal = 'unavailable' | 'invalid_input' | 'not_found' | 'household_deleting' | 'not_member' | 'forbidden';
 
