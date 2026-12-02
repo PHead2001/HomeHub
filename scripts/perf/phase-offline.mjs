@@ -34,12 +34,14 @@ for (let i = 0; i < 5; i++) {
     const on = Date.now(); await ctx.setOffline(false);
     for (let k = 0; k < 300 && !changedAt; k++) await new Promise(r => setTimeout(r, 100));
     unsub(); rec.replayMs = changedAt ? changedAt - on : null;
+    // A replay that never commits is a failed measurement, not a missing sample.
+    if (rec.replayMs === null) rec.err = 'the offline tick did not reach Firestore within 30 s of reconnecting';
     await ref.update({ status: before }); await ctx.close();
   } catch (e) { rec.err = String(e).slice(0, 200); }
   R.inSession.push(rec);
 }
 await browser.close();
-save('O2-' + kind, R); console.log(JSON.stringify({ coldOffline: R.coldOffline, feedback: stats(R.inSession.map(x => x.feedback)), replay: stats(R.inSession.map(x => x.replayMs)), pendingUi: R.inSession.map(x => x.pendingUi), errs: R.inSession.map(x => x.err).filter(Boolean) }));
+save('O2-' + kind, R); console.log(JSON.stringify({ coldOffline: R.coldOffline, feedback: stats(R.inSession.map(x => x.feedback)), replay: stats(R.inSession.map(x => x.replayMs)), replayTimeouts: R.inSession.filter(x => x.replayMs === null).length, pendingUi: R.inSession.map(x => x.pendingUi), errs: R.inSession.map(x => x.err).filter(Boolean) }));
 
 // A phase that could not complete must fail the run (its JSON keeps the diagnostics).
 process.exit(R.inSession.some((x) => x.err) || R.errors.length > 0 ? 1 : 0);

@@ -80,7 +80,12 @@ try {
       unsub();
       const ev = await page.evaluate((d) => window.__perf.events.filter((e) => e.start >= d - 5), down[0]);
       out.push({ feedback: fbAt && Math.round(fbAt - down[0]), committed: changedAt ? changedAt - down[1] : null, eventMax: Math.round(Math.max(0, ...ev.map(e => e.dur))), actions: s.net.actions.map(a => a.ms) });
-      await page.waitForTimeout(1200);
+      R.taps.shoppingTick = out;
+      // A ticked item moves into the collapsed Purchased section: put it back and wait for its
+      // row, so every sample ticks the same visible checkbox.
+      await itemRef.update({ status: before });
+      await cb.waitFor({ state: 'visible', timeout: 15000 });
+      await page.waitForTimeout(800);
     }
     R.taps.shoppingTick = out;
   } catch (e) { R.errors.push('tap shopping: ' + String(e).slice(0, 200)); }
