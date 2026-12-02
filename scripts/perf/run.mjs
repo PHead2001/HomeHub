@@ -21,7 +21,9 @@ const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 const out = resolve('perf-results', stamp);
 mkdirSync(out, { recursive: true });
 
-const env = { ...e2eEnvironment, PERF_OUT: out, NEXT_TELEMETRY_DISABLED: '1', NEXT_PUBLIC_HOMEHUB_DEVICES: 'true', HOMEHUB_DEVICES_ENABLED: 'true', HOMEHUB_PIN_PEPPER_CURRENT: 'E2E', HOMEHUB_PIN_PEPPER_E2E: 'e2e-only-pin-pepper-not-a-secret-000000000', ...(flag('--headed') ? { PERF_HEADED: '1' } : {}) };
+// The production persistent Firestore cache (emulator builds otherwise use the memory cache), so
+// the offline phase measures what a device does (audit 3 PF-8). Inlined at build time.
+const env = { ...e2eEnvironment, NEXT_PUBLIC_FIRESTORE_PERSISTENT_CACHE: 'true', PERF_OUT: out, NEXT_TELEMETRY_DISABLED: '1', NEXT_PUBLIC_HOMEHUB_DEVICES: 'true', HOMEHUB_DEVICES_ENABLED: 'true', HOMEHUB_PIN_PEPPER_CURRENT: 'E2E', HOMEHUB_PIN_PEPPER_E2E: 'e2e-only-pin-pepper-not-a-secret-000000000', ...(flag('--headed') ? { PERF_HEADED: '1' } : {}) };
 // Real time, as a household would see it (the e2e suite pins HOMEHUB_TEST_NOW; the baseline did not).
 delete env.HOMEHUB_TEST_NOW;
 

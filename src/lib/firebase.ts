@@ -86,7 +86,10 @@ const createFirestore = (): Firestore => {
   // Emulator runs keep the memory cache: the E2E suite pins the browser clock, and
   // the persistent cache rejects server timestamps that look like they are in the
   // future, logging errors on every snapshot. Production devices have real clocks.
-  if (typeof window === "undefined" || firebaseEmulatorMode
+  // NEXT_PUBLIC_FIRESTORE_PERSISTENT_CACHE=true (emulator builds only; the performance harness,
+  // audit 3 PF-8) keeps the production persistent cache so offline relaunch can be measured.
+  const emulatorMemoryCache = firebaseEmulatorMode && process.env.NEXT_PUBLIC_FIRESTORE_PERSISTENT_CACHE !== "true";
+  if (typeof window === "undefined" || emulatorMemoryCache
       || process.env.NEXT_PUBLIC_FIRESTORE_MEMORY_CACHE === "true") {
     memoryConfigured = true;
     localPersistence = "memory";

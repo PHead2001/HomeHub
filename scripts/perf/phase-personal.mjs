@@ -10,6 +10,8 @@ const kind = process.argv[2] || 'desktop';
 const uid = process.argv[3];
 const tag = process.argv[4] || kind;
 const HH = uid ? 'the-otter-residence-e2e' : 'the-foxy-residence-e2e';
+// The shopping list and item the tick measures (seed-large.mjs gives household B perf-list-* lists).
+const SHOP = uid ? { list: 'perf-list-0', item: 'it-1' } : { list: 'weekly-groceries', item: 'bananas' };
 const db = getFirestore(getApps()[0] || initializeApp({ projectId: 'demo-homehub-e2e' }));
 const browser = await chromium.launch(launchOptions());
 const R = { kind, tag, landing: [], coldLaunch: [], warmLaunch: [], nav: {}, dialogs: {}, taps: {}, idle: null, errors: [] };
@@ -64,14 +66,13 @@ try {
   }
   // 5. tap feedback: shopping tick
   try {
-    await page.goto(BASE + '/shopping'); await page.evaluate(READY_FN, { path: '/shopping', minText: 150 });
-    await page.getByText('Weekly Groceries', { exact: true }).first().click(); await page.waitForTimeout(2500);
-    const itemRef = db.doc('households/' + HH + '/shopping-lists/weekly-groceries/items/bananas');
+    await page.goto(BASE + '/shopping?list=' + SHOP.list); await page.locator('[data-testid="shopping-item-' + SHOP.item + '"]').waitFor({ timeout: 30000 }); await page.waitForTimeout(2000);
+    const itemRef = db.doc('households/' + HH + '/shopping-lists/' + SHOP.list + '/items/' + SHOP.item);
     const out = [];
     for (let i = 0; i < 10; i++) {
       const before = (await itemRef.get()).data()?.status;
       let changedAt = 0; const unsub = itemRef.onSnapshot(d => { if (d.data()?.status !== before && !changedAt) changedAt = Date.now(); });
-      const cb = page.locator('[data-testid="shopping-item-bananas"] [role=checkbox]').first();
+      const cb = page.locator('[data-testid="shopping-item-' + SHOP.item + '"] [role=checkbox]').first();
       const fb = page.evaluate(() => new Promise(res => { const t0 = performance.now(); const mo = new MutationObserver(() => { mo.disconnect(); res(performance.now()); }); mo.observe(document.querySelector('main'), { subtree: true, attributes: true, childList: true, characterData: true }); setTimeout(() => res(null), 5000); }));
       s.resetNet(); await cb.click({ timeout: 5000 });
       const fbAt = await fb; const down = await page.evaluate(() => [window.__perf.lastDown, window.__perf.lastDownEpoch]);

@@ -10,7 +10,10 @@ const browser = await chromium.launch(launchOptions());
 const R = { kind, coldOffline: [], inSession: [], errors: [] };
 const state = await login(browser, kind);
 // relaunch while offline, waiting up to 60 s
-{ const ctx = await newContext(browser, kind, { storageState: state }); const s = await newPage(ctx, kind); await s.page.goto(BASE + '/shopping?list=weekly-groceries'); await s.page.evaluate(READY_FN, { path: '/shopping', minText: 150 }); await s.page.waitForTimeout(4000); await s.page.close(); await ctx.setOffline(true);
+{ const ctx = await newContext(browser, kind, { storageState: state }); const s = await newPage(ctx, kind); await s.page.goto(BASE + '/shopping?list=weekly-groceries'); await s.page.evaluate(READY_FN, { path: '/shopping', minText: 150 }); await s.page.waitForTimeout(4000);
+  // The persistent cache must be in use, or this measures the emulator's memory cache (PF-8).
+  R.persistentCache = await s.page.evaluate(() => indexedDB.databases().then((dbs) => dbs.some((d) => /firestore/i.test(d.name || ''))));
+  await s.page.close(); await ctx.setOffline(true);
   const o = await newPage(ctx, kind, { throttle: false }); await o.page.goto(BASE + '/shopping?list=weekly-groceries', { waitUntil: 'commit' }).catch(() => {});
   const t = await o.page.evaluate(() => new Promise(res => { const f = () => { const has = document.querySelector('[data-testid^="shopping-item-"]'); if (has) return res(performance.now()); if (performance.now() > 60000) return res(null); requestAnimationFrame(f); }; f(); }));
   R.coldOffline.push({ listItemsVisibleMs: t && Math.round(t), text: (await o.page.evaluate(() => document.body.innerText)).replace(/\s+/g, ' ').slice(0, 200) }); await ctx.close(); }

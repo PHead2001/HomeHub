@@ -33,7 +33,13 @@ await copyMul('home-assets', 25, 0); await copyMul('maintenance', 100, 365); awa
 await copyMul('notifications', 100, 6);
 // chores: open (next 14 days) and completed (last 90 days)
 const chores = (await src.collection('chores').get()).docs.map(d => d.data());
-const open = chores.find(c => !c.isCompleted) || chores[0], done = chores.find(c => c.isCompleted) || chores[0];
+// Explicit templates, independent of what earlier phases left in household A (upkeep deletes its
+// old completions): an open chore, and the same chore completed at the anchor time. Assignee
+// emails from household A are dropped; each clone is assigned by uid only.
+const { assignedToEmail: _e, assignedToDisplayName: _n, completedAt: _c, completedAtServer: _s, completedBy: _b, completedByUid: _u, ...openBase } = chores.find(c => !c.isCompleted) || chores[0];
+if (openBase.recurrence) { const { assignedToEmail: _re, ...rec } = openBase.recurrence; openBase.recurrence = rec; }
+const open = { ...openBase, isCompleted: false, dueDate: new Date(NOW).toISOString().slice(0, 10) };
+const done = { ...openBase, isCompleted: true, dueDate: new Date(NOW).toISOString().slice(0, 10), completedAt: new Date(NOW).toISOString(), completedAtServer: Timestamp.fromMillis(NOW) };
 for (let i = 0; i < 300; i++) { const off = Math.floor(Math.random() * 14) * DAY; const m = members[i % members.length]; put(dst.collection('chores').doc('perf-open-' + i), { ...anchored(open, off), task: 'Perf chore ' + i, assignedToUid: m }); }
 for (let i = 0; i < 3000; i++) { const off = -Math.floor(Math.random() * 90) * DAY; const m = members[i % members.length]; put(dst.collection('chores').doc('perf-done-' + i), { ...anchored(done, off), task: 'Done chore ' + i, assignedToUid: m }); }
 // shopping lists: 8 lists x 150 items
