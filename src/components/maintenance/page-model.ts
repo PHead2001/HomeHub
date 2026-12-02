@@ -427,10 +427,6 @@ export type ScheduleRemovalTarget =
   | { targetType: 'home_asset'; id: string; name: string }
   | { targetType: 'vehicle'; id: string; name: string };
 
-export const sanitizeFileName = (fileName: string) => {
-  return fileName.replace(/[^a-zA-Z0-9._-]/g, '-');
-};
-
 export const formatFileSize = (size?: number) => {
   if (typeof size !== 'number') return 'Unknown size';
   if (size < 1024) return `${size} B`;

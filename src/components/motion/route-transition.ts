@@ -48,11 +48,6 @@ export function prefersReducedMotion(): boolean {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-/** True when this browser can run route view transitions. */
-export function supportsRouteTransitions(): boolean {
-  return typeof document !== 'undefined' && typeof (document as ViewTransitionDocument).startViewTransition === 'function';
-}
-
 /** The URL's route part (path and query, no hash), for "has the route committed?". */
 export function routeKey(url: Pick<URL, 'pathname' | 'search'>): string {
   return `${url.pathname}${url.search}`;

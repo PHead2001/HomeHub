@@ -238,5 +238,3 @@ export const clearedMemberGuard = (guard: MemberGuard): MemberGuard => ({ ...emp
 
 /** Idle length of a PIN session (D-T3, WT-5d, WT-22c). */
 export const PIN_SESSION_IDLE_MS = 120_000;
-/** Admin-PIN capabilities need a session at most this old (S9). */
-export const ADMIN_PIN_FRESH_SEC = 30;

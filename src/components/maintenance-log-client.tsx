@@ -1,6 +1,5 @@
 "use client";
 
-import * as React from 'react';
 import { buildMaintenanceReminders, type MaintenanceReminder } from '@functions/shared/maintenance-reminders';
 import { useEffect, useMemo, useState, useCallback } from 'react';
 import { AlertCircle, Plus } from 'lucide-react';
