@@ -73,4 +73,5 @@ await browser.close();
 const S = { pair: R.pair, relaunch: { home: stats(R.relaunch.map(x => x.homeReady)), lcp: stats(R.relaunch.map(x => x.lcp)), cls: R.relaunch.map(x => x.cls), scriptKB: stats(R.relaunch.map(x => x.scriptKB)), listen: stats(R.relaunch.map(x => x.listen)), commits: stats(R.relaunch.map(x => x.commits)) }, relaunchNoCache: { home: stats(R.relaunchNoCache.map(x => x.homeReady)), scriptKB: stats(R.relaunchNoCache.map(x => x.scriptKB)), longTaskMs: stats(R.relaunchNoCache.map(x => x.longTaskMs)) }, sections: Object.fromEntries(Object.entries({ ...R.sections, ...R.more }).map(([k, v]) => [k, { firstMs: v[0]?.ms, firstScriptKB: v[0]?.scriptKB, warm: stats(v.slice(1).map(x => x.ms)), commits: stats(v.slice(1).map(x => x.commits)), longTaskMs: stats(v.map(x => x.longTaskMs)), listen: stats(v.slice(1).map(x => x.listen)), timeouts: v.filter(x => x.timedOut).length }])), morePopover: stats(R.morePopover), quickAdd: stats(R.quickAdd), idleHome: R.idleHome, idleAmbient: R.idleAmbient, ambient: R.ambient, heap: R.heap, errors: R.errors };
 save('T-tablet', R); save('T-tablet-summary', S); console.log(JSON.stringify(S));
 
-process.exit(0);
+// A phase that could not complete must fail the run (its JSON keeps the diagnostics).
+process.exit(R.errors.some((e) => e.startsWith('fatal')) ? 1 : 0);

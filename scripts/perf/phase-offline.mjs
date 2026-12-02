@@ -38,4 +38,5 @@ for (let i = 0; i < 5; i++) {
 await browser.close();
 save('O2-' + kind, R); console.log(JSON.stringify({ coldOffline: R.coldOffline, feedback: stats(R.inSession.map(x => x.feedback)), replay: stats(R.inSession.map(x => x.replayMs)), pendingUi: R.inSession.map(x => x.pendingUi), errs: R.inSession.map(x => x.err).filter(Boolean) }));
 
-process.exit(0);
+// A phase that could not complete must fail the run (its JSON keeps the diagnostics).
+process.exit(R.inSession.some((x) => x.err) || R.errors.length > 0 ? 1 : 0);

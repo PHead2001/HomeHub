@@ -48,4 +48,5 @@ for (let i = 0; i < 8; i++) await db.doc('households/the-foxy-residence-e2e/chor
 save('Tap-' + kind, R);
 console.log(JSON.stringify({ kind, shop: { feedback: stats(R.shop.map(x => x.feedback)), committed: stats(R.shop.map(x => x.committed)), inp: stats(R.shop.map(x => x.inp)), actions: R.shop.flatMap(x => x.actions), fsWrites: R.shop.map(x => x.fsWrites) }, chore: { feedback: stats(R.chore.map(x => x.feedback)), committed: stats(R.chore.map(x => x.committed)), inp: stats(R.chore.map(x => x.inp)), actions: R.chore.flatMap(x => x.actions).slice(0, 8) }, errors: R.errors }));
 
-process.exit(0);
+// A phase that could not complete must fail the run (its JSON keeps the diagnostics).
+process.exit(R.errors.length > 0 ? 1 : 0);

@@ -95,4 +95,5 @@ const summary = { kind: R.kind, tag: R.tag, landing: { lcp: stats(R.landing.map(
 save('A-' + tag, R); save('A-' + tag + '-summary', summary);
 console.log(JSON.stringify(summary));
 
-process.exit(0);
+// A phase that could not complete must fail the run (its JSON keeps the diagnostics).
+process.exit(R.errors.some((e) => e.startsWith('fatal')) ? 1 : 0);

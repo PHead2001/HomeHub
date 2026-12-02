@@ -37,4 +37,5 @@ await browser.close();
 const S = Object.fromEntries(Object.keys(pages).map(k => [k, stats(R.samples.map(x => x[k]))]));
 save('M-sync', { R, S }); console.log(JSON.stringify({ S, errors: R.errors }));
 
-process.exit(0);
+// A phase that could not complete must fail the run (its JSON keeps the diagnostics).
+process.exit(R.errors.length > 0 ? 1 : 0);

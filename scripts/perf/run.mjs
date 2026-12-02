@@ -33,18 +33,27 @@ const run = (cmd, cmdArgs, label) => {
 const portOpen = (port) => new Promise((ok) => { const s = createConnection({ host: '127.0.0.1', port }); s.on('connect', () => { s.end(); ok(true); }); s.on('error', () => ok(false)); });
 const waitPort = async (port, ms) => { const end = Date.now() + ms; while (Date.now() < end) { if (await portOpen(port)) return; await new Promise((r) => setTimeout(r, 1000)); } throw new Error(`port ${port} did not open`); };
 const children = [];
-const stopAll = () => { for (const child of children) { if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']); else child.kill('SIGTERM'); } };
+// Each owned process runs in its own process group (POSIX) so the whole tree stops, as in
+// scripts/e2e/run-local.mjs; on Windows taskkill /T does the same.
+const own = (command, commandArgs) => { const child = spawn(command, commandArgs, { env, stdio: 'ignore', detached: process.platform !== 'win32' }); children.push(child); return child; };
+const stopAll = () => {
+  for (const child of children.splice(0)) {
+    if (child.exitCode !== null) continue;
+    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']);
+    else { try { process.kill(-child.pid, 'SIGTERM'); } catch { /* already gone */ } }
+  }
+};
 process.on('exit', stopAll);
 
 try {
   for (const port of [8080, 9099, 9199, 9002]) if (await portOpen(port)) throw new Error(`port ${port} is busy: stop the dev server or emulators first`);
-  if (!flag('--skip-build')) run('npx', ['next', 'build'], 'production build');
+  if (!flag('--skip-build')) run(process.execPath, [resolve('node_modules/next/dist/bin/next'), 'build'], 'production build');
   const firebaseCli = resolve('node_modules/firebase-tools/lib/bin/firebase.js');
-  children.push(spawn(process.execPath, [firebaseCli, 'emulators:start', '--project', 'demo-homehub-e2e', '--only', 'auth,firestore,storage'], { env, stdio: 'ignore' }));
+  own(process.execPath, [firebaseCli, 'emulators:start', '--project', 'demo-homehub-e2e', '--only', 'auth,firestore,storage']);
   await waitPort(8080, 120000); await waitPort(9099, 60000);
   run(process.execPath, ['scripts/e2e/seed.mjs'], 'e2e seed');
   run(process.execPath, ['scripts/perf/seed-base.mjs'], 'perf seed');
-  children.push(spawn('npx', ['next', 'start', '-p', '9002', '-H', '127.0.0.1'], { env, stdio: 'ignore', shell: process.platform === 'win32' }));
+  own(process.execPath, [resolve('node_modules/next/dist/bin/next'), 'start', '-p', '9002', '-H', '127.0.0.1']);
   await waitPort(9002, 120000);
   const phase = (file, ...rest) => run(process.execPath, [`scripts/perf/${file}`, ...rest], `${file} ${rest.join(' ')}`);
   if (phases.includes('personal')) { phase('phase-personal.mjs', 'desktop'); phase('phase-personal.mjs', 'phone'); }
