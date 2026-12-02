@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { after, afterEach, beforeEach, describe, test } from 'node:test';
+import { FieldValue } from 'firebase-admin/firestore';
 import { adminDb } from '../../src/lib/server/firebase-admin';
+import { readTokenKeyring } from '../../src/lib/automation/token-crypto';
+import { migrateHaTokens } from '../../scripts/ops/ha-token-migration.mjs';
 import { HomeAssistantError } from '../../src/lib/server/home-assistant';
 import { changeConfig, deleteCredentials, persistCredentials, readConfig, readConnectedUrl, readCredentials, syncConnectedFlag } from '../../src/lib/server/home-assistant-store';
 
@@ -24,8 +27,22 @@ beforeEach(async () => {
   await house().collection('members').doc('member').set({ uid: 'member', role: 'member', status: 'active' });
 });
 
+// HH-01: tokens are only stored encrypted, so every test runs with a key unless it removes it.
+const KEY_ENV = ['HOMEHUB_HA_TOKEN_KEY', 'HOMEHUB_HA_TOKEN_KEY_CURRENT', 'HOMEHUB_HA_TOKEN_KEY_T1', 'HOMEHUB_HA_TOKEN_KEY_T2'] as const;
+const savedEnv = Object.fromEntries(KEY_ENV.map((name) => [name, process.env[name]]));
+const b64 = (fill: number) => Buffer.alloc(32, fill).toString('base64');
+const useKeys = (env: Partial<Record<(typeof KEY_ENV)[number], string>>) => {
+  for (const name of KEY_ENV) delete process.env[name];
+  Object.assign(process.env, env);
+};
+
+beforeEach(() => useKeys({ HOMEHUB_HA_TOKEN_KEY_CURRENT: 'T1', HOMEHUB_HA_TOKEN_KEY_T1: b64(3) }));
+
 afterEach(() => {
-  delete process.env.HOMEHUB_HA_TOKEN_KEY;
+  for (const name of KEY_ENV) {
+    if (savedEnv[name] === undefined) delete process.env[name];
+    else process.env[name] = savedEnv[name];
+  }
 });
 
 after(() => adminDb.recursiveDelete(house()));
@@ -64,18 +81,69 @@ describe('Home Assistant credential storage', () => {
     assert.ok(!JSON.stringify((await house().get()).data()).includes(data.accessToken));
   });
 
-  test('AU-12: with a key the token is stored encrypted, and read back', async () => {
-    process.env.HOMEHUB_HA_TOKEN_KEY = Buffer.alloc(32, 3).toString('base64');
+  test('AU-12, HH-01: the token is stored only encrypted under the current key id, and read back', async () => {
     await persistCredentials(HOUSE, 'owner', data);
     const stored = (await creds().get()).data()!;
     assert.equal(stored.accessToken, undefined);
-    assert.match(stored.accessTokenEnc, /^v1:/);
+    assert.match(stored.accessTokenEnc, /^v2:T1:/);
     assert.ok(!JSON.stringify(stored).includes(data.accessToken));
     assert.equal((await readCredentials(HOUSE))?.token, data.accessToken);
     // Without the key the encrypted token can't be used, and says so; the address is still known.
-    delete process.env.HOMEHUB_HA_TOKEN_KEY;
+    useKeys({});
     await refused(readCredentials(HOUSE), /can no longer be read/);
     assert.equal(await readConnectedUrl(HOUSE), data.url);
+  });
+
+  test('HH-01: with no usable key nothing is saved: never a plain token, no flag, no log', async () => {
+    for (const env of [{}, { HOMEHUB_HA_TOKEN_KEY_CURRENT: 'T1' }, { HOMEHUB_HA_TOKEN_KEY_CURRENT: 'T1', HOMEHUB_HA_TOKEN_KEY_T1: 'c2hvcnQ=' }, { HOMEHUB_HA_TOKEN_KEY: b64(3) }]) {
+      useKeys(env);
+      await refused(persistCredentials(HOUSE, 'owner', data), /encryption key isn't set up/);
+    }
+    assert.equal((await creds().get()).exists, false);
+    assert.equal((await house().get()).get('homeAssistant'), undefined);
+    assert.deepEqual(await audits(), []);
+  });
+
+  test('HH-01: a token copied into another household cannot be read there', async () => {
+    await persistCredentials(HOUSE, 'owner', data);
+    const OTHER = 'ha-store-other';
+    const other = adminDb.collection('households').doc(OTHER);
+    await other.collection('home-automation').doc('credentials').set((await creds().get()).data()!);
+    try {
+      await refused(readCredentials(OTHER), /can no longer be read/);
+    } finally {
+      await adminDb.recursiveDelete(other);
+    }
+  });
+
+  test('HH-01: rotation: a token under the old key id is read and re-encrypted under the new one', async () => {
+    await persistCredentials(HOUSE, 'owner', data);
+    useKeys({ HOMEHUB_HA_TOKEN_KEY_CURRENT: 'T2', HOMEHUB_HA_TOKEN_KEY_T2: b64(4), HOMEHUB_HA_TOKEN_KEY_T1: b64(3) });
+    assert.equal((await readCredentials(HOUSE))?.token, data.accessToken);
+    assert.match((await creds().get()).get('accessTokenEnc'), /^v2:T2:/);
+    // Once nothing uses T1 it can be removed.
+    useKeys({ HOMEHUB_HA_TOKEN_KEY_CURRENT: 'T2', HOMEHUB_HA_TOKEN_KEY_T2: b64(4) });
+    assert.equal((await readCredentials(HOUSE))?.token, data.accessToken);
+  });
+
+  test('HH-01 migration script: counts only on a dry run, re-encrypts on apply, and a re-run changes nothing', async () => {
+    await creds().set({ url: data.url, accessToken: data.accessToken });
+    const keyring = readTokenKeyring(process.env);
+    const deleteField = () => FieldValue.delete();
+    const dry = await migrateHaTokens(adminDb, keyring, { deleteField });
+    assert.ok(dry.plain >= 1);
+    assert.equal(dry.upgraded, 0);
+    assert.equal((await creds().get()).get('accessToken'), data.accessToken, 'a dry run writes nothing');
+    const applied = await migrateHaTokens(adminDb, keyring, { apply: true, deleteField });
+    assert.ok(applied.upgraded >= 1);
+    const stored = (await creds().get()).data()!;
+    assert.equal(stored.accessToken, undefined);
+    assert.match(stored.accessTokenEnc, /^v2:T1:/);
+    assert.equal((await readCredentials(HOUSE))?.token, data.accessToken, 'still usable');
+    const again = await migrateHaTokens(adminDb, keyring, { apply: true, deleteField });
+    assert.equal(again.upgraded, 0);
+    assert.equal(again.plain, 0);
+    await assert.rejects(migrateHaTokens(adminDb, readTokenKeyring({}), { apply: true, deleteField }), /No current key/);
   });
 
   test('AU-6: the flag follows the credentials read in the same transaction', async () => {
@@ -99,9 +167,16 @@ describe('Home Assistant credential storage', () => {
     assert.equal((await house().get()).get('homeAssistant'), undefined);
   });
 
-  test('a legacy plain token is still read', async () => {
+  test('HH-01 transition: a legacy plain token is read and re-encrypted at once; without a key it is refused', async () => {
     await creds().set({ url: data.url, accessToken: data.accessToken });
+    useKeys({});
+    await refused(readCredentials(HOUSE), /can no longer be read/);
+    assert.equal((await creds().get()).get('accessToken'), data.accessToken, 'left as it was');
+    useKeys({ HOMEHUB_HA_TOKEN_KEY_CURRENT: 'T1', HOMEHUB_HA_TOKEN_KEY_T1: b64(3) });
     assert.equal((await readCredentials(HOUSE))?.token, data.accessToken);
+    const stored = (await creds().get()).data()!;
+    assert.equal(stored.accessToken, undefined, 'the plain copy is gone');
+    assert.match(stored.accessTokenEnc, /^v2:T1:/);
   });
 
   test('AU-9: replacing needs the same address still connected, and is logged', async () => {

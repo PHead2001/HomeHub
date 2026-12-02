@@ -52,6 +52,9 @@ export const e2eEnvironment = {
   FIREBASE_CONFIG: JSON.stringify({ projectId: E2E_PROJECT_ID }),
   FIREBASE_CLI_DISABLE_UPDATE_CHECK: "true",
   HOMEHUB_AI_TEST_MODE: "deterministic",
+  // Home Assistant token encryption (audit 3 HH-01: no key, no saved token). Test-only key.
+  HOMEHUB_HA_TOKEN_KEY_CURRENT: "E2E",
+  HOMEHUB_HA_TOKEN_KEY_E2E: "ZTJlLW9ubHktaGEtdG9rZW4ta2V5LW5vdC1zZWNyZXQ=",
   HOMEHUB_TEST_NOW: "2026-08-01T12:00:00.000Z",
 };
 

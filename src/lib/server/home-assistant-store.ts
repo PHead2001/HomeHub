@@ -5,7 +5,7 @@ import { adminDb } from '@/lib/server/firebase-admin';
 import { HomeAssistantError } from '@/lib/server/home-assistant';
 import { getMemberPermissions } from '@/lib/permissions';
 import { applyConfigChange, readAutomationConfig, type AutomationConfig } from '@/lib/automation/config';
-import { readStoredToken, readTokenKey, storedTokenFields } from '@/lib/automation/token-crypto';
+import { readStoredToken, readTokenKeyring, storedTokenFields, TokenKeyUnavailableError, type StoredToken } from '@/lib/automation/token-crypto';
 import type { HouseholdMember } from '@/lib/types';
 
 // Home Assistant persistence (docs/modules/home-automation/README.md). Everything under
@@ -19,8 +19,33 @@ const householdRef = (householdId: string) => adminDb.collection('households').d
 export const credentialsRef = (householdId: string) => householdRef(householdId).collection('home-automation').doc('credentials');
 export const configRef = (householdId: string) => householdRef(householdId).collection('home-automation').doc('config');
 
-/** AU-12: the encryption key, read on every call so a new secret needs no rebuild. */
-const tokenKey = () => readTokenKey(process.env.HOMEHUB_HA_TOKEN_KEY);
+/** AU-12, HH-01: the versioned encryption keys, read on every call so a new secret needs no rebuild. */
+const tokenKeyring = () => readTokenKeyring(process.env);
+
+const KEY_MISSING = 'Home Assistant tokens can\'t be saved right now: the server\'s encryption key isn\'t set up. Nothing was stored.';
+
+/**
+ * HH-01 transition: re-encrypts a plain, v1 or older-key token under the current key, in a
+ * transaction that writes only if the stored token is still the one that was read. Best effort:
+ * a failure leaves the readable token as it was, and the next read (or the ops script) retries.
+ */
+const upgradeStoredToken = async (householdId: string, read: StoredToken) => {
+  try {
+    await adminDb.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(credentialsRef(householdId));
+      const data = snapshot.data();
+      if (!snapshot.exists || data?.accessTokenEnc !== read.accessTokenEnc || data?.accessToken !== read.accessToken) return;
+      const current = readStoredToken(data, tokenKeyring(), householdId);
+      if (!current?.upgrade) return;
+      transaction.update(credentialsRef(householdId), {
+        ...storedTokenFields(current.token, tokenKeyring(), householdId),
+        accessToken: FieldValue.delete(),
+      });
+    });
+  } catch {
+    // Left as it was; still readable.
+  }
+};
 
 export type StoredCredentials = { url: string; token: string; version: string };
 
@@ -29,9 +54,10 @@ export const readCredentials = async (householdId: string): Promise<StoredCreden
   const snapshot = await credentialsRef(householdId).get();
   const data = snapshot.data();
   if (!snapshot.exists || typeof data?.url !== 'string') return null;
-  const token = readStoredToken(data, tokenKey(), householdId);
-  if (!token) throw new HomeAssistantError('The saved Home Assistant token can no longer be read. An owner or admin can replace the token.');
-  return { url: data.url, token, version: typeof data.updatedAt === 'string' ? data.updatedAt : 'legacy' };
+  const read = readStoredToken(data, tokenKeyring(), householdId);
+  if (!read) throw new HomeAssistantError('The saved Home Assistant token can no longer be read. An owner or admin can replace the token.');
+  if (read.upgrade) await upgradeStoredToken(householdId, { accessToken: data.accessToken, accessTokenEnc: data.accessTokenEnc });
+  return { url: data.url, token: read.token, version: typeof data.updatedAt === 'string' ? data.updatedAt : 'legacy' };
 };
 
 /** The connected address (even when the token can't be read), or null when not connected. */
@@ -89,6 +115,14 @@ export const persistCredentials = async (
 ) => {
   const now = options.now ?? new Date();
   const mode = options.mode ?? 'connect';
+  // HH-01: encrypt before anything else; with no key nothing is written (never plaintext).
+  let tokenFields: { accessTokenEnc: string };
+  try {
+    tokenFields = storedTokenFields(input.accessToken, tokenKeyring(), householdId);
+  } catch (error) {
+    if (error instanceof TokenKeyUnavailableError) throw new HomeAssistantError(KEY_MISSING);
+    throw error;
+  }
   await adminDb.runTransaction(async (transaction) => {
     const credentials = credentialsRef(householdId);
     const existing = await transaction.get(credentials);
@@ -98,13 +132,13 @@ export const persistCredentials = async (
     }
     transaction.set(credentials, {
       url: input.url,
-      ...storedTokenFields(input.accessToken, tokenKey(), householdId),
+      ...tokenFields,
       updatedAt: now.toISOString(),
       updatedByUid: uid,
     });
     transaction.update(checked.household, { homeAssistant: { connected: true } });
     audit(transaction, checked, uid, mode === 'replace' ? 'automation.token_replaced' : 'automation.connected', now, {
-      host: hostOf(input.url), encrypted: tokenKey() !== null,
+      host: hostOf(input.url), encrypted: true,
     });
   });
 };
