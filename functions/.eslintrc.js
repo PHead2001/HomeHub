@@ -18,6 +18,7 @@ module.exports = {
     sourceType: "module",
   },
   ignorePatterns: [
+    "/.eslintrc.js", // This file (typescript-eslint 8 can't type-check it).
     "/lib/**/*", // Ignore built files.
     "/generated/**/*", // Ignore generated files.
   ],
