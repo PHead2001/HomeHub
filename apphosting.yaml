@@ -84,14 +84,27 @@ env:
       - RUNTIME
 
   # Home Assistant token encryption at rest (docs/modules/home-automation/README.md,
-  # "Token encryption"; audit 3 HH-01). REQUIRED once the HH-01 code is deployed: with no
-  # key, tokens can be neither saved nor used (fail closed, never plain text). Bound by the
-  # HH-01 configuration change after the secret exists and the backend can read it:
-  #   - variable: HOMEHUB_HA_TOKEN_KEY_K1        (secret homehubHaTokenKeyK1, RUNTIME)
-  #   - variable: HOMEHUB_HA_TOKEN_KEY_CURRENT   (value K1, RUNTIME)
-  #   - variable: HOMEHUB_HA_TOKEN_KEY           (same secret; keeps a rollback to the first
-  #                                               version encrypting instead of writing plain)
-  # Rotation: add K2 and point CURRENT at it, keeping K1 until the migration shows none left.
+  # "Token encryption"; audit 3 HH-01). One secret, three variables:
+  # - HOMEHUB_HA_TOKEN_KEY_K1 + HOMEHUB_HA_TOKEN_KEY_CURRENT: the versioned keyring the HH-01
+  #   code requires (no key, no saved or usable token: fail closed, never plain text).
+  # - HOMEHUB_HA_TOKEN_KEY: the same secret under the first version's name, so the code before
+  #   HH-01 (and any rollback to it) encrypts new tokens instead of writing them in plain text.
+  # Rotation: add HOMEHUB_HA_TOKEN_KEY_K2 (secret homehubHaTokenKeyK2) and set CURRENT to K2,
+  # keeping K1 until the migration's dry run shows no token left under K1.
+  - variable: HOMEHUB_HA_TOKEN_KEY_K1
+    secret: homehubHaTokenKeyK1
+    availability:
+      - RUNTIME
+
+  - variable: HOMEHUB_HA_TOKEN_KEY_CURRENT
+    value: K1
+    availability:
+      - RUNTIME
+
+  - variable: HOMEHUB_HA_TOKEN_KEY
+    secret: homehubHaTokenKeyK1
+    availability:
+      - RUNTIME
 
   # Measured on this backend 2026-11-23 (devices README, "Redemption guards"): with no
   # client-sent header, X-Forwarded-For arrives with 3 entries, so the client is two

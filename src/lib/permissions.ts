@@ -245,14 +245,6 @@ export const getEffectivePermissions = (
   };
 };
 
-export const hasPermission = (
-  roleInput: UserRole | HouseholdRole | null | undefined,
-  permission: HouseholdPermission,
-  overrides?: PermissionOverrides
-) => {
-  return Boolean(getEffectivePermissions(roleInput, overrides)[permission]);
-};
-
 const approvedMemberRoles: HouseholdRole[] = ['owner', 'admin', 'member', 'child', 'guest'];
 
 // Client permissions come only from the caller's approved membership record,

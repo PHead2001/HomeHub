@@ -26,6 +26,12 @@ import {
 } from "./shared/departure";
 import {guestPassCurrent} from "./push-policy";
 
+/** The SDK values the sweep writes, from the same SDK copy as its db. */
+export type FirestoreValues = {
+  Timestamp: typeof Timestamp;
+  FieldValue: typeof FieldValue;
+};
+
 /**
  * Removes every membership record of a household whose guest pass ended.
  * Accounts lose their record, contact and PIN documents, tablet PIN state,
@@ -35,13 +41,19 @@ import {guestPassCurrent} from "./push-policy";
  * @param {Firestore} db Firestore (Admin SDK).
  * @param {string} householdId Household to sweep.
  * @param {Date} now Current instant.
+ * @param {FirestoreValues} values Timestamp and FieldValue from the same
+ *     firebase-admin copy as `db` (the default is this package's own; the
+ *     server tests pass the app's, since a value from another copy of the SDK
+ *     is refused).
  * @return {Promise<number>} How many passes were removed.
  */
 export const sweepEndedGuestPasses = async (
   db: Firestore,
   householdId: string,
   now: Date,
+  values: FirestoreValues = {Timestamp, FieldValue},
 ): Promise<number> => {
+  const {Timestamp, FieldValue} = values;
   const house = db.collection("households").doc(householdId);
   const ended = await house.collection("members")
     .where("accessUntil", "<=", Timestamp.fromDate(now)).get();

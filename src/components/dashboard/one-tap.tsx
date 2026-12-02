@@ -17,7 +17,7 @@
  * and 48 px on coarse pointers (`styles.target`), with a saving and a failed state, and
  * pressed from the keyboard it leaves focus in its tile when it goes.
  */
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useRef, useState } from 'react';
 import { TabletContext } from '@/components/devices/tablet-context';
 import Link from 'next/link';
 import { format } from 'date-fns';

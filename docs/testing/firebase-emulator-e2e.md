@@ -99,11 +99,10 @@ Playwright starts and stops the Next.js development server on port `9002`. Do no
 ## Scripts
 
 - `npm.cmd run test:e2e:seed`: cleanly reseed deterministic Auth and Firestore data; Auth, Firestore, and Storage emulators must already be running.
-- `npm.cmd run test:e2e`: run authenticated route smoke tests.
+- `npm.cmd run test:e2e`: run the smoke list (`SMOKE_SPECS` in `scripts/e2e/spec-sets.mjs`, the same list CI's smoke shards run) against running, seeded emulators and dev server (`scripts/e2e/run-smoke.mjs`).
 - `npm.cmd run test:e2e:ui`: open Playwright UI; seed and emulators must already be ready.
 - `npm.cmd run test:visual`: compare desktop/mobile screenshots.
 - `npm.cmd run test:visual:update`: replace baselines against running emulators.
-- `npm.cmd run test:e2e:all`: seed and run all Playwright projects against running emulators.
 - `npm.cmd run test:e2e:local`: manage emulators and run the complete suite.
 - `npm.cmd run test:e2e:ci`: manage emulators and run authenticated desktop/mobile route smoke plus focused verification-finding regressions, matching GitHub Actions without visual comparison.
 - `npm.cmd run test:e2e:feature:local`: manage emulators and run the Temporary Task, chore bounds, maintenance deletion, dashboard, and shopping-inventory regression spec without visual comparison.
@@ -131,6 +130,6 @@ Firebase Auth persistence is saved once per run at `playwright/.auth/e2e-owner.j
 
 The CI command starts owned Auth, Firestore, and Storage emulator processes, seeds the fixed fake household, and runs authenticated route smoke plus focused regression coverage in desktop and mobile Chromium. Failures retain Playwright traces, screenshots, and videos through `test-results/`; the HTML report and Firebase emulator logs are also uploaded for 10 days. `playwright/.auth/` is deliberately excluded from artifacts.
 
-On Windows, `scripts/e2e/environment.mjs` uses `java` from `PATH` or discovers an installed JDK under common `Program Files` locations. Every owned runner still has hard timeouts and terminates its emulator process tree on completion or failure. Local Playwright suites stop after six minutes; CI allows ten minutes for the same single-worker suite on a fresh Linux runner, within the workflow job's separate 25-minute limit.
+`scripts/e2e/environment.mjs` uses the Java in `JAVA_HOME` when it holds one (a portable JRE, or `actions/setup-java` in CI); otherwise, on Windows, it looks for an installed JDK under common `Program Files` locations, and elsewhere it uses `java` from `PATH`. The rules, server and AI suites run every `*.test.ts` file in `tests/rules`, `tests/server` and `tests/ai` (`scripts/e2e/test-files.mjs`, shared by `run-rules.mjs` and `run-server.mjs` through `emulator-tests.mjs`), so a new test file runs without being registered; `tests/unit/test-discovery.test.ts` fails if a package script or runner lists test files by hand. Every owned runner still has hard timeouts and terminates its emulator process tree on completion or failure. Local Playwright suites stop after six minutes; CI allows ten minutes for the same single-worker suite on a fresh Linux runner, within the workflow job's separate 25-minute limit.
 
 Strict visual snapshot comparison is intentionally local-only. The committed baselines are Windows Chromium images, while GitHub Actions runs Linux Chromium; CI does not run `test:visual`, update snapshots, or treat cross-platform pixel differences as application regressions. Linux visual baselines can be evaluated in a separate follow-up.
