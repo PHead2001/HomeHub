@@ -92,8 +92,3 @@ export function useSharedPetCare(householdId: string | null | undefined, petId: 
   const value = React.useSyncExternalStore(subscribe, snapshot, snapshot);
   return value ?? LOADING;
 }
-
-/** Whether a care store is mounted (tests and the source check). */
-export function useHasCareStore(): boolean {
-  return React.useContext(CareStoreContext) !== null;
-}

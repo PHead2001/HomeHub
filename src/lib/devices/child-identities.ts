@@ -3,7 +3,6 @@
 // tab dialog.
 
 export const CHILD_NAME_MAX = 40;
-export const CHILD_UID_PREFIX = 'kid_';
 
 /** `kid_` + a 20-character Firestore auto id. */
 export const isChildIdentityUid = (value: unknown): value is string =>

@@ -57,7 +57,7 @@ Firestore rules deny every client read and write of `home-automation/*` (`allow 
 
 - Home Assistant REST: `GET /api/states` and `POST /api/services/{light|fan|scene}/{turn_on|turn_off}`.
 - Alerts run inside the state read (above); there is no scheduled job, Cloud Function or websocket for Home Assistant. Notices are pushed by the existing `sendPushOnNewNotification` trigger (`silent` skips the push); the `automation` category reaches members with `automation.view`, `maintenance` notices members with `maintenance.view`.
-- `HOMEHUB_HA_TOKEN_KEY` (optional, server runtime, 32 random bytes as base64, from Secret Manager): when set, new and replaced tokens are stored encrypted. Not yet declared in `apphosting.yaml` (see the comment there); existing plain tokens stay readable and are encrypted on the next connect or token update.
+- `HOMEHUB_HA_TOKEN_KEY` (server runtime, 32 random bytes as base64): bound in `apphosting.yaml` to the Secret Manager secret `homehubHaTokenKeyK1` (audit 3 HH-01), so new and replaced tokens are stored encrypted; existing plain tokens stay readable and are encrypted on the next connect or token update. The same secret is also bound as `HOMEHUB_HA_TOKEN_KEY_K1` with `HOMEHUB_HA_TOKEN_KEY_CURRENT=K1`, the versioned keyring the HH-01 code change reads; keeping the first name bound means a rollback to code from before that change still encrypts instead of writing plain text. Never unbind either while a token is stored: the token becomes unreadable and has to be re-entered.
 
 ## Cross-Module Dependencies
 

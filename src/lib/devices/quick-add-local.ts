@@ -5,7 +5,6 @@
 // Each intent names the device capability the server would check; nothing is written
 // here. Pure.
 
-import type { DeviceCapability } from './action-policy';
 import type { DeviceSections } from './types';
 
 export type LocalPet = { id: string; name: string };
@@ -73,6 +72,3 @@ export function matchLocalIntents(
   }
   return out.slice(0, LOCAL_INTENT_LIMIT);
 }
-
-/** The capability a local intent asks the server for. */
-export const capabilityOf = (intent: LocalIntent): DeviceCapability => intent.capability;
