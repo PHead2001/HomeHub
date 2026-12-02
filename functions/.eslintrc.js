@@ -30,5 +30,9 @@ module.exports = {
     "import/no-unresolved": 0,
     "indent": ["error", 2],
     "linebreak-style": 0,
+    // typescript-eslint 8 (audit 3 EH-20) changed the default to "all"; keep
+    // v7's behavior: an unused catch binding is fine (safePushLink's source is
+    // embedded in the service worker, so its catch blocks stay plain).
+    "@typescript-eslint/no-unused-vars": ["error", {caughtErrors: "none"}],
   },
 };
