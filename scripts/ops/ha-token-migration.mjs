@@ -63,19 +63,45 @@ export async function migrateHaTokens(db, keyring, { apply = false, deleteField 
 }
 
 /**
+ * Whether a stored Home Assistant address may receive its token from this script: https only, and
+ * its origin must be on the operator's allowlist (--trust-origin), so a tampered or unexpected
+ * address never gets the bearer token from an operator's machine.
+ * @param {unknown} url Stored address.
+ * @param {readonly string[]} trustedOrigins Allowed origins, e.g. https://abc.ui.nabu.casa.
+ * @returns {URL | null} The address to call, or null when it is not trusted.
+ */
+export function trustedHaBase(url, trustedOrigins) {
+  if (typeof url !== 'string') return null;
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+  const allowed = new Set(trustedOrigins.map((origin) => {
+    try { return new URL(origin).origin; } catch { return null; }
+  }).filter(Boolean));
+  return allowed.has(parsed.origin) ? parsed : null;
+}
+
+/**
  * For --check-connection: whether each readable token still works against its Home Assistant
- * (GET <url>/api/, status code only). Never prints the token or the address.
+ * (GET <url>/api/, status code only), only for https addresses whose origin is in
+ * `trustedOrigins` (others count as "untrusted"). Never prints the token or the address.
  * @returns {Promise<Record<string, number>>} counts by HTTP status (or "error").
  */
-export async function checkHaConnections(db, keyring, fetchImpl = fetch) {
+export async function checkHaConnections(db, keyring, trustedOrigins, fetchImpl = fetch) {
   const byStatus = {};
   for await (const { householdId, ref } of credentialDocs(db)) {
     const data = (await ref.get()).data();
     const read = readStoredToken(data, keyring, householdId);
-    if (!read || typeof data?.url !== 'string') continue;
+    if (!read) continue;
+    const base = trustedHaBase(data?.url, trustedOrigins);
+    if (!base) { byStatus.untrusted = (byStatus.untrusted ?? 0) + 1; continue; }
     let key = 'error';
     try {
-      const response = await fetchImpl(new URL('/api/', data.url), { headers: { Authorization: `Bearer ${read.token}` }, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
+      const response = await fetchImpl(new URL('/api/', base), { headers: { Authorization: `Bearer ${read.token}` }, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
       key = String(response.status);
     } catch {
       key = 'error';
