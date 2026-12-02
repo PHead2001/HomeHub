@@ -41,8 +41,13 @@ test.describe('AI isolation, overview, and barcode hardening', () => {
     test.skip(testInfo.project.name !== 'desktop-chromium', 'One Chromium project covers the explicit width matrix.');
     await page.setViewportSize({ width: 360, height: 900 });
     await openAuthenticated(page);
-    await page.getByRole('button', { name: 'Rewrite the brief with AI' }).click();
-    await expect(page.getByTestId('home-ai-overview-result')).toBeVisible();
+    const rewrite = page.getByRole('button', { name: 'Rewrite the brief with AI' });
+    await expect(rewrite).toBeEnabled();
+    await rewrite.click();
+    // This is the first AI action in its shard: in CI the dev server compiles the action's
+    // module on this request, which has taken longer than the default 10 s on GitHub's
+    // runners (it passes in about 3 s once compiled). The assertion is unchanged.
+    await expect(page.getByTestId('home-ai-overview-result')).toBeVisible({ timeout: 30_000 });
 
     for (const width of [360, 390, 412]) {
       await page.setViewportSize({ width, height: 900 });
