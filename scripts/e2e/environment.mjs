@@ -6,6 +6,14 @@ export const E2E_AUTH_HOST = "127.0.0.1:9099";
 export const E2E_FIRESTORE_HOST = "127.0.0.1:8080";
 export const E2E_STORAGE_HOST = "127.0.0.1:9199";
 
+/** JAVA_HOME's bin folder when it holds a java executable (setup-java, a portable JRE). */
+const javaHomeBin = () => {
+  const home = process.env.JAVA_HOME;
+  if (!home) return null;
+  const bin = join(home, "bin");
+  return existsSync(join(bin, process.platform === "win32" ? "java.exe" : "java")) ? bin : null;
+};
+
 const findWindowsJavaBin = () => {
   if (process.platform !== "win32") return null;
 
@@ -27,13 +35,15 @@ const findWindowsJavaBin = () => {
   return null;
 };
 
-const windowsJavaBin = findWindowsJavaBin();
+// An explicit JAVA_HOME wins (audit 3 TI-3: a portable JRE outside Program Files); otherwise
+// Windows looks in the usual install folders, and other systems use the java on PATH.
+const windowsJavaBin = javaHomeBin() ?? findWindowsJavaBin();
 
 export const e2eEnvironment = {
   ...process.env,
   ...(windowsJavaBin ? {
     JAVA_HOME: dirname(windowsJavaBin),
-    PATH: `${windowsJavaBin};${process.env.PATH || ""}`,
+    PATH: `${windowsJavaBin}${process.platform === "win32" ? ";" : ":"}${process.env.PATH || ""}`,
   } : {}),
   NEXT_PUBLIC_USE_FIREBASE_EMULATORS: "true",
   NEXT_PUBLIC_FIREBASE_PROJECT_ID: E2E_PROJECT_ID,
