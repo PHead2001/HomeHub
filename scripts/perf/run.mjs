@@ -27,11 +27,16 @@ const env = { ...e2eEnvironment, NEXT_PUBLIC_FIRESTORE_PERSISTENT_CACHE: 'true',
 // Real time, as a household would see it (the e2e suite pins HOMEHUB_TEST_NOW; the baseline did not).
 delete env.HOMEHUB_TEST_NOW;
 
-const run = (cmd, cmdArgs, label) => {
+// Steps run asynchronously (so SIGINT/SIGTERM handlers run at once) and the active one is
+// tracked, so cancelling stops it along with the owned server and emulators.
+let active = null;
+const run = (cmd, cmdArgs, label) => new Promise((done, fail) => {
   console.log(`\n== ${label}`);
-  const r = spawnSync(cmd, cmdArgs, { env, stdio: 'inherit', shell: false });
-  if (r.status !== 0) throw new Error(`${label} failed (${r.status})`);
-};
+  const child = spawn(cmd, cmdArgs, { env, stdio: 'inherit', detached: process.platform !== 'win32' });
+  active = child;
+  child.on('error', fail);
+  child.on('exit', (code) => { active = null; if (code === 0) done(); else fail(new Error(`${label} failed (${code})`)); });
+});
 const portOpen = (port) => new Promise((ok) => { const s = createConnection({ host: '127.0.0.1', port }); s.on('connect', () => { s.end(); ok(true); }); s.on('error', () => ok(false)); });
 const waitPort = async (port, ms) => { const end = Date.now() + ms; while (Date.now() < end) { if (await portOpen(port)) return; await new Promise((r) => setTimeout(r, 1000)); } throw new Error(`port ${port} did not open`); };
 const children = [];
@@ -39,7 +44,7 @@ const children = [];
 // scripts/e2e/run-local.mjs; on Windows taskkill /T does the same.
 const own = (command, commandArgs) => { const child = spawn(command, commandArgs, { env, stdio: 'ignore', detached: process.platform !== 'win32' }); children.push(child); return child; };
 const stopAll = () => {
-  for (const child of children.splice(0)) {
+  for (const child of [...(active ? [active] : []), ...children.splice(0)]) {
     if (child.exitCode !== null) continue;
     if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']);
     else { try { process.kill(-child.pid, 'SIGTERM'); } catch { /* already gone */ } }
@@ -51,21 +56,21 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { stopAll()
 
 try {
   for (const port of [8080, 9099, 9199, 9002]) if (await portOpen(port)) throw new Error(`port ${port} is busy: stop the dev server or emulators first`);
-  if (!flag('--skip-build')) run(process.execPath, [resolve('node_modules/next/dist/bin/next'), 'build'], 'production build');
+  if (!flag('--skip-build')) await run(process.execPath, [resolve('node_modules/next/dist/bin/next'), 'build'], 'production build');
   const firebaseCli = resolve('node_modules/firebase-tools/lib/bin/firebase.js');
   own(process.execPath, [firebaseCli, 'emulators:start', '--project', 'demo-homehub-e2e', '--only', 'auth,firestore,storage']);
   await waitPort(8080, 120000); await waitPort(9099, 60000);
-  run(process.execPath, ['scripts/e2e/seed.mjs'], 'e2e seed');
-  run(process.execPath, ['scripts/perf/seed-base.mjs'], 'perf seed');
+  await run(process.execPath, ['scripts/e2e/seed.mjs'], 'e2e seed');
+  await run(process.execPath, ['scripts/perf/seed-base.mjs'], 'perf seed');
   own(process.execPath, [resolve('node_modules/next/dist/bin/next'), 'start', '-p', '9002', '-H', '127.0.0.1']);
   await waitPort(9002, 120000);
   const phase = (file, ...rest) => run(process.execPath, [`scripts/perf/${file}`, ...rest], `${file} ${rest.join(' ')}`);
-  if (phases.includes('personal')) { phase('phase-personal.mjs', 'desktop'); phase('phase-personal.mjs', 'phone'); }
-  if (phases.includes('taps')) { phase('phase-taps.mjs', 'desktop'); phase('phase-taps.mjs', 'phone'); }
-  if (phases.includes('tablet')) phase('phase-tablet.mjs');
-  if (phases.includes('offline')) phase('phase-offline.mjs', 'phone');
-  if (phases.includes('sync')) phase('phase-sync.mjs');
-  if (phases.includes('large')) { phase('seed-large.mjs'); phase('phase-personal.mjs', 'desktop', 'e2e-household-b-owner-uid', 'large-desktop'); phase('phase-personal.mjs', 'phone', 'e2e-household-b-owner-uid', 'large-phone'); }
+  if (phases.includes('personal')) { await phase('phase-personal.mjs', 'desktop'); await phase('phase-personal.mjs', 'phone'); }
+  if (phases.includes('taps')) { await phase('phase-taps.mjs', 'desktop'); await phase('phase-taps.mjs', 'phone'); }
+  if (phases.includes('tablet')) await phase('phase-tablet.mjs');
+  if (phases.includes('offline')) await phase('phase-offline.mjs', 'phone');
+  if (phases.includes('sync')) await phase('phase-sync.mjs');
+  if (phases.includes('large')) { await phase('seed-large.mjs'); await phase('phase-personal.mjs', 'desktop', 'e2e-household-b-owner-uid', 'large-desktop'); await phase('phase-personal.mjs', 'phone', 'e2e-household-b-owner-uid', 'large-phone'); }
   const summaries = Object.fromEntries(readdirSync(out).filter((f) => f.endsWith('-summary.json')).map((f) => [f.replace('-summary.json', ''), JSON.parse(readFileSync(resolve(out, f), 'utf8'))]));
   writeFileSync(resolve(out, 'summary.json'), JSON.stringify(summaries, null, 1));
   const baselinePath = resolve('docs/perf/baseline-2026-12-02.json');

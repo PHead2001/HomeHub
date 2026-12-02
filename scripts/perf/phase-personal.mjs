@@ -78,8 +78,8 @@ try {
       const fbAt = await fb; const down = await page.evaluate(() => [window.__perf.lastDown, window.__perf.lastDownEpoch]);
       for (let k = 0; k < 100 && !changedAt; k++) await new Promise(r => setTimeout(r, 50));
       unsub();
-      const ev = await page.evaluate(() => window.__perf.events.slice(-6));
-      out.push({ feedback: fbAt && Math.round(fbAt - down[0]), committed: changedAt ? changedAt - down[1] : null, eventMax: Math.round(Math.max(0, ...ev.filter(e => e.start >= 0).map(e => e.dur))), actions: s.net.actions.map(a => a.ms) });
+      const ev = await page.evaluate((d) => window.__perf.events.filter((e) => e.start >= d - 5), down[0]);
+      out.push({ feedback: fbAt && Math.round(fbAt - down[0]), committed: changedAt ? changedAt - down[1] : null, eventMax: Math.round(Math.max(0, ...ev.map(e => e.dur))), actions: s.net.actions.map(a => a.ms) });
       await page.waitForTimeout(1200);
     }
     R.taps.shoppingTick = out;
