@@ -491,9 +491,6 @@ export function foldedOverdueRail(
     .map(event => (event.choreId && counts.has(event.choreId) ? { ...event, foldedCount: counts.get(event.choreId) } : event));
 }
 
-/** How many items the rail stands for: a folded chip counts once, as on Chores (CA-2). */
-export const railCount = (rail: readonly CalendarEvent[]): number => rail.length;
-
 /**
  * Events with unique ids (CA-7): two sources can describe different things with
  * the same id (two legacy medications whose names differ only in case), which

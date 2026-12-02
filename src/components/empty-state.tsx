@@ -7,8 +7,6 @@ import { cn } from '@/lib/utils';
 
 export type EmptyStateKind = 'chores' | 'lists' | 'pets' | 'assets' | 'notifications' | 'generic';
 
-export const EMPTY_STATE_KINDS: readonly EmptyStateKind[] = ['chores', 'lists', 'pets', 'assets', 'notifications', 'generic'];
-
 /** A real `<button>` (onClick) or a real link (href). */
 export type EmptyStateAction = { label: string; icon?: React.ReactNode } & (
   | { onClick: () => void; href?: never; /** Not clickable yet (for example while its data loads). */ disabled?: boolean }
