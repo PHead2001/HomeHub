@@ -21,7 +21,7 @@
 
 import { doc, getDocFromCache, runTransaction, setDoc } from 'firebase/firestore';
 import { categorizeGroceryItems } from '@/ai/flows/categorize-grocery-items-flow';
-import { MAX_CATEGORIZE_BATCH } from '@/ai/tasks/categorize-grocery-items';
+import { MAX_CATEGORIZE_BATCH } from '@/ai/limits';
 import { getAiActionContext, unwrapAiActionResult } from '@/ai/client';
 import { auth, db, getLocalPersistence } from '@/lib/firebase';
 import { isBrowserOffline } from '@/lib/firestore-offline';

@@ -2,8 +2,9 @@ import { z } from 'zod';
 import { openAiModels } from '@/ai/model-config';
 import { generateStructured, parseTaskInput, parseTaskOutput } from '@/ai/structured-generation';
 
-/** Most names one batched categorization call accepts (QA-6). */
-export const MAX_CATEGORIZE_BATCH = 40;
+import { MAX_CATEGORIZE_BATCH } from '@/ai/limits';
+
+export { MAX_CATEGORIZE_BATCH };
 
 export const CategorizeGroceryItemsInputSchema = z.object({
   itemNames: z.array(z.string().trim().min(1).max(120)).min(1).max(MAX_CATEGORIZE_BATCH),
