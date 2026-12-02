@@ -84,13 +84,27 @@ env:
       - RUNTIME
 
   # Home Assistant token encryption at rest (docs/modules/home-automation/README.md,
-  # AU-12). Optional: without it tokens are stored as before. To turn it on, create the
-  # secret (32 random bytes, base64: `openssl rand -base64 32`) and add:
-  #   - variable: HOMEHUB_HA_TOKEN_KEY
-  #     secret: homehubHaTokenKey
-  #     availability:
-  #       - RUNTIME
-  # Never rotate it without re-entering the token (Update token on /automation).
+  # "Token encryption"; audit 3 HH-01). One secret, three variables:
+  # - HOMEHUB_HA_TOKEN_KEY_K1 + HOMEHUB_HA_TOKEN_KEY_CURRENT: the versioned keyring the HH-01
+  #   code requires (no key, no saved or usable token: fail closed, never plain text).
+  # - HOMEHUB_HA_TOKEN_KEY: the same secret under the first version's name, so the code before
+  #   HH-01 (and any rollback to it) encrypts new tokens instead of writing them in plain text.
+  # Rotation: add HOMEHUB_HA_TOKEN_KEY_K2 (secret homehubHaTokenKeyK2) and set CURRENT to K2,
+  # keeping K1 until the migration's dry run shows no token left under K1.
+  - variable: HOMEHUB_HA_TOKEN_KEY_K1
+    secret: homehubHaTokenKeyK1
+    availability:
+      - RUNTIME
+
+  - variable: HOMEHUB_HA_TOKEN_KEY_CURRENT
+    value: K1
+    availability:
+      - RUNTIME
+
+  - variable: HOMEHUB_HA_TOKEN_KEY
+    secret: homehubHaTokenKeyK1
+    availability:
+      - RUNTIME
 
   # Measured on this backend 2026-11-23 (devices README, "Redemption guards"): with no
   # client-sent header, X-Forwarded-For arrives with 3 entries, so the client is two
