@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, beforeEach, describe, test } from 'node:test';
-import { Timestamp } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { adminDb } from '../../src/lib/server/firebase-admin';
 import { createTabletGuestPass } from '../../src/lib/server/guest-passes';
 import { MembershipError, changeMemberRole, expireGuestPasses, removeMember, transferOwnership } from '../../src/lib/server/household-membership';
@@ -150,7 +150,7 @@ describe('an ended account guest pass is refused by every server path (HO-14 rev
     const ended = await createTabletGuestPass(owner, { householdId: H, name: 'Sitter', hours: 4, feedPets: true }, NOW);
     await house(H).collection('members').doc(ended.guestId).update({ accessUntil: Timestamp.fromMillis(Date.now() - 1000) });
 
-    assert.equal(await sweepEndedGuestPasses(adminDb, H, new Date()), 2);
+    assert.equal(await sweepEndedGuestPasses(adminDb, H, new Date(), { Timestamp, FieldValue }), 2);
     assert.equal((await memberRef.get()).exists, false);
     assert.equal((await memberRef.collection('private').doc('contact').get()).exists, false);
     assert.equal((await adminDb.collection('users').doc(visitor.email).get()).get('householdId'), null);
@@ -161,7 +161,7 @@ describe('an ended account guest pass is refused by every server path (HO-14 rev
     assert.equal(logs.length, 2);
     assert.ok(logs.every(log => log.actorUid === null && log.details?.by === 'upkeep'));
     // A second run finds nothing.
-    assert.equal(await sweepEndedGuestPasses(adminDb, H, new Date()), 0);
+    assert.equal(await sweepEndedGuestPasses(adminDb, H, new Date(), { Timestamp, FieldValue }), 0);
     await adminDb.collection('users').doc(visitor.email).delete();
   });
 
@@ -181,7 +181,7 @@ describe('an ended account guest pass is refused by every server path (HO-14 rev
     const legacy = choreStatsAssigneeKey(visitor.email);
     await house(H).collection('stats').doc('chores-2026').set({ year: 2026, completed: 3, byAssignee: { [legacy]: 3 }, names: { [legacy]: 'Vee' } });
 
-    assert.equal(await sweepEndedGuestPasses(adminDb, H, new Date()), 1);
+    assert.equal(await sweepEndedGuestPasses(adminDb, H, new Date(), { Timestamp, FieldValue }), 1);
     assert.equal((await chores.doc('vee-email').get()).get('assignedToUid'), '');
     assert.equal((await chores.doc('vee-email').get()).get('assignedToEmail'), undefined);
     assert.equal((await templates.doc('vee-email-t').get()).get('assignedToEmail'), undefined);
