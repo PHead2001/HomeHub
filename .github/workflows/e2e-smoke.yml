@@ -82,6 +82,10 @@ jobs:
       - name: Build application
         run: npm run build
 
+      - name: First-load JavaScript budgets
+        # Audit 3 19.7.4 / OD-10: per-page gzipped budgets in scripts/perf/bundle-budgets.json.
+        run: node scripts/perf/bundle-budget.mjs
+
   smoke:
     # The smoke list (scripts/e2e/spec-sets.mjs) split with Playwright --shard. Each shard is a
     # full, isolated copy of the old smoke phase: its own runner, emulators, seed, dev server and

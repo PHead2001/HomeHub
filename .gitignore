@@ -44,3 +44,6 @@ studio.json
 #Codex/Local Artifacts
 .codex/
 tsconfig.tsbuildinfo
+
+# Performance harness output (npm run perf)
+/perf-results/

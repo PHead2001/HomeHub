@@ -1,0 +1,71 @@
+// `npm run perf`: the runtime performance harness (audit 3 section 19.7, OD-10). Builds the app
+// for production (unless --skip-build), starts the Firebase emulators and `next start` on
+// 127.0.0.1:9002, seeds them, runs the phases and writes perf-results/<stamp>/ with a summary
+// compared to docs/perf/baseline-2026-12-02.json. Local or a dedicated runner only: wall-clock
+// numbers on shared CI machines are too noisy to gate on (19.7.4).
+//
+//   npm run perf -- [--skip-build] [--headed] [--phases personal,taps,tablet,offline,sync,large]
+//
+// Needs Java 21 for the emulators (JAVA_HOME or PATH) and Playwright's Chromium.
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { createConnection } from 'node:net';
+import { resolve } from 'node:path';
+import { e2eEnvironment } from '../e2e/environment.mjs';
+
+const args = process.argv.slice(2);
+const flag = (name) => args.includes(name);
+const option = (name, fallback) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : fallback; };
+const phases = option('--phases', 'personal,taps,tablet,offline,sync,large').split(',');
+const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+const out = resolve('perf-results', stamp);
+mkdirSync(out, { recursive: true });
+
+const env = { ...e2eEnvironment, PERF_OUT: out, NEXT_TELEMETRY_DISABLED: '1', NEXT_PUBLIC_HOMEHUB_DEVICES: 'true', HOMEHUB_DEVICES_ENABLED: 'true', HOMEHUB_PIN_PEPPER_CURRENT: 'E2E', HOMEHUB_PIN_PEPPER_E2E: 'e2e-only-pin-pepper-not-a-secret-000000000', ...(flag('--headed') ? { PERF_HEADED: '1' } : {}) };
+// Real time, as a household would see it (the e2e suite pins HOMEHUB_TEST_NOW; the baseline did not).
+delete env.HOMEHUB_TEST_NOW;
+
+const run = (cmd, cmdArgs, label) => {
+  console.log(`\n== ${label}`);
+  const r = spawnSync(cmd, cmdArgs, { env, stdio: 'inherit', shell: process.platform === 'win32' });
+  if (r.status !== 0) throw new Error(`${label} failed (${r.status})`);
+};
+const portOpen = (port) => new Promise((ok) => { const s = createConnection({ host: '127.0.0.1', port }); s.on('connect', () => { s.end(); ok(true); }); s.on('error', () => ok(false)); });
+const waitPort = async (port, ms) => { const end = Date.now() + ms; while (Date.now() < end) { if (await portOpen(port)) return; await new Promise((r) => setTimeout(r, 1000)); } throw new Error(`port ${port} did not open`); };
+const children = [];
+const stopAll = () => { for (const child of children) { if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']); else child.kill('SIGTERM'); } };
+process.on('exit', stopAll);
+
+try {
+  for (const port of [8080, 9099, 9199, 9002]) if (await portOpen(port)) throw new Error(`port ${port} is busy: stop the dev server or emulators first`);
+  if (!flag('--skip-build')) run('npx', ['next', 'build'], 'production build');
+  const firebaseCli = resolve('node_modules/firebase-tools/lib/bin/firebase.js');
+  children.push(spawn(process.execPath, [firebaseCli, 'emulators:start', '--project', 'demo-homehub-e2e', '--only', 'auth,firestore,storage'], { env, stdio: 'ignore' }));
+  await waitPort(8080, 120000); await waitPort(9099, 60000);
+  run(process.execPath, ['scripts/e2e/seed.mjs'], 'e2e seed');
+  run(process.execPath, ['scripts/perf/seed-base.mjs'], 'perf seed');
+  children.push(spawn('npx', ['next', 'start', '-p', '9002', '-H', '127.0.0.1'], { env, stdio: 'ignore', shell: process.platform === 'win32' }));
+  await waitPort(9002, 120000);
+  const phase = (file, ...rest) => run(process.execPath, [`scripts/perf/${file}`, ...rest], `${file} ${rest.join(' ')}`);
+  if (phases.includes('personal')) { phase('phase-personal.mjs', 'desktop'); phase('phase-personal.mjs', 'phone'); }
+  if (phases.includes('taps')) { phase('phase-taps.mjs', 'desktop'); phase('phase-taps.mjs', 'phone'); }
+  if (phases.includes('tablet')) phase('phase-tablet.mjs');
+  if (phases.includes('offline')) phase('phase-offline.mjs', 'phone');
+  if (phases.includes('sync')) phase('phase-sync.mjs');
+  if (phases.includes('large')) { phase('seed-large.mjs'); phase('phase-personal.mjs', 'desktop', 'e2e-household-b-owner-uid', 'large-desktop'); phase('phase-personal.mjs', 'phone', 'e2e-household-b-owner-uid', 'large-phone'); }
+  const summaries = Object.fromEntries(readdirSync(out).filter((f) => f.endsWith('-summary.json')).map((f) => [f.replace('-summary.json', ''), JSON.parse(readFileSync(resolve(out, f), 'utf8'))]));
+  writeFileSync(resolve(out, 'summary.json'), JSON.stringify(summaries, null, 1));
+  const baselinePath = resolve('docs/perf/baseline-2026-12-02.json');
+  if (existsSync(baselinePath)) {
+    const baseline = JSON.parse(readFileSync(baselinePath, 'utf8'));
+    const rows = [];
+    for (const [key, path] of [['desktop cold ready p50', ['A-desktop', 'cold', 'ready', 'p50']], ['desktop warm ready p50', ['A-desktop', 'warm', 'ready', 'p50']], ['phone cold ready p50', ['A-phone', 'cold', 'ready', 'p50']], ['phone warm ready p50', ['A-phone', 'warm', 'ready', 'p50']], ['tablet relaunch home p50', ['T-tablet', 'relaunch', 'home', 'p50']]]) {
+      const get = (o) => path.reduce((v, k) => v?.[k], o);
+      rows.push(`${key}: baseline ${get(baseline) ?? '?'} ms, now ${get(summaries) ?? '?'} ms`);
+    }
+    console.log('\n' + rows.join('\n'));
+  }
+  console.log(`\nResults: ${out}`);
+} finally {
+  stopAll();
+}
