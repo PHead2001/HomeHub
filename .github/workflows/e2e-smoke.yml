@@ -226,9 +226,21 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Read Playwright version
+        id: playwright-version
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browsers-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+
       - name: Install Playwright Chromium
         shell: bash
         run: |
+          # The browser download is skipped when the cache above already holds this Playwright
+          # version's Chromium; the system packages are still installed on every run.
           # The system packages (mostly fonts) come from the Ubuntu archives. When the runner cannot
           # reach them the install hangs on retries and fails, so it gets five minutes; after that the
           # browser alone is installed (the runner image already has the libraries Chromium needs).
