@@ -82,6 +82,10 @@ jobs:
       - name: Build application
         run: npm run build
 
+      - name: No server-only code in browser chunks
+        # Audit 3 EH-6; tests/unit/client-boundary.test.ts checks the import graph before the build.
+        run: node scripts/ci/check-client-bundle.mjs
+
       - name: First-load JavaScript budgets
         # Audit 3 19.7.4 / OD-10: per-page gzipped budgets in scripts/perf/bundle-budgets.json.
         run: node scripts/perf/bundle-budget.mjs
