@@ -44,6 +44,8 @@ Barcode lookup is an authenticated model-free server action owned jointly with t
 - `npm.cmd run test:ai`
 - `npm.cmd run test:ai:openai:live`
 
+- **Client boundary (audit 3 EH-6):** client code may import only plain AI constants (`src/ai/limits.ts`, e.g. `MAX_CATEGORIZE_BATCH`) and the client action helpers (`src/ai/client.ts`); flows, tasks, `structured-generation.ts`, `errors.ts` and the OpenAI SDK stay on the server. `tests/unit/client-boundary.test.ts` walks every `'use client'` module's imports and fails on any path to `openai`, `firebase-admin`, `server-only` or `@google-cloud/firestore`; CI also runs `scripts/ci/check-client-bundle.mjs` on the built chunks. Before this, Shopping, Library and Library scan shipped the OpenAI SDK (about 86 KB gzipped) through `add-items.ts` importing the batch size from the task module.
+
 ## Architecture and Data Flow
 
 `src/ai/openai-client.ts` creates one `openai` SDK client (`maxRetries: 0`, 30-second client timeout) on first use, and only when `OPENAI_API_KEY` exists. The SDK reads the key from the server environment; application code never passes or exposes its value. Model names are resolved centrally in `src/ai/model-config.ts`.
