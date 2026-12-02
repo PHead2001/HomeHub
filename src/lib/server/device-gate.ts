@@ -631,6 +631,3 @@ export const endPinSessionRecord = async (claims: DeviceClaims, secret: unknown,
     return { ended: true };
   });
 };
-
-export const isUuid = (value: unknown): value is string => typeof value === 'string' && UUID.test(value);
-export const isSessionSecret = (value: unknown): value is string => typeof value === 'string' && SESSION_SECRET.test(value);

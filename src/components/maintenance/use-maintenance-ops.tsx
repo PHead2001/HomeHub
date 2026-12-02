@@ -1,6 +1,5 @@
 'use client';
 
-import * as React from 'react';
 import { useCallback, useRef, useState } from 'react';
 import type { MaintenanceLog } from '@/lib/types';
 import { useToast } from '@/hooks/use-toast';

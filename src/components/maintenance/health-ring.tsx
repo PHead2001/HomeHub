@@ -5,7 +5,7 @@ import { NumberTicker } from '@/components/motion/number-ticker';
 import { useReducedMotion } from '@/hooks/use-reduced-motion';
 import { DURATION, EASE } from '@/lib/motion';
 import { cn } from '@/lib/utils';
-import { HEALTH_BAND_LABELS, healthSummaryText, type HealthBand } from '@/lib/maintenance/health';
+import { healthSummaryText, type HealthBand } from '@/lib/maintenance/health';
 
 const BAND_TEXT: Record<HealthBand, string> = {
   good: 'text-success',
@@ -73,10 +73,6 @@ export function HealthRing({
       </span>
     </div>
   );
-}
-
-export function healthBandLabel(band: HealthBand) {
-  return HEALTH_BAND_LABELS[band];
 }
 
 export const HEALTH_BAND_TEXT_CLASS = BAND_TEXT;

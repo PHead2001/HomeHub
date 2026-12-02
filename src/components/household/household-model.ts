@@ -71,10 +71,6 @@ export function memberFirstName(member: Pick<HouseholdMember, 'displayName'>): s
   return memberName(member).split(/\s+/)[0];
 }
 
-export function isPendingMember(member: Pick<HouseholdMember, 'role'>): boolean {
-  return member.role === 'newuser';
-}
-
 /* ------------------------------------------------------------------------- */
 /* Validation                                                                 */
 /* ------------------------------------------------------------------------- */

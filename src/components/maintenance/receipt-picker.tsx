@@ -1,6 +1,5 @@
 'use client';
 
-import * as React from 'react';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Camera, FileText, ImageOff, Loader2, Paperclip, Sparkles, X } from 'lucide-react';
 import { readMaintenanceReceipt } from '@/ai/flows/read-receipt-flow';

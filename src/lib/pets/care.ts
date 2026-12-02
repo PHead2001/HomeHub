@@ -7,6 +7,7 @@ import { diffDays, localDay } from '../../../functions/src/shared/calendar';
 import { householdDayZone } from '../household-zone';
 import { FOOD_TYPES, type FoodType, type LoggedBy, type PetMedicationLog, type PetProfile, type PortionUnit } from './types';
 import { isNonDailySchedule, isValidPortion, parseFeedingsPerDay, parsePortion, PORTION_MAX } from './schedule-parser';
+import { isLegacyLog, legacyMedicationKey, toMillis } from '../../../functions/src/shared/medication-schedule';
 
 /* ------------------------------------------------------------------------- */
 /* Species and photos                                                         */
@@ -352,8 +353,10 @@ export type MedicationDue = {
 
 type MedicationCountdownInput = Pick<PetMedicationLog, 'date' | 'medication' | 'dosage' | 'nextDueDate' | 'courseId' | 'oneOff'>;
 
-/** An entry of the legacy, name-keyed model: no course and not a one-off dose (D-P8). */
-const isLegacyEntry = (log: Pick<PetMedicationLog, 'courseId' | 'oneOff'>) => !log.courseId && log.oneOff !== true;
+// The legacy countdown rule is shared with the server reminders (audit 3 EH-14): which entries
+// are legacy, how names group, and how stored dates read (an entry whose date can't be read
+// counts for neither, so the app never shows a countdown the server won't remind about).
+const isLegacyEntry = (log: Pick<PetMedicationLog, 'courseId' | 'oneOff'>) => isLegacyLog(log);
 
 /**
  * Every current medication countdown, most urgent first (earliest due date, then
@@ -378,9 +381,9 @@ export function currentMedicationsOn(logs: MedicationCountdownInput[], today: st
     // Course doses and one-off doses are not legacy countdowns; a name a course
     // took over (confirmed, merged or finished, D-P8) no longer counts down.
     if (!isLegacyEntry(log)) continue;
-    const key = (log.medication ?? '').trim().toLowerCase();
-    if (!key || taken?.has(key)) continue;
-    const at = toDate(log.date)?.getTime() ?? 0;
+    const key = legacyMedicationKey(log.medication);
+    const at = toMillis(log.date);
+    if (!key || at === null || taken?.has(key)) continue;
     const current = latest.get(key);
     if (!current || at > current.at) latest.set(key, { at, log });
   }
@@ -389,7 +392,7 @@ export function currentMedicationsOn(logs: MedicationCountdownInput[], today: st
     const due = parseLocalDate(log.nextDueDate);
     if (!due || !log.nextDueDate) continue;
     const days = diffDays(log.nextDueDate, today);
-    dues.push({ medication: log.medication, dosage: log.dosage, due, dueDay: log.nextDueDate, days, ...medicationState(days), legacyKey: (log.medication ?? '').trim().toLowerCase() });
+    dues.push({ medication: log.medication, dosage: log.dosage, due, dueDay: log.nextDueDate, days, ...medicationState(days), legacyKey: legacyMedicationKey(log.medication) });
   }
   return dues.sort((a, b) => a.dueDay.localeCompare(b.dueDay) || a.medication.localeCompare(b.medication));
 }
@@ -420,8 +423,9 @@ export function pendingWindowStart(
   const latest = new Map<string, Date>();
   for (const log of datedLogs) {
     if (!isLegacyEntry(log)) continue;
-    const key = (log.medication ?? '').trim().toLowerCase();
-    const date = toDate(log.date);
+    const key = legacyMedicationKey(log.medication);
+    const at = toMillis(log.date);
+    const date = at === null ? null : new Date(at);
     if (!key || !date || !parseLocalDate(log.nextDueDate)) continue;
     const current = latest.get(key);
     if (!current || date > current) latest.set(key, date);
