@@ -29,7 +29,7 @@ delete env.HOMEHUB_TEST_NOW;
 
 const run = (cmd, cmdArgs, label) => {
   console.log(`\n== ${label}`);
-  const r = spawnSync(cmd, cmdArgs, { env, stdio: 'inherit', shell: process.platform === 'win32' });
+  const r = spawnSync(cmd, cmdArgs, { env, stdio: 'inherit', shell: false });
   if (r.status !== 0) throw new Error(`${label} failed (${r.status})`);
 };
 const portOpen = (port) => new Promise((ok) => { const s = createConnection({ host: '127.0.0.1', port }); s.on('connect', () => { s.end(); ok(true); }); s.on('error', () => ok(false)); });

@@ -28,6 +28,8 @@ Budgets are the 2026-12-02 baseline plus 5%. Raising one needs a reason in the P
 | sync | `phase-sync.mjs` | An Admin write's time to appear on desktop, phone and a tablet. |
 | large | `seed-large.mjs`, `phase-personal.mjs` | The same on a household with about 11,700 more documents (PF-5). |
 
+The harness builds with `NEXT_PUBLIC_FIRESTORE_PERSISTENT_CACHE=true`, so the client keeps the production persistent Firestore cache even against the emulators (emulator builds otherwise use the memory cache because the e2e suite pins the clock); the offline phase checks that the cache is active (`persistentCache` in its JSON) before reopening offline.
+
 Read the numbers as lab numbers:
 - Emulators on localhost hide network latency, App Hosting cold starts and App Check.
 - Headless Chromium paints every 50–67 ms, so use `--headed` (or the Android emulator) for interaction duration (INP) and frame rates.
