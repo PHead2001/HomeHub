@@ -29,7 +29,9 @@ const mtpl = (await src.collection('members').doc('e2e-member-uid').get()).data(
 for (let i = 0; i < 14; i++) { const uid = 'perf-member-' + i; put(dst.collection('members').doc(uid), { ...mtpl, uid, email: 'perf' + i + '@example.test', displayName: 'Perf Member ' + i, role: i < 2 ? 'admin' : i > 11 ? 'child' : 'member' }); put(dst.collection('members').doc(uid).collection('private').doc('contact'), { email: 'perf' + i + '@example.test' }); }
 const members = [ownerB, ...Array.from({ length: 14 }, (_, i) => 'perf-member-' + i)];
 // simple collections copied with multiplication
-const copyMul = async (col, times, spreadDays) => { const docs = (await src.collection(col).get()).docs; for (const d of docs) for (let i = 0; i < times; i++) { const off = -Math.floor(Math.random() * spreadDays) * DAY; const data = anchored(d.data(), off); put(dst.collection(col).doc(d.id + (i ? '-p' + i : '')), typeof data.householdId === 'string' ? { ...data, householdId: 'the-otter-residence-e2e' } : data); } };
+const copyMul = async (col, times, spreadDays) => { const docs = (await src.collection(col).get()).docs; for (const d of docs) for (let i = 0; i < times; i++) { const off = -Math.floor(Math.random() * spreadDays) * DAY; const data = anchored(d.data(), off);
+    // Each clone is its own event (notifications deduplicate on sourceType/sourceId/stateKey).
+    if (i > 0) for (const key of ['sourceId', 'stateKey']) if (typeof data[key] === 'string') data[key] = data[key] + ':perf-' + i; put(dst.collection(col).doc(d.id + (i ? '-p' + i : '')), typeof data.householdId === 'string' ? { ...data, householdId: 'the-otter-residence-e2e' } : data); } };
 for (const c of ['rooms', 'chore-templates', 'home-assets', 'vehicles', 'barcode-library']) await copyMul(c, 1, 0);
 await copyMul('home-assets', 25, 0); await copyMul('maintenance', 100, 365); await copyMul('pantry-inventory', 30, 0);
 await copyMul('notifications', 100, 6);

@@ -16,6 +16,7 @@ const state = await login(browser, kind);
   await s.page.close(); await ctx.setOffline(true);
   const o = await newPage(ctx, kind, { network: false }); await o.page.goto(BASE + '/shopping?list=weekly-groceries', { waitUntil: 'commit' }).catch(() => {});
   const t = await o.page.evaluate(() => new Promise(res => { const f = () => { const has = document.querySelector('[data-testid^="shopping-item-"]'); if (has) return res(performance.now()); if (performance.now() > 60000) return res(null); requestAnimationFrame(f); }; f(); }));
+  if (!t) R.errors.push('offline relaunch did not show cached list items within 60 s');
   R.coldOffline.push({ listItemsVisibleMs: t && Math.round(t), text: (await o.page.evaluate(() => document.body.innerText)).replace(/\s+/g, ' ').slice(0, 200) }); await ctx.close(); }
 // in-session: loaded online, then offline tick and reconnect
 for (let i = 0; i < 5; i++) {
