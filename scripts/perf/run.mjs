@@ -46,6 +46,8 @@ const stopAll = () => {
   }
 };
 process.on('exit', stopAll);
+// Ctrl-C or a kill must not leave the detached server and emulators holding the ports.
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { stopAll(); process.exit(130); });
 
 try {
   for (const port of [8080, 9099, 9199, 9002]) if (await portOpen(port)) throw new Error(`port ${port} is busy: stop the dev server or emulators first`);
