@@ -21,7 +21,7 @@ import { saveKidProfile } from './kid-profile-save';
 // (set or clear their PIN) and, for account
 // members of a lower role, clearing or unlocking their tablet PIN. Removing a kid profile
 // is the card's usual Remove (the server routes it to the kid-profile removal). Owners and admins
-// (role) only, and only with the wall-tablet flag on. The server checks everything again.
+// (role) only. The server checks everything again.
 
 
 export type MemberTabletAction = 'edit-kid' | 'set-kid-pin' | 'clear-pin' | 'unlock-pin';

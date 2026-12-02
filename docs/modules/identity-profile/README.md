@@ -25,7 +25,7 @@ This module owns Firebase Authentication session handling, Google sign-in, email
 - Set which categories are pushed to them and their own quiet hours, and see every device getting their pushes with Turn off ("Notification settings" card, `src/components/profile/notification-preferences-card.tsx`, NO-24, NO-26).
 - Sign out from the header's account menu, after a confirmation ("Sign out on this device?", SL-6; see [Application Shell](../application-shell/README.md)).
 
-- **Tablet PIN** card on Profile (only with the wall-tablet flag on; active owners, admins, members and children with an account, never guests): set, change or remove your own PIN for wall tablets and unlock it after too many wrong tries, from your own signed-in session (`src/components/profile/tablet-pin-card.tsx`, server actions in `src/app/household/pin-actions.ts`). The card never sees a stored PIN, only whether one is set or locked. See [Devices](../devices/README.md), "PINs".
+- **Tablet PIN** card on Profile (active owners, admins, members and children with an account, never guests): set, change or remove your own PIN for wall tablets and unlock it after too many wrong tries, from your own signed-in session (`src/components/profile/tablet-pin-card.tsx`, server actions in `src/app/household/pin-actions.ts`). The card never sees a stored PIN, only whether one is set or locked. See [Devices](../devices/README.md), "PINs".
 
 ## Entry Points
 

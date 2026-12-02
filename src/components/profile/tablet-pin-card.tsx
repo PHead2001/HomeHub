@@ -16,7 +16,7 @@ import { clearMemberPinAction, clearPinLockoutAction, pinStatusAction, setMyPinA
 
 // Profile "Tablet PIN" (docs/modules/devices/README.md, "PINs"; WT-9a): each person
 // sets their own PIN here, from their own signed-in session, never on a tablet. Shown
-// only with the wall-tablet flag on, to active owners, admins, members and children
+// to active owners, admins, members and children
 // with an account (guests never get a PIN). The server enforces every rule; this card
 // never sees a stored PIN, only whether one is set and whether it is locked.
 

@@ -392,7 +392,7 @@ The tablet's controls are in **Maintenance on the tablet (M8b)** below. `src/lib
 
 ### Flags (how the devices feature is turned on)
 
-Two independent switches; both default off in code. **Production has both on** (`apphosting.yaml`, the devices release after F4b-2 and the JC-8 gate); every other environment stays dark unless it sets them:
+One switch, the server kill switch; it defaults off in code. **Production has it on** (`apphosting.yaml`). The tablet screens themselves are always built in (the build-time flag that hid them was removed, audit 3 EH-18), so there is no way to hide them; with the switch off they stay visible and refuse every action:
 
 - `HOMEHUB_DEVICES_ENABLED=true` (server runtime; read on every call, no rebuild): every device, PIN, kid-profile, tablet-settings, exit and quiet-hours server action answers instead of `unavailable`.
 - The Devices tab and its quiet-hours and points-PIN cards, the sign-in dialog's **Set up a wall tablet** button, `/setup`, the Profile **Tablet PIN** card and the kid-profile controls always show (the build-time `NEXT_PUBLIC_HOMEHUB_DEVICES` flag was removed, audit 3 EH-18). With the kill switch off they stay visible and their actions refuse with the retryable `unavailable` message.

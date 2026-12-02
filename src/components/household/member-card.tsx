@@ -76,7 +76,7 @@ export function MemberCard({
   onCustomize: (member: HouseholdMember) => void;
   onTransfer: (member: HouseholdMember) => void;
   onRemove: (member: HouseholdMember) => void;
-  /** Wall-tablet controls (kid profiles, tablet PINs); only with the devices flag on. */
+  /** Wall-tablet controls (kid profiles, tablet PINs). */
   tablet?: MemberTabletActions;
   onTablet?: (member: HouseholdMember, action: MemberTabletAction) => void;
   /** The page's clock (for the guest-pass chip). */
