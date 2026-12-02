@@ -1,10 +1,15 @@
 // Audit 3 HH-01: re-encrypts every stored Home Assistant token under the current key.
 // Pure enough to test against the emulator (tests/server/home-assistant-store.test.ts); the CLI is
-// migrate-ha-token-encryption.mjs. Imports the app's TypeScript crypto, so run with `node --import tsx`.
+// migrate-ha-token-encryption.mjs. Imports the app's TypeScript crypto directly (Node 24 strips the types).
 // Output is counts only: never tokens, addresses or household ids.
 
 import { FieldPath } from 'firebase-admin/firestore';
-import { readStoredToken, storedTokenFields, tokenForm } from '../../src/lib/automation/token-crypto.ts';
+import * as tokenCryptoModule from '../../src/lib/automation/token-crypto.ts';
+
+// Node loads the app's .ts as CommonJS here (no "type": "module"), so its exports arrive on
+// `default`; under tsx (the server tests) they are named. Accept both.
+const tokenCrypto = tokenCryptoModule.readStoredToken ? tokenCryptoModule : tokenCryptoModule.default;
+const { readStoredToken, storedTokenFields, tokenForm } = tokenCrypto;
 
 const PAGE_SIZE = 300;
 

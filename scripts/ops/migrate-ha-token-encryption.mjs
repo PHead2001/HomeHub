@@ -5,7 +5,7 @@
 // Usage (keys come from the environment, exactly as the app reads them; fetch them from Secret
 // Manager into this shell only, never into a file):
 //   HOMEHUB_HA_TOKEN_KEY_CURRENT=K1 HOMEHUB_HA_TOKEN_KEY_K1=<base64> \
-//   node --import tsx scripts/ops/migrate-ha-token-encryption.mjs --project homehub-j91jb            # dry run: counts only
+//   node scripts/ops/migrate-ha-token-encryption.mjs --project homehub-j91jb            # dry run: counts only
 //   ... --apply                # re-encrypts, one transaction per household; safe to re-run
 //   ... --check-connection     # also asks each Home Assistant /api/ with its token: status codes only
 // Optional during the transition: HOMEHUB_HA_TOKEN_KEY=<base64> reads v1 tokens.
@@ -15,7 +15,7 @@
 // Output is counts only: never tokens, addresses or household ids.
 
 import { FieldValue } from 'firebase-admin/firestore';
-import { readTokenKeyring } from '../../src/lib/automation/token-crypto.ts';
+import * as tokenCryptoModule from '../../src/lib/automation/token-crypto.ts';
 import { parseOpsArgs } from './profile-privacy.mjs';
 import { opsFirestore } from './credentials.mjs';
 import { checkHaConnections, migrateHaTokens } from './ha-token-migration.mjs';
@@ -24,6 +24,7 @@ const argv = process.argv.slice(2);
 const checkConnection = argv.includes('--check-connection');
 const options = parseOpsArgs(argv.filter((arg) => arg !== '--check-connection'), process.env);
 const { projectId, apply } = options;
+const { readTokenKeyring } = tokenCryptoModule.readTokenKeyring ? tokenCryptoModule : tokenCryptoModule.default;
 const keyring = readTokenKeyring(process.env);
 const { db, label } = await opsFirestore(options);
 const target = process.env.FIRESTORE_EMULATOR_HOST ? `emulator ${process.env.FIRESTORE_EMULATOR_HOST}` : 'live Firestore';
