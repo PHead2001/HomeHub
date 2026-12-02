@@ -31,12 +31,12 @@ beforeEach(async () => {
 const KEY_ENV = ['HOMEHUB_HA_TOKEN_KEY', 'HOMEHUB_HA_TOKEN_KEY_CURRENT', 'HOMEHUB_HA_TOKEN_KEY_T1', 'HOMEHUB_HA_TOKEN_KEY_T2'] as const;
 const savedEnv = Object.fromEntries(KEY_ENV.map((name) => [name, process.env[name]]));
 const b64 = (fill: number) => Buffer.alloc(32, fill).toString('base64');
-const useKeys = (env: Partial<Record<(typeof KEY_ENV)[number], string>>) => {
+const setKeyEnv = (env: Partial<Record<(typeof KEY_ENV)[number], string>>) => {
   for (const name of KEY_ENV) delete process.env[name];
   Object.assign(process.env, env);
 };
 
-beforeEach(() => useKeys({ HOMEHUB_HA_TOKEN_KEY_CURRENT: 'T1', HOMEHUB_HA_TOKEN_KEY_T1: b64(3) }));
+beforeEach(() => setKeyEnv({ HOMEHUB_HA_TOKEN_KEY_CURRENT: 'T1', HOMEHUB_HA_TOKEN_KEY_T1: b64(3) }));
 
 afterEach(() => {
   for (const name of KEY_ENV) {
@@ -89,14 +89,14 @@ describe('Home Assistant credential storage', () => {
     assert.ok(!JSON.stringify(stored).includes(data.accessToken));
     assert.equal((await readCredentials(HOUSE))?.token, data.accessToken);
     // Without the key the encrypted token can't be used, and says so; the address is still known.
-    useKeys({});
+    setKeyEnv({});
     await refused(readCredentials(HOUSE), /can no longer be read/);
     assert.equal(await readConnectedUrl(HOUSE), data.url);
   });
 
   test('HH-01: with no usable key nothing is saved: never a plain token, no flag, no log', async () => {
     for (const env of [{}, { HOMEHUB_HA_TOKEN_KEY_CURRENT: 'T1' }, { HOMEHUB_HA_TOKEN_KEY_CURRENT: 'T1', HOMEHUB_HA_TOKEN_KEY_T1: 'c2hvcnQ=' }, { HOMEHUB_HA_TOKEN_KEY: b64(3) }]) {
-      useKeys(env);
+      setKeyEnv(env);
       await refused(persistCredentials(HOUSE, 'owner', data), /encryption key isn't set up/);
     }
     assert.equal((await creds().get()).exists, false);
@@ -118,11 +118,11 @@ describe('Home Assistant credential storage', () => {
 
   test('HH-01: rotation: a token under the old key id is read and re-encrypted under the new one', async () => {
     await persistCredentials(HOUSE, 'owner', data);
-    useKeys({ HOMEHUB_HA_TOKEN_KEY_CURRENT: 'T2', HOMEHUB_HA_TOKEN_KEY_T2: b64(4), HOMEHUB_HA_TOKEN_KEY_T1: b64(3) });
+    setKeyEnv({ HOMEHUB_HA_TOKEN_KEY_CURRENT: 'T2', HOMEHUB_HA_TOKEN_KEY_T2: b64(4), HOMEHUB_HA_TOKEN_KEY_T1: b64(3) });
     assert.equal((await readCredentials(HOUSE))?.token, data.accessToken);
     assert.match((await creds().get()).get('accessTokenEnc'), /^v2:T2:/);
     // Once nothing uses T1 it can be removed.
-    useKeys({ HOMEHUB_HA_TOKEN_KEY_CURRENT: 'T2', HOMEHUB_HA_TOKEN_KEY_T2: b64(4) });
+    setKeyEnv({ HOMEHUB_HA_TOKEN_KEY_CURRENT: 'T2', HOMEHUB_HA_TOKEN_KEY_T2: b64(4) });
     assert.equal((await readCredentials(HOUSE))?.token, data.accessToken);
   });
 
@@ -169,10 +169,10 @@ describe('Home Assistant credential storage', () => {
 
   test('HH-01 transition: a legacy plain token is read and re-encrypted at once; without a key it is refused', async () => {
     await creds().set({ url: data.url, accessToken: data.accessToken });
-    useKeys({});
+    setKeyEnv({});
     await refused(readCredentials(HOUSE), /can no longer be read/);
     assert.equal((await creds().get()).get('accessToken'), data.accessToken, 'left as it was');
-    useKeys({ HOMEHUB_HA_TOKEN_KEY_CURRENT: 'T1', HOMEHUB_HA_TOKEN_KEY_T1: b64(3) });
+    setKeyEnv({ HOMEHUB_HA_TOKEN_KEY_CURRENT: 'T1', HOMEHUB_HA_TOKEN_KEY_T1: b64(3) });
     assert.equal((await readCredentials(HOUSE))?.token, data.accessToken);
     const stored = (await creds().get()).data()!;
     assert.equal(stored.accessToken, undefined, 'the plain copy is gone');
