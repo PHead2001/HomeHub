@@ -200,6 +200,7 @@ export async function feedPetAs(db: Firestore, householdId: string, input: FeedA
   const logRef = logs.doc(logId);
   const stateRef = pet.collection('feeding-state').doc(FEEDING_STATE_ID);
   return db.runTransaction(async (tx) => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     // The same opId for another pet (or another kind of log) is a different action: never its answer.
     if (replay) {
@@ -408,6 +409,7 @@ export async function addCareAs(db: Firestore, householdId: string, input: CareA
   const pet = house.collection('pets').doc(petId);
   const logRef = pet.collection('care-logs').doc(logId);
   return db.runTransaction(async (tx) => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     if (replay) {
       if (replay.targetPath !== logRef.path) throw new PetFeedingError('conflict');

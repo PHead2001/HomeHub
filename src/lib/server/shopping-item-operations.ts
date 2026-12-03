@@ -81,6 +81,7 @@ export async function addShoppingItemsAs(
   const entries = entriesOf(input?.entries);
   const listRef = listRefOf(db, householdId, listId);
   return db.runTransaction(async (tx): Promise<AddResult> => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     if (replay) {
       if (replay.targetPath !== listRef.path) throw new DeviceActionError('conflict');
@@ -159,6 +160,7 @@ export async function tickShoppingItemAs(
   const opId = ctx.opId;
   if (!opId) throw new ShoppingOperationError('invalid');
   return db.runTransaction(async (tx): Promise<TickResult> => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     if (replay) {
       if (replay.targetPath !== itemRef.path) throw new DeviceActionError('conflict');

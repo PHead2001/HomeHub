@@ -1,5 +1,6 @@
 import 'server-only';
 
+import type { TxAuthorityCheck } from '@/lib/server/operation-context';
 import type { CollectionReference, DocumentReference, Firestore } from 'firebase-admin/firestore';
 import { purgeOrphanList } from '../../../scripts/ops/shopping-orphans.mjs';
 
@@ -9,6 +10,12 @@ export const LIST_DELETE_MAX_PASSES = 5;
 export type ListDeleteOutcome = 'deleted' | 'recreated' | 'incomplete';
 
 export type ListDeleteHooks = {
+  /**
+   * The caller's in-transaction authority re-check (audit 3 HH-03): when given, the list
+   * document (the barrier) is deleted in a transaction that runs it first, so a member removed
+   * or stripped of `shopping.delete` before the delete commits deletes nothing.
+   */
+  authorize?: TxAuthorityCheck;
   /** Runs once the list document is gone, before anything under it is read. */
   afterBarrier?: () => Promise<void>;
   /** Runs after each cleanup pass, before the emptiness check. */
@@ -54,7 +61,15 @@ async function nothingUnder(ref: DocumentReference): Promise<boolean> {
  * - `incomplete`: documents were still found after the last pass.
  */
 export async function deleteListTree(db: Firestore, listRef: DocumentReference, hooks: ListDeleteHooks = {}): Promise<ListDeleteOutcome> {
-  await listRef.delete();
+  if (hooks.authorize) {
+    const authorize = hooks.authorize;
+    await db.runTransaction(async (tx) => {
+      await authorize(tx);
+      tx.delete(listRef);
+    });
+  } else {
+    await listRef.delete();
+  }
   await hooks.afterBarrier?.();
   const store = purgeStore(db);
   for (let pass = 1; pass <= LIST_DELETE_MAX_PASSES; pass += 1) {

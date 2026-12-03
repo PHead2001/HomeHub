@@ -1,5 +1,6 @@
 import 'server-only';
 
+import type { TxAuthorityCheck } from '@/lib/server/operation-context';
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import { choreUndoPlan, itemUndoPlan, type ItemUndo } from '@/lib/dashboard/quick-add-undo';
 
@@ -11,7 +12,7 @@ import { choreUndoPlan, itemUndoPlan, type ItemUndo } from '@/lib/dashboard/quic
  */
 export async function undoQuickAddItemsOnServer(
   db: Firestore,
-  input: { householdId: string; uid: string; listId: string; items: ItemUndo[]; nowMs?: number },
+  input: { householdId: string; uid: string; listId: string; items: ItemUndo[]; nowMs?: number; authorize?: TxAuthorityCheck },
 ): Promise<{ undone: number; kept: string[] }> {
   const items = db.collection('households').doc(input.householdId).collection('shopping-lists').doc(input.listId).collection('items');
   let undone = 0;
@@ -19,6 +20,7 @@ export async function undoQuickAddItemsOnServer(
   for (const request of input.items) {
     const ref = items.doc(request.itemId);
     const done = await db.runTransaction(async (transaction) => {
+      await input.authorize?.(transaction);
       const snapshot = await transaction.get(ref);
       const data = snapshot.data() ?? {};
       const plan = itemUndoPlan({
@@ -50,13 +52,14 @@ export async function undoQuickAddItemsOnServer(
  */
 export async function undoQuickAddChoreOnServer(
   db: Firestore,
-  input: { householdId: string; uid: string; choreId: string; nowMs?: number },
+  input: { householdId: string; uid: string; choreId: string; nowMs?: number; authorize?: TxAuthorityCheck },
 ): Promise<boolean> {
   const household = db.collection('households').doc(input.householdId);
   const ref = household.collection('chores').doc(input.choreId);
   const notices = await household.collection('notifications')
     .where('sourceType', '==', 'chore-assignment').where('sourceId', '==', input.choreId).get();
   return db.runTransaction(async (transaction) => {
+    await input.authorize?.(transaction);
     const snapshot = await transaction.get(ref);
     const data = snapshot.data() ?? {};
     const plan = choreUndoPlan({

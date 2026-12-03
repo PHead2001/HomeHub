@@ -1,5 +1,6 @@
 import 'server-only';
 
+import type { TxAuthorityCheck } from '@/lib/server/operation-context';
 import { randomUUID } from 'node:crypto';
 import { FieldValue, Timestamp, type Firestore } from 'firebase-admin/firestore';
 import { safeTimeZone } from '@functions/shared/calendar';
@@ -78,7 +79,7 @@ export async function submitChoreProofAs(
   db: Firestore,
   bucket: ProofBucket | null,
   householdId: string,
-  caller: { uid: string; displayName?: string },
+  caller: { uid: string; displayName?: string; authorize?: TxAuthorityCheck },
   input: { choreId?: unknown; photoPath?: unknown },
   now: Date,
 ): Promise<SubmitOutcome> {
@@ -90,6 +91,7 @@ export async function submitChoreProofAs(
   // The photo a pending proof already points at (a retry of the same send): never deleted.
   let inUse: string | null = null;
   const outcome = await db.runTransaction(async (tx): Promise<SubmitOutcome> => {
+    await caller.authorize?.(tx);
     inUse = null;
     const [home, member, chore] = await tx.getAll(house, house.collection('members').doc(caller.uid), house.collection('chores').doc(choreId));
     if (!home.exists || home.get('deletingAt')) throw new ChoreProofError('not-found');
@@ -125,7 +127,7 @@ export async function reviewChoreProofAs(
   db: Firestore,
   bucket: ProofBucket | null,
   householdId: string,
-  caller: { uid: string; displayName?: string },
+  caller: { uid: string; displayName?: string; authorize?: TxAuthorityCheck },
   input: { choreId?: unknown; approve?: unknown; photoPath?: unknown },
 ): Promise<ReviewOutcome> {
   const house = houseOf(db, householdId);
@@ -136,6 +138,7 @@ export async function reviewChoreProofAs(
   const expectedPath = input.photoPath;
   let photoPath: string | null = null;
   const outcome = await db.runTransaction(async (tx): Promise<ReviewOutcome> => {
+    await caller.authorize?.(tx);
     photoPath = null;
     const [home, reviewer, chore] = await tx.getAll(house, house.collection('members').doc(caller.uid), house.collection('chores').doc(choreId));
     if (!home.exists || home.get('deletingAt')) throw new ChoreProofError('not-found');

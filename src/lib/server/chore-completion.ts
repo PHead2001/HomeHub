@@ -18,7 +18,7 @@ import {
 import { safeTimeZone } from '@functions/shared/calendar';
 import { isDocId } from '@functions/shared/push-media';
 import { publicDisplayName } from '@/lib/member-directory';
-import type { OperationContext } from '@/lib/server/operation-context';
+import type { OperationContext, TxAuthorityCheck } from '@/lib/server/operation-context';
 import { DeviceActionError } from '@/lib/server/device-errors';
 import { assertActorRule, type DeviceAuthority } from '@/lib/server/device-gate';
 import { assertUndoable, type DeviceOp } from '@/lib/server/device-ops';
@@ -46,6 +46,9 @@ export const completionProofPhotos = {
  */
 
 export type CompletionCaller = { uid: string; email: string; displayName?: string };
+
+/** A personal caller of undo and reopen, with the in-transaction authority re-check (audit 3 HH-03). */
+type PersonalCaller = { uid: string; email?: string | null; authorize?: TxAuthorityCheck };
 
 export class ChoreCompletionError extends Error {
   constructor(readonly code: 'invalid' | 'not-found') {
@@ -123,6 +126,7 @@ async function completeWith(db: Firestore, householdId: string, input: CompleteI
 
   const outcomes = await db.runTransaction(async tx => {
     droppedPhotos = [];
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     if (replay) return replay.summary.outcomes as ChoreCompletionOutcome[];
     // Read after the precheck: a device context's time is the one this attempt re-checked.
@@ -220,7 +224,7 @@ const restoreOf = (value: unknown): SubTaskRestore | null => {
  */
 export function undoChoreCompletionAs(
   db: Firestore, householdId: string, input: { choreId: unknown; completionId: unknown; restoreSubTasks?: unknown },
-  ctx?: undefined, caller?: { uid: string; email?: string | null },
+  ctx?: undefined, caller?: PersonalCaller,
 ): Promise<UndoOutcome>;
 export function undoChoreCompletionAs(
   db: Firestore, householdId: string, input: { choreId?: unknown; completionId?: unknown; restoreSubTasks?: unknown },
@@ -231,7 +235,7 @@ export async function undoChoreCompletionAs(
   householdId: string,
   input: { choreId?: unknown; completionId?: unknown; restoreSubTasks?: unknown },
   ctx?: OperationContext & { authority?: DeviceAuthority },
-  caller?: { uid: string; email?: string | null },
+  caller?: PersonalCaller,
 ): Promise<UndoOutcome | DeviceUndoOutcome> {
   const house = householdRef(db, householdId);
   if (ctx?.hooks) return undoDeviceCompletion(db, house, ctx);
@@ -243,6 +247,7 @@ export async function undoChoreCompletionAs(
   const restore = restoreOf(input.restoreSubTasks);
   const ref = house.collection('chores').doc(choreId);
   return db.runTransaction(async tx => {
+    await caller?.authorize?.(tx);
     await readHousehold(tx, house);
     const [snap, member] = await tx.getAll(ref, ...(caller ? [house.collection('members').doc(caller.uid)] : []));
     if (!snap.exists) return { choreId, status: 'missing' };
@@ -336,6 +341,7 @@ export async function takeChoreAs(db: Firestore, householdId: string, input: { c
   const house = householdRef(db, householdId);
   const ref = house.collection('chores').doc(choreIdOf(input?.choreId));
   return db.runTransaction(async tx => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     if (replay) return replay.summary.outcome as TakeOutcome;
     await readHousehold(tx, house);
@@ -426,12 +432,13 @@ export async function reopenChoreAs(
   db: Firestore,
   householdId: string,
   input: { choreId: unknown },
-  caller?: { uid: string; email?: string | null },
+  caller?: PersonalCaller,
 ): Promise<ReopenOutcome> {
   const house = householdRef(db, householdId);
   const choreId = choreIdOf(input?.choreId);
   const ref = house.collection('chores').doc(choreId);
   return db.runTransaction(async tx => {
+    await caller?.authorize?.(tx);
     await readHousehold(tx, house);
     const [snap, member] = await tx.getAll(ref, ...(caller ? [house.collection('members').doc(caller.uid)] : []));
     if (!snap.exists) return { choreId, status: 'missing' };

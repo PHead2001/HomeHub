@@ -192,6 +192,12 @@ export class MaintenanceStorageUnavailable extends Error {
 }
 
 export type MaintenanceDeleteHooks = {
+  /**
+   * A personal caller's in-transaction authority re-check (audit 3 HH-03):
+   * the barrier transaction's first statement, so a member removed or
+   * stripped of the permission before the barrier commits deletes nothing.
+   */
+  authorize?: (tx: Transaction) => Promise<void>;
   /** Runs after the record is gone (step 1). Tests simulate a crash. */
   afterBarrier?: () => Promise<void>;
   /**
@@ -337,6 +343,7 @@ export async function deleteMaintenanceCascade(
   // 1. Barrier: tombstone + record, in one transaction.
   type Started = {name: string; existed: boolean; skipped?: true};
   const started = await db.runTransaction(async (tx): Promise<Started> => {
+    if (hooks.authorize) await hooks.authorize(tx);
     const replay = hooks.device ?
       Boolean((await hooks.device.precheck(tx)).replay) : false;
     const [record, tombstone] =

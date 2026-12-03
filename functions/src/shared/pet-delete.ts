@@ -82,6 +82,12 @@ export type PetPhotoBucket = {
 
 export type PetDeleteHooks = {
   /**
+   * A personal caller's in-transaction authority re-check (audit 3 HH-03):
+   * the barrier transaction's first statement, so a member removed or
+   * stripped of the permission before the barrier commits deletes nothing.
+   */
+  authorize?: (tx: Transaction) => Promise<void>;
+  /**
    * Runs after the pet document is gone (step 1), before the sweep. Tests
    * use it to simulate a crash or a late write.
    */
@@ -212,6 +218,7 @@ export const deletePetCascade = async (
   // transaction.
   type Started = {photoUrl: unknown; existed: boolean; skipped?: true};
   const started = await db.runTransaction(async (tx): Promise<Started> => {
+    if (hooks.authorize) await hooks.authorize(tx);
     const replay = hooks.device ?
       Boolean((await hooks.device.precheck(tx)).replay) : false;
     const [pet, tombstone] =

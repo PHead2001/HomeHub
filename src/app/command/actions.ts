@@ -35,7 +35,7 @@ export async function undoQuickAddItems(input: { idToken: string; householdId: s
     const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, 'shopping.edit');
     const items = parseItemUndos(input?.items);
     if (!isDocId(input?.listId) || !items) return failure('invalid_input');
-    const result = await undoQuickAddItemsOnServer(adminDb, { householdId: user.householdId, uid: user.uid, listId: input.listId, items });
+    const result = await undoQuickAddItemsOnServer(adminDb, { householdId: user.householdId, uid: user.uid, listId: input.listId, items, authorize: user.recheck });
     return { ok: true, undone: result.undone, kept: result.kept.length };
   } catch (error) {
     return caught(error, 'Undoing a quick-add shopping save failed');
@@ -47,7 +47,7 @@ export async function undoQuickAddChore(input: { idToken: string; householdId: s
   try {
     const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, 'chores.create');
     if (!isDocId(input?.choreId)) return failure('invalid_input');
-    const done = await undoQuickAddChoreOnServer(adminDb, { householdId: user.householdId, uid: user.uid, choreId: input.choreId });
+    const done = await undoQuickAddChoreOnServer(adminDb, { householdId: user.householdId, uid: user.uid, choreId: input.choreId, authorize: user.recheck });
     return { ok: true, undone: done ? 1 : 0, kept: done ? 0 : 1 };
   } catch (error) {
     return caught(error, 'Undoing a quick-add chore failed');

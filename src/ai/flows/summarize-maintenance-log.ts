@@ -53,6 +53,7 @@ export async function summarizeStoredMaintenanceLog(
     consumeQuota: false,
     task: user => summarizeAndStoreLog(adminDb, user.householdId, input ?? {}, {
       now: new Date(),
+      authorize: user.recheck,
       consumeQuota: () => consumeAiQuota({ uid: user.uid, householdId: user.householdId, flowName: 'maintenance-summary' }),
       generate: async notes => {
         const { output, model } = await summarizeMaintenanceLogWithModel({ log: notes });
