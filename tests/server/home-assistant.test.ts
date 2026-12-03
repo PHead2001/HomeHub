@@ -11,7 +11,9 @@ import {
   publicOnlyLookup,
   toResponse,
   type Resolver,
+  fetchHomeAssistantEntity,
 } from '../../src/lib/server/home-assistant';
+import { SCENE_NOT_SAFE, SCENE_UNCONFIRMED, confirmSceneSafeNow } from '../../src/lib/server/home-assistant-snapshot';
 
 const publicResolver: Resolver = async () => ['93.184.216.34'];
 const resolverFor = (addresses: string[]): Resolver => async () => addresses;
@@ -220,5 +222,49 @@ describe('pinned response building (hostile status codes)', () => {
 
   test('statuses Response cannot represent throw, so the listener rejects instead of crashing', () => {
     for (const status of [600, 999, 0]) assert.throws(() => toResponse(status, body));
+  });
+});
+
+describe('scene commands are checked against Home Assistant now (audit 3 HH-02)', () => {
+  const credentials = { url: 'https://h.example.com', token: 't'.repeat(30) };
+  const scene = (members: unknown) => ({ entity_id: 'scene.evening', state: 'scening', attributes: { entity_id: members } });
+
+  test('reads the one entity, uncached, through the same safe transport', async () => {
+    let seen: { url: string; init: RequestInit } | null = null;
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      seen = { url, init };
+      return new Response(JSON.stringify(scene(['light.lamp'])), { status: 200 });
+    }) as unknown as typeof fetch;
+    const entity = await fetchHomeAssistantEntity(credentials.url, credentials.token, 'scene.evening', { fetchImpl, resolve: publicResolver });
+    assert.equal(seen!.url, 'https://h.example.com/api/states/scene.evening');
+    assert.equal(seen!.init.method, 'GET');
+    assert.equal(seen!.init.cache, 'no-store');
+    assert.deepEqual(entity?.attributes.entity_id, ['light.lamp']);
+  });
+
+  test('a missing entity is null; an odd id is refused before any request', async () => {
+    const missing = (async () => new Response('{}', { status: 404 })) as unknown as typeof fetch;
+    assert.equal(await fetchHomeAssistantEntity(credentials.url, credentials.token, 'scene.gone', { fetchImpl: missing, resolve: publicResolver }), null);
+    let called = false;
+    const fetchImpl = (async () => { called = true; return new Response('{}'); }) as unknown as typeof fetch;
+    await rejectsWith(fetchHomeAssistantEntity(credentials.url, credentials.token, 'scene.x/../../api/config', { fetchImpl, resolve: publicResolver }), /not a Home Assistant entity/);
+    assert.equal(called, false);
+  });
+
+  test('a scene of lights and fans runs', async () => {
+    await confirmSceneSafeNow(credentials, 'scene.evening', async () => scene(['light.lamp', 'fan.ceiling']) as never);
+  });
+
+  test('a scene edited to add a lock is refused, whatever an earlier snapshot showed', async () => {
+    // The cached snapshot would still list the old, lights-only scene; the check never uses it.
+    await rejectsWith(confirmSceneSafeNow(credentials, 'scene.evening', async () => scene(['light.lamp', 'lock.front_door']) as never), new RegExp(SCENE_NOT_SAFE));
+  });
+
+  test('fails closed: no member list, an empty one, a missing scene or no answer is refused', async () => {
+    await rejectsWith(confirmSceneSafeNow(credentials, 'scene.evening', async () => scene(undefined) as never), new RegExp(SCENE_NOT_SAFE));
+    await rejectsWith(confirmSceneSafeNow(credentials, 'scene.evening', async () => scene([]) as never), new RegExp(SCENE_NOT_SAFE));
+    await rejectsWith(confirmSceneSafeNow(credentials, 'scene.evening', async () => null), new RegExp(SCENE_NOT_SAFE));
+    await rejectsWith(confirmSceneSafeNow(credentials, 'scene.evening', async () => { throw new Error('timeout'); }), /could not check this scene/);
+    assert.ok(SCENE_UNCONFIRMED.includes('did not run it'));
   });
 });
