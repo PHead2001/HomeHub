@@ -50,6 +50,19 @@ jobs:
           npm audit --audit-level=moderate
           npm --prefix functions audit --audit-level=moderate
 
+      - name: App Hosting install check (npm from engines.npm)
+        # App Hosting's buildpack runs `npm ci` on Node 22 with the npm named by
+        # package.json engines.npm. Without the pin it uses Node 22's bundled npm 10,
+        # which rejects this lockfile's cross-major overrides (builds 007-009 failed).
+        shell: bash
+        run: |
+          NPM_RANGE=$(node -p "(require('./package.json').engines || {}).npm || ''")
+          if [ -z "$NPM_RANGE" ]; then
+            echo "package.json engines.npm must pin the npm that App Hosting installs with"
+            exit 1
+          fi
+          npx -y "npm@$NPM_RANGE" ci --dry-run --ignore-scripts --no-audit --no-fund
+
       - name: Load demo emulator environment
         shell: bash
         run: |
