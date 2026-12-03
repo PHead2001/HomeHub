@@ -1,7 +1,8 @@
 'use server';
 
 import type { HouseholdPermission } from '@/lib/types';
-import { authorizeHouseholdAction, exceedsPayloadBudget, type AuthorizedHouseholdUser } from '@/ai/action-auth';
+import { authorizeHouseholdAction, type AuthorizedHouseholdUser } from '@/ai/action-auth';
+import { exceedsPayloadBudget } from '@/lib/payload-budget';
 import { HomeHubAiError } from '@/ai/errors';
 import { adminDb } from '@/lib/server/firebase-admin';
 import { adminStorageBucket } from '@/lib/server/firebase-admin';

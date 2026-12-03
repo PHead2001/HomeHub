@@ -26,7 +26,10 @@ Barcode lookup is an authenticated model-free server action owned jointly with t
 - `src/ai/strict-output-schema.ts`
 - `src/ai/system-instruction.ts`
 - `src/ai/action-auth.ts`
-- `src/ai/household-authority.ts`
+- `src/ai/household-authority.ts` (the AI view of `resolveMemberAuthority`)
+- `src/lib/server/auth.ts` (`authorizeMember`, `verifyPersonIdToken`: personal authorization shared with every feature action)
+- `src/lib/member-authority.ts` (`resolveMemberAuthority`, the one effective-permission resolver)
+- `src/lib/payload-budget.ts` (`exceedsPayloadBudget`, shared with the tablet gate)
 - `src/ai/overview-facts.ts`
 - `src/ai/overview-fact-helpers.ts`
 - `src/ai/overview-types.ts`
@@ -104,6 +107,8 @@ Protected clients send the current Firebase ID token and household ID to the ser
 
 Per-instance request guards reject overlapping calls for the same user/household/flow and apply a bounded one-minute request window, which stops duplicate UI submissions. A durable daily quota (`src/lib/server/ai-quota.ts`) caps spend across all App Hosting instances: after authorization, each AI request takes one unit from the caller's per-UTC-day counter (`AI_DAILY_USER_LIMIT`, default 150) and the household's (`AI_DAILY_HOUSEHOLD_LIMIT`, default 400) in one Firestore transaction, so concurrent requests cannot overshoot and a refused request is not counted. Reaching either limit returns `quota_exceeded` ("You've used today's AI requests. They reset at midnight UTC."). Barcode lookup never calls a model (household library, then Open Food Facts), so it neither takes nor needs quota. The dashboard overview takes its unit only for the AI narrative, so exact facts stay available with a "used up" note; categorization still saves the item under `Other`. Counters live in server-only `aiUsage/{user|household}_{id}_{day}` documents (per-flow counts in `byFlow`) that rules deny to every client and a TTL policy on `aiUsage.expiresAt` removes three days after the day ends.
 
+**Who the caller is (audit 3 HH-04, EH-10).** `authorizeHouseholdAction` is `authorizeMember` (`src/lib/server/auth.ts`, no AI imports) with its refusals as `HomeHubAiError` codes. The ID token is verified with revocation checked (`verifyIdToken(token, true)`, one Auth lookup per call, never cached), so a revoked session or a disabled or deleted account is `unauthenticated` at once, as in the membership, My Account and tablet paths. `classifyVerifyError` decides the code: a verdict on the credential (revoked, disabled, deleted, expired, malformed) is `unauthenticated`; a verifier outage is `unavailable` ("try again"), and the feature actions map it to their own unavailable or failed result, never to "not allowed". Authority comes from `resolveMemberAuthority` (`src/lib/member-authority.ts`): the approved, current `members/{uid}` record (guest-pass end checked on the raw record) and `effectivePermissions` from household-policy, so `household.delete` and `household.transferOwnership` stay with the owner whatever an override says, as in firestore.rules. Every feature server action that calls `authorizeHouseholdAction` (automation, chores, quick-add undo, maintenance, pets, shopping) gets this behavior.
+
 Admin SDK reads occur only after this authorization result exists. Altered household IDs fail before aggregation, model generation, or Open Food Facts fallback.
 
 ## Integrations and Background Processing
@@ -152,7 +157,7 @@ The manual live smoke command uses fixed non-sensitive inputs and runs the three
 - Run `npm.cmd run test:unit` for the strict-schema conversion of every flow output schema and the OpenAI provider contract (request body, response handling, SDK error mapping) against a stubbed `fetch`; it never reaches the network.
 - Run `npm.cmd run test:e2e:ai:local` for authenticated desktop/mobile Shopping, recipe, maintenance-summary, overview, barcode, partial-permission, and cross-household workflows.
 - Run `npm.cmd run test:rules` for emulator-only module permissions and Household A/B isolation.
-- Run `npm.cmd run test:server` for `tests/server/ai-action-auth.test.ts`: single permissions, the any-of list (any one grants, none denies, an empty list denies even the owner), pending and non-member callers denied in every form, and the payload cap and quota order around the grant.
+- Run `npm.cmd run test:server` for `tests/server/personal-auth.test.ts` (valid, revoked, disabled, deleted, expired and malformed tokens, a verifier outage, revocation asked for on every call, owner-only overrides refused, and a revoked token refused by a real feature action, `deleteShoppingList`, which deletes nothing) and `tests/server/ai-action-auth.test.ts`: single permissions, the any-of list (any one grants, none denies, an empty list denies even the owner), pending and non-member callers denied in every form, and the payload cap and quota order around the grant.
 - Run `npm.cmd run lint`, `npm.cmd run typecheck`, and `npm.cmd run build` after AI changes.
 - Run `npm.cmd run test:ai:openai:live` only with a replacement key securely loaded into the environment; it is the only provider-live validation command. Local development uses the app itself (`npm.cmd run dev`) or this smoke command; there is no separate AI developer UI.
 - Manually verify server denial for unauthenticated, pending, cross-household, and insufficient-permission callers before changing authorization behavior.

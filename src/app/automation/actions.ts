@@ -34,7 +34,9 @@ const run = async <T>(context: Context, permission: HouseholdPermission, task: (
         ok: false,
         message: error.code === 'unauthenticated'
           ? 'Your sign-in has expired. Please sign in again.'
-          : 'You do not have permission to do that in this household.',
+          : error.code === 'forbidden'
+            ? 'You do not have permission to do that in this household.'
+            : 'That could not be done right now. Please try again in a moment.',
       };
     }
     console.error('Home Assistant action failed', error);
