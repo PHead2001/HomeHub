@@ -21,6 +21,8 @@ try {
     await page.locator('[data-testid="shopping-item-' + id + '"] [role=checkbox]').first().click({ timeout: 8000 });
     const fbAt = await fb; const [down, downEpoch] = await page.evaluate(() => [window.__perf.lastDown, window.__perf.lastDownEpoch]);
     for (let k = 0; k < 100 && !changedAt; k++) await new Promise(r => setTimeout(r, 50)); unsub();
+    // A write that never commits is a failed measurement, not a missing sample.
+    if (!changedAt) R.errors.push('shop ' + id + ': commit not observed within 5 s');
     const ev = await page.evaluate(d => window.__perf.events.filter(e => e.start >= d - 5).map(e => e.dur), down);
     R.shop.push({ feedback: fbAt && Math.round(fbAt - down), committed: changedAt ? changedAt - downEpoch : null, inp: Math.round(Math.max(0, ...ev)), actions: s.net.actions.map(a => a.ms), fsWrites: s.net.fsWrite });
     await page.waitForTimeout(1500);
@@ -37,6 +39,7 @@ try {
     const fb = mutationWait(); s.resetNet(); await cb.click({ timeout: 8000 });
     const fbAt = await fb; const [down, downEpoch] = await page.evaluate(() => [window.__perf.lastDown, window.__perf.lastDownEpoch]);
     for (let k = 0; k < 100 && !changedAt; k++) await new Promise(r => setTimeout(r, 50)); unsub();
+    if (!changedAt) R.errors.push('chore ' + i + ': commit not observed within 5 s');
     const ev = await page.evaluate(d => window.__perf.events.filter(e => e.start >= d - 5).map(e => e.dur), down);
     R.chore.push({ feedback: fbAt && Math.round(fbAt - down), committed: changedAt ? changedAt - downEpoch : null, inp: Math.round(Math.max(0, ...ev)), actions: s.net.actions.map(a => a.ms + 'ms ' + a.path), fsWrites: s.net.fsWrite });
     await page.keyboard.press('Escape'); await page.waitForTimeout(2500);
