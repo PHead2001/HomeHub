@@ -106,9 +106,6 @@ import { useServerNow } from '@/components/household/use-server-now';
 // Loaded on first use: the QR encoder is only needed when an invite is shared.
 const InviteShareDialog = dynamic(() => import('@/components/household/invite-share-dialog'), { ssr: false });
 
-// Wall tablets ship dark behind the public devices flag (docs/modules/devices/README.md).
-const devicesEnabled = process.env.NEXT_PUBLIC_HOMEHUB_DEVICES === 'true';
-
 const INVITE_TTL_MINUTES = 30;
 
 const householdTabs = ['overview', 'invites', 'members', 'roles', 'devices', 'activity', 'danger'];
@@ -133,7 +130,7 @@ export function HouseholdManagementClient() {
   // invite list with `household.manageInvites` (role defaults and overrides both count).
   const canReadAudit = Boolean(canManageMembers);
   // Wall tablets: owners and admins by role (never a permission override), as the server and rules enforce.
-  const canManageDevices = devicesEnabled && Boolean(currentMember && (currentMember.role === 'owner' || currentMember.role === 'admin') &&
+  const canManageDevices = Boolean(currentMember && (currentMember.role === 'owner' || currentMember.role === 'admin') &&
     (currentMember.status ?? 'active') === 'active');
 
   const visibleTabs = useMemo(
@@ -179,7 +176,7 @@ export function HouseholdManagementClient() {
   // Invite expiry by the server's clock, moving on while a code is still active (HO-8);
   // once the last one has expired the clock stops.
   const inviteNow = useServerNow(reads.invites && canManageInvites, (now) => inviteLiveKey(invites, now));
-  // Wall tablets: kid profiles and tablet PINs (owners and admins, devices flag on).
+  // Wall tablets: kid profiles and tablet PINs (owners and admins).
   const tablet = useMemberTabletControls({ householdId: household?.id, currentMember, members });
   // Kid profiles are managed by role (owner or admin), as the server enforces.
   const isOwnerOrAdminRole = Boolean(currentMember && (currentMember.status ?? 'active') === 'active' &&

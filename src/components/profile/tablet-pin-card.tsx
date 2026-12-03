@@ -16,11 +16,10 @@ import { clearMemberPinAction, clearPinLockoutAction, pinStatusAction, setMyPinA
 
 // Profile "Tablet PIN" (docs/modules/devices/README.md, "PINs"; WT-9a): each person
 // sets their own PIN here, from their own signed-in session, never on a tablet. Shown
-// only with the wall-tablet flag on, to active owners, admins, members and children
+// to active owners, admins, members and children
 // with an account (guests never get a PIN). The server enforces every rule; this card
 // never sees a stored PIN, only whether one is set and whether it is locked.
 
-const devicesEnabled = process.env.NEXT_PUBLIC_HOMEHUB_DEVICES === 'true';
 
 type Status = { hasPin: boolean; locked: boolean } | null;
 
@@ -29,7 +28,7 @@ export function TabletPinCard() {
   const { toast, toastError } = useToast();
   const formId = useId();
   const householdId = household?.id ?? null;
-  const eligible = devicesEnabled && Boolean(householdId) && Boolean(currentMember) &&
+  const eligible = Boolean(householdId) && Boolean(currentMember) &&
     (currentMember!.status ?? 'active') === 'active' && ['owner', 'admin', 'member', 'child'].includes(currentMember!.role);
   const [status, setStatus] = useState<Status>(null);
   const [statusFailed, setStatusFailed] = useState(false);

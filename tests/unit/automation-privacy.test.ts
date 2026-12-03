@@ -7,7 +7,8 @@ import {
   type HomeAssistantEntitySummary,
 } from '../../src/lib/automation/entities';
 import { EMPTY_AUTOMATION_CONFIG, applyConfigChange, configForViewer, readAutomationConfig, validateAutomationConfig } from '../../src/lib/automation/config';
-import { decryptToken, encryptToken, readStoredToken, readTokenKey, storedTokenFields } from '../../src/lib/automation/token-crypto';
+import { createCipheriv } from 'node:crypto';
+import { decryptToken, encryptToken, readStoredToken, readTokenKey, readTokenKeyring, storedTokenFields, TokenKeyUnavailableError, tokenForm } from '../../src/lib/automation/token-crypto';
 import { automationInHeader } from '../../src/lib/navigation';
 
 const entity = (entity_id: string, state: string, attributes: HomeAssistantEntitySummary['attributes'] = {}): HomeAssistantEntitySummary =>
@@ -71,27 +72,61 @@ describe('automation settings', () => {
   });
 });
 
-describe('AU-12: token at rest', () => {
-  const key = readTokenKey(Buffer.alloc(32, 7).toString('base64'))!;
+describe('Home Assistant token at rest (AU-12, audit 3 HH-01)', () => {
+  const b64 = (fill: number) => Buffer.alloc(32, fill).toString('base64');
+  const ring = (env: Record<string, string | undefined>) => readTokenKeyring(env);
+  const k1 = ring({ HOMEHUB_HA_TOKEN_KEY_CURRENT: 'K1', HOMEHUB_HA_TOKEN_KEY_K1: b64(7) });
 
-  it('encrypts with the key, bound to the household, and refuses tampering', () => {
-    const text = encryptToken('secret-token-value', key, 'house-1');
-    assert.ok(!text.includes('secret'));
-    assert.equal(decryptToken(text, key, 'house-1'), 'secret-token-value');
-    assert.equal(decryptToken(text, key, 'house-2'), null);
-    assert.equal(decryptToken(text.slice(0, -4) + 'AAAA', key, 'house-1'), null);
-    assert.equal(decryptToken('plain', key, 'house-1'), null);
+  it('encrypts under the current key id, bound to the household, and refuses tampering', () => {
+    const text = encryptToken('secret-token-value', k1, 'house-1');
+    assert.match(text, /^v2:K1:/);
+    assert.ok(!text.includes('secret-token-value'));
+    assert.equal(decryptToken(text, k1, 'house-1'), 'secret-token-value');
+    assert.equal(decryptToken(text, k1, 'house-2'), null, 'another household cannot read it');
+    assert.equal(decryptToken(text.slice(0, -4) + 'AAAA', k1, 'house-1'), null);
+    assert.equal(decryptToken('plain', k1, 'house-1'), null);
   });
 
-  it('falls back to the plain field without a key, and reads both forms', () => {
+  it('fails closed: no current key, an invalid key or an unknown id never yields plaintext storage', () => {
+    for (const env of [{}, { HOMEHUB_HA_TOKEN_KEY_CURRENT: 'K1' }, { HOMEHUB_HA_TOKEN_KEY_CURRENT: 'K1', HOMEHUB_HA_TOKEN_KEY_K1: 'c2hvcnQ=' }, { HOMEHUB_HA_TOKEN_KEY_CURRENT: 'K2', HOMEHUB_HA_TOKEN_KEY_K1: b64(7) }, { HOMEHUB_HA_TOKEN_KEY: b64(7) }]) {
+      const keys = ring(env);
+      assert.equal(keys.currentId, null, JSON.stringify(Object.keys(env)));
+      assert.throws(() => storedTokenFields('t', keys, 'h'), TokenKeyUnavailableError);
+    }
     assert.equal(readTokenKey(undefined), null);
     assert.equal(readTokenKey('c2hvcnQ='), null);
-    assert.deepEqual(storedTokenFields('t', null, 'h'), { accessToken: 't' });
-    const stored = storedTokenFields('t', key, 'h');
-    assert.ok(stored.accessTokenEnc && !('accessToken' in stored));
-    assert.equal(readStoredToken(stored, key, 'h'), 't');
-    assert.equal(readStoredToken(stored, null, 'h'), null, 'an encrypted token needs the key');
-    assert.equal(readStoredToken({ accessToken: 'legacy' }, key, 'h'), 'legacy');
+    assert.deepEqual(Object.keys(storedTokenFields('t', k1, 'h')), ['accessTokenEnc']);
+  });
+
+  it('reads current, rotated and legacy forms, and says which need re-encrypting', () => {
+    const stored = storedTokenFields('t', k1, 'h');
+    assert.deepEqual(readStoredToken(stored, k1, 'h'), { token: 't', upgrade: false });
+    assert.equal(tokenForm(stored, k1), 'v2-current');
+    // Rotation: K2 is current, K1 is still configured, so a K1 token is read and marked for upgrade.
+    const k2 = ring({ HOMEHUB_HA_TOKEN_KEY_CURRENT: 'K2', HOMEHUB_HA_TOKEN_KEY_K2: b64(9), HOMEHUB_HA_TOKEN_KEY_K1: b64(7) });
+    assert.equal(tokenForm(stored, k2), 'v2-other');
+    assert.deepEqual(readStoredToken(stored, k2, 'h'), { token: 't', upgrade: true });
+    // With K1 removed too early, the K1 token is unreadable (never silently plain).
+    assert.equal(readStoredToken(stored, ring({ HOMEHUB_HA_TOKEN_KEY_CURRENT: 'K2', HOMEHUB_HA_TOKEN_KEY_K2: b64(9) }), 'h'), null);
+    // Transition: a plain token is read only while a current key exists, and is marked for upgrade.
+    assert.deepEqual(readStoredToken({ accessToken: 'legacy' }, k1, 'h'), { token: 'legacy', upgrade: true });
+    assert.equal(readStoredToken({ accessToken: 'legacy' }, ring({}), 'h'), null);
+    assert.equal(tokenForm({ accessToken: 'legacy' }, k1), 'plain');
+    assert.equal(tokenForm({}, k1), 'none');
+    assert.equal(tokenForm({ accessTokenEnc: 'garbage' }, k1), 'malformed');
+  });
+
+  it('reads a v1 token written by the first version with HOMEHUB_HA_TOKEN_KEY, for upgrade', () => {
+    const legacyKey = Buffer.alloc(32, 5);
+    const iv = Buffer.alloc(12, 1);
+    const cipher = createCipheriv('aes-256-gcm', legacyKey, iv);
+    cipher.setAAD(Buffer.from('h', 'utf8'));
+    const ct = Buffer.concat([cipher.update('old', 'utf8'), cipher.final()]);
+    const v1 = ['v1', iv.toString('base64'), cipher.getAuthTag().toString('base64'), ct.toString('base64')].join(':');
+    const keys = ring({ HOMEHUB_HA_TOKEN_KEY_CURRENT: 'K1', HOMEHUB_HA_TOKEN_KEY_K1: b64(7), HOMEHUB_HA_TOKEN_KEY: legacyKey.toString('base64') });
+    assert.equal(tokenForm({ accessTokenEnc: v1 }, keys), 'v1');
+    assert.deepEqual(readStoredToken({ accessTokenEnc: v1 }, keys, 'h'), { token: 'old', upgrade: true });
+    assert.equal(readStoredToken({ accessTokenEnc: v1 }, keys, 'other'), null);
   });
 });
 

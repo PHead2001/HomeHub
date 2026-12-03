@@ -21,9 +21,8 @@ import { saveKidProfile } from './kid-profile-save';
 // (set or clear their PIN) and, for account
 // members of a lower role, clearing or unlocking their tablet PIN. Removing a kid profile
 // is the card's usual Remove (the server routes it to the kid-profile removal). Owners and admins
-// (role) only, and only with the wall-tablet flag on. The server checks everything again.
+// (role) only. The server checks everything again.
 
-const devicesEnabled = process.env.NEXT_PUBLIC_HOMEHUB_DEVICES === 'true';
 
 export type MemberTabletAction = 'edit-kid' | 'set-kid-pin' | 'clear-pin' | 'unlock-pin';
 
@@ -49,7 +48,7 @@ export function useMemberTabletControls({ householdId, currentMember, members }:
   dialogs: ReactNode;
 } {
   const { toast, toastError } = useToast();
-  const enabled = devicesEnabled && Boolean(householdId) && Boolean(currentMember) &&
+  const enabled = Boolean(householdId) && Boolean(currentMember) &&
     (currentMember!.status ?? 'active') === 'active' && (currentMember!.role === 'owner' || currentMember!.role === 'admin');
   const [statuses, setStatuses] = useState<Record<string, { hasPin: boolean; locked: boolean }>>({});
   const [kidDialog, setKidDialog] = useState<{ open: boolean; child: HouseholdMember | null; seq: number; createdId: string | null }>({ open: false, child: null, seq: 0, createdId: null });

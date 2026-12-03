@@ -43,6 +43,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Dependency advisories (app and Cloud Functions)
+        # Audit 3 TI-4 / EH-20: fails on any moderate or higher advisory in either lockfile.
+        # Fix by upgrading, or by a reviewed override in package.json; never by ignoring it.
+        run: |
+          npm audit --audit-level=moderate
+          npm --prefix functions audit --audit-level=moderate
+
       - name: Load demo emulator environment
         shell: bash
         run: |
