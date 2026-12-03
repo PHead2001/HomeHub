@@ -86,7 +86,10 @@ const createFirestore = (): Firestore => {
   // Emulator runs keep the memory cache: the E2E suite pins the browser clock, and
   // the persistent cache rejects server timestamps that look like they are in the
   // future, logging errors on every snapshot. Production devices have real clocks.
-  if (typeof window === "undefined" || firebaseEmulatorMode
+  // NEXT_PUBLIC_FIRESTORE_PERSISTENT_CACHE=true (emulator builds only; the performance harness,
+  // audit 3 PF-8) keeps the production persistent cache so offline relaunch can be measured.
+  const emulatorMemoryCache = firebaseEmulatorMode && process.env.NEXT_PUBLIC_FIRESTORE_PERSISTENT_CACHE !== "true";
+  if (typeof window === "undefined" || emulatorMemoryCache
       || process.env.NEXT_PUBLIC_FIRESTORE_MEMORY_CACHE === "true") {
     memoryConfigured = true;
     localPersistence = "memory";
@@ -123,14 +126,6 @@ const refreshLocalPersistence = (): LocalPersistence => {
 /** Function form of {@link localPersistence}, for code that takes it as a dependency. */
 export const getLocalPersistence = (): LocalPersistence => refreshLocalPersistence();
 
-// The Firestore client starts lazily; one cache read starts it (and with it the
-// IndexedDB persistence or the SDK's memory fallback) so the state is known before
-// the first write. The probe document never exists.
-if (typeof window !== "undefined" && persistentRequested) {
-  void getDocFromCache(doc(db, "__homehub", "cache-probe"))
-    .catch(() => undefined)
-    .then(refreshLocalPersistence);
-}
 export const storage = getStorage(app);
 
 /**
@@ -199,6 +194,16 @@ if (firebaseEmulatorMode) {
     connectStorageEmulator(storage, storageEmulator.host, storageEmulator.port);
     emulatorState.__homeHubFirebaseEmulatorsConnected = true;
   }
+}
+
+// The Firestore client starts lazily; one cache read starts it (and with it the
+// IndexedDB persistence or the SDK's memory fallback) so the state is known before
+// the first write. The probe document never exists. It runs after the emulator connection
+// above: a started client can no longer be pointed at the emulators.
+if (typeof window !== "undefined" && persistentRequested) {
+  void getDocFromCache(doc(db, "__homehub", "cache-probe"))
+    .catch(() => undefined)
+    .then(refreshLocalPersistence);
 }
 
 export const getFirebaseMessaging = async () => {

@@ -1,0 +1,2526 @@
+{
+ "measured": "2026-12-02",
+ "revision": "5ff8bb6b",
+ "note": "Lab numbers (local production build, Firebase emulators, development laptop). See HomeHub audit 3, section 19.7. Phone: Pixel 7 profile, 4x CPU, 40 ms / 10 Mbps. Desktop: 20 ms / 30 Mbps. Headless tablet: 2x CPU.",
+ "A-desktop": {
+  "kind": "desktop",
+  "tag": "desktop",
+  "landing": {
+   "lcp": {
+    "n": 5,
+    "p50": 252,
+    "p90": 256,
+    "max": 256,
+    "min": 248
+   },
+   "fcp": {
+    "n": 5,
+    "p50": 252,
+    "p90": 256,
+    "max": 256,
+    "min": 248
+   },
+   "cls": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "scriptKB": {
+    "n": 5,
+    "p50": 322,
+    "p90": 322,
+    "max": 322,
+    "min": 322
+   }
+  },
+  "cold": {
+   "ready": {
+    "n": 5,
+    "p50": 1095,
+    "p90": 1152,
+    "max": 1152,
+    "min": 963
+   },
+   "auth": {
+    "n": 5,
+    "p50": 685,
+    "p90": 749,
+    "max": 749,
+    "min": 650
+   },
+   "lcp": {
+    "n": 5,
+    "p50": 1164,
+    "p90": 1236,
+    "max": 1236,
+    "min": 1096
+   },
+   "scriptKB": {
+    "n": 5,
+    "p50": 1300,
+    "p90": 1472,
+    "max": 1472,
+    "min": 1166
+   },
+   "longTaskMs": {
+    "n": 5,
+    "p50": 0,
+    "p90": 0,
+    "max": 0,
+    "min": 0
+   },
+   "listen": {
+    "n": 5,
+    "p50": 34,
+    "p90": 34,
+    "max": 34,
+    "min": 34
+   },
+   "commits": {
+    "n": 5,
+    "p50": 39,
+    "p90": 41,
+    "max": 41,
+    "min": 36
+   },
+   "timedOut": 0
+  },
+  "warm": {
+   "ready": {
+    "n": 10,
+    "p50": 743,
+    "p90": 762,
+    "max": 775,
+    "min": 599
+   },
+   "auth": {
+    "n": 10,
+    "p50": 303,
+    "p90": 331,
+    "max": 345,
+    "min": 276
+   },
+   "lcp": {
+    "n": 10,
+    "p50": 808,
+    "p90": 856,
+    "max": 860,
+    "min": 652
+   },
+   "cls": {
+    "n": 10,
+    "p50": 122,
+    "p90": 122,
+    "max": 122,
+    "min": 68
+   },
+   "scriptKB": {
+    "n": 10,
+    "p50": 0,
+    "p90": 0,
+    "max": 0,
+    "min": 0
+   },
+   "timedOut": 0
+  },
+  "nav": {
+   "/shopping": {
+    "mode": "client",
+    "first": {
+     "ready": 354,
+     "visible": 183,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 320,
+     "p90": 363,
+     "max": 363,
+     "min": 305
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 197,
+     "p90": 240,
+     "max": 240,
+     "min": 168
+    },
+    "commits": {
+     "n": 5,
+     "p50": 18,
+     "p90": 18,
+     "max": 18,
+     "min": 18
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 11,
+     "p90": 11,
+     "max": 11,
+     "min": 11
+    },
+    "timeouts": 0
+   },
+   "/pets": {
+    "mode": "client",
+    "first": {
+     "ready": 386,
+     "visible": 131,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 290,
+     "p90": 317,
+     "max": 317,
+     "min": 242
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 174,
+     "p90": 217,
+     "max": 217,
+     "min": 93
+    },
+    "commits": {
+     "n": 5,
+     "p50": 11,
+     "p90": 11,
+     "max": 11,
+     "min": 11
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 25,
+     "p90": 25,
+     "max": 25,
+     "min": 25
+    },
+    "timeouts": 0
+   },
+   "/maintenance": {
+    "mode": "client",
+    "first": {
+     "ready": 303,
+     "visible": 216,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 214,
+     "p90": 282,
+     "max": 282,
+     "min": 192
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 186,
+     "p90": 206,
+     "max": 206,
+     "min": 156
+    },
+    "commits": {
+     "n": 5,
+     "p50": 8,
+     "p90": 8,
+     "max": 8,
+     "min": 8
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 4,
+     "p90": 4,
+     "max": 4,
+     "min": 4
+    },
+    "timeouts": 0
+   },
+   "/chores": {
+    "mode": "client",
+    "first": {
+     "ready": 241,
+     "visible": 239,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 280,
+     "p90": 307,
+     "max": 307,
+     "min": 221
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 216,
+     "p90": 227,
+     "max": 227,
+     "min": 195
+    },
+    "commits": {
+     "n": 5,
+     "p50": 11,
+     "p90": 11,
+     "max": 11,
+     "min": 11
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 6,
+     "p90": 6,
+     "max": 6,
+     "min": 6
+    },
+    "timeouts": 0
+   },
+   "/calendar": {
+    "mode": "client",
+    "first": {
+     "ready": 231,
+     "visible": 223,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 262,
+     "p90": 343,
+     "max": 343,
+     "min": 232
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 190,
+     "p90": 227,
+     "max": 227,
+     "min": 184
+    },
+    "commits": {
+     "n": 5,
+     "p50": 10,
+     "p90": 13,
+     "max": 13,
+     "min": 10
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 20,
+     "p90": 20,
+     "max": 20,
+     "min": 20
+    },
+    "timeouts": 0
+   },
+   "/automation": {
+    "mode": "client",
+    "first": {
+     "ready": 297,
+     "visible": 218,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 207,
+     "p90": 274,
+     "max": 274,
+     "min": 154
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 161,
+     "p90": 194,
+     "max": 194,
+     "min": 141
+    },
+    "commits": {
+     "n": 5,
+     "p50": 8,
+     "p90": 8,
+     "max": 8,
+     "min": 7
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 1,
+     "p90": 1,
+     "max": 1,
+     "min": 1
+    },
+    "timeouts": 0
+   },
+   "/notifications": {
+    "mode": "hard",
+    "first": {
+     "ready": 123,
+     "visible": 38,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 91,
+     "p90": 115,
+     "max": 115,
+     "min": 73
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 36,
+     "p90": 39,
+     "max": 39,
+     "min": 31
+    },
+    "commits": {
+     "n": 5,
+     "p50": 9,
+     "p90": 10,
+     "max": 10,
+     "min": 8
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 1,
+     "p90": 1,
+     "max": 1,
+     "min": 1
+    },
+    "timeouts": 0
+   },
+   "/household": {
+    "mode": "client",
+    "first": {
+     "ready": 585,
+     "visible": 516,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 645,
+     "p90": 705,
+     "max": 705,
+     "min": 612
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 414,
+     "p90": 474,
+     "max": 474,
+     "min": 28
+    },
+    "commits": {
+     "n": 5,
+     "p50": 38,
+     "p90": 40,
+     "max": 40,
+     "min": 36
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 77,
+     "p90": 99,
+     "max": 99,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 18,
+     "p90": 18,
+     "max": 18,
+     "min": 18
+    },
+    "timeouts": 0
+   },
+   "/profile": {
+    "mode": "hard",
+    "first": {
+     "ready": 626,
+     "visible": 55,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 575,
+     "p90": 586,
+     "max": 586,
+     "min": 464
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 33,
+     "p90": 45,
+     "max": 45,
+     "min": 30
+    },
+    "commits": {
+     "n": 5,
+     "p50": 29,
+     "p90": 30,
+     "max": 30,
+     "min": 29
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 5,
+     "p90": 6,
+     "max": 6,
+     "min": 5
+    },
+    "timeouts": 0
+   },
+   "/": {
+    "mode": "client",
+    "first": {
+     "ready": 454,
+     "visible": 178,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 418,
+     "p90": 442,
+     "max": 442,
+     "min": 346
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 162,
+     "p90": 176,
+     "max": 176,
+     "min": 97
+    },
+    "commits": {
+     "n": 5,
+     "p50": 16,
+     "p90": 17,
+     "max": 17,
+     "min": 16
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 28,
+     "p90": 28,
+     "max": 28,
+     "min": 28
+    },
+    "timeouts": 0
+   }
+  },
+  "dialogs": {
+   "palette": {
+    "n": 8,
+    "p50": 41,
+    "p90": 43,
+    "max": 43,
+    "min": 27
+   },
+   "/pets add pet": {
+    "n": 8,
+    "p50": 25,
+    "p90": 34,
+    "max": 45,
+    "min": 20
+   },
+   "/shopping new list": {
+    "n": 8,
+    "p50": 29,
+    "p90": 30,
+    "max": 33,
+    "min": 18
+   },
+   "/maintenance add": {
+    "n": 8,
+    "p50": 36,
+    "p90": 45,
+    "max": 48,
+    "min": 28
+   },
+   "/chores add chore": {
+    "n": 8,
+    "p50": 35,
+    "p90": 36,
+    "max": 39,
+    "min": 24
+   }
+  },
+  "idle": {
+   "seconds": 60,
+   "commits": 5,
+   "longTaskMs": 0,
+   "m": {
+    "taskMs": 390,
+    "scriptMs": 21,
+    "layoutMs": 11,
+    "styleMs": 71,
+    "layouts": 380,
+    "styles": 566,
+    "heapMB": 43.8
+   },
+   "frames": {
+    "frames": 102,
+    "fps": 20,
+    "p50": 50,
+    "p95": 66.6,
+    "over33": 93
+   }
+  },
+  "errors": [
+   "tap shopping: TimeoutError: locator.click: Timeout 5000ms exceeded.\nCall log:\n\u001b[2m  - waiting for getByRole('checkbox', { name: /bananas/i }).first()\u001b[22m\n"
+  ]
+ },
+ "A-phone": {
+  "kind": "phone",
+  "tag": "phone",
+  "landing": {
+   "lcp": {
+    "n": 5,
+    "p50": 432,
+    "p90": 792,
+    "max": 792,
+    "min": 416
+   },
+   "fcp": {
+    "n": 5,
+    "p50": 432,
+    "p90": 792,
+    "max": 792,
+    "min": 416
+   },
+   "cls": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "scriptKB": {
+    "n": 5,
+    "p50": 369,
+    "p90": 369,
+    "max": 369,
+    "min": 322
+   }
+  },
+  "cold": {
+   "ready": {
+    "n": 5,
+    "p50": 3928,
+    "p90": 4269,
+    "max": 4269,
+    "min": 3761
+   },
+   "auth": {
+    "n": 5,
+    "p50": 2397,
+    "p90": 2601,
+    "max": 2601,
+    "min": 2311
+   },
+   "lcp": {
+    "n": 5,
+    "p50": 3964,
+    "p90": 4300,
+    "max": 4300,
+    "min": 3788
+   },
+   "scriptKB": {
+    "n": 5,
+    "p50": 747,
+    "p90": 747,
+    "max": 747,
+    "min": 735
+   },
+   "longTaskMs": {
+    "n": 5,
+    "p50": 2022,
+    "p90": 2330,
+    "max": 2330,
+    "min": 1893
+   },
+   "listen": {
+    "n": 5,
+    "p50": 34,
+    "p90": 34,
+    "max": 34,
+    "min": 34
+   },
+   "commits": {
+    "n": 5,
+    "p50": 40,
+    "p90": 41,
+    "max": 41,
+    "min": 38
+   },
+   "timedOut": 0
+  },
+  "warm": {
+   "ready": {
+    "n": 10,
+    "p50": 2193,
+    "p90": 2252,
+    "max": 2311,
+    "min": 2133
+   },
+   "auth": {
+    "n": 10,
+    "p50": 927,
+    "p90": 970,
+    "max": 1001,
+    "min": 853
+   },
+   "lcp": {
+    "n": 10,
+    "p50": 2224,
+    "p90": 2284,
+    "max": 2320,
+    "min": 2156
+   },
+   "cls": {
+    "n": 10,
+    "p50": 580,
+    "p90": 580,
+    "max": 580,
+    "min": 580
+   },
+   "scriptKB": {
+    "n": 10,
+    "p50": 6,
+    "p90": 6,
+    "max": 6,
+    "min": 6
+   },
+   "timedOut": 0
+  },
+  "nav": {
+   "/shopping": {
+    "mode": "client",
+    "first": {
+     "ready": 1071,
+     "visible": 411,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 3,
+     "p50": 683,
+     "p90": 742,
+     "max": 742,
+     "min": 676
+    },
+    "warmVisible": {
+     "n": 3,
+     "p50": 177,
+     "p90": 291,
+     "max": 291,
+     "min": 175
+    },
+    "commits": {
+     "n": 3,
+     "p50": 18,
+     "p90": 19,
+     "max": 19,
+     "min": 18
+    },
+    "longTaskMs": {
+     "n": 3,
+     "p50": 243,
+     "p90": 256,
+     "max": 256,
+     "min": 222
+    },
+    "listen": {
+     "n": 3,
+     "p50": 11,
+     "p90": 11,
+     "max": 11,
+     "min": 11
+    },
+    "timeouts": 0
+   },
+   "/pets": {
+    "mode": "client",
+    "first": {
+     "ready": 506,
+     "visible": 478,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 3,
+     "p50": 265,
+     "p90": 427,
+     "max": 427,
+     "min": 262
+    },
+    "warmVisible": {
+     "n": 3,
+     "p50": 254,
+     "p90": 273,
+     "max": 273,
+     "min": 242
+    },
+    "commits": {
+     "n": 3,
+     "p50": 11,
+     "p90": 11,
+     "max": 11,
+     "min": 9
+    },
+    "longTaskMs": {
+     "n": 3,
+     "p50": 135,
+     "p90": 140,
+     "max": 140,
+     "min": 122
+    },
+    "listen": {
+     "n": 3,
+     "p50": 25,
+     "p90": 25,
+     "max": 25,
+     "min": 25
+    },
+    "timeouts": 0
+   },
+   "/maintenance": {
+    "mode": "hard",
+    "first": {
+     "ready": 1810,
+     "visible": 1437,
+     "scriptKB": 6,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 3,
+     "p50": 1359,
+     "p90": 1373,
+     "max": 1373,
+     "min": 1355
+    },
+    "warmVisible": {
+     "n": 3,
+     "p50": 1095,
+     "p90": 1105,
+     "max": 1105,
+     "min": 1048
+    },
+    "commits": {
+     "n": 3,
+     "p50": 25,
+     "p90": 25,
+     "max": 25,
+     "min": 23
+    },
+    "longTaskMs": {
+     "n": 3,
+     "p50": 435,
+     "p90": 439,
+     "max": 439,
+     "min": 374
+    },
+    "listen": {
+     "n": 3,
+     "p50": 8,
+     "p90": 8,
+     "max": 8,
+     "min": 8
+    },
+    "timeouts": 0
+   },
+   "/chores": {
+    "mode": "client",
+    "first": {
+     "ready": 748,
+     "visible": 728,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 3,
+     "p50": 600,
+     "p90": 629,
+     "max": 629,
+     "min": 533
+    },
+    "warmVisible": {
+     "n": 3,
+     "p50": 578,
+     "p90": 606,
+     "max": 606,
+     "min": 517
+    },
+    "commits": {
+     "n": 3,
+     "p50": 9,
+     "p90": 9,
+     "max": 9,
+     "min": 9
+    },
+    "longTaskMs": {
+     "n": 3,
+     "p50": 272,
+     "p90": 330,
+     "max": 330,
+     "min": 206
+    },
+    "listen": {
+     "n": 3,
+     "p50": 6,
+     "p90": 6,
+     "max": 6,
+     "min": 6
+    },
+    "timeouts": 0
+   },
+   "/calendar": {
+    "mode": "client",
+    "first": {
+     "ready": 319,
+     "visible": 305,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 3,
+     "p50": 262,
+     "p90": 288,
+     "max": 288,
+     "min": 196
+    },
+    "warmVisible": {
+     "n": 3,
+     "p50": 244,
+     "p90": 272,
+     "max": 272,
+     "min": 185
+    },
+    "commits": {
+     "n": 3,
+     "p50": 9,
+     "p90": 10,
+     "max": 10,
+     "min": 7
+    },
+    "longTaskMs": {
+     "n": 3,
+     "p50": 189,
+     "p90": 266,
+     "max": 266,
+     "min": 136
+    },
+    "listen": {
+     "n": 3,
+     "p50": 9,
+     "p90": 9,
+     "max": 9,
+     "min": 8
+    },
+    "timeouts": 0
+   },
+   "/automation": {
+    "mode": "hard",
+    "first": {
+     "ready": 1146,
+     "visible": 127,
+     "scriptKB": 6,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 3,
+     "p50": 1114,
+     "p90": 1123,
+     "max": 1123,
+     "min": 1048
+    },
+    "warmVisible": {
+     "n": 3,
+     "p50": 733,
+     "p90": 796,
+     "max": 796,
+     "min": 719
+    },
+    "commits": {
+     "n": 3,
+     "p50": 27,
+     "p90": 30,
+     "max": 30,
+     "min": 25
+    },
+    "longTaskMs": {
+     "n": 3,
+     "p50": 133,
+     "p90": 135,
+     "max": 135,
+     "min": 95
+    },
+    "listen": {
+     "n": 3,
+     "p50": 6,
+     "p90": 6,
+     "max": 6,
+     "min": 5
+    },
+    "timeouts": 0
+   },
+   "/notifications": {
+    "mode": "hard",
+    "first": {
+     "ready": 350,
+     "visible": 145,
+     "scriptKB": 6,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 3,
+     "p50": 307,
+     "p90": 326,
+     "max": 326,
+     "min": 228
+    },
+    "warmVisible": {
+     "n": 3,
+     "p50": 156,
+     "p90": 159,
+     "max": 159,
+     "min": 101
+    },
+    "commits": {
+     "n": 3,
+     "p50": 10,
+     "p90": 10,
+     "max": 10,
+     "min": 8
+    },
+    "longTaskMs": {
+     "n": 3,
+     "p50": 63,
+     "p90": 65,
+     "max": 65,
+     "min": 51
+    },
+    "listen": {
+     "n": 3,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "timeouts": 0
+   },
+   "/household": {
+    "mode": "hard",
+    "first": {
+     "ready": 1783,
+     "visible": 133,
+     "scriptKB": 6,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 3,
+     "p50": 2055,
+     "p90": 2114,
+     "max": 2114,
+     "min": 1754
+    },
+    "warmVisible": {
+     "n": 3,
+     "p50": 1036,
+     "p90": 1069,
+     "max": 1069,
+     "min": 234
+    },
+    "commits": {
+     "n": 3,
+     "p50": 30,
+     "p90": 31,
+     "max": 31,
+     "min": 26
+    },
+    "longTaskMs": {
+     "n": 3,
+     "p50": 1176,
+     "p90": 1295,
+     "max": 1295,
+     "min": 940
+    },
+    "listen": {
+     "n": 3,
+     "p50": 13,
+     "p90": 13,
+     "max": 13,
+     "min": 13
+    },
+    "timeouts": 0
+   },
+   "/profile": {
+    "mode": "hard",
+    "first": {
+     "ready": 1537,
+     "visible": 143,
+     "scriptKB": 6,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 3,
+     "p50": 1636,
+     "p90": 1689,
+     "max": 1689,
+     "min": 1390
+    },
+    "warmVisible": {
+     "n": 3,
+     "p50": 177,
+     "p90": 209,
+     "max": 209,
+     "min": 156
+    },
+    "commits": {
+     "n": 3,
+     "p50": 34,
+     "p90": 37,
+     "max": 37,
+     "min": 34
+    },
+    "longTaskMs": {
+     "n": 3,
+     "p50": 426,
+     "p90": 509,
+     "max": 509,
+     "min": 391
+    },
+    "listen": {
+     "n": 3,
+     "p50": 7,
+     "p90": 7,
+     "max": 7,
+     "min": 7
+    },
+    "timeouts": 0
+   },
+   "/": {
+    "mode": "client",
+    "first": {
+     "ready": 1337,
+     "visible": 404,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 3,
+     "p50": 978,
+     "p90": 1030,
+     "max": 1030,
+     "min": 932
+    },
+    "warmVisible": {
+     "n": 3,
+     "p50": 264,
+     "p90": 270,
+     "max": 270,
+     "min": 252
+    },
+    "commits": {
+     "n": 3,
+     "p50": 15,
+     "p90": 15,
+     "max": 15,
+     "min": 15
+    },
+    "longTaskMs": {
+     "n": 3,
+     "p50": 377,
+     "p90": 475,
+     "max": 475,
+     "min": 351
+    },
+    "listen": {
+     "n": 3,
+     "p50": 28,
+     "p90": 28,
+     "max": 28,
+     "min": 28
+    },
+    "timeouts": 0
+   }
+  },
+  "dialogs": {
+   "palette": {
+    "n": 8,
+    "p50": 339,
+    "p90": 368,
+    "max": 371,
+    "min": 239
+   },
+   "/pets add pet": {
+    "n": 8,
+    "p50": 264,
+    "p90": 280,
+    "max": 286,
+    "min": 240
+   },
+   "/shopping new list": {
+    "n": 8,
+    "p50": 235,
+    "p90": 244,
+    "max": 271,
+    "min": 191
+   },
+   "/maintenance add": {
+    "n": 8,
+    "p50": 345,
+    "p90": 359,
+    "max": 415,
+    "min": 297
+   },
+   "/chores add chore": {
+    "n": 8,
+    "p50": 275,
+    "p90": 313,
+    "max": 344,
+    "min": 238
+   }
+  },
+  "idle": {
+   "seconds": 60,
+   "commits": 7,
+   "longTaskMs": 58,
+   "m": {
+    "taskMs": 2280,
+    "scriptMs": 138,
+    "layoutMs": 67,
+    "styleMs": 493,
+    "layouts": 464,
+    "styles": 691,
+    "heapMB": 42.9
+   },
+   "frames": {
+    "frames": 222,
+    "fps": 44,
+    "p50": 16.7,
+    "p95": 33.4,
+    "over33": 16
+   }
+  },
+  "errors": [
+   "tap shopping: TimeoutError: locator.click: Timeout 5000ms exceeded.\nCall log:\n\u001b[2m  - waiting for locator('[data-testid=\"shopping-item-bananas\"] [role=checkbox]').first()\u001b[22m\n"
+  ]
+ },
+ "T-tablet": {
+  "pair": {
+   "shellMs": 3222
+  },
+  "relaunch": {
+   "home": {
+    "n": 5,
+    "p50": 1771,
+    "p90": 1826,
+    "max": 1826,
+    "min": 1693
+   },
+   "lcp": {
+    "n": 5,
+    "p50": 224,
+    "p90": 248,
+    "max": 248,
+    "min": 216
+   },
+   "cls": [
+    0.093,
+    0.093,
+    0.093,
+    0.093,
+    0.093
+   ],
+   "scriptKB": {
+    "n": 5,
+    "p50": 6,
+    "p90": 6,
+    "max": 6,
+    "min": 6
+   },
+   "listen": {
+    "n": 5,
+    "p50": 35,
+    "p90": 35,
+    "max": 35,
+    "min": 35
+   },
+   "commits": {
+    "n": 5,
+    "p50": 29,
+    "p90": 29,
+    "max": 29,
+    "min": 28
+   }
+  },
+  "relaunchNoCache": {
+   "home": {
+    "n": 3,
+    "p50": 1772,
+    "p90": 1856,
+    "max": 1856,
+    "min": 1752
+   },
+   "scriptKB": {
+    "n": 3,
+    "p50": 46,
+    "p90": 46,
+    "max": 46,
+    "min": 46
+   },
+   "longTaskMs": {
+    "n": 3,
+    "p50": 443,
+    "p90": 502,
+    "max": 502,
+    "min": 430
+   }
+  },
+  "sections": {
+   "tablet-rail-chores": {
+    "firstMs": 109,
+    "firstScriptKB": 0,
+    "warm": {
+     "n": 5,
+     "p50": 102,
+     "p90": 122,
+     "max": 122,
+     "min": 94
+    },
+    "commits": {
+     "n": 5,
+     "p50": 5,
+     "p90": 5,
+     "max": 5,
+     "min": 5
+    },
+    "longTaskMs": {
+     "n": 6,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "timeouts": 0
+   },
+   "tablet-rail-shopping": {
+    "firstMs": 178,
+    "firstScriptKB": 0,
+    "warm": {
+     "n": 5,
+     "p50": 140,
+     "p90": 152,
+     "max": 152,
+     "min": 121
+    },
+    "commits": {
+     "n": 5,
+     "p50": 9,
+     "p90": 9,
+     "max": 9,
+     "min": 9
+    },
+    "longTaskMs": {
+     "n": 6,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 3,
+     "p90": 3,
+     "max": 3,
+     "min": 3
+    },
+    "timeouts": 0
+   },
+   "tablet-rail-pets": {
+    "firstMs": 143,
+    "firstScriptKB": 0,
+    "warm": {
+     "n": 5,
+     "p50": 108,
+     "p90": 110,
+     "max": 110,
+     "min": 95
+    },
+    "commits": {
+     "n": 5,
+     "p50": 8,
+     "p90": 8,
+     "max": 8,
+     "min": 8
+    },
+    "longTaskMs": {
+     "n": 6,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 12,
+     "p90": 12,
+     "max": 12,
+     "min": 12
+    },
+    "timeouts": 0
+   },
+   "tablet-rail-calendar": {
+    "firstMs": 159,
+    "firstScriptKB": 0,
+    "warm": {
+     "n": 5,
+     "p50": 133,
+     "p90": 145,
+     "max": 145,
+     "min": 130
+    },
+    "commits": {
+     "n": 5,
+     "p50": 5,
+     "p90": 5,
+     "max": 5,
+     "min": 5
+    },
+    "longTaskMs": {
+     "n": 6,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "timeouts": 0
+   },
+   "tablet-more-maintenance": {
+    "firstMs": 213,
+    "firstScriptKB": 0,
+    "warm": {
+     "n": 5,
+     "p50": 118,
+     "p90": 136,
+     "max": 136,
+     "min": 88
+    },
+    "commits": {
+     "n": 5,
+     "p50": 24,
+     "p90": 24,
+     "max": 24,
+     "min": 21
+    },
+    "longTaskMs": {
+     "n": 6,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 4,
+     "p90": 4,
+     "max": 4,
+     "min": 4
+    },
+    "timeouts": 0
+   },
+   "tablet-more-notices": {
+    "firstMs": 130,
+    "firstScriptKB": 0,
+    "warm": {
+     "n": 5,
+     "p50": 160,
+     "p90": 194,
+     "max": 194,
+     "min": 143
+    },
+    "commits": {
+     "n": 5,
+     "p50": 21,
+     "p90": 21,
+     "max": 21,
+     "min": 21
+    },
+    "longTaskMs": {
+     "n": 6,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "timeouts": 0
+   }
+  },
+  "morePopover": {
+   "n": 6,
+   "p50": 44,
+   "p90": 75,
+   "max": 75,
+   "min": 39
+  },
+  "quickAdd": {
+   "n": 8,
+   "p50": 167,
+   "p90": 197,
+   "max": 506,
+   "min": 128
+  },
+  "idleHome": {
+   "seconds": 90,
+   "commits": 7,
+   "m": {
+    "taskMs": 1627,
+    "scriptMs": 173,
+    "layoutMs": 32,
+    "styleMs": 226,
+    "layouts": 320,
+    "styles": 687,
+    "heapMB": 25.5
+   },
+   "frames": {
+    "frames": 127,
+    "fps": 25,
+    "p50": 33.4,
+    "p95": 50,
+    "over33": 57
+   }
+  },
+  "idleAmbient": {
+   "seconds": 60,
+   "commits": 5,
+   "m": {
+    "taskMs": 915,
+    "scriptMs": 117,
+    "layoutMs": 5,
+    "styleMs": 102,
+    "layouts": 8,
+    "styles": 454,
+    "heapMB": 22.1
+   },
+   "frames": {
+    "frames": 136,
+    "fps": 27,
+    "p50": 33.4,
+    "p95": 50,
+    "over33": 46
+   }
+  },
+  "ambient": [
+   {
+    "dismissMs": 33,
+    "homeMs": 33
+   },
+   {
+    "dismissMs": 27,
+    "homeMs": 27
+   },
+   {
+    "dismissMs": 35,
+    "homeMs": 35
+   }
+  ],
+  "heap": [
+   {
+    "label": "paired",
+    "t": 1796236445182,
+    "mb": 22.4,
+    "nodes": 1090,
+    "listeners": 918
+   },
+   {
+    "label": "after-sections",
+    "t": 1796236542332,
+    "mb": 27,
+    "nodes": 922,
+    "listeners": 1102
+   },
+   {
+    "label": "after-idle-home",
+    "t": 1796236639506,
+    "mb": 25.6,
+    "nodes": 895,
+    "listeners": 1277
+   },
+   {
+    "label": "ambient-cycle-0",
+    "t": 1796236706817,
+    "mb": 22.2,
+    "nodes": 936,
+    "listeners": 1174
+   },
+   {
+    "label": "ambient-cycle-1",
+    "t": 1796236736961,
+    "mb": 23.6,
+    "nodes": 985,
+    "listeners": 1508
+   },
+   {
+    "label": "ambient-cycle-2",
+    "t": 1796236767194,
+    "mb": 23.9,
+    "nodes": 1040,
+    "listeners": 1763
+   }
+  ],
+  "errors": []
+ },
+ "A-large-desktop": {
+  "kind": "desktop",
+  "tag": "large-desktop",
+  "landing": {
+   "lcp": null,
+   "fcp": null,
+   "cls": [],
+   "scriptKB": null
+  },
+  "cold": {
+   "ready": {
+    "n": 5,
+    "p50": 3920,
+    "p90": 4172,
+    "max": 4172,
+    "min": 3917
+   },
+   "auth": {
+    "n": 5,
+    "p50": 695,
+    "p90": 742,
+    "max": 742,
+    "min": 636
+   },
+   "lcp": {
+    "n": 5,
+    "p50": 4052,
+    "p90": 4296,
+    "max": 4296,
+    "min": 4048
+   },
+   "scriptKB": {
+    "n": 5,
+    "p50": 1416,
+    "p90": 1645,
+    "max": 1645,
+    "min": 1309
+   },
+   "longTaskMs": {
+    "n": 5,
+    "p50": 1303,
+    "p90": 1455,
+    "max": 1455,
+    "min": 1272
+   },
+   "listen": {
+    "n": 5,
+    "p50": 38,
+    "p90": 38,
+    "max": 38,
+    "min": 38
+   },
+   "commits": {
+    "n": 5,
+    "p50": 39,
+    "p90": 39,
+    "max": 39,
+    "min": 39
+   },
+   "timedOut": 0
+  },
+  "warm": {
+   "ready": {
+    "n": 10,
+    "p50": 3862,
+    "p90": 3890,
+    "max": 3922,
+    "min": 3594
+   },
+   "auth": {
+    "n": 10,
+    "p50": 332,
+    "p90": 349,
+    "max": 355,
+    "min": 287
+   },
+   "lcp": {
+    "n": 10,
+    "p50": 4000,
+    "p90": 4064,
+    "max": 4108,
+    "min": 3664
+   },
+   "cls": {
+    "n": 10,
+    "p50": 205,
+    "p90": 205,
+    "max": 205,
+    "min": 205
+   },
+   "scriptKB": {
+    "n": 10,
+    "p50": 0,
+    "p90": 0,
+    "max": 0,
+    "min": 0
+   },
+   "timedOut": 0
+  },
+  "nav": {
+   "/shopping": {
+    "mode": "client",
+    "first": {
+     "ready": 828,
+     "visible": 248,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 927,
+     "p90": 15062,
+     "max": 15062,
+     "min": 819
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 224,
+     "p90": 265,
+     "max": 265,
+     "min": 35
+    },
+    "commits": {
+     "n": 5,
+     "p50": 18,
+     "p90": 35,
+     "max": 35,
+     "min": 18
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 239,
+     "p90": 468,
+     "max": 468,
+     "min": 57
+    },
+    "listen": {
+     "n": 5,
+     "p50": 15,
+     "p90": 20,
+     "max": 20,
+     "min": 4
+    },
+    "timeouts": 1
+   },
+   "/pets": {
+    "mode": "client",
+    "first": {
+     "ready": 280,
+     "visible": 276,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 587,
+     "p90": 15061,
+     "max": 15061,
+     "min": 511
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 276,
+     "p90": 332,
+     "max": 332,
+     "min": 43
+    },
+    "commits": {
+     "n": 5,
+     "p50": 11,
+     "p90": 16,
+     "max": 16,
+     "min": 11
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 108,
+     "p90": 131,
+     "max": 131,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 25,
+     "p90": 25,
+     "max": 25,
+     "min": 3
+    },
+    "timeouts": 1
+   },
+   "/maintenance": {
+    "mode": "client",
+    "first": {
+     "ready": 585,
+     "visible": 474,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 523,
+     "p90": 15044,
+     "max": 15044,
+     "min": 510
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 422,
+     "p90": 434,
+     "max": 434,
+     "min": 40
+    },
+    "commits": {
+     "n": 5,
+     "p50": 8,
+     "p90": 16,
+     "max": 16,
+     "min": 7
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 150,
+     "p90": 157,
+     "max": 157,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 4,
+     "p90": 7,
+     "max": 7,
+     "min": 4
+    },
+    "timeouts": 1
+   },
+   "/chores": {
+    "mode": "client",
+    "first": {
+     "ready": 370,
+     "visible": 366,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 347,
+     "p90": 15081,
+     "max": 15081,
+     "min": 285
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 300,
+     "p90": 1663,
+     "max": 1663,
+     "min": 41
+    },
+    "commits": {
+     "n": 5,
+     "p50": 8,
+     "p90": 15,
+     "max": 15,
+     "min": 8
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 173,
+     "p90": 662,
+     "max": 662,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 6,
+     "p90": 9,
+     "max": 9,
+     "min": 6
+    },
+    "timeouts": 1
+   },
+   "/calendar": {
+    "mode": "client",
+    "first": {
+     "ready": 311,
+     "visible": 293,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 356,
+     "p90": 15045,
+     "max": 15045,
+     "min": 342
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 343,
+     "p90": 442,
+     "max": 442,
+     "min": 0
+    },
+    "commits": {
+     "n": 5,
+     "p50": 10,
+     "p90": 18,
+     "max": 18,
+     "min": 7
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 214,
+     "p90": 765,
+     "max": 765,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 20,
+     "p90": 20,
+     "max": 20,
+     "min": 4
+    },
+    "timeouts": 1
+   },
+   "/automation": {
+    "mode": "client",
+    "first": {
+     "ready": 377,
+     "visible": 82,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 406,
+     "p90": 1944,
+     "max": 1944,
+     "min": 351
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 229,
+     "p90": 420,
+     "max": 420,
+     "min": 35
+    },
+    "commits": {
+     "n": 5,
+     "p50": 8,
+     "p90": 17,
+     "max": 17,
+     "min": 8
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 105,
+     "p90": 144,
+     "max": 144,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 1,
+     "p90": 1,
+     "max": 1,
+     "min": 1
+    },
+    "timeouts": 0
+   },
+   "/notifications": {
+    "mode": "hard",
+    "first": {
+     "ready": 73,
+     "visible": 49,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 129,
+     "p90": 622,
+     "max": 622,
+     "min": 64
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 40,
+     "p90": 44,
+     "max": 44,
+     "min": 40
+    },
+    "commits": {
+     "n": 5,
+     "p50": 10,
+     "p90": 26,
+     "max": 26,
+     "min": 8
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 1,
+     "p90": 7,
+     "max": 7,
+     "min": 1
+    },
+    "timeouts": 0
+   },
+   "/household": {
+    "mode": "hard",
+    "first": {
+     "ready": 15071,
+     "visible": 45,
+     "scriptKB": 0,
+     "timedOut": true
+    },
+    "warm": {
+     "n": 5,
+     "p50": 561,
+     "p90": 15097,
+     "max": 15097,
+     "min": 364
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 359,
+     "p90": 525,
+     "max": 525,
+     "min": 0
+    },
+    "commits": {
+     "n": 5,
+     "p50": 24,
+     "p90": 29,
+     "max": 29,
+     "min": 17
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 97,
+     "p90": 1003,
+     "max": 1003,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 12,
+     "p90": 13,
+     "max": 13,
+     "min": 3
+    },
+    "timeouts": 2
+   },
+   "/profile": {
+    "mode": "hard",
+    "first": {
+     "ready": 1810,
+     "visible": 40,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 622,
+     "p90": 1666,
+     "max": 1666,
+     "min": 573
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 41,
+     "p90": 42,
+     "max": 42,
+     "min": 39
+    },
+    "commits": {
+     "n": 5,
+     "p50": 34,
+     "p90": 37,
+     "max": 37,
+     "min": 22
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 0,
+     "p90": 0,
+     "max": 0,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 6,
+     "p90": 6,
+     "max": 6,
+     "min": 1
+    },
+    "timeouts": 0
+   },
+   "/": {
+    "mode": "client",
+    "first": {
+     "ready": 362,
+     "visible": 220,
+     "scriptKB": 0,
+     "timedOut": false
+    },
+    "warm": {
+     "n": 5,
+     "p50": 3648,
+     "p90": 3727,
+     "max": 3727,
+     "min": 339
+    },
+    "warmVisible": {
+     "n": 5,
+     "p50": 199,
+     "p90": 317,
+     "max": 317,
+     "min": 190
+    },
+    "commits": {
+     "n": 5,
+     "p50": 19,
+     "p90": 19,
+     "max": 19,
+     "min": 5
+    },
+    "longTaskMs": {
+     "n": 5,
+     "p50": 2007,
+     "p90": 2094,
+     "max": 2094,
+     "min": 0
+    },
+    "listen": {
+     "n": 5,
+     "p50": 32,
+     "p90": 32,
+     "max": 32,
+     "min": 0
+    },
+    "timeouts": 0
+   }
+  },
+  "dialogs": {
+   "palette": {
+    "n": 8,
+    "p50": 50,
+    "p90": 52,
+    "max": 84,
+    "min": 40
+   },
+   "/pets add pet": {
+    "n": 8,
+    "p50": 46,
+    "p90": 47,
+    "max": 55,
+    "min": 29
+   },
+   "/shopping new list": {
+    "n": 8,
+    "p50": 73,
+    "p90": 76,
+    "max": 85,
+    "min": 59
+   },
+   "/maintenance add": {
+    "n": 8,
+    "p50": 468,
+    "p90": 475,
+    "max": 480,
+    "min": 91
+   },
+   "/chores add chore": {
+    "n": 8,
+    "p50": 80,
+    "p90": 85,
+    "max": 94,
+    "min": 51
+   }
+  },
+  "idle": {
+   "seconds": 60,
+   "commits": 5,
+   "longTaskMs": 64,
+   "m": {
+    "taskMs": 505,
+    "scriptMs": 79,
+    "layoutMs": 10,
+    "styleMs": 63,
+    "layouts": 278,
+    "styles": 413,
+    "heapMB": 55.4
+   },
+   "frames": {
+    "frames": 77,
+    "fps": 15,
+    "p50": 66.7,
+    "p95": 83.3,
+    "over33": 76
+   }
+  },
+  "errors": [
+   "tap shopping: TimeoutError: locator.click: Timeout 30000ms exceeded.\nCall log:\n\u001b[2m  - waiting for getByText('Weekly Groceries', { exact: true }).first()\u001b[22m\n"
+  ]
+ },
+ "android-tablet": {
+  "pairShellMs": 4441,
+  "viewport": {
+   "w": 1263,
+   "h": 754,
+   "dpr": 2
+  },
+  "relaunch": {
+   "home": {
+    "n": 5,
+    "p50": 1796,
+    "p90": 2644,
+    "max": 2644,
+    "min": 1332
+   },
+   "lcp": {
+    "n": 5,
+    "p50": 2536,
+    "p90": 2792,
+    "max": 2792,
+    "min": 1156
+   },
+   "cls": [
+    0.074,
+    0.033,
+    0.038,
+    0.034,
+    0.074
+   ],
+   "longTaskMs": {
+    "n": 5,
+    "p50": 61,
+    "p90": 385,
+    "max": 385,
+    "min": 0
+   }
+  },
+  "sections": {
+   "tablet-rail-chores": {
+    "first": 290,
+    "rest": {
+     "n": 4,
+     "p50": 145,
+     "p90": 157,
+     "max": 157,
+     "min": 92
+    }
+   },
+   "tablet-rail-shopping": {
+    "first": 273,
+    "rest": {
+     "n": 4,
+     "p50": 287,
+     "p90": 346,
+     "max": 346,
+     "min": 186
+    }
+   },
+   "tablet-rail-pets": {
+    "first": 135,
+    "rest": {
+     "n": 4,
+     "p50": 144,
+     "p90": 161,
+     "max": 161,
+     "min": 107
+    }
+   },
+   "tablet-rail-calendar": {
+    "first": 204,
+    "rest": {
+     "n": 4,
+     "p50": 187,
+     "p90": 235,
+     "max": 235,
+     "min": 151
+    }
+   }
+  },
+  "idleHome": {
+   "seconds": 60,
+   "commits": 6,
+   "m": {
+    "taskMs": 10564,
+    "scriptMs": 106,
+    "layoutMs": 232,
+    "styleMs": 1398,
+    "layouts": 2483,
+    "styles": 3765,
+    "heapMB": 25.2
+   },
+   "frames": {
+    "frames": 602,
+    "fps": 60,
+    "p50": 16.7,
+    "p95": 16.8,
+    "over33": 0
+   }
+  },
+  "idleAmbient": {
+   "seconds": 30,
+   "m": {
+    "taskMs": 1055,
+    "scriptMs": 47,
+    "layoutMs": 0,
+    "styleMs": 100,
+    "layouts": 0,
+    "styles": 391,
+    "heapMB": 26
+   },
+   "frames": {
+    "frames": 599,
+    "fps": 60,
+    "p50": 16.7,
+    "p95": 16.8,
+    "over33": 1
+   }
+  },
+  "ambientWake": [
+   24,
+   26,
+   19
+  ],
+  "heap": [
+   {
+    "label": "paired",
+    "mb": 23.8,
+    "nodes": 920,
+    "listeners": 1152
+   },
+   {
+    "label": "after-idle-home",
+    "mb": 24.8,
+    "nodes": 836,
+    "listeners": 835
+   },
+   {
+    "label": "ambient-0",
+    "mb": 25.3,
+    "nodes": 883,
+    "listeners": 869
+   },
+   {
+    "label": "ambient-1",
+    "mb": 26.1,
+    "nodes": 930,
+    "listeners": 1158
+   },
+   {
+    "label": "ambient-2",
+    "mb": 27.3,
+    "nodes": 977,
+    "listeners": 1460
+   }
+  ],
+  "errors": []
+ },
+ "android-idle": {
+  "note": "Android emulator HHTablet, 2026-12-02; outputs of anims.mjs, idleAndroid.mjs, burst.mjs and prof.mjs",
+  "idleWindows10s": [
+   {
+    "t": 10,
+    "l": 36.7,
+    "s": 66.1,
+    "task": 24,
+    "anims": 10
+   },
+   {
+    "t": 20,
+    "l": 40.6,
+    "s": 64.6,
+    "task": 16,
+    "anims": 10
+   },
+   {
+    "t": 30,
+    "l": 45.8,
+    "s": 63,
+    "task": 21,
+    "anims": 10
+   },
+   {
+    "t": 40,
+    "l": 46.4,
+    "s": 63.8,
+    "task": 20,
+    "anims": 10
+   },
+   {
+    "t": 50,
+    "l": 33.1,
+    "s": 62.7,
+    "task": 20,
+    "anims": 10
+   },
+   {
+    "t": 60,
+    "l": 41.6,
+    "s": 63.4,
+    "task": 16,
+    "anims": 10
+   },
+   {
+    "t": 70,
+    "l": 47.1,
+    "s": 64.4,
+    "task": 16,
+    "anims": 10
+   },
+   {
+    "t": 80,
+    "l": 12.4,
+    "s": 23.2,
+    "task": 6,
+    "anims": 6
+   },
+   {
+    "t": 90,
+    "l": 0,
+    "s": 13.2,
+    "task": 4,
+    "anims": 6
+   }
+  ],
+  "animationsEarly": [
+   "glow-pulse [opacity] 1600ms infinite on SVG circle.twinkle x4",
+   "pet-walk [transform] 24000ms x3 on SVG g.petWalk x4",
+   "sparkle-in x2 (1 iteration)",
+   "soft-pulse [transform,opacity] 1800ms x3 on lucide refrigerator icon"
+  ],
+  "animationsLate": [
+   "glow-pulse x4 infinite",
+   "sparkle-in x2 (finished)"
+  ],
+  "pauseTestAfterPetsStopped": {
+   "running": {
+    "layoutsPerSec": 0,
+    "stylesPerSec": 12.4,
+    "taskPct": 4
+   },
+   "paused": {
+    "layoutsPerSec": 0.1,
+    "stylesPerSec": 0.7,
+    "taskPct": 0
+   }
+  },
+  "cpuProfile5sDuringPetWalk": "4220 ms idle, 1045 ms (program) = rendering work, app JS under 20 ms",
+  "largeDashboardProfileTopSelf": "972ms+455ms+156ms+99ms+54ms+50ms+29ms... in Firestore SDK chunk 3s1ludsiv71rz.js (sorted map: isNumericId, comparator, inorderTraversal, fixUp)"
+ }
+}
