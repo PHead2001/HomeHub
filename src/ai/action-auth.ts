@@ -1,9 +1,9 @@
 import 'server-only';
 
 import type { HouseholdPermission, HouseholdRole } from '@/lib/types';
-import { adminAuth, adminDb } from '@/lib/server/firebase-admin';
+import { exceedsPayloadBudget } from '@/lib/payload-budget';
+import { AuthorizationError, authorizeMember, type PermissionRequirement } from '@/lib/server/auth';
 import { HomeHubAiError, type AiActionResult, toAiActionFailure } from '@/ai/errors';
-import { resolveHouseholdAuthority } from '@/ai/household-authority';
 import { consumeAiQuota } from '@/lib/server/ai-quota';
 
 export type AiActionContext = {
@@ -31,41 +31,23 @@ globalGuardState.__homeHubAiInFlight = inFlight;
 globalGuardState.__homeHubAiRequestWindows = requestWindows;
 
 /** One permission, or a list of which the member needs at least one. */
-export type AiActionPermission = HouseholdPermission | readonly HouseholdPermission[];
+export type AiActionPermission = PermissionRequirement;
 
+/**
+ * Personal authorization for feature and AI server actions: `authorizeMember`
+ * (src/lib/server/auth.ts; revocation-aware, audit 3 HH-04 / EH-10), with its refusals as
+ * `HomeHubAiError` codes (`unauthenticated`, `forbidden`, `unavailable`).
+ */
 export const authorizeHouseholdAction = async (
   context: AiActionContext,
   permission?: AiActionPermission
 ): Promise<AuthorizedHouseholdUser> => {
-  if (!context?.idToken || !context.householdId) throw new HomeHubAiError('unauthenticated');
-
-  let decodedToken;
   try {
-    decodedToken = await adminAuth.verifyIdToken(context.idToken);
-  } catch {
-    throw new HomeHubAiError('unauthenticated');
+    return await authorizeMember(context, permission);
+  } catch (error) {
+    if (error instanceof AuthorizationError) throw new HomeHubAiError(error.code, { cause: error });
+    throw error;
   }
-
-  const email = typeof decodedToken.email === 'string' ? decodedToken.email : '';
-  if (!email) throw new HomeHubAiError('unauthenticated');
-
-  const householdRef = adminDb.collection('households').doc(context.householdId);
-  const memberRef = householdRef.collection('members').doc(decodedToken.uid);
-  const [householdSnapshot, memberSnapshot] = await Promise.all([
-    householdRef.get(),
-    memberRef.get(),
-  ]);
-
-  if (!householdSnapshot.exists) throw new HomeHubAiError('forbidden');
-
-  const authority = resolveHouseholdAuthority({ uid: decodedToken.uid, member: memberSnapshot.data() });
-  if (permission !== undefined) {
-    const anyOf: readonly HouseholdPermission[] = typeof permission === 'string' ? [permission] : permission;
-    // An empty list grants nothing.
-    if (!anyOf.some(name => authority.permissions[name])) throw new HomeHubAiError('forbidden');
-  }
-
-  return { uid: decodedToken.uid, email, householdId: context.householdId, ...authority };
 };
 
 const runGuarded = async <T>(
@@ -103,40 +85,7 @@ const runGuarded = async <T>(
  */
 export const MAX_AI_ACTION_PAYLOAD_BYTES = 64 * 1024;
 
-/**
- * True when the payload's size (roughly its JSON size) exceeds `budget`. Walks the
- * value node by node and stops as soon as the running total passes the budget, so
- * the work is bounded by the budget itself: every node visited adds at least one
- * unit. Shared references (which Server Actions can transport) and cycles are
- * counted each time they are reached, as JSON would expand them, but never
- * materialized, so a tiny request cannot make this check allocate a large string.
- */
-export const exceedsPayloadBudget = (value: unknown, budget: number): boolean => {
-  let total = 0;
-  const stack: unknown[] = [value];
-  while (stack.length > 0) {
-    const node = stack.pop();
-    total += 1;
-    if (typeof node === 'string') total += node.length;
-    else if (typeof node === 'number' || typeof node === 'bigint') total += 8;
-    else if (node !== null && typeof node === 'object') {
-      if (Array.isArray(node)) {
-        for (let index = node.length - 1; index >= 0; index -= 1) {
-          stack.push(node[index]);
-          if (total + stack.length > budget) return true;
-        }
-      } else {
-        for (const key of Object.keys(node)) {
-          total += key.length + 1;
-          stack.push((node as Record<string, unknown>)[key]);
-          if (total + stack.length > budget) return true;
-        }
-      }
-    }
-    if (total > budget) return true;
-  }
-  return false;
-};
+export { exceedsPayloadBudget } from '@/lib/payload-budget';
 
 export const executeAuthorizedAiAction = async <T>({
   context,

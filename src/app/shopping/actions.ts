@@ -51,7 +51,8 @@ export async function deleteShoppingList(input: { idToken: string; householdId: 
     }
     return { ok: true };
   } catch (error) {
-    if (error instanceof HomeHubAiError) {
+    // A sign-in check that could not run (`unavailable`) is "try again", never "not allowed".
+    if (error instanceof HomeHubAiError && error.code !== 'unavailable') {
       return failure(error.code === 'unauthenticated' ? 'unauthenticated' : 'forbidden');
     }
     console.error('Deleting a shopping list failed', error);
@@ -84,7 +85,10 @@ const TRIP_MESSAGES: Record<TripActionFailureCode, string> = {
 const tripFailure = (code: TripActionFailureCode): TripActionFailure => ({ ok: false, code, message: TRIP_MESSAGES[code] });
 
 const tripCatch = (error: unknown, what: string): TripActionFailure => {
-  if (error instanceof HomeHubAiError) return tripFailure(error.code === 'unauthenticated' ? 'unauthenticated' : 'forbidden');
+  if (error instanceof HomeHubAiError) {
+    if (error.code === 'unavailable') return tripFailure('unavailable');
+    return tripFailure(error.code === 'unauthenticated' ? 'unauthenticated' : 'forbidden');
+  }
   if (error instanceof TripRefused) return tripFailure(error.code);
   console.error(what, error);
   return tripFailure('unavailable');

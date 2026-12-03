@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { Timestamp } from 'firebase-admin/firestore';
 import { adminAuth, adminDb } from '@/lib/server/firebase-admin';
 import type { DecodedIdToken } from 'firebase-admin/auth';
-import { exceedsPayloadBudget } from '@/ai/action-auth';
+import { exceedsPayloadBudget } from '@/lib/payload-budget';
 import { effectivePermissions } from '@/lib/household-policy';
 import {
   isDeviceCapability,

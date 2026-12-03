@@ -51,7 +51,8 @@ export async function deletePetAction(input: { idToken: string; householdId: str
     });
     return { ok: true, status: outcome.status };
   } catch (error) {
-    if (error instanceof HomeHubAiError) return failure(error.code === 'unauthenticated' ? 'unauthenticated' : 'forbidden');
+    // A sign-in check that could not run (`unavailable`) falls through to "try again".
+    if (error instanceof HomeHubAiError && error.code !== 'unavailable') return failure(error.code === 'unauthenticated' ? 'unauthenticated' : 'forbidden');
     if (error instanceof PetDeleteIncomplete) console.error('Deleting a pet left documents behind after every pass');
     else console.error('Deleting a pet failed', error);
     if (householdId && isPetId(input?.petId) && (await petDeletePending(adminDb, householdId, input.petId).catch(() => false))) {

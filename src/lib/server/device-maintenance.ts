@@ -3,7 +3,7 @@ import 'server-only';
 import { adminDb, adminStorageBucket } from '@/lib/server/firebase-admin';
 import { deleteMaintenanceRecordCascade, type MaintenanceDeleteTargetType, type MaintenanceFileBucket } from '@/lib/server/maintenance-delete';
 import { publicDisplayName } from '@/lib/member-directory';
-import { exceedsPayloadBudget } from '@/ai/action-auth';
+import { exceedsPayloadBudget } from '@/lib/payload-budget';
 import { withoutEmails } from '@/lib/devices/without-emails';
 import { authorizeDeviceAction, DEVICE_REQUEST_MAX_BYTES, type DeviceAuthority } from '@/lib/server/device-gate';
 import { DeviceActionError } from '@/lib/server/device-errors';

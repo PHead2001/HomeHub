@@ -1,0 +1,110 @@
+import 'server-only';
+
+import type { DecodedIdToken } from 'firebase-admin/auth';
+import { adminAuth, adminDb } from '@/lib/server/firebase-admin';
+import { classifyVerifyError } from '@/lib/devices/verify-errors';
+import { resolveMemberAuthority, type MemberAuthority } from '@/lib/member-authority';
+import type { HouseholdPermission } from '@/lib/types';
+
+// Personal (signed-in person) authorization for server actions (audit 3 EH-10, HH-04).
+// One verifier for every feature action: the Firebase ID token is checked for revocation
+// (`verifyIdToken(token, true)`), so a signed-out-everywhere, disabled or deleted account
+// is refused at once, as the membership, My Account and tablet paths already were.
+// Household authority then comes from the membership record only. Neutral: no AI imports;
+// `src/ai/action-auth.ts` translates these errors for the AI flows.
+
+export type AuthorizationFailure =
+  /** No token, or a token that is invalid, expired, revoked, or whose user is disabled or gone. */
+  | 'unauthenticated'
+  /** A valid person who is not an approved member, or lacks the permission. */
+  | 'forbidden'
+  /** The verifier itself could not answer (network, quota, internal error): try again later. */
+  | 'unavailable';
+
+export class AuthorizationError extends Error {
+  readonly code: AuthorizationFailure;
+
+  constructor(code: AuthorizationFailure, options?: { cause?: unknown }) {
+    super(code === 'unauthenticated'
+      ? 'Your sign-in could not be verified. Please sign in again.'
+      : code === 'forbidden'
+        ? 'You do not have permission to do that in this household.'
+        : 'Your sign-in could not be checked right now. Please try again in a moment.', options);
+    this.name = 'AuthorizationError';
+    this.code = code;
+  }
+}
+
+/** `adminAuth.verifyIdToken`, injectable so tests can simulate expiry and verifier outages. */
+export type IdTokenVerifier = (idToken: string, checkRevoked: boolean) => Promise<DecodedIdToken>;
+
+const verifyWithAdmin: IdTokenVerifier = (idToken, checkRevoked) => adminAuth.verifyIdToken(idToken, checkRevoked);
+
+export type VerifiedPerson = { uid: string; email: string; token: DecodedIdToken };
+
+/**
+ * A signed-in person, from their ID token, with revocation checked (one Auth lookup per
+ * call; no cache, so a revocation is never outlived). A verdict on the credential
+ * (revoked, disabled, deleted, expired, malformed) is `unauthenticated`; a verifier outage
+ * is `unavailable` and never mistaken for a refusal. Wall-tablet tokens carry no email and
+ * are refused here (tablets use the device gate).
+ */
+export const verifyPersonIdToken = async (
+  idToken: unknown,
+  verify: IdTokenVerifier = verifyWithAdmin,
+): Promise<VerifiedPerson> => {
+  if (!idToken || typeof idToken !== 'string') throw new AuthorizationError('unauthenticated');
+  let token: DecodedIdToken;
+  try {
+    token = await verify(idToken, true);
+  } catch (error) {
+    throw new AuthorizationError(classifyVerifyError(error) === 'transient' ? 'unavailable' : 'unauthenticated', { cause: error });
+  }
+  const email = typeof token.email === 'string' ? token.email : '';
+  if (!email) throw new AuthorizationError('unauthenticated');
+  return { uid: token.uid, email, token };
+};
+
+/** One permission, or a list of which the member needs at least one (an empty list grants nothing). */
+export type PermissionRequirement = HouseholdPermission | readonly HouseholdPermission[];
+
+export type AuthorizedMember = MemberAuthority & {
+  uid: string;
+  email: string;
+  householdId: string;
+};
+
+export type MemberContext = { idToken: unknown; householdId: unknown };
+
+/**
+ * A verified person who is an approved, current member of `householdId` and, when
+ * `permission` is given, holds it (or one of the list). The household id is used only after
+ * the person is verified and only to build the member path, so another household is never
+ * reachable by naming it. Refusals: see `AuthorizationFailure`.
+ */
+export const authorizeMember = async (
+  context: MemberContext,
+  permission?: PermissionRequirement,
+  options: { verify?: IdTokenVerifier; nowMs?: number } = {},
+): Promise<AuthorizedMember> => {
+  const householdId = context?.householdId;
+  if (!context?.idToken || typeof householdId !== 'string' || !householdId || householdId.includes('/')) {
+    throw new AuthorizationError('unauthenticated');
+  }
+  const person = await verifyPersonIdToken(context.idToken, options.verify);
+
+  const householdRef = adminDb.collection('households').doc(householdId);
+  const [householdSnapshot, memberSnapshot] = await Promise.all([
+    householdRef.get(),
+    householdRef.collection('members').doc(person.uid).get(),
+  ]);
+  if (!householdSnapshot.exists) throw new AuthorizationError('forbidden');
+
+  const authority = resolveMemberAuthority(person.uid, memberSnapshot.data(), options.nowMs);
+  if (!authority) throw new AuthorizationError('forbidden');
+  if (permission !== undefined) {
+    const anyOf: readonly HouseholdPermission[] = typeof permission === 'string' ? [permission] : permission;
+    if (!anyOf.some(name => authority.permissions[name])) throw new AuthorizationError('forbidden');
+  }
+  return { uid: person.uid, email: person.email, householdId, ...authority };
+};

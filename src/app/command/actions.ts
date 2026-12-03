@@ -18,7 +18,8 @@ const MESSAGES = {
 } as const;
 const failure = (code: keyof typeof MESSAGES): QuickAddUndoResult => ({ ok: false, code, message: MESSAGES[code] });
 const caught = (error: unknown, what: string): QuickAddUndoResult => {
-  if (error instanceof HomeHubAiError) return failure(error.code === 'unauthenticated' ? 'unauthenticated' : 'forbidden');
+  // A sign-in check that could not run (`unavailable`) is "try again", never "not allowed".
+  if (error instanceof HomeHubAiError && error.code !== 'unavailable') return failure(error.code === 'unauthenticated' ? 'unauthenticated' : 'forbidden');
   console.error(what, error);
   return failure('unavailable');
 };
