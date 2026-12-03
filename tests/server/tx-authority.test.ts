@@ -157,6 +157,15 @@ describe('authority is re-checked inside the committing transaction (HH-03)', ()
     assert.equal((await house.collection('maintenance-deletions').get()).size, 0);
   });
 
+  test('a re-check can require more than the authorizing permission (all of them, Codex review)', async () => {
+    await member(SAM.uid).set({ permissions: { 'maintenance.edit': true, 'maintenance.createLogs': true } }, { merge: true });
+    const user = await authorizedThen('maintenance.edit', () => member(SAM.uid).set({ permissions: { 'maintenance.createLogs': false } }, { merge: true }));
+    // The first permission is still held, so the plain re-check passes...
+    await adminDb.runTransaction(async tx => { await user.recheck(tx); });
+    // ...but an action that needs both refuses.
+    await refused(adminDb.runTransaction(async tx => { await user.recheck(tx, ['maintenance.edit', 'maintenance.createLogs']); }));
+  });
+
   test('the AI-module wrapper refuses with HomeHubAiError(forbidden)', async () => {
     const user = await authorizeHouseholdAction(samContext(), 'chores.complete');
     await removeSam();

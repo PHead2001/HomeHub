@@ -108,7 +108,12 @@ export async function putAwayAndClear(input: { idToken: string; householdId: str
     const trip = parseTripInput(input);
     if (!trip) return tripFailure('invalid_input');
     if (trip.mode === 'putAwayAndClear' && !user.permissions['shopping.delete']) return tripFailure('forbidden');
-    const summary = await applyTrip(adminDb, { householdId: user.householdId, uid: user.uid, input: trip, nowMs: Date.now(), authorize: user.recheck });
+    // HH-03: clearing items also needs shopping.delete, so the in-transaction re-check requires it too.
+    const extra = trip.mode === 'putAwayAndClear' ? ['shopping.delete' as const] : [];
+    const summary = await applyTrip(adminDb, {
+      householdId: user.householdId, uid: user.uid, input: trip, nowMs: Date.now(),
+      authorize: (tx) => user.recheck(tx, extra),
+    });
     return { ok: true, trip: summary };
   } catch (error) {
     return tripCatch(error, 'Putting a trip away failed');

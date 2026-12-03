@@ -5,7 +5,6 @@ import { adminAuth, adminDb } from '@/lib/server/firebase-admin';
 import { classifyVerifyError } from '@/lib/devices/verify-errors';
 import { resolveMemberAuthority, type MemberAuthority } from '@/lib/member-authority';
 import type { HouseholdPermission } from '@/lib/types';
-import type { TxAuthorityCheck } from '@/lib/server/operation-context';
 
 // Personal (signed-in person) authorization for server actions (audit 3 EH-10, HH-04).
 // One verifier for every feature action: the Firebase ID token is checked for revocation
@@ -78,8 +77,15 @@ export type AuthorizedMember = MemberAuthority & {
    * every transaction that writes on this member's behalf, so a removal, pause or permission
    * change that commits before the write is honored. Throws `AuthorizationError('forbidden')`.
    */
-  recheck: TxAuthorityCheck;
+  recheck: MemberRecheck;
 };
+
+/**
+ * A member's in-transaction re-check: the original requirement, plus every permission in
+ * `alsoRequire` (all of them; for actions that need more than one, such as completing a
+ * maintenance schedule). Assignable to `TxAuthorityCheck`.
+ */
+export type MemberRecheck = (tx: FirebaseFirestore.Transaction, alsoRequire?: readonly HouseholdPermission[]) => Promise<void>;
 
 export type MemberContext = { idToken: unknown; householdId: unknown };
 
@@ -109,8 +115,9 @@ export const authorizeMember = async (
 
   const authority = grantedAuthority(person.uid, memberSnapshot.data(), permission, options.nowMs);
   const memberRef = householdRef.collection('members').doc(person.uid);
-  const recheck: TxAuthorityCheck = async (tx) => {
-    grantedAuthority(person.uid, (await tx.get(memberRef)).data(), permission);
+  const recheck: MemberRecheck = async (tx, alsoRequire = []) => {
+    const current = grantedAuthority(person.uid, (await tx.get(memberRef)).data(), permission);
+    if (!alsoRequire.every(name => current.permissions[name])) throw new AuthorizationError('forbidden');
   };
   return { uid: person.uid, email: person.email, householdId, ...authority, recheck };
 };

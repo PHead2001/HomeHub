@@ -2,8 +2,7 @@ import 'server-only';
 
 import type { HouseholdPermission, HouseholdRole } from '@/lib/types';
 import { exceedsPayloadBudget } from '@/lib/payload-budget';
-import { AuthorizationError, authorizeMember, type PermissionRequirement } from '@/lib/server/auth';
-import type { TxAuthorityCheck } from '@/lib/server/operation-context';
+import { AuthorizationError, authorizeMember, type MemberRecheck, type PermissionRequirement } from '@/lib/server/auth';
 import { HomeHubAiError, type AiActionResult, toAiActionFailure } from '@/ai/errors';
 import { consumeAiQuota } from '@/lib/server/ai-quota';
 
@@ -19,7 +18,7 @@ export type AuthorizedHouseholdUser = {
   role: HouseholdRole;
   permissions: Record<HouseholdPermission, boolean>;
   /** In-transaction re-check of this authority (audit 3 HH-03); refuses with `HomeHubAiError('forbidden')`. */
-  recheck: TxAuthorityCheck;
+  recheck: MemberRecheck;
 };
 
 type AiGuardState = typeof globalThis & {
@@ -54,9 +53,9 @@ export const authorizeHouseholdAction = async (
   const { recheck } = member;
   return {
     ...member,
-    recheck: async (tx) => {
+    recheck: async (tx, alsoRequire) => {
       try {
-        await recheck(tx);
+        await recheck(tx, alsoRequire);
       } catch (error) {
         throw asAiError(error);
       }

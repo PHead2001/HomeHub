@@ -102,7 +102,9 @@ const run = async <T>(
     const permissions = required(payload);
     const user = await authorizeHouseholdAction({ idToken: context?.idToken, householdId: context?.householdId }, permissions[0]);
     if (!permissions.every(permission => user.permissions[permission])) return failure('forbidden');
-    return { ok: true, data: JSON.parse(JSON.stringify(await task(user))) as T };
+    // HH-03: the in-transaction re-check requires every one of them, not only the first.
+    const scoped: AuthorizedHouseholdUser = { ...user, recheck: (tx, alsoRequire = []) => user.recheck(tx, [...permissions, ...alsoRequire]) };
+    return { ok: true, data: JSON.parse(JSON.stringify(await task(scoped))) as T };
   } catch (error) {
     if (error instanceof HomeHubAiError) return failure(error.code === 'unauthenticated' ? 'unauthenticated' : error.code === 'forbidden' ? 'forbidden' : 'failed');
     if (error instanceof MaintenanceOperationError) return failure(error.code);
@@ -155,7 +157,13 @@ export async function saveMaintenanceLog(input: Context & { save: SaveInput }): 
     input?.save,
     save => ((save as SaveInput).id ? EDIT : ['maintenance.createLogs']),
     // The reading raises the vehicle's odometer only for members who may edit vehicles.
-    user => saveMaintenanceLogAs(adminDb, user.householdId, input.save, contextOf(user), { applyVehicleReading: Boolean(user.permissions['maintenance.edit']) }),
+    user => {
+      // Updating the vehicle's reading needs maintenance.edit; when the save will do that, the
+      // in-transaction re-check requires it too (HH-03), so losing it mid-request writes nothing.
+      const applyVehicleReading = Boolean(user.permissions['maintenance.edit']);
+      const checked = applyVehicleReading ? { ...user, recheck: (tx: FirebaseFirestore.Transaction, also: readonly HouseholdPermission[] = []) => user.recheck(tx, ['maintenance.edit', ...also]) } : user;
+      return saveMaintenanceLogAs(adminDb, user.householdId, input.save, contextOf(checked), { applyVehicleReading });
+    },
   );
 }
 
