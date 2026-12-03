@@ -3,6 +3,7 @@ import 'server-only';
 import type { HouseholdPermission, HouseholdRole } from '@/lib/types';
 import { exceedsPayloadBudget } from '@/lib/payload-budget';
 import { AuthorizationError, authorizeMember, type PermissionRequirement } from '@/lib/server/auth';
+import type { TxAuthorityCheck } from '@/lib/server/operation-context';
 import { HomeHubAiError, type AiActionResult, toAiActionFailure } from '@/ai/errors';
 import { consumeAiQuota } from '@/lib/server/ai-quota';
 
@@ -17,6 +18,8 @@ export type AuthorizedHouseholdUser = {
   householdId: string;
   role: HouseholdRole;
   permissions: Record<HouseholdPermission, boolean>;
+  /** In-transaction re-check of this authority (audit 3 HH-03); refuses with `HomeHubAiError('forbidden')`. */
+  recheck: TxAuthorityCheck;
 };
 
 type AiGuardState = typeof globalThis & {
@@ -42,13 +45,27 @@ export const authorizeHouseholdAction = async (
   context: AiActionContext,
   permission?: AiActionPermission
 ): Promise<AuthorizedHouseholdUser> => {
+  let member;
   try {
-    return await authorizeMember(context, permission);
+    member = await authorizeMember(context, permission);
   } catch (error) {
-    if (error instanceof AuthorizationError) throw new HomeHubAiError(error.code, { cause: error });
-    throw error;
+    throw asAiError(error);
   }
+  const { recheck } = member;
+  return {
+    ...member,
+    recheck: async (tx) => {
+      try {
+        await recheck(tx);
+      } catch (error) {
+        throw asAiError(error);
+      }
+    },
+  };
 };
+
+const asAiError = (error: unknown) =>
+  error instanceof AuthorizationError ? new HomeHubAiError(error.code, { cause: error }) : error;
 
 const runGuarded = async <T>(
   user: AuthorizedHouseholdUser,

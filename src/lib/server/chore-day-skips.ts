@@ -1,5 +1,6 @@
 import 'server-only';
 
+import type { TxAuthorityCheck } from '@/lib/server/operation-context';
 import { randomUUID } from 'node:crypto';
 import { Timestamp, type Firestore } from 'firebase-admin/firestore';
 import { householdToday, isChoreDocId } from '@/lib/chores/completion';
@@ -69,11 +70,12 @@ const readItems = (value: unknown): SkipItem[] => {
 
 export type SkipOutcome = { opId: string; skipped: number; deleted: number; kept: number };
 
-export async function skipChoreDays(db: Firestore, householdId: string, input: { items: unknown }, actorUid: string, now = new Date()): Promise<SkipOutcome> {
+export async function skipChoreDays(db: Firestore, householdId: string, input: { items: unknown }, actorUid: string, now = new Date(), authorize?: TxAuthorityCheck): Promise<SkipOutcome> {
   if (!isDocId(householdId) || !actorUid) throw new ChoreSkipError('invalid');
   const items = readItems(input?.items);
   const house = db.collection('households').doc(householdId);
   return db.runTransaction(async (tx) => {
+    await authorize?.(tx);
     const home = await tx.get(house);
     if (!home.exists || home.get('deletingAt')) throw new ChoreSkipError('not-found');
     const today = householdToday(now, safeTimeZone(home.get('timeZone')));
@@ -155,10 +157,11 @@ export async function skipChoreDays(db: Firestore, householdId: string, input: {
 
 export type UnskipOutcome = { restored: number; regenerate: number };
 
-export async function undoSkipChoreDays(db: Firestore, householdId: string, input: { opId: unknown }, actorUid: string, now = new Date()): Promise<UnskipOutcome> {
+export async function undoSkipChoreDays(db: Firestore, householdId: string, input: { opId: unknown }, actorUid: string, now = new Date(), authorize?: TxAuthorityCheck): Promise<UnskipOutcome> {
   if (!isDocId(householdId) || !actorUid) throw new ChoreSkipError('invalid');
   const house = db.collection('households').doc(householdId);
   return db.runTransaction(async (tx) => {
+    await authorize?.(tx);
     const op = await readCalendarOp(tx, house, input?.opId, 'skip', actorUid, now);
     if (!op) throw new ChoreSkipError('invalid');
     const keys = (op.get('keys') as { templateId: string; keys: string[] }[] | undefined) ?? [];

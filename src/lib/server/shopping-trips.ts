@@ -1,5 +1,6 @@
 import 'server-only';
 
+import type { TxAuthorityCheck } from '@/lib/server/operation-context';
 import { FieldValue, Timestamp, type DocumentSnapshot, type Firestore } from 'firebase-admin/firestore';
 import { slugify } from '@/lib/utils';
 import { safeTimeZone } from '../../../functions/src/shared/calendar';
@@ -146,7 +147,7 @@ const usualWrite = (fields: UsualFields) => ({
  */
 export async function applyTrip(
   db: Firestore,
-  { householdId, uid, input, nowMs }: { householdId: string; uid: string; input: TripInput; nowMs: number },
+  { householdId, uid, input, nowMs, authorize }: { householdId: string; uid: string; input: TripInput; nowMs: number; authorize?: TxAuthorityCheck },
 ): Promise<TripSummary> {
   const house = householdRef(db, householdId);
   const listRef = house.collection('shopping-lists').doc(input.listId);
@@ -160,6 +161,7 @@ export async function applyTrip(
   const purchaseIds = [...new Set(input.items.flatMap((choice) => (choice.seen.purchaseOpId ? [choice.seen.purchaseOpId] : [])))];
 
   return db.runTransaction(async (transaction) => {
+    await authorize?.(transaction);
     // --- Reads (all before any write; recomputed on every retry) ---
     const trip = await transaction.get(tripRef);
     if (trip.exists) return summaryOf(input.tripId, trip.data() ?? {}, true);
@@ -348,7 +350,7 @@ const sameTime = (a: unknown, b: unknown) => a instanceof Timestamp && b instanc
  */
 export async function undoTripOnServer(
   db: Firestore,
-  { householdId, uid, tripId, nowMs }: { householdId: string; uid: string; tripId: string; nowMs: number },
+  { householdId, uid, tripId, nowMs, authorize }: { householdId: string; uid: string; tripId: string; nowMs: number; authorize?: TxAuthorityCheck },
 ): Promise<TripUndoSummary> {
   const house = householdRef(db, householdId);
   const trips = house.collection('trips');
@@ -356,6 +358,7 @@ export async function undoTripOnServer(
   const pantry = house.collection('pantry-inventory');
 
   return db.runTransaction(async (transaction) => {
+    await authorize?.(transaction);
     const trip = await transaction.get(tripRef);
     if (!trip.exists) throw new TripRefused('not_found');
     const data = trip.data() ?? {};

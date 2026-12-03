@@ -323,6 +323,7 @@ export async function giveDoseAs(db: Firestore, householdId: string, input: Dose
   const logRef = logs.doc(logId);
   const courseRef = pet.collection('medication-courses').doc(courseId);
   return db.runTransaction(async (tx) => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     if (replay) {
       // The same opId for another pet or course is a different action: never its answer (review S3).
@@ -476,6 +477,7 @@ async function createRecordOnce(
   const pet = house.collection('pets').doc(petId);
   const ref = pet.collection(collection).doc(recordId);
   return db.runTransaction(async (tx) => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     if (replay) {
       if (replay.targetPath !== ref.path) throw new PetFeedingError('conflict');

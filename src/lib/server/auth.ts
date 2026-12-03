@@ -5,6 +5,7 @@ import { adminAuth, adminDb } from '@/lib/server/firebase-admin';
 import { classifyVerifyError } from '@/lib/devices/verify-errors';
 import { resolveMemberAuthority, type MemberAuthority } from '@/lib/member-authority';
 import type { HouseholdPermission } from '@/lib/types';
+import type { TxAuthorityCheck } from '@/lib/server/operation-context';
 
 // Personal (signed-in person) authorization for server actions (audit 3 EH-10, HH-04).
 // One verifier for every feature action: the Firebase ID token is checked for revocation
@@ -72,6 +73,12 @@ export type AuthorizedMember = MemberAuthority & {
   uid: string;
   email: string;
   householdId: string;
+  /**
+   * The same authority re-checked inside a transaction (audit 3 HH-03): call it first in
+   * every transaction that writes on this member's behalf, so a removal, pause or permission
+   * change that commits before the write is honored. Throws `AuthorizationError('forbidden')`.
+   */
+  recheck: TxAuthorityCheck;
 };
 
 export type MemberContext = { idToken: unknown; householdId: unknown };
@@ -100,11 +107,26 @@ export const authorizeMember = async (
   ]);
   if (!householdSnapshot.exists) throw new AuthorizationError('forbidden');
 
-  const authority = resolveMemberAuthority(person.uid, memberSnapshot.data(), options.nowMs);
+  const authority = grantedAuthority(person.uid, memberSnapshot.data(), permission, options.nowMs);
+  const memberRef = householdRef.collection('members').doc(person.uid);
+  const recheck: TxAuthorityCheck = async (tx) => {
+    grantedAuthority(person.uid, (await tx.get(memberRef)).data(), permission);
+  };
+  return { uid: person.uid, email: person.email, householdId, ...authority, recheck };
+};
+
+/** The authority a membership record grants, refusing when it lacks `permission`. */
+const grantedAuthority = (
+  uid: string,
+  member: Record<string, unknown> | undefined,
+  permission: PermissionRequirement | undefined,
+  nowMs?: number,
+): MemberAuthority => {
+  const authority = resolveMemberAuthority(uid, member, nowMs);
   if (!authority) throw new AuthorizationError('forbidden');
   if (permission !== undefined) {
     const anyOf: readonly HouseholdPermission[] = typeof permission === 'string' ? [permission] : permission;
     if (!anyOf.some(name => authority.permissions[name])) throw new AuthorizationError('forbidden');
   }
-  return { uid: person.uid, email: person.email, householdId, ...authority };
+  return authority;
 };

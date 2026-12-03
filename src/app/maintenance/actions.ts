@@ -113,7 +113,7 @@ const run = async <T>(
 
 const contextOf = (user: AuthorizedHouseholdUser) =>
   // The member's name is read from the membership record inside the operation.
-  personalOperationContext({ uid: user.uid, name: '' }, operationNow());
+  personalOperationContext({ uid: user.uid, name: '', recheck: user.recheck }, operationNow());
 
 const COMPLETE: readonly HouseholdPermission[] = ['maintenance.edit', 'maintenance.createLogs'];
 const EDIT: readonly HouseholdPermission[] = ['maintenance.edit'];

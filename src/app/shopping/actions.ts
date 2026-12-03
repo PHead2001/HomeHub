@@ -44,7 +44,7 @@ export async function deleteShoppingList(input: { idToken: string; householdId: 
     const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, 'shopping.delete');
     if (!isListId(input?.listId)) return failure('invalid_input');
     const listRef = adminDb.collection('households').doc(user.householdId).collection('shopping-lists').doc(input.listId);
-    const outcome = await deleteListTree(adminDb, listRef);
+    const outcome = await deleteListTree(adminDb, listRef, { authorize: user.recheck });
     if (outcome === 'incomplete') {
       console.error('Deleting a shopping list left documents behind after every cleanup pass');
       return failure('unavailable');
@@ -108,7 +108,7 @@ export async function putAwayAndClear(input: { idToken: string; householdId: str
     const trip = parseTripInput(input);
     if (!trip) return tripFailure('invalid_input');
     if (trip.mode === 'putAwayAndClear' && !user.permissions['shopping.delete']) return tripFailure('forbidden');
-    const summary = await applyTrip(adminDb, { householdId: user.householdId, uid: user.uid, input: trip, nowMs: Date.now() });
+    const summary = await applyTrip(adminDb, { householdId: user.householdId, uid: user.uid, input: trip, nowMs: Date.now(), authorize: user.recheck });
     return { ok: true, trip: summary };
   } catch (error) {
     return tripCatch(error, 'Putting a trip away failed');
@@ -125,7 +125,7 @@ export async function undoTrip(input: { idToken: string; householdId: string; tr
   try {
     const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, 'shopping.edit');
     if (!isTripId(input?.tripId)) return tripFailure('invalid_input');
-    const undo = await undoTripOnServer(adminDb, { householdId: user.householdId, uid: user.uid, tripId: input.tripId, nowMs: Date.now() });
+    const undo = await undoTripOnServer(adminDb, { householdId: user.householdId, uid: user.uid, tripId: input.tripId, nowMs: Date.now(), authorize: user.recheck });
     return { ok: true, undo };
   } catch (error) {
     return tripCatch(error, 'Undoing a trip failed');

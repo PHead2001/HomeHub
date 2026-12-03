@@ -1,7 +1,7 @@
 'use server';
 
 import { Timestamp } from 'firebase-admin/firestore';
-import { authorizeHouseholdAction } from '@/ai/action-auth';
+import { authorizeHouseholdAction, type AuthorizedHouseholdUser } from '@/ai/action-auth';
 import { HomeHubAiError } from '@/ai/errors';
 import { adminDb } from '@/lib/server/firebase-admin';
 import { runHouseholdReminders } from '@functions/reminders';
@@ -57,7 +57,7 @@ type ChoreActionContext = { idToken: string; householdId: string };
 
 const runChoreAction = async <T>(
   context: ChoreActionContext,
-  task: (user: { uid: string; email: string; householdId: string; displayName?: string }) => Promise<T>,
+  task: (user: AuthorizedHouseholdUser & { displayName?: string }) => Promise<T>,
 ): Promise<ChoreActionResult<T>> => {
   try {
     const user = await authorizeHouseholdAction({ idToken: context?.idToken, householdId: context?.householdId }, 'chores.complete');
@@ -76,19 +76,19 @@ const runChoreAction = async <T>(
 export async function completeChores(input: ChoreActionContext & { choreIds: string[]; completeSubTasks?: boolean }) {
   // The personal path: the verified caller as the operation's actor, no device hooks.
   return runChoreAction(input, user => completeChoresAs(adminDb, user.householdId, input,
-    personalOperationContext({ uid: user.uid, name: user.displayName ?? '' }, upkeepNow())));
+    personalOperationContext({ uid: user.uid, name: user.displayName ?? '', recheck: user.recheck }, upkeepNow())));
 }
 
 /** Undoes one completion, only while `completionId` is still its current completion. */
 export async function undoChoreCompletion(input: ChoreActionContext & { choreId: string; completionId: string; restoreSubTasks?: SubTaskRestore | null }) {
   // The same people who may reopen it (CH-6).
-  return runChoreAction(input, user => undoChoreCompletionAs(adminDb, user.householdId, input, undefined, { uid: user.uid, email: user.email }));
+  return runChoreAction(input, user => undoChoreCompletionAs(adminDb, user.householdId, input, undefined, { uid: user.uid, email: user.email, authorize: user.recheck }));
 }
 
 /** Reopens a completed chore (it changes points, so it runs on the server). */
 export async function reopenChore(input: ChoreActionContext & { choreId: string }) {
   // Only the completer, the assignee or a member who may edit chores (CH-6).
-  return runChoreAction(input, user => reopenChoreAs(adminDb, user.householdId, input, { uid: user.uid, email: user.email }));
+  return runChoreAction(input, user => reopenChoreAs(adminDb, user.householdId, input, { uid: user.uid, email: user.email, authorize: user.recheck }));
 }
 
 /* -------------------------------------------------------------------------- */
@@ -100,7 +100,7 @@ export type PlannedMoveResult<T> = { ok: true; data: T } | { ok: false; code: 'u
 const runCalendarAction = async <T>(
   context: ChoreActionContext,
   permission: 'chores.edit' | 'chores.delete',
-  task: (user: { uid: string; householdId: string }) => Promise<T>,
+  task: (user: AuthorizedHouseholdUser) => Promise<T>,
 ): Promise<PlannedMoveResult<T>> => {
   try {
     const user = await authorizeHouseholdAction({ idToken: context?.idToken, householdId: context?.householdId }, permission);
@@ -117,22 +117,22 @@ const runCalendarAction = async <T>(
 
 /** Moves a planned (not yet generated) day of a repeating chore to `toDay` (CA-15); needs chores.edit, as moving any chore does. */
 export async function movePlannedChore(input: ChoreActionContext & { templateId: string; roomId: string; day: string; toDay: string }) {
-  return runCalendarAction(input, 'chores.edit', user => movePlannedOccurrence(adminDb, user.householdId, input, upkeepNow(), user.uid));
+  return runCalendarAction(input, 'chores.edit', user => movePlannedOccurrence(adminDb, user.householdId, input, upkeepNow(), user.uid, user.recheck));
 }
 
 /** Undo of `movePlannedChore`, by the move's `opId` only (the caller's own move, review finding 1). */
 export async function undoPlannedChoreMove(input: ChoreActionContext & { opId: string }) {
-  return runCalendarAction(input, 'chores.edit', user => undoPlannedMove(adminDb, user.householdId, { opId: input?.opId }, user.uid, upkeepNow()));
+  return runCalendarAction(input, 'chores.edit', user => undoPlannedMove(adminDb, user.householdId, { opId: input?.opId }, user.uid, upkeepNow(), user.recheck));
 }
 
 /** Skips days of repeating chores (CA-27); needs chores.delete, the rules' skip permission. */
 export async function skipChoreDaysAction(input: ChoreActionContext & { items: { templateId: string; key: string; choreId?: string }[] }) {
-  return runCalendarAction(input, 'chores.delete', user => skipChoreDays(adminDb, user.householdId, { items: input?.items }, user.uid, upkeepNow()));
+  return runCalendarAction(input, 'chores.delete', user => skipChoreDays(adminDb, user.householdId, { items: input?.items }, user.uid, upkeepNow(), user.recheck));
 }
 
 /** Undo of `skipChoreDaysAction`, by its `opId` only: restores the deleted days while they are free. */
 export async function undoSkipChoreDaysAction(input: ChoreActionContext & { opId: string }) {
-  return runCalendarAction(input, 'chores.delete', user => undoSkipChoreDays(adminDb, user.householdId, { opId: input?.opId }, user.uid, upkeepNow()));
+  return runCalendarAction(input, 'chores.delete', user => undoSkipChoreDays(adminDb, user.householdId, { opId: input?.opId }, user.uid, upkeepNow(), user.recheck));
 }
 
 /* -------------------------------------------------------------------------- */
@@ -182,7 +182,7 @@ const proofFailure = (error: unknown): ChoreActionFailure => {
 export async function submitChoreProof(input: ChoreActionContext & { choreId: string; photoPath: string }): Promise<ChoreActionResult<SubmitOutcome>> {
   try {
     const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, 'chores.complete');
-    return { ok: true, data: await submitChoreProofAs(adminDb, proofBucket(), user.householdId, { uid: user.uid }, input, upkeepNow()) };
+    return { ok: true, data: await submitChoreProofAs(adminDb, proofBucket(), user.householdId, { uid: user.uid, authorize: user.recheck }, input, upkeepNow()) };
   } catch (error) {
     return proofFailure(error);
   }
@@ -192,7 +192,7 @@ export async function submitChoreProof(input: ChoreActionContext & { choreId: st
 export async function reviewChoreProof(input: ChoreActionContext & { choreId: string; approve: boolean; photoPath: string }): Promise<ChoreActionResult<ReviewOutcome>> {
   try {
     const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, 'chores.edit');
-    return { ok: true, data: await reviewChoreProofAs(adminDb, proofBucket(), user.householdId, { uid: user.uid }, input) };
+    return { ok: true, data: await reviewChoreProofAs(adminDb, proofBucket(), user.householdId, { uid: user.uid, authorize: user.recheck }, input) };
   } catch (error) {
     return proofFailure(error);
   }
@@ -215,7 +215,7 @@ const swapFailure = (error: unknown): ChoreActionFailure => {
 export async function offerChoreSwap(input: ChoreActionContext & { myChoreId: string; theirChoreId: string }): Promise<ChoreActionResult<OfferOutcome>> {
   try {
     const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, 'chores.complete');
-    return { ok: true, data: await offerSwapAs(adminDb, user.householdId, { uid: user.uid }, input, upkeepNow()) };
+    return { ok: true, data: await offerSwapAs(adminDb, user.householdId, { uid: user.uid, authorize: user.recheck }, input, upkeepNow()) };
   } catch (error) {
     return swapFailure(error);
   }
@@ -229,7 +229,7 @@ export async function offerChoreSwap(input: ChoreActionContext & { myChoreId: st
 export async function answerChoreSwap(input: ChoreActionContext & { offerId: string; answer: 'accept' | 'decline' | 'cancel' }): Promise<ChoreActionResult<AnswerOutcome>> {
   try {
     const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, input?.answer === 'accept' ? 'chores.complete' : undefined);
-    return { ok: true, data: await answerSwapAs(adminDb, user.householdId, { uid: user.uid }, input, upkeepNow()) };
+    return { ok: true, data: await answerSwapAs(adminDb, user.householdId, { uid: user.uid, authorize: user.recheck }, input, upkeepNow()) };
   } catch (error) {
     return swapFailure(error);
   }

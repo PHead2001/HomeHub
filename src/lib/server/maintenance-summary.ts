@@ -1,5 +1,6 @@
 import 'server-only';
 
+import type { TxAuthorityCheck } from '@/lib/server/operation-context';
 import type { Firestore } from 'firebase-admin/firestore';
 import { HomeHubAiError } from '@/ai/errors';
 import { isDocId } from '@functions/shared/push-media';
@@ -19,6 +20,8 @@ export type SummaryDeps = {
   generate: (notes: string) => Promise<{ summary: string; model: string }>;
   consumeQuota: () => Promise<void>;
   now: Date;
+  /** The caller's in-transaction authority re-check (audit 3 HH-03), run before the summary is stored. */
+  authorize?: TxAuthorityCheck;
 };
 
 export type StoredSummaryResult = { summary: string; notesHash: string; stored: boolean; reused: boolean };
@@ -48,6 +51,7 @@ export async function summarizeAndStoreLog(
   await deps.consumeQuota();
   const { summary, model } = await deps.generate(notes.slice(0, SUMMARY_NOTES_MAX));
   const written = await db.runTransaction(async tx => {
+    await deps.authorize?.(tx);
     const current = await tx.get(ref);
     if (!current.exists || notesHash(typeof current.get('notes') === 'string' ? current.get('notes') : '') !== hash) return false;
     tx.update(ref, {
