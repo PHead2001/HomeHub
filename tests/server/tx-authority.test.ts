@@ -9,6 +9,7 @@ import { completeChoresAs } from '../../src/lib/server/chore-completion';
 import { deleteListTree } from '../../src/lib/server/shopping-list-delete';
 import { undoQuickAddItemsOnServer } from '../../src/lib/server/quick-add-undo';
 import { deletePetCascade } from '../../src/lib/server/pet-delete';
+import { deleteMaintenanceRecordCascade } from '../../src/lib/server/maintenance-delete';
 import type { HouseholdPermission } from '../../src/lib/types';
 
 // Audit 3 HH-03: a personal server action re-checks the caller's authority inside the
@@ -142,6 +143,18 @@ describe('authority is re-checked inside the committing transaction (HH-03)', ()
     await refused(deletePetCascade(adminDb, null, { householdId: HOUSE, petId: 'maple', actor: { uid: SAM.uid, email: null, name: 'Sam' } }, { authorize: user.recheck as never }));
     assert.equal((await pet.get()).exists, true);
     assert.equal((await house.collection('pet-deletions').doc('maple').get()).exists, false);
+  });
+
+  test('maintenance record delete: the barrier is refused and the record stays (Codex review)', async () => {
+    await member(SAM.uid).set({ permissions: { 'maintenance.delete': true } }, { merge: true });
+    const log = house.collection('maintenance').doc('filter');
+    await log.set({ title: 'Replaced the filter', date: '2026-11-01' });
+    const user = await authorizedThen('maintenance.delete', removeSam);
+    await refused(deleteMaintenanceRecordCascade(adminDb, null, {
+      householdId: HOUSE, targetType: 'maintenance_log', targetId: 'filter', actor: { uid: SAM.uid, name: 'Sam' }, now: new Date(),
+    }, { authorize: user.recheck as never }));
+    assert.equal((await log.get()).exists, true);
+    assert.equal((await house.collection('maintenance-deletions').get()).size, 0);
   });
 
   test('the AI-module wrapper refuses with HomeHubAiError(forbidden)', async () => {

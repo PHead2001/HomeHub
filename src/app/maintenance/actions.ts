@@ -219,7 +219,9 @@ export async function deleteMaintenanceRecord(
       const outcome = await deleteMaintenanceRecordCascade(
         adminDb, adminStorageBucket() as unknown as MaintenanceFileBucket | null,
         { householdId: user.householdId, targetType: target.targetType, targetId: target.targetId, actor, now: operationNow() },
-        { afterBarrier: async () => { afterBarrier = true; } },
+        // HH-03: the barrier transaction re-checks the caller's membership and permission first.
+        // (functions/ pins its own firebase-admin; the Transaction is the same at runtime.)
+        { authorize: user.recheck as never, afterBarrier: async () => { afterBarrier = true; } },
       );
       return { status: outcome.status, attachments: outcome.attachments, logs: outcome.logs, pending: false };
     } catch (error) {
