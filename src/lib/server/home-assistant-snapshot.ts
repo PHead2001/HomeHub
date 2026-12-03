@@ -2,7 +2,8 @@ import 'server-only';
 
 import { Timestamp } from 'firebase-admin/firestore';
 import { adminDb } from '@/lib/server/firebase-admin';
-import { HomeAssistantError, fetchHomeAssistantSnapshot, type HomeAssistantSnapshot } from '@/lib/server/home-assistant';
+import { HomeAssistantError, fetchHomeAssistantEntity, fetchHomeAssistantSnapshot, type HomeAssistantSnapshot } from '@/lib/server/home-assistant';
+import { isSafeScene } from '@/lib/automation/controls';
 import { readConfig, readCredentials } from '@/lib/server/home-assistant-store';
 import { SnapshotCache } from '@/lib/automation/snapshot-cache';
 import { evaluateAlerts, type AlertNotice } from '@/lib/automation/alerts';
@@ -95,3 +96,30 @@ export const takeControlSlot = (householdId: string, now = Date.now()): boolean 
 
 /** After a control or a disconnect: the next read asks Home Assistant again. */
 export const forgetSnapshot = (householdId: string) => cache.invalidate(householdId);
+
+export const SCENE_NOT_SAFE = 'HomeHub only runs scenes made of lights and fans.';
+export const SCENE_UNCONFIRMED = 'HomeHub could not check this scene with Home Assistant right now, so it did not run it. Try again in a moment.';
+
+/**
+ * Audit 3 HH-02: right before a scene runs, asks Home Assistant for that scene now (never the
+ * 15-second snapshot cache) and refuses unless it lists what it sets and every member is a light
+ * or a fan (`isSafeScene`). Fails closed: no answer, an error, a missing scene or one that does
+ * not say what it sets is refused. A scene edited in Home Assistant to add a lock is therefore
+ * refused even while the cached snapshot still shows the old, safe version. What remains is the
+ * gap between this read and the command itself (Home Assistant has no conditional scene call),
+ * kept as short as one request.
+ */
+export const confirmSceneSafeNow = async (
+  credentials: { url: string; token: string },
+  entityId: string,
+  fetchEntity: typeof fetchHomeAssistantEntity = fetchHomeAssistantEntity,
+): Promise<void> => {
+  let entity;
+  try {
+    entity = await fetchEntity(credentials.url, credentials.token, entityId);
+  } catch (error) {
+    console.error('Scene check failed', error instanceof HomeAssistantError ? error.userMessage : error instanceof Error ? error.message : String(error));
+    throw new HomeAssistantError(SCENE_UNCONFIRMED);
+  }
+  if (!isSafeScene(entity ?? undefined)) throw new HomeAssistantError(SCENE_NOT_SAFE);
+};

@@ -9,10 +9,10 @@ import {
   normalizeHomeAssistantUrl,
 } from '@/lib/server/home-assistant';
 import { changeConfig, deleteCredentials, persistCredentials, readConfig, readConnectedUrl, readCredentials, syncConnectedFlag } from '@/lib/server/home-assistant-store';
-import { forgetSnapshot, householdSnapshot, takeControlSlot } from '@/lib/server/home-assistant-snapshot';
+import { confirmSceneSafeNow, forgetSnapshot, householdSnapshot, takeControlSlot } from '@/lib/server/home-assistant-snapshot';
 import { maySeeSensitive, visibleEntities, type HomeAssistantEntitySummary } from '@/lib/automation/entities';
 import { configForViewer, type AlertRule, type AutomationConfig } from '@/lib/automation/config';
-import { controlService, isSafeScene } from '@/lib/automation/controls';
+import { controlService } from '@/lib/automation/controls';
 import { homeStatus, houseDevices, type HomeStatus, type RoomDevices } from '@/lib/automation/home-status';
 import type { HouseholdPermission } from '@/lib/types';
 
@@ -208,11 +208,9 @@ export async function controlHomeAssistantEntity(context: Context, input: { enti
     const credentials = await readCredentials(user.householdId);
     if (!credentials) throw new HomeAssistantError('Home Assistant is not connected yet.');
     if (call.domain === 'scene') {
-      // A scene can set locks or garage doors too: only scenes of lights and fans run.
-      const snapshot = await householdSnapshot(user.householdId);
-      if (!isSafeScene(snapshot.entities.find((entity) => entity.entity_id === call.entityId))) {
-        throw new HomeAssistantError('HomeHub only runs scenes made of lights and fans.');
-      }
+      // A scene can set locks or garage doors too: only scenes of lights and fans run, checked
+      // against Home Assistant right now, never the cached snapshot (audit 3 HH-02, fail closed).
+      await confirmSceneSafeNow(credentials, call.entityId);
     }
     await callHomeAssistantService(credentials.url, credentials.token, call);
     forgetSnapshot(user.householdId);

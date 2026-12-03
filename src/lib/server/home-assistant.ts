@@ -282,6 +282,38 @@ export const fetchHomeAssistantStates = async (
   options: FetchOptions = {}
 ): Promise<HomeAssistantEntitySummary[]> => (await fetchHomeAssistantSnapshot(rawUrl, accessToken, options)).entities;
 
+/** A Home Assistant entity id (`domain.object_id`), the only thing placed in a state URL. */
+const ENTITY_ID = /^[a-z_]{1,50}\.[a-z0-9_]{1,200}$/;
+
+/**
+ * Audit 3 HH-02: `GET /api/states/{entity_id}` for one entity, never cached, so a command can
+ * be checked against what Home Assistant says right now. Null when Home Assistant has no such
+ * entity (404). Same address checks, pinning, timeout and size cap as the other requests.
+ */
+export const fetchHomeAssistantEntity = async (
+  rawUrl: string,
+  accessToken: string,
+  entityId: string,
+  { resolve = defaultResolver, fetchImpl = pinnedFetch(resolve) }: FetchOptions = {}
+): Promise<HomeAssistantEntitySummary | null> => {
+  if (!ENTITY_ID.test(entityId)) throw new HomeAssistantError('That is not a Home Assistant entity.');
+  const base = await normalizeHomeAssistantUrl(rawUrl, resolve);
+  const response = await send(`${base}/api/states/${entityId}`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+  }, fetchImpl);
+  if (response.status === 404) return null;
+  if (!response.ok) throw answerError(response.status);
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw new HomeAssistantError('That address did not respond like Home Assistant. Check the URL.');
+  }
+  const [entity] = trimEntity(body);
+  return entity && entity.entity_id === entityId ? entity : null;
+};
+
 /**
  * AU-14: `POST /api/services/{domain}/{service}` for one entity. Callers pass only what
  * `controlService` (src/lib/automation/controls.ts) produced: lights, fans and scenes,
