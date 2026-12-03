@@ -88,6 +88,7 @@ export async function takePantryItemAs(db: Firestore, householdId: string, input
   const scanned = scannedOf(input);
   const pantry = pantryOf(db, householdId);
   return db.runTransaction(async (tx): Promise<PantryUseResult> => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     const replayed = replayFor<PantryUseResult>(replay, scanned.barcode);
     if (replayed) return replayed;
@@ -119,6 +120,7 @@ export async function restockPantryItemAs(db: Firestore, householdId: string, in
   const scanned = scannedOf(input);
   const pantry = pantryOf(db, householdId);
   return db.runTransaction(async (tx): Promise<PantryRestockResult> => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     const replayed = replayFor<PantryRestockResult>(replay, scanned.barcode);
     if (replayed) return replayed;

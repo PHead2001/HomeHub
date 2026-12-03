@@ -113,7 +113,7 @@ const snooze = (t: Tablet, actorUid: string, op: string, assetId: string, extra:
   snoozeFromTablet({ ...req(t, actorUid, op), ownerType: 'home_asset', ownerId: assetId, scheduleId: 'filter', seen: SEEN, ...extra }, opts(now));
 const undoSnooze = (t: Tablet, actorUid: string, op: string, now = at, extra: Record<string, unknown> = {}) =>
   undoSnoozeFromTablet({ ...req(t, actorUid, op), ...extra }, opts(now));
-const personal = (uid: string, now = at) => personalOperationContext({ uid, name: '' }, now);
+const personal = (uid: string, now = at) => personalOperationContext({ uid, name: '', recheck: async () => {} }, now) /* operation behavior only; the HH-03 re-check is covered in tx-authority.test.ts */;
 
 before(async () => {
   await seedHousehold(H, [owner, member, child, guest, limited, logsOnly], { timeZone: TZ });

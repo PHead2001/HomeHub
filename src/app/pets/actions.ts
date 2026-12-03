@@ -48,7 +48,9 @@ export async function deletePetAction(input: { idToken: string; householdId: str
       petId: input.petId,
       // The activity log names the actor; the email only when there is no name.
       actor: { uid: user.uid, email: name ? null : user.email, name },
-    });
+    // HH-03: the barrier transaction re-checks the caller's membership and permission first.
+    // (functions/ pins its own firebase-admin; the Transaction is the same at runtime.)
+    }, { authorize: user.recheck as never });
     return { ok: true, status: outcome.status };
   } catch (error) {
     // A sign-in check that could not run (`unavailable`) falls through to "try again".

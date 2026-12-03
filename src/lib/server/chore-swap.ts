@@ -1,5 +1,6 @@
 import 'server-only';
 
+import type { TxAuthorityCheck } from '@/lib/server/operation-context';
 import type { DocumentReference, DocumentSnapshot, Firestore, Transaction } from 'firebase-admin/firestore';
 import { FieldValue } from 'firebase-admin/firestore';
 import { isDocId } from '@functions/shared/push-media';
@@ -73,7 +74,7 @@ const notify = (tx: Transaction, house: DocumentReference, householdId: string, 
 export async function offerSwapAs(
   db: Firestore,
   householdId: string,
-  caller: { uid: string },
+  caller: { uid: string; authorize?: TxAuthorityCheck },
   input: { myChoreId?: unknown; theirChoreId?: unknown },
   now: Date,
 ): Promise<OfferOutcome> {
@@ -82,6 +83,7 @@ export async function offerSwapAs(
   const theirChoreId = choreIdOf(input?.theirChoreId);
   if (myChoreId === theirChoreId) throw new ChoreSwapError('invalid');
   return db.runTransaction(async (tx): Promise<OfferOutcome> => {
+    await caller.authorize?.(tx);
     const [home, mine, theirs] = await tx.getAll(house, house.collection('chores').doc(myChoreId), house.collection('chores').doc(theirChoreId));
     if (!home.exists || home.get('deletingAt')) throw new ChoreSwapError('not-found');
     const members = await readMembers(tx, house);
@@ -121,7 +123,7 @@ export async function offerSwapAs(
 export async function answerSwapAs(
   db: Firestore,
   householdId: string,
-  caller: { uid: string },
+  caller: { uid: string; authorize?: TxAuthorityCheck },
   input: { offerId?: unknown; answer?: unknown },
   now: Date,
 ): Promise<AnswerOutcome> {
@@ -131,6 +133,7 @@ export async function answerSwapAs(
   const answer = input.answer;
   if (answer !== 'accept' && answer !== 'decline' && answer !== 'cancel') throw new ChoreSwapError('invalid');
   return db.runTransaction(async (tx): Promise<AnswerOutcome> => {
+    await caller.authorize?.(tx);
     const offerRef = house.collection('chore-swaps').doc(offerId);
     const [home, offerSnap, callerSnap] = await tx.getAll(house, offerRef, house.collection('members').doc(caller.uid));
     if (!home.exists || home.get('deletingAt')) throw new ChoreSwapError('not-found');

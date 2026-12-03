@@ -30,7 +30,7 @@ const notes = () => house().collection('notifications');
 
 // Noon on Sun Mar 1 2026 in Chicago.
 const NOW = new Date('2026-03-01T18:00:00Z');
-const ctx = (uid: string, now = NOW) => personalOperationContext({ uid, name: '' }, now);
+const ctx = (uid: string, now = NOW) => personalOperationContext({ uid, name: '', recheck: async () => {} }, now) /* operation behavior only; the HH-03 re-check is covered in tx-authority.test.ts */;
 const SAM = 'mo-sam';
 const ALEX = 'mo-alex';
 

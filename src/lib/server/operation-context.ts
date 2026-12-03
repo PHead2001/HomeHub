@@ -20,17 +20,40 @@ export type OperationActor = {
   device?: DeviceAttribution;
 };
 
+/**
+ * Re-checks, inside a transaction, that the caller still holds the authority they were
+ * authorized with (audit 3 HH-03): reads their membership record with `tx` and throws if it
+ * no longer grants it. Reading it in the transaction makes a removal or permission change
+ * that commits first always seen (a concurrent one conflicts and the retry sees it). Call it
+ * first in every transaction of a personal operation, before any write.
+ */
+export type TxAuthorityCheck = (tx: FirebaseFirestore.Transaction) => Promise<void>;
+
 export type OperationContext = {
   actor: OperationActor;
+  /**
+   * Personal callers: the in-transaction authority re-check (HH-03). Every `…As` operation
+   * awaits `ctx.authorize?.(tx)` first in each transaction it opens. Device contexts leave it
+   * unset: their `hooks.precheck` re-reads the device, actor and PIN session instead.
+   */
+  authorize?: TxAuthorityCheck;
   /** The client's idempotency key (device actions: the op ledger id). */
   opId?: string;
   hooks?: DeviceTxHooks;
   now: Date;
 };
 
-/** A personal caller as an operation actor (no device, no hooks). */
-export const personalOperationContext = (caller: { uid: string; name: string }, now = new Date(), opId?: string): OperationContext => ({
+/**
+ * A personal caller as an operation actor (no device, no hooks), with the in-transaction
+ * authority re-check from their authorization (`authorizeMember(...).recheck`, HH-03).
+ */
+export const personalOperationContext = (
+  caller: { uid: string; name: string; recheck: TxAuthorityCheck },
+  now = new Date(),
+  opId?: string,
+): OperationContext => ({
   actor: { uid: caller.uid, name: caller.name },
+  authorize: caller.recheck,
   now,
   ...(opId ? { opId } : {}),
 });

@@ -385,6 +385,7 @@ export async function completeMaintenanceScheduleAs(
 
   const startedReal = Date.now();
   const outcome = await db.runTransaction(async (tx): Promise<{ result: CompleteResult; cleanup: CleanupTarget | null; name?: string; appliedAtMs?: number }> => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     if (replay) {
       const stored = replay.summary.result as CompleteResult;
@@ -550,6 +551,7 @@ export async function undoMaintenanceCompletionAs(db: Firestore, householdId: st
   const house = householdRef(db, householdId);
   const opId = opIdOf(recordOf(input).opId);
   return db.runTransaction(async (tx): Promise<UndoResult | DeviceUndoAnswer> => {
+    await ctx.authorize?.(tx);
     const pre = (await ctx.hooks?.precheck(tx)) ?? {};
     if (pre.replay) return pre.replay.summary.result as UndoResult;
     const device = deviceUndo(tx, pre, ctx);
@@ -616,6 +618,7 @@ export async function snoozeMaintenanceScheduleAs(
 
   const startedReal = Date.now();
   const outcome = await db.runTransaction(async (tx): Promise<{ result: SnoozeResult; cleanup: CleanupTarget | null; name?: string; appliedAtMs?: number }> => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     if (replay) return { result: replay.summary.result as SnoozeResult, cleanup: cleanupOf(replay.summary.cleanup) };
     const ownerRef = house.collection(ownerCollection(ownerType)).doc(ownerId);
@@ -679,6 +682,7 @@ export async function undoMaintenanceSnoozeAs(db: Firestore, householdId: string
   const house = householdRef(db, householdId);
   const opId = opIdOf(recordOf(input).opId);
   return db.runTransaction(async (tx): Promise<UndoResult | DeviceUndoAnswer> => {
+    await ctx.authorize?.(tx);
     const pre = (await ctx.hooks?.precheck(tx)) ?? {};
     if (pre.replay) return pre.replay.summary.result as UndoResult;
     const device = deviceUndo(tx, pre, ctx);
@@ -736,6 +740,7 @@ export async function updateVehicleMileageAs(db: Firestore, householdId: string,
   if (typeof request.reading !== 'number') throw invalid();
   const startedReal = Date.now();
   const outcome = await db.runTransaction(async (tx): Promise<{ result: MileageResult; appliedAtMs?: number }> => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     if (replay) return { result: replay.summary.result as MileageResult };
     const ref = house.collection('vehicles').doc(vehicleId);
@@ -791,6 +796,7 @@ export async function undoVehicleMileageAs(db: Firestore, householdId: string, i
   const house = householdRef(db, householdId);
   const opId = opIdOf(recordOf(input).opId);
   return db.runTransaction(async tx => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     if (replay) return replay.summary.result as UndoResult;
     const [home, entry] = await tx.getAll(house, ledgerRef(house, opId));
@@ -848,6 +854,7 @@ export async function renewVehicleDocumentAs(db: Firestore, householdId: string,
 
   const startedReal = Date.now();
   const outcome = await db.runTransaction(async (tx): Promise<{ result: RenewResult; appliedAtMs?: number }> => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     if (replay) return { result: replay.summary.result as RenewResult };
     const vehicleRef = house.collection('vehicles').doc(vehicleId);
@@ -888,6 +895,7 @@ export async function undoVehicleRenewalAs(db: Firestore, householdId: string, i
   const house = householdRef(db, householdId);
   const opId = opIdOf(recordOf(input).opId);
   return db.runTransaction(async tx => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     if (replay) return replay.summary.result as UndoResult;
     const [home, entry] = await tx.getAll(house, ledgerRef(house, opId));
@@ -1094,6 +1102,7 @@ async function saveRecordAs(db: Firestore, householdId: string, input: SaveInput
   checkSchedules(spec.scheduleSpecs, baseSchedules, valueSchedules);
 
   return db.runTransaction(async tx => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     if (replay) return replay.summary.result as SaveResult;
     const id = existingId ?? newRecordId(String(values[spec.nameField] ?? ''), opId, spec.ownerType === 'home_asset' ? 'asset' : 'vehicle');
@@ -1195,6 +1204,7 @@ export async function saveMaintenanceLogAs(
 
   const startedReal = Date.now();
   const outcome = await db.runTransaction(async (tx): Promise<{ result: SaveResult; appliedAtMs?: number }> => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     if (replay) return { result: replay.summary.result as SaveResult };
     const id = existingId ?? newRecordId(String(values.title ?? ''), opId, 'log');
@@ -1323,6 +1333,7 @@ export async function undoMaintenanceLogAs(db: Firestore, householdId: string, i
   const house = householdRef(db, householdId);
   const opId = opIdOf(recordOf(input).opId);
   return db.runTransaction(async (tx): Promise<LogUndoResult | DeviceUndoAnswer> => {
+    await ctx.authorize?.(tx);
     const pre = (await ctx.hooks?.precheck(tx)) ?? {};
     if (pre.replay) return pre.replay.summary.result as LogUndoResult;
     const device = deviceUndo(tx, pre, ctx);

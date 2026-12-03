@@ -1,5 +1,6 @@
 import 'server-only';
 
+import type { TxAuthorityCheck } from '@/lib/server/operation-context';
 import { randomUUID } from 'node:crypto';
 import { Timestamp, type Firestore } from 'firebase-admin/firestore';
 import { isChoreDocId } from '@/lib/chores/completion';
@@ -67,7 +68,7 @@ export type PlannedMoveOutcome = { choreId: string; day: string; toDay: string; 
  * who is not an approved member; `conflict` when the occurrence already exists (generated
  * meanwhile: the calendar then shows the real chore, which moves like any other).
  */
-export async function movePlannedOccurrence(db: Firestore, householdId: string, input: PlannedMoveInput, now = new Date(), actorUid = ''): Promise<PlannedMoveOutcome> {
+export async function movePlannedOccurrence(db: Firestore, householdId: string, input: PlannedMoveInput, now = new Date(), actorUid = '', authorize?: TxAuthorityCheck): Promise<PlannedMoveOutcome> {
   const { templateId, roomId, day, toDay } = input ?? {};
   if (!isDocId(householdId) || !isDocId(templateId) || typeof roomId !== 'string' || !roomId || roomId.includes('/') || roomId.length > 200 ||
     !isDay(day) || !isDay(toDay) || day === toDay) {
@@ -75,6 +76,7 @@ export async function movePlannedOccurrence(db: Firestore, householdId: string, 
   }
   const house = db.collection('households').doc(householdId);
   return db.runTransaction(async (tx) => {
+    await authorize?.(tx);
     const [home, template] = await Promise.all([tx.get(house), tx.get(house.collection('chore-templates').doc(templateId))]);
     if (!home.exists || home.get('deletingAt') || !template.exists) throw new PlannedMoveError('not-found');
     const timeZone = safeTimeZone(home.get('timeZone'));
@@ -137,10 +139,11 @@ export async function movePlannedOccurrence(db: Firestore, householdId: string, 
  * due on the move's day) stay as a second guard.
  * `missing` when it is already gone; `invalid` for anything that is not such a move.
  */
-export async function undoPlannedMove(db: Firestore, householdId: string, input: { opId: unknown }, actorUid: string, now = new Date()): Promise<{ status: 'undone' | 'stale' | 'missing' }> {
+export async function undoPlannedMove(db: Firestore, householdId: string, input: { opId: unknown }, actorUid: string, now = new Date(), authorize?: TxAuthorityCheck): Promise<{ status: 'undone' | 'stale' | 'missing' }> {
   if (!isDocId(householdId) || !actorUid) throw new PlannedMoveError('invalid');
   const house = db.collection('households').doc(householdId);
   return db.runTransaction(async (tx) => {
+    await authorize?.(tx);
     const op = await readCalendarOp(tx, house, input?.opId, 'move', actorUid, now);
     const choreId = op?.get('choreId');
     const toDay = op?.get('toDay');
