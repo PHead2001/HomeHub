@@ -1294,6 +1294,18 @@ describe('AI usage counters', () => {
   });
 });
 
+describe('Durable rate budgets (audit 3 HH-09)', () => {
+  test('no client can read, create, reset or delete a rate budget', async () => {
+    for (const user of [users.owner, users.admin, users.member]) {
+      const ref = doc(dbFor(user), 'rateBudgets', `ha-control:interactive:household:${householdA}`);
+      await assertFails(getDoc(ref));
+      await assertFails(setDoc(ref, { hits: [] }));
+      await assertFails(deleteDoc(ref));
+    }
+    await assertFails(getDocs(collection(dbFor(users.owner), 'rateBudgets')));
+  });
+});
+
 describe('Home Assistant credentials', () => {
   // Only the server (Admin SDK, after authorizing the caller) touches these.
   const everyone = [

@@ -4,15 +4,14 @@ import { authorizeHouseholdAction, type AuthorizedHouseholdUser } from '@/ai/act
 import { HomeHubAiError } from '@/ai/errors';
 import {
   HomeAssistantError,
-  callHomeAssistantService,
   fetchHomeAssistantSnapshot,
   normalizeHomeAssistantUrl,
 } from '@/lib/server/home-assistant';
-import { changeConfig, deleteCredentials, persistCredentials, readConfig, readConnectedUrl, readCredentials, syncConnectedFlag } from '@/lib/server/home-assistant-store';
-import { confirmSceneSafeNow, forgetSnapshot, householdSnapshot, takeControlSlot } from '@/lib/server/home-assistant-snapshot';
+import { changeConfig, deleteCredentials, persistCredentials, readConfig, readConnectedUrl, syncConnectedFlag } from '@/lib/server/home-assistant-store';
+import { forgetSnapshot, householdSnapshot } from '@/lib/server/home-assistant-snapshot';
+import { controlEntityAs } from '@/lib/server/home-assistant-control';
 import { maySeeSensitive, visibleEntities, type HomeAssistantEntitySummary } from '@/lib/automation/entities';
 import { configForViewer, type AlertRule, type AutomationConfig } from '@/lib/automation/config';
-import { controlService } from '@/lib/automation/controls';
 import { homeStatus, houseDevices, type HomeStatus, type RoomDevices } from '@/lib/automation/home-status';
 import type { HouseholdPermission } from '@/lib/types';
 
@@ -202,18 +201,8 @@ export async function setMembersSeeSensitive(context: Context, input: { show: bo
  */
 export async function controlHomeAssistantEntity(context: Context, input: { entityId: string; desired: 'on' | 'off' }): Promise<Result<null>> {
   return run(context, 'automation.control', async (user) => {
-    const call = controlService(input?.entityId, input?.desired);
-    if (!call) throw new HomeAssistantError('HomeHub can only switch lights, fans and scenes.');
-    if (!takeControlSlot(user.householdId)) throw new HomeAssistantError('Too many switches at once. Wait a few seconds and try again.');
-    const credentials = await readCredentials(user.householdId);
-    if (!credentials) throw new HomeAssistantError('Home Assistant is not connected yet.');
-    if (call.domain === 'scene') {
-      // A scene can set locks or garage doors too: only scenes of lights and fans run, checked
-      // against Home Assistant right now, never the cached snapshot (audit 3 HH-02, fail closed).
-      await confirmSceneSafeNow(credentials, call.entityId);
-    }
-    await callHomeAssistantService(credentials.url, credentials.token, call);
-    forgetSnapshot(user.householdId);
+    // Budget (HH-09), scene check (HH-02) and the command, in the shared control operation.
+    await controlEntityAs({ householdId: user.householdId, actorKey: user.uid, channel: 'interactive', entityId: input?.entityId, desired: input?.desired });
     return null;
   });
 }

@@ -2538,6 +2538,12 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Durable rate budgets (audit 3 HH-09, functions/src/shared/rate-budget.ts): written
+    // and read only by the server (Admin SDK). No client may read or change them.
+    match /rateBudgets/{budgetKey} {
+      allow read, write: if false;
+    }
+
     // ---------------------------------------------------------------------
     // Invite codes: created, revoked and redeemed only by the server, which checks
     // household.manageInvites, expiry, revocation and use count. Holders of
