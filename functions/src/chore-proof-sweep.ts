@@ -5,6 +5,8 @@
 import type {Firestore} from "firebase-admin/firestore";
 import {
   PROOF_SWEEP_LIMIT,
+  PROOF_UPLOAD_FOLDER,
+  choreHoldsProofPhoto,
   orphanProofPhotos,
   proofPhotoChoreId,
   proofPhotoPrefix,
@@ -14,6 +16,9 @@ import {
 export type ProofSweepBucket = {
   getFiles(query: ProofFilesQuery): Promise<[ProofSweepFile[],
     (ProofFilesQuery | null | undefined)?, ...unknown[]]>;
+  file(path: string): {
+    delete(options?: {ignoreNotFound?: boolean}): Promise<unknown>;
+  };
 };
 
 /** One listing request (the Admin SDK's getFiles query). */
@@ -100,4 +105,45 @@ const sweepPage = async (
     deleted++;
   }
   return deleted;
+};
+
+/**
+ * Audit 3 HH-12: upload tickets that expired without a send. Each one's
+ * upload (if it was made) is deleted, unless a chore holds it as its waiting
+ * proof, and then the ticket. At most PROOF_SWEEP_LIMIT tickets a run; the
+ * next run continues.
+ * @param {Firestore} db Firestore (Admin SDK).
+ * @param {ProofSweepBucket | null} bucket Storage bucket (null: skipped).
+ * @param {string} householdId Household to sweep.
+ * @param {Date} now Current instant.
+ * @return {Promise<number>} How many tickets were removed.
+ */
+export const sweepExpiredProofUploads = async (
+  db: Firestore,
+  bucket: ProofSweepBucket | null,
+  householdId: string,
+  now: Date,
+): Promise<number> => {
+  if (!bucket) return 0;
+  const house = db.collection("households").doc(householdId);
+  const expired = await house.collection(PROOF_UPLOAD_FOLDER)
+    .where("expiresAt", "<", now)
+    .limit(PROOF_SWEEP_LIMIT)
+    .get();
+  let removed = 0;
+  for (const ticket of expired.docs) {
+    const path = ticket.get("path");
+    const choreId = ticket.get("choreId");
+    if (typeof path === "string" &&
+      path.startsWith(proofPhotoPrefix(householdId))) {
+      const chore = typeof choreId === "string" && choreId ?
+        await house.collection("chores").doc(choreId).get() : null;
+      if (!choreHoldsProofPhoto(chore?.exists ? chore.data() : null, path)) {
+        await bucket.file(path).delete({ignoreNotFound: true});
+      }
+    }
+    await ticket.ref.delete();
+    removed++;
+  }
+  return removed;
 };

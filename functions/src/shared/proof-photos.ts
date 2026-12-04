@@ -16,6 +16,13 @@ export const PROOF_PHOTO_FOLDER = "chore-proofs";
  */
 export const ORPHAN_PROOF_GRACE_MS = 60 * 60 * 1000;
 
+/**
+ * Folder of the server-issued upload tickets (audit 3 HH-12), under
+ * households/{id}/ in Firestore; mirrors PROOF_UPLOAD_FOLDER in
+ * src/lib/chores/proof.ts.
+ */
+export const PROOF_UPLOAD_FOLDER = "proof-uploads";
+
 /** Most photos one upkeep run looks at in one household. */
 export const PROOF_SWEEP_LIMIT = 200;
 

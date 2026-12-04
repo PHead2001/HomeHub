@@ -11,9 +11,9 @@ import { personalOperationContext } from '@/lib/server/operation-context';
 import { PlannedMoveError, movePlannedOccurrence, undoPlannedMove } from '@/lib/server/planned-chore-move';
 import { ChoreSkipError, skipChoreDays, undoSkipChoreDays } from '@/lib/server/chore-day-skips';
 import { ChorePauseError, pauseChoresAs, type PauseOutcome } from '@/lib/server/chore-pause';
-import { ChoreProofError, reviewChoreProofAs, submitChoreProofAs, type ProofBucket } from '@/lib/server/chore-proof';
+import { ChoreProofError, beginChoreProofUploadAs, reviewChoreProofAs, submitChoreProofAs, type ProofBucket } from '@/lib/server/chore-proof';
 import { adminStorageBucket } from '@/lib/server/firebase-admin';
-import type { ReviewOutcome, SubmitOutcome } from '@/lib/chores/proof';
+import type { BeginUploadOutcome, ReviewOutcome, SubmitOutcome } from '@/lib/chores/proof';
 import { ChoreSwapError, answerSwapAs, listSwapOffersAs, offerSwapAs } from '@/lib/server/chore-swap';
 import type { AnswerOutcome, ListedSwapOffer, OfferOutcome } from '@/lib/chores/swap';
 import { notifyChoreAssignmentAs, parseAssignmentSource, type ChoreAssignmentNoticeOutcome } from '@/lib/server/chore-assignment-notice';
@@ -178,6 +178,20 @@ const proofFailure = (error: unknown): ChoreActionFailure => {
   console.error('Chore photo proof failed', error);
   return { ok: false, code: 'failed' };
 };
+
+/**
+ * Audit 3 HH-12: before uploading, a kid asks for a ticket for a photo of a chore that asks for
+ * one (`beginChoreProofUploadAs`): the server checks the chore and the upload budget and
+ * returns the one path, type and size the Storage rules will accept, for 10 minutes.
+ */
+export async function beginChoreProofUpload(input: ChoreActionContext & { choreId: string; contentType: string }): Promise<ChoreActionResult<BeginUploadOutcome>> {
+  try {
+    const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, 'chores.complete');
+    return { ok: true, data: await beginChoreProofUploadAs(adminDb, user.householdId, { uid: user.uid, authorize: user.recheck }, input, upkeepNow()) };
+  } catch (error) {
+    return proofFailure(error);
+  }
+}
 
 /** A kid sends the photo they uploaded for a chore that asks for one; it waits for a parent. */
 export async function submitChoreProof(input: ChoreActionContext & { choreId: string; photoPath: string }): Promise<ChoreActionResult<SubmitOutcome>> {

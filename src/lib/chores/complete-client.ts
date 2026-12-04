@@ -8,8 +8,8 @@
  * `OFFLINE_COMPLETION_MESSAGE` and the row stays open. (A queued client write
  * could not be checked for eligibility or attributed by the server.)
  */
-import { completeChores, notifyChoreAssignment, reopenChore, reviewChoreProof, submitChoreProof, undoChoreCompletion } from '@/app/chores/actions';
-import type { ReviewOutcome, SubmitOutcome } from './proof';
+import { beginChoreProofUpload, completeChores, notifyChoreAssignment, reopenChore, reviewChoreProof, submitChoreProof, undoChoreCompletion } from '@/app/chores/actions';
+import type { BeginUploadOutcome, ReviewOutcome, SubmitOutcome } from './proof';
 import { auth } from '@/lib/firebase';
 import { dropAssignmentNotice, enqueueAssignmentNotice, flushAssignmentNotices, noticeRequestOutcome } from './notice-outbox';
 import { MAX_COMPLETION_BATCH, type ChoreCompletionOutcome, type CompletionRecord, type ReopenOutcome, type SubTaskRestore, type UndoOutcome } from './completion';
@@ -65,6 +65,11 @@ export function undoCompletionOnServer(householdId: string, input: { choreId: st
 
 export function reopenChoreOnServer(householdId: string, choreId: string): Promise<Result<ReopenOutcome>> {
   return call(householdId, context => reopenChore({ ...context, choreId }));
+}
+
+/** HH-12: a ticket for one photo upload of this chore (the path, type and size Storage accepts). */
+export function beginProofUploadOnServer(householdId: string, choreId: string, contentType: string): Promise<Result<BeginUploadOutcome>> {
+  return call(householdId, context => beginChoreProofUpload({ ...context, choreId, contentType }));
 }
 
 /** CH-30: a kid sends the photo already uploaded to `photoPath`; the chore waits for a parent. */
