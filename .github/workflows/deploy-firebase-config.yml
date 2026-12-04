@@ -4,6 +4,11 @@ name: Deploy Firebase rules, indexes and functions
 # indexes. This workflow is the release path for those: it re-runs the rules
 # test matrix, deploys to homehub-j91jb, then reads the live rulesets back and
 # fails unless they match the merged files exactly.
+#
+# Audit 3 HH-08: only the deploy job can request the GitHub OIDC token that
+# Google Cloud exchanges for the deploy identity. The tests (and the dev
+# dependencies they run) are in a separate job without it. Every action is
+# pinned to a reviewed commit; tests/unit/workflow-policy.test.ts enforces both.
 
 on:
   push:
@@ -21,7 +26,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: deploy-firebase-config
@@ -31,24 +35,27 @@ env:
   FIREBASE_PROJECT: homehub-j91jb
 
 jobs:
-  deploy:
-    name: Test, deploy and verify rules
+  test:
+    name: Security rules test matrix
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    environment: production
+    permissions:
+      contents: read
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "24"
           cache: npm
           cache-dependency-path: package-lock.json
 
       - name: Set up Java
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
           java-version: "21"
@@ -68,6 +75,32 @@ jobs:
       - name: Security rules test matrix
         run: npm run test:rules
 
+  deploy:
+    name: Deploy and verify rules
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        # No dependency cache here: a cache written by another job is not restored into the job
+        # that holds the deploy identity.
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        # Exactly the reviewed lockfile; firebase-tools and google-auth-library come from it.
+        run: npm ci
+
       - name: Require deploy credentials
         shell: bash
         run: |
@@ -78,7 +111,7 @@ jobs:
 
       - name: Authenticate to Google Cloud
         id: auth
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
@@ -86,8 +119,6 @@ jobs:
       - name: Deploy rules and indexes
         shell: bash
         run: |
-          # The emulator variables above must not leak into the production deploy.
-          unset FIRESTORE_EMULATOR_HOST FIREBASE_AUTH_EMULATOR_HOST FIREBASE_STORAGE_EMULATOR_HOST
           npx firebase deploy \
             --only firestore:rules,firestore:indexes,storage \
             --project "$FIREBASE_PROJECT" \
@@ -96,12 +127,9 @@ jobs:
       - name: Build and deploy Cloud Functions
         shell: bash
         run: |
-          unset FIRESTORE_EMULATOR_HOST FIREBASE_AUTH_EMULATOR_HOST FIREBASE_STORAGE_EMULATOR_HOST
           npm --prefix functions ci
           npx firebase deploy --only functions --project "$FIREBASE_PROJECT" --non-interactive --force
 
       - name: Verify live rulesets match this commit
         shell: bash
-        run: |
-          unset FIRESTORE_EMULATOR_HOST FIREBASE_AUTH_EMULATOR_HOST FIREBASE_STORAGE_EMULATOR_HOST
-          node scripts/deploy/verify-live-rules.mjs --project "$FIREBASE_PROJECT"
+        run: node scripts/deploy/verify-live-rules.mjs --project "$FIREBASE_PROJECT"

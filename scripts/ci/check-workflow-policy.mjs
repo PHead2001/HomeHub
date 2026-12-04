@@ -1,0 +1,221 @@
+// Audit 3 HH-08: the GitHub Actions supply-chain policy. tests/unit/workflow-policy.test.ts runs
+// it on every pull request; `node scripts/ci/check-workflow-policy.mjs` runs it by hand.
+//
+// - Every action is pinned to a full 40-character commit SHA from an approved repository (a tag
+//   or branch can be moved to new code after review). Local ./ actions are allowed; docker://
+//   images need an @sha256 digest. A `uses:` the scan can't classify fails.
+// - No pull_request_target or workflow_run triggers: both run with the base repository's
+//   privileges on behalf of a pull request.
+// - Every workflow declares top-level permissions, and never write-all.
+// - id-token: write (the OIDC token Google Cloud exchanges for the deploy identity) appears only
+//   on a job with environment: production, in a workflow triggered only by push to main or by
+//   manual dispatch.
+// - A workflow a pull request triggers grants no write permission and reads no secrets.
+// - actions/checkout sets persist-credentials: false, so no later step inherits the token.
+// The scan is line based (no YAML dependency) and assumes GitHub's usual two-space layout.
+import { readdirSync, readFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+/** Action repositories a workflow may use. Adding one is a reviewed change to this list. */
+export const APPROVED_ACTIONS = [
+  'actions/checkout',
+  'actions/setup-node',
+  'actions/setup-java',
+  'actions/cache',
+  'actions/upload-artifact',
+  'google-github-actions/auth',
+];
+
+const FORBIDDEN_TRIGGERS = ['pull_request_target', 'workflow_run'];
+const PRIVILEGED_TRIGGERS = ['push', 'workflow_dispatch'];
+const SHA = /^[0-9a-f]{40}$/;
+
+const indentOf = line => line.length - line.trimStart().length;
+const stripComment = line => line.replace(/(^|\s)#.*$/, '').trimEnd();
+
+/** The block of lines under `key:` at `indent`, starting at `start`, ending at the next line at or above that indent. */
+const blockAfter = (lines, index) => {
+  const indent = indentOf(lines[index]);
+  const body = [];
+  for (let i = index + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) continue;
+    if (indentOf(line) <= indent) break;
+    body.push(line);
+  }
+  return body;
+};
+
+const listValue = value => value.replace(/^\[|\]$/g, '').split(',').map(s => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
+
+const parseTriggers = lines => {
+  const index = lines.findIndex(l => /^(on|"on"|'on'):/.test(l));
+  if (index < 0) return { triggers: [], pushBranches: null };
+  const inline = lines[index].replace(/^[^:]+:\s*/, '');
+  if (inline) return { triggers: listValue(inline), pushBranches: null };
+  const triggers = [];
+  let pushBranches = null;
+  let keyIndent = null;
+  for (let absolute = index + 1; absolute < lines.length; absolute++) {
+    const line = lines[absolute];
+    if (!line.trim()) continue;
+    if (indentOf(line) === 0) break;
+    keyIndent ??= indentOf(line);
+    if (indentOf(line) !== keyIndent) continue;
+    const name = line.trim().replace(/:.*$/, '');
+    triggers.push(name);
+    if (name !== 'push') continue;
+    const pushBody = blockAfter(lines, absolute);
+    const branchLine = pushBody.findIndex(l => /^\s*branches:/.test(l));
+    if (branchLine < 0) continue;
+    const inlineBranches = pushBody[branchLine].replace(/^\s*branches:\s*/, '');
+    pushBranches = inlineBranches
+      ? listValue(inlineBranches)
+      : blockAfter(pushBody, branchLine).map(l => l.trim().replace(/^-\s*/, '').replace(/^['"]|['"]$/g, ''));
+  }
+  return { triggers, pushBranches };
+};
+
+/** Permission lines (`name: level` or a scalar like write-all) for the `permissions:` key at line `index`. */
+const permissionsAt = (lines, index) => {
+  const inline = lines[index].replace(/^\s*permissions:\s*/, '');
+  if (inline) return { scalar: inline, grants: {} };
+  const grants = {};
+  for (const line of blockAfter(lines, index)) {
+    const match = line.trim().match(/^([\w-]+):\s*(\S+)$/);
+    if (match) grants[match[1]] = match[2];
+  }
+  return { scalar: null, grants };
+};
+
+const parseJobs = lines => {
+  const index = lines.findIndex(l => /^jobs:/.test(l));
+  if (index < 0) return [];
+  const jobs = [];
+  for (let i = index + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) continue;
+    if (indentOf(line) === 0) break;
+    if (indentOf(line) === 2 && /^\s*[\w-]+:\s*$/.test(line)) jobs.push({ name: line.trim().slice(0, -1), start: i, end: lines.length });
+  }
+  jobs.forEach((job, n) => {
+    if (jobs[n + 1]) job.end = jobs[n + 1].start;
+  });
+  return jobs.map(job => {
+    const own = lines.slice(job.start, job.end);
+    const permIndex = own.findIndex(l => indentOf(l) === 4 && /^\s*permissions:/.test(l));
+    const envLine = own.find(l => indentOf(l) === 4 && /^\s*environment:/.test(l));
+    return {
+      name: job.name,
+      permissions: permIndex >= 0 ? permissionsAt(own, permIndex) : null,
+      environment: envLine ? envLine.replace(/^\s*environment:\s*/, '').replace(/^['"]|['"]$/g, '') : null,
+    };
+  });
+};
+
+const grantsWrite = perms => perms && (/write/.test(perms.scalar ?? '') || Object.values(perms.grants).includes('write'));
+
+/** Policy violations in one workflow file (`path` is only used in messages). */
+export function checkWorkflow(path, text) {
+  const problems = [];
+  const raw = text.replace(/\r\n/g, '\n').split('\n');
+  const lines = raw.map(stripComment);
+
+  // Pinned, approved actions.
+  raw.forEach((rawLine, i) => {
+    const line = lines[i];
+    if (!/^\s*(-\s+)?uses:/.test(line)) return;
+    const ref = line.replace(/^\s*(-\s+)?uses:\s*/, '').replace(/^['"]|['"]$/g, '');
+    const where = `${path}:${i + 1}`;
+    if (ref.startsWith('./')) return;
+    if (ref.startsWith('docker://')) {
+      if (!/@sha256:[0-9a-f]{64}$/.test(ref)) problems.push(`${where}: ${ref} is a container image without an @sha256 digest`);
+      return;
+    }
+    const match = ref.match(/^([\w.-]+\/[\w.-]+)(\/[^@]*)?@(.+)$/);
+    if (!match) {
+      problems.push(`${where}: can't classify \`uses: ${ref}\``);
+      return;
+    }
+    const [, repo, , version] = match;
+    if (!SHA.test(version)) problems.push(`${where}: ${ref} is not pinned to a full commit SHA`);
+    if (!APPROVED_ACTIONS.includes(repo)) problems.push(`${where}: ${repo} is not an approved action repository`);
+    if (SHA.test(version) && !/#\s*v?\d/.test(rawLine)) problems.push(`${where}: add the release the SHA was reviewed at as a comment (# vX.Y.Z)`);
+  });
+
+  // Triggers.
+  const { triggers, pushBranches } = parseTriggers(lines);
+  if (!triggers.length) problems.push(`${path}: no triggers found`);
+  for (const trigger of triggers) {
+    if (FORBIDDEN_TRIGGERS.includes(trigger)) problems.push(`${path}: the ${trigger} trigger runs with base-repository privileges for pull requests`);
+  }
+  const prTriggered = triggers.includes('pull_request');
+
+  // Permissions.
+  const topIndex = lines.findIndex(l => /^permissions:/.test(l));
+  const top = topIndex >= 0 ? permissionsAt(lines, topIndex) : null;
+  if (!top) problems.push(`${path}: declare top-level permissions (contents: read)`);
+  const jobs = parseJobs(lines);
+  const allPerms = [['the workflow', top], ...jobs.map(j => [`job ${j.name}`, j.permissions])];
+  for (const [who, perms] of allPerms) {
+    if (perms?.scalar && /write-all|read-all/.test(perms.scalar)) problems.push(`${path}: ${who} uses permissions: ${perms.scalar}; list each permission`);
+  }
+  if (top?.grants['id-token']) problems.push(`${path}: id-token belongs on the deploy job, not the whole workflow`);
+  for (const job of jobs) {
+    if (job.permissions?.grants['id-token'] !== 'write') continue;
+    if (job.environment !== 'production') problems.push(`${path}: job ${job.name} has id-token: write without environment: production`);
+    const extra = triggers.filter(t => !PRIVILEGED_TRIGGERS.includes(t));
+    if (extra.length) problems.push(`${path}: job ${job.name} has id-token: write in a workflow also triggered by ${extra.join(', ')}`);
+    if (triggers.includes('push') && (!pushBranches || pushBranches.length !== 1 || pushBranches[0] !== 'main')) {
+      problems.push(`${path}: job ${job.name} has id-token: write but push is not limited to main`);
+    }
+  }
+  if (prTriggered) {
+    for (const [who, perms] of allPerms) {
+      if (grantsWrite(perms)) problems.push(`${path}: ${who} grants write permission in a pull-request workflow`);
+    }
+    lines.forEach((line, i) => {
+      if (/secrets\./.test(line)) problems.push(`${path}:${i + 1}: a pull-request workflow reads a secret`);
+    });
+  }
+
+  // Checkout never leaves the token in .git/config.
+  lines.forEach((line, i) => {
+    if (!/^\s*(-\s+)?uses:\s*actions\/checkout@/.test(line)) return;
+    const stepIndent = indentOf(line.replace(/-\s+/, ' '));
+    let persisted = true;
+    for (let j = i + 1; j < lines.length; j++) {
+      const next = lines[j];
+      if (!next.trim()) continue;
+      if (/^\s*-\s/.test(next) || indentOf(next) < stepIndent) break;
+      if (/^\s*persist-credentials:\s*false\s*$/.test(next)) persisted = false;
+    }
+    if (persisted) problems.push(`${path}:${i + 1}: actions/checkout needs with: persist-credentials: false`);
+  });
+
+  return problems;
+}
+
+/** Every workflow and local action definition under .github. */
+export function workflowFiles(root = '.') {
+  const files = [];
+  const walk = dir => {
+    if (!existsSync(dir)) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.ya?ml$/.test(entry.name)) files.push(full);
+    }
+  };
+  walk(join(root, '.github', 'workflows'));
+  walk(join(root, '.github', 'actions'));
+  return files;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  const problems = workflowFiles().flatMap(file => checkWorkflow(file.replace(/\\/g, '/'), readFileSync(file, 'utf8')));
+  for (const problem of problems) console.error(problem);
+  if (problems.length) process.exit(1);
+  console.log('Workflow policy: ok');
+}
