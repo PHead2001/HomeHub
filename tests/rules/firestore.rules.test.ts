@@ -449,16 +449,27 @@ describe('independent review regressions', () => {
 
   test('notifications are limited by what the sender may do and pinned to now', async () => {
     const col = (user: Identity) => collection(dbFor(user), 'households', householdA, 'notifications');
+    // Audit 3 HH-06: the server creates notices; clients only the legacy chore assignment
+    // (for someone else) that builds from before it still write.
+    const assignment = (overrides: Record<string, unknown> = {}) => notification({
+      sourceType: 'chore-assignment', sourceId: 'task', targetUserUid: users.owner.uid, ...overrides,
+    });
     await assertFails(addDoc(col(users.guest), notification({ category: 'system', deepLink: '/household?tab=members' })));
-    await assertFails(addDoc(col(users.child), notification({ category: 'chores' })));
+    await assertFails(addDoc(col(users.child), assignment()));
     await assertFails(addDoc(col(users.member), notification({ category: 'system' })));
-    await assertSucceeds(addDoc(col(users.admin), notification({ category: 'system' })));
-    await assertFails(addDoc(col(users.member), notification({ createdAt: inMinutes(60 * 24) })));
+    await assertFails(addDoc(col(users.admin), notification({ category: 'system' })));
+    await assertFails(addDoc(col(users.owner), notification({ category: 'general' })));
+    await assertFails(addDoc(col(users.member), notification()));
+    await assertFails(addDoc(col(users.member), assignment({ category: 'maintenance' })));
+    await assertFails(addDoc(col(users.member), assignment({ sourceType: 'house-announcement' })));
+    await assertFails(addDoc(col(users.member), assignment({ targetUserUid: users.member.uid })));
+    await assertSucceeds(addDoc(col(users.member), assignment()));
+    await assertFails(addDoc(col(users.member), assignment({ createdAt: inMinutes(60 * 24) })));
     // A slow device clock (or a fixed test clock) must not block chore assignment.
-    await assertSucceeds(addDoc(col(users.member), notification({ createdAt: inMinutes(-60 * 24 * 90), expiresAt: inMinutes(-60 * 24 * 83) })));
-    await assertFails(addDoc(col(users.member), notification({ expiresAt: inMinutes(60 * 24 * 30) })));
-    await assertFails(addDoc(col(users.member), notification({ createdByUid: users.owner.uid })));
-    await assertSucceeds(addDoc(col(users.member), notification({ createdByUid: users.member.uid })));
+    await assertSucceeds(addDoc(col(users.member), assignment({ createdAt: inMinutes(-60 * 24 * 90), expiresAt: inMinutes(-60 * 24 * 83) })));
+    await assertFails(addDoc(col(users.member), assignment({ expiresAt: inMinutes(60 * 24 * 30) })));
+    await assertFails(addDoc(col(users.member), assignment({ createdByUid: users.owner.uid })));
+    await assertSucceeds(addDoc(col(users.member), assignment({ createdByUid: users.member.uid })));
   });
 
   test('a Google sign-up profile without householdId can be created', async () => {
@@ -468,15 +479,17 @@ describe('independent review regressions', () => {
     }));
   });
 
-  test('a member may remind themselves about chores, and only themselves', async () => {
+  test('chore reminders are written by the server only (HH-06)', async () => {
     const col = (user: Identity) => collection(dbFor(user), 'households', householdA, 'notifications');
     const reminder = (target: string) => notification({ sourceType: 'chore-reminder', sourceId: 'reminder-x', targetUserUid: target });
-    await assertSucceeds(addDoc(col(users.child), reminder(users.child.uid)));
+    await assertFails(addDoc(col(users.child), reminder(users.child.uid)));
+    await assertFails(addDoc(col(users.member), reminder(users.member.uid)));
     await assertFails(addDoc(col(users.child), reminder(users.member.uid)));
     await assertFails(addDoc(col(users.child), notification({ sourceType: 'chore-assignment', targetUserUid: users.child.uid })));
     // Long temporary-task names still fit; unbounded text does not.
-    await assertSucceeds(addDoc(col(users.member), notification({ message: 'x'.repeat(900) })));
-    await assertFails(addDoc(col(users.member), notification({ message: 'x'.repeat(1001) })));
+    const assignment = (message: string) => notification({ sourceType: 'chore-assignment', sourceId: 'task', targetUserUid: users.owner.uid, message });
+    await assertSucceeds(addDoc(col(users.member), assignment('x'.repeat(900))));
+    await assertFails(addDoc(col(users.member), assignment('x'.repeat(1001))));
   });
 
   test('departure records cannot be written from the client, even while deleting your own record', async () => {
@@ -909,12 +922,12 @@ describe('notifications', () => {
   test('audience is required on create and must match the targeting', async () => {
     const col = collection(dbFor(users.member), 'households', householdA, 'notifications');
     const targeted = (overrides: Record<string, unknown> = {}) => notification({
-      targetUserUid: users.owner.uid, ...overrides,
+      targetUserUid: users.owner.uid, sourceType: 'chore-assignment', sourceId: 'task', ...overrides,
     });
-    // Well formed: [targetUserUid] or ['*'].
+    // Well formed: [targetUserUid]. A household-wide notice (['*']) is the server's alone (HH-06).
     await assertSucceeds(addDoc(col, targeted({ audience: [users.owner.uid] })));
-    await assertSucceeds(addDoc(col, notification({ targetUserUid: users.owner.uid, audience: [users.owner.uid] })));
-    await assertSucceeds(addDoc(col, notification({ audience: ['*'] })));
+    await assertSucceeds(addDoc(col, notification({ targetUserUid: users.owner.uid, sourceType: 'chore-assignment', audience: [users.owner.uid] })));
+    await assertFails(addDoc(col, notification({ audience: ['*'] })));
     // Missing: clients cached from before the field existed are refused.
     await assertFails(addDoc(col, targeted({ audience: undefined })));
     await assertFails(addDoc(col, notification({ audience: undefined })));
@@ -3209,7 +3222,7 @@ describe('member privacy: closed reads and no emails in shared documents', () =>
     for (const sender of [users.owner, users.admin, users.member]) {
       await assertFails(addDoc(col(sender), notification({ targetUserEmail: users.member.email })));
       await assertFails(addDoc(col(sender), notification({ targetUserUid: users.member.uid, targetUserEmail: users.member.email })));
-      await assertSucceeds(addDoc(col(sender), notification({ targetUserUid: users.member.uid, audience: [users.member.uid] })));
+      if (sender !== users.member) await assertSucceeds(addDoc(col(sender), notification({ targetUserUid: users.member.uid, sourceType: 'chore-assignment', audience: [users.member.uid] })));
     }
     await assertFails(addDoc(col(users.child), notification({ sourceType: 'chore-reminder', targetUserUid: users.child.uid, targetUserEmail: users.child.email })));
     await assertFails(addDoc(col(users.pending), notification({ targetUserUid: users.owner.uid })));

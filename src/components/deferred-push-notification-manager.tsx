@@ -9,6 +9,8 @@
  * - `PushForegroundListener` (Firebase Messaging and foreground push toasts) only
  *   once a member is signed in: it imports `@/lib/firebase`, which would otherwise
  *   download Firestore and start App Check for signed-out visitors;
+ * - `AssignmentNoticeOutbox` (chore notices waiting from an earlier page, HH-06) once a
+ *   member is signed in, for the same reason;
  * - the toast viewport (`Toaster`). Toasts raised earlier are kept in the toast
  *   store and appear as soon as it mounts.
  */
@@ -22,6 +24,8 @@ const UpdateWatcher = dynamic(() => import('./shell/update-watcher').then((mod) 
 const UpdatedMoment = dynamic(() => import('./shell/updated-moment').then((mod) => mod.UpdatedMoment), { ssr: false });
 const PushForegroundListener = dynamic(() => import('./push-foreground-listener').then((mod) => mod.PushForegroundListener), { ssr: false });
 const Toaster = dynamic(() => import('./ui/toaster').then((mod) => mod.Toaster), { ssr: false });
+// HH-06: "New chore assigned" requests kept across a reload (a chore saved offline).
+const AssignmentNoticeOutbox = dynamic(() => import('./chores/assignment-notice-outbox').then((mod) => mod.AssignmentNoticeOutbox), { ssr: false });
 
 type IdleWindow = Window & { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number; cancelIdleCallback?: (id: number) => void };
 
@@ -57,6 +61,7 @@ export function DeferredPushNotificationManager() {
       <UpdateWatcher />
       {currentUser ? <PushForegroundListener /> : null}
       {currentUser ? <UpdatedMoment /> : null}
+      {currentUser ? <AssignmentNoticeOutbox /> : null}
     </>
   );
 }

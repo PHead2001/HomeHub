@@ -29,7 +29,6 @@ import type { QuickAddPet } from '@/lib/dashboard/quick-add';
 import { feedTarget, mealHeadline, mealStatus } from '@/lib/pets/meal-plan';
 import type { FeedingEntry } from '@/lib/pets/care';
 import { syncHouseholdUpkeep } from '@/app/chores/actions';
-import { format } from 'date-fns';
 import { auth, db } from '@/lib/firebase';
 import { awaitWriteUnlessOffline, getDocOfflineAware, getDocsOfflineAware } from '@/lib/firestore-offline';
 import { petLogsCollection } from '@/components/pets/pet-log-api';
@@ -43,7 +42,7 @@ import type { FoodType, PortionUnit } from '@/lib/pets/types';
 import type { QuickAddEntry } from '@/lib/shopping/items';
 import { addItemsToList } from '@/lib/shopping/add-items';
 import { shoppingAddOutcome, type ShoppingAddOutcome } from '@/lib/dashboard/quick-add';
-import { assignmentNotificationId, buildNotificationDocument, getDeterministicNotificationId } from '@/lib/notifications';
+import { requestAssignmentNotice } from '@/lib/chores/complete-client';
 import { DEFAULT_SHOPPING_CATEGORIES, normalizeStoredCategories } from '@/lib/shopping-items';
 import { assigneeFields } from '@functions/shared/assignee';
 import { publicDisplayName } from '@/lib/member-directory';
@@ -306,27 +305,15 @@ export async function createOneTimeChore({
     createdByUid: viewer.uid,
   };
   batch.set(choreRef, chore);
-  // No "new chore" notification for a chore you give yourself.
-  if (assignee.uid !== viewer.uid) {
-    // Keyed by uid: notification state keys are readable by every member.
-    const stateKey = `assigned|${dueDate}|${assignee.uid}`;
-    const notificationId = getDeterministicNotificationId({ sourceType: 'chore-assignment', sourceId: choreRef.id, stateKey });
-    batch.set(doc(db, 'households', householdId, 'notifications', notificationId), buildNotificationDocument({
-      householdId,
-      category: 'chores',
-      title: 'New chore assigned',
-      message: `You have a new chore: ${task}. Due ${format(new Date(`${dueDate}T12:00:00`), 'MMM d, yyyy')}.`,
-      deepLink: '/chores',
-      sourceType: 'chore-assignment',
-      sourceId: choreRef.id,
-      stateKey,
-      targetUser: { uid: assignee.uid },
-      createdBy: { uid: viewer.uid },
-    }));
-  }
   // Like the other quick-add writes: offline, the batch stays queued (it syncs on
   // reconnect) instead of waiting for a server acknowledgement that cannot come.
-  const status = await awaitWriteUnlessOffline(batch.commit(), onLateError);
+  // No "new chore" notification for a chore you give yourself. For someone else, the
+  // server writes it once the chore has reached the server (HH-06); the request is kept
+  // with the queued write, also across a reload while offline (notice-outbox.ts).
+  const notice = assignee.uid !== viewer.uid ? requestAssignmentNotice(viewer.uid, householdId, { kind: 'chore', choreId: choreRef.id }) : null;
+  const committed = batch.commit();
+  committed.then(() => notice?.flush(), () => notice?.cancel());
+  const status = await awaitWriteUnlessOffline(committed, onLateError);
   return { choreId: choreRef.id, status };
 }
 
@@ -371,23 +358,13 @@ export async function createRepeatingChore({
     // CH-24: the creator manages it (edit, stop, delete) like a chore added in Chores.
     creatorUid: viewer.uid,
   });
-  const status = await awaitWriteUnlessOffline(setDoc(doc(templates, templateId), template), onLateError);
-
-  if (assignee.uid !== viewer.uid) {
-    // As in Chores: the notification is best effort and never undoes the chore.
-    // A fixed ID (NO-11): a retried write can never add a second notification.
-    void awaitWriteUnlessOffline(setDoc(doc(db, 'households', householdId, 'notifications', assignmentNotificationId(templateId, assignee.uid)), buildNotificationDocument({
-      householdId,
-      category: 'chores',
-      title: 'New chore assigned',
-      message: `You have a new repeating chore: ${task}.`,
-      deepLink: '/chores',
-      sourceType: 'chore-assignment',
-      sourceId: templateId,
-      targetUser: { uid: assignee.uid },
-      createdBy: { uid: viewer.uid },
-    })), onLateError).catch((error) => console.warn('Chore saved, but the notification failed:', error instanceof Error ? error.message : String(error)));
-  }
+  // As in Chores: the notice is best effort and never undoes the chore. The server
+  // writes it once the template has reached the server (HH-06; a fixed id, so a retry
+  // never adds a second one); the request is kept until then (notice-outbox.ts).
+  const notice = assignee.uid !== viewer.uid ? requestAssignmentNotice(viewer.uid, householdId, { kind: 'template', templateId }) : null;
+  const saved = setDoc(doc(templates, templateId), template);
+  saved.then(() => notice?.flush(), () => notice?.cancel());
+  const status = await awaitWriteUnlessOffline(saved, onLateError);
 
   const user = auth.currentUser;
   if (status === 'saved' && user) {

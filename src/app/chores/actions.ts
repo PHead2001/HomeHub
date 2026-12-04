@@ -16,6 +16,7 @@ import { adminStorageBucket } from '@/lib/server/firebase-admin';
 import type { ReviewOutcome, SubmitOutcome } from '@/lib/chores/proof';
 import { ChoreSwapError, answerSwapAs, listSwapOffersAs, offerSwapAs } from '@/lib/server/chore-swap';
 import type { AnswerOutcome, ListedSwapOffer, OfferOutcome } from '@/lib/chores/swap';
+import { notifyChoreAssignmentAs, parseAssignmentSource, type ChoreAssignmentNoticeOutcome } from '@/lib/server/chore-assignment-notice';
 
 // functions/ pins its own firebase-admin version; the Firestore calls used are
 // identical across versions, so the instance is passed through untyped.
@@ -242,5 +243,33 @@ export async function listChoreSwaps(input: ChoreActionContext): Promise<ChoreAc
     return { ok: true, data: { offers: await listSwapOffersAs(adminDb, user.householdId, { uid: user.uid }, upkeepNow()) } };
   } catch (error) {
     return swapFailure(error);
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* "New chore assigned" notices (audit 3 HH-06)                                */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Tells the assignee about a chore the caller just added or assigned. The client names only
+ * the saved chore, repeating chore or library assignment; the server checks it and writes the
+ * notice (`notifyChoreAssignmentAs`): its text comes from the stored chore, a repeat is a
+ * duplicate, and members' notices are rate limited per person, recipient and household.
+ * Needs `chores.create` (a chore or repeating chore the caller added) or `chores.assign`
+ * (a library assignment).
+ */
+export async function notifyChoreAssignment(input: ChoreActionContext & { source: unknown }): Promise<ChoreActionResult<ChoreAssignmentNoticeOutcome>> {
+  try {
+    const source = parseAssignmentSource(input?.source);
+    const permission = source?.kind === 'assignment' ? 'chores.assign' : 'chores.create';
+    const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, permission);
+    if (!source) return { ok: false, code: 'invalid' };
+    return { ok: true, data: await notifyChoreAssignmentAs(adminDb, user.householdId, { uid: user.uid, permissions: user.permissions, authorize: user.recheck }, source) };
+  } catch (error) {
+    if (error instanceof HomeHubAiError) {
+      return { ok: false, code: error.code === 'forbidden' ? 'forbidden' : error.code === 'unauthenticated' ? 'unauthenticated' : 'failed' };
+    }
+    console.error('Chore assignment notice failed', error);
+    return { ok: false, code: 'failed' };
   }
 }

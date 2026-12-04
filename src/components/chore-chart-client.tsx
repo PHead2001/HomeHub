@@ -27,7 +27,6 @@ import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { syncHouseholdUpkeep } from '@/app/chores/actions';
 import { auth, db } from '@/lib/firebase';
-import { assignmentNotificationId, buildNotificationDocument, getDeterministicNotificationId } from '@/lib/notifications';
 import { playFeedback } from '@/lib/feedback';
 import { memberColorMap } from '@/lib/member-colors';
 import { addDaysToKey, choreDueKey, completionInstant, dayFromKey, type ChoreRecord } from '@/lib/chores/dates';
@@ -35,7 +34,8 @@ import { choreCapabilities, collapseMissedRecurring, confettiCount, isToDoClear,
 import { completerLabel, isDueAfterHouseholdDay } from '@/lib/chores/completion';
 import { tickCompletesChore } from '@/lib/chores/steps';
 import { mayReopen } from '@/lib/chores/completion';
-import { CHORE_UNDO_MS, completeChoresOnServer, completedChoreFields, completionFailureMessage, reopenChoreOnServer, reopenedChoreFields, undoCompletionOnServer, undoTicket, type UndoTicket } from '@/lib/chores/complete-client';
+import { assignmentNoticeSources } from '@/lib/chores/notice-outbox';
+import { CHORE_UNDO_MS, completeChoresOnServer, completedChoreFields, completionFailureMessage, reopenChoreOnServer, requestAssignmentNotice, reopenedChoreFields, undoCompletionOnServer, undoTicket, type UndoTicket } from '@/lib/chores/complete-client';
 import { computeChoreStats, statsMemberFrom } from '@/lib/chores/stats';
 import { readWeekStartsOn } from '@/lib/chores/week-start';
 import { AddChoreDialog, AssignChoresDialog, ChoreTemplateEditDialog, ChoreLibraryDialog, ManageRoomsDialog, RecurringChoresDialog, type AddChoreInput, type AssignSchedule } from '@/components/chores/chore-dialogs';
@@ -327,8 +327,7 @@ export function ChoreChartClient() {
     if (!currentUser?.householdId) return false;
     const choresCollection = getCollectionRef('chores');
     const templatesCollection = getCollectionRef('chore-templates');
-    const notificationsCollection = getCollectionRef('notifications');
-    if (!choresCollection || !templatesCollection || !notificationsCollection) return false;
+    if (!choresCollection || !templatesCollection) return false;
     // CH-31: "Anyone" (one-time only) leaves the chore up for grabs: no assignee, no notification.
     const anyone = input.assigneeUid === ANYONE && !input.repeat;
     const assignee = anyone ? { uid: '' } : householdUsers.find(user => user.uid === input.assigneeUid);
@@ -342,12 +341,10 @@ export function ChoreChartClient() {
 
     try {
       if (!input.repeat) {
-        // One-time: a direct chore per room (CH-25) plus (for someone else) one assignment
-        // notification, atomically.
+        // One-time: a direct chore per room (CH-25), atomically; for someone else, one
+        // assignment notice, written by the server once the chores are saved (HH-06).
         const choreRefs = oneTimeChoreRooms(roomIds).map(rooms => ({ ref: doc(choresCollection), rooms }));
         const choreRef = choreRefs[0].ref;
-        // Keyed by uid: notification state keys are readable by every member.
-        const stateKey = `assigned|${input.dueDate}|${assignee.uid}`;
         const batch = writeBatch(db);
         choreRefs.forEach(({ ref, rooms }) => batch.set(ref, {
           task: input.task,
@@ -364,25 +361,18 @@ export function ChoreChartClient() {
           // may remove it while it is open.
           createdByUid: currentUser.uid,
         }));
-        if (!anyone && shouldNotify(assignee.uid)) {
-          const notificationId = getDeterministicNotificationId({ sourceType: 'chore-assignment', sourceId: choreRef.id, stateKey });
-          batch.set(doc(notificationsCollection, notificationId), buildNotificationDocument({
-            householdId: currentUser.householdId,
-            category: 'chores',
-            title: 'New chore assigned',
-            message: `You have a new chore: ${input.task}. Due ${format(new Date(`${input.dueDate}T12:00:00`), 'MMM d, yyyy')}.`,
-            deepLink: '/chores',
-            sourceType: 'chore-assignment',
-            sourceId: choreRef.id,
-            stateKey,
-            targetUser: assignee,
-          }));
-        }
-        await batch.commit();
+        // HH-06: the server writes the notice once the chore is saved (kept until then, also
+        // across a reload while offline; notice-outbox.ts); best effort.
+        const notice = !anyone && shouldNotify(assignee.uid) ? requestAssignmentNotice(currentUser.uid, currentUser.householdId, {
+          kind: 'chore', choreId: choreRef.id, ...(choreRefs.length > 1 ? { otherChoreIds: choreRefs.slice(1).map(({ ref }) => ref.id) } : {}),
+        }) : null;
+        await batch.commit().catch((error: unknown) => { notice?.cancel(); throw error; });
+        notice?.flush();
       } else {
         // Readable slug + auto-id: never collides with a template this page has not seen.
         const templateId = newChoreDocId(input.task, doc(templatesCollection).id);
         const recurrence: Recurrence = { ...input.recurrence };
+        const notice = shouldNotify(assignee.uid) ? requestAssignmentNotice(currentUser.uid, currentUser.householdId, { kind: 'template', templateId }) : null;
         await setDoc(doc(templatesCollection, templateId), {
           task: input.task,
           notes: input.notes,
@@ -392,19 +382,8 @@ export function ChoreChartClient() {
           ...assigneeFields(assignee),
           // CH-24: the creator manages it (edit, stop, delete) without chores.delete.
           createdByUid: currentUser.uid,
-        });
-        if (shouldNotify(assignee.uid)) {
-          await setDoc(doc(notificationsCollection, assignmentNotificationId(templateId, assignee.uid)), buildNotificationDocument({
-            householdId: currentUser.householdId,
-            category: 'chores',
-            title: 'New chore assigned',
-            message: `You have a new repeating chore: ${input.task}.`,
-            deepLink: '/chores',
-            sourceType: 'chore-assignment',
-            sourceId: templateId,
-            targetUser: assignee,
-          })).catch(error => console.warn('Chore saved, but the notification failed:', error instanceof Error ? error.message : String(error)));
-        }
+        }).catch((error: unknown) => { notice?.cancel(); throw error; });
+        notice?.flush();
       }
       playFeedback('add');
       toast({ title: 'Chore added', description: anyone ? `${input.task} is up for grabs: whoever does it gets the points.` : `${input.task} is on ${assignee.uid === currentUser.uid ? 'your' : `${assigneeName}'s`} list.` });
@@ -491,6 +470,7 @@ export function ChoreChartClient() {
 
   const handleAssignChores = useCallback(async (assignment: { assigneeUid: string; roomIds: string[] }, schedule: AssignSchedule) => {
     if (!currentUser?.householdId || templatesToAssign.length === 0) return false;
+    const householdId = currentUser.householdId;
     const templatesCollection = getCollectionRef('chore-templates');
     const choresCollection = getCollectionRef('chores');
     if (!choresCollection || !templatesCollection) return false;
@@ -504,6 +484,8 @@ export function ChoreChartClient() {
     // This assignment's own identity (an auto ID): its notification is keyed on it, so
     // assigning the same chores to the same member again notifies again (NO-11).
     const assignmentId = doc(choresCollection).id;
+    // The one-time chores this assignment adds: the notice names them as its evidence (HH-06).
+    const addedChores: { id: string; templateId: string }[] = [];
     const batch = writeBatch(db);
     let commit = () => batch.commit();
     if (schedule.type === 'recurring') {
@@ -548,7 +530,9 @@ export function ChoreChartClient() {
           // Auto ID: a one-time assignment is its own chore. It must never share the
           // deterministic ID of a generated occurrence (or an earlier assignment), which
           // would overwrite that chore, including a moved or completed one.
-          batch.set(doc(choresCollection), {
+          const added = doc(choresCollection);
+          addedChores.push({ id: added.id, templateId: template.id });
+          batch.set(added, {
             task: template.task,
             ...fields,
             assignedToDisplayName,
@@ -568,28 +552,15 @@ export function ChoreChartClient() {
         });
       }
     }
+    // HH-06: the server checks the assignment and writes the notice once it is saved (kept until
+    // then; notice-outbox.ts); best effort.
+    // At most 50 chores a request (the server's limit); a larger assignment sends several.
+    const notices = shouldNotify(user.uid)
+      ? assignmentNoticeSources(templatesToAssign.map(template => template.id), user.uid, assignmentId, addedChores).map(source => requestAssignmentNotice(currentUser.uid, householdId, source))
+      : [];
     try {
-      await commit();
-      if (shouldNotify(user.uid)) {
-        try {
-          await setDoc(doc(db, 'households', currentUser.householdId, 'notifications', assignmentNotificationId(templatesToAssign.map(template => template.id).join(','), user.uid, assignmentId)), buildNotificationDocument({
-            householdId: currentUser.householdId,
-            category: 'chores',
-            title: templatesToAssign.length > 1 ? 'New chores assigned' : 'New chore assigned',
-            message: templatesToAssign.length > 1 ? `You have been assigned ${templatesToAssign.length} new chores.` : `You have a new chore: ${templatesToAssign[0].task}.`,
-            deepLink: '/chores',
-            sourceType: 'chore-assignment',
-            sourceId: templatesToAssign.map(template => template.id).join(','),
-            // The assignment is part of the notice's identity too, so the bell never
-            // merges it with an earlier assignment of the same chores (and its read or
-            // dismissed state).
-            stateKey: assignmentId,
-            targetUser: user,
-          }));
-        } catch (notificationError) {
-          console.warn('Chore assignment saved, but notification creation failed:', notificationError instanceof Error ? notificationError.message : String(notificationError));
-        }
-      }
+      await commit().catch((error: unknown) => { notices.forEach(notice => notice.cancel()); throw error; });
+      notices.forEach(notice => notice.flush());
       toast(schedule.type === 'recurring'
         ? { title: 'Repeating chores set', description: 'They will show up on schedule by themselves.' }
         : { title: 'Chores assigned', description: `${templatesToAssign.length === 1 ? templatesToAssign[0].task : `${templatesToAssign.length} chores`} added to the chart.` });

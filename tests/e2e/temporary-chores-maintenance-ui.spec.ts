@@ -188,8 +188,12 @@ test.describe('temporary chores and maintenance UI regressions', () => {
     expect(chore.data().assignedToEmail).toBeUndefined();
     expect(chore.data().templateId).toBeUndefined();
     expect((await household.collection('chore-templates').get()).size).toBe(templateCount);
-    const notifications = await household.collection('notifications').where('sourceId', '==', chore.id).get();
+    // The server writes the notice once the chore is saved (audit 3 HH-06): wait for it.
+    const noticesOf = () => household.collection('notifications').where('sourceId', '==', chore.id).get();
+    await expect.poll(async () => (await noticesOf()).size, { timeout: 15_000 }).toBe(1);
+    const notifications = await noticesOf();
     expect(notifications.size).toBe(1);
+    expect(notifications.docs[0].data()).toMatchObject({ createdByUid: expect.any(String), message: expect.stringContaining('Due Aug 4, 2026') });
     expect(notifications.docs[0].data()).toMatchObject({
       sourceType: 'chore-assignment',
       targetUserUid: 'e2e-member-uid',
