@@ -1,0 +1,67 @@
+import 'server-only';
+
+import { adminDb } from '@/lib/server/firebase-admin';
+import { HomeAssistantError, callHomeAssistantService } from '@/lib/server/home-assistant';
+import { readCredentials } from '@/lib/server/home-assistant-store';
+import { confirmSceneSafeNow, forgetSnapshot } from '@/lib/server/home-assistant-snapshot';
+import { takeRateBudgets, type RateBudget } from '@/lib/server/rate-budget';
+import { controlService } from '@/lib/automation/controls';
+
+/**
+ * Who a command is for. `interactive`: a person tapping a control (the Automation page, later a
+ * wall tablet's room controls). `automated`: a rule the household set up (the section 18
+ * engine). Each has its own budgets, so automations can never use up the household's
+ * interactive budget, or the other way round.
+ */
+export type ControlChannel = 'interactive' | 'automated';
+
+const WINDOW_MS = 10_000;
+/** Audit 3 HH-09: budgets shared by every server instance, per household and per actor. */
+export const CONTROL_BUDGETS: Record<ControlChannel, { household: number; actor: number; windowMs: number }> = {
+  interactive: { household: 20, actor: 15, windowMs: WINDOW_MS },
+  automated: { household: 20, actor: 10, windowMs: 60_000 },
+};
+
+export const CONTROL_RATE_LIMITED = 'Too many switches at once. Wait a few seconds and try again.';
+export const CONTROL_BUDGET_UNCHECKED = 'HomeHub could not check how many switches were sent just now, so it did not send this one. Try again in a moment.';
+
+export const controlBudgetsFor = (householdId: string, actorKey: string, channel: ControlChannel): RateBudget[] => {
+  const limits = CONTROL_BUDGETS[channel];
+  return [
+    { key: `ha-control:${channel}:household:${householdId}`, limit: limits.household, windowMs: limits.windowMs },
+    { key: `ha-control:${channel}:actor:${householdId}:${actorKey}`, limit: limits.actor, windowMs: limits.windowMs },
+  ];
+};
+
+/**
+ * The one way HomeHub switches something in Home Assistant (audit 3 EH-25's control half):
+ * only lights, fans and scenes (`controlService`); a durable budget shared by every server
+ * instance, charged before anything else and failing closed (HH-09); a scene is checked with
+ * Home Assistant right before it runs (HH-02); then the command, and the cached snapshot is
+ * forgotten. The caller has already authorized `actorKey` for `automation.control` (or, for a
+ * rule, as the rule's owner). A different transport later (a local bridge) keeps this policy.
+ */
+export async function controlEntityAs(
+  input: { householdId: string; actorKey: string; channel: ControlChannel; entityId: unknown; desired: unknown },
+  deps: { takeBudgets?: typeof takeRateBudgets; nowMs?: number } = {},
+): Promise<void> {
+  const call = controlService(input.entityId, input.desired);
+  if (!call) throw new HomeAssistantError('HomeHub can only switch lights, fans and scenes.');
+  let allowed: boolean;
+  try {
+    allowed = await (deps.takeBudgets ?? takeRateBudgets)(adminDb, controlBudgetsFor(input.householdId, input.actorKey, input.channel), deps.nowMs ?? Date.now());
+  } catch (error) {
+    console.error('Home Assistant control budget could not be checked', error instanceof Error ? error.message : String(error));
+    throw new HomeAssistantError(CONTROL_BUDGET_UNCHECKED);
+  }
+  if (!allowed) throw new HomeAssistantError(CONTROL_RATE_LIMITED);
+  const credentials = await readCredentials(input.householdId);
+  if (!credentials) throw new HomeAssistantError('Home Assistant is not connected yet.');
+  if (call.domain === 'scene') {
+    // A scene can set locks or garage doors too: only scenes of lights and fans run, checked
+    // against Home Assistant right now, never the cached snapshot (audit 3 HH-02, fail closed).
+    await confirmSceneSafeNow(credentials, call.entityId);
+  }
+  await callHomeAssistantService(credentials.url, credentials.token, call);
+  forgetSnapshot(input.householdId);
+}

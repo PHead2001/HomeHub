@@ -63,6 +63,9 @@ before(async () => {
 
 beforeEach(async () => {
   await adminDb.recursiveDelete(house);
+  // The durable control budgets (HH-09) outlive the household document: start each test with none.
+  const budgets = await adminDb.collection('rateBudgets').listDocuments();
+  await Promise.all(budgets.filter((ref) => ref.id.includes(HOUSE)).map((ref) => ref.delete()));
   await house.set({ name: 'HA Actions', timeZone: 'UTC' });
   for (const { uid, email, role, permissions } of Object.values(CALLERS)) {
     await house.collection('members').doc(uid).set({ uid, email, role, status: 'active', permissions, displayName: role });
