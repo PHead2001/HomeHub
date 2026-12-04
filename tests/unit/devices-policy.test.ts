@@ -265,6 +265,63 @@ describe('required level', () => {
   });
 });
 
+describe('audit 3 HH-10: face selection is attribution, not authentication', () => {
+  // A tap on someone's face needs no PIN, so the actions it reaches are kept to a reviewed list:
+  // everyday, undoable ones (feed, dose, tick, Done…). Adding a face-level action means changing
+  // this list on purpose. Anything else needs that person's PIN, and tablet settings and exits
+  // an owner's or admin's fresh PIN.
+  const FACE_ONLY = [
+    'chores.complete', 'chores.complete.undo', 'chores.take', 'chores.take.undo',
+    'maintenance.complete', 'maintenance.complete.undo', 'maintenance.log', 'maintenance.log.undo', 'maintenance.snooze', 'maintenance.snooze.undo',
+    'pantry.restock', 'pantry.restock.undo', 'pantry.useUp', 'pantry.useUp.undo',
+    'pets.care.add', 'pets.care.undo', 'pets.dose.give', 'pets.dose.undo', 'pets.feed', 'pets.feed.backdated', 'pets.feed.undo',
+    'pets.note.add', 'pets.note.undo', 'pets.weight.add', 'pets.weight.undo',
+    'shopping.add', 'shopping.add.undo', 'shopping.tick', 'shopping.tick.undo',
+  ].sort();
+
+  it('exactly the reviewed list is reachable with a face, for every role', () => {
+    for (const actorRole of ['owner', 'admin', 'member', 'child'] as const) {
+      const face = DEVICE_CAPABILITIES.filter((capability) => requiredLevel(capability, { pointsPin: 'off', actorRole }) === 'face');
+      assert.deepEqual([...face].sort(), FACE_ONLY, actorRole);
+    }
+  });
+
+  it('every face entry is face* (PIN until its Undo is proven); there is no plain face level', () => {
+    for (const capability of DEVICE_CAPABILITIES) {
+      if (policy(capability).levelClass !== 'face') continue;
+      assert.equal(policy(capability).faceNeedsUndoProof, true, capability);
+      assert.equal(requiredLevel(capability, { pointsPin: 'off', actorRole: 'owner' }, new Set()), 'pin', capability);
+    }
+  });
+
+  it("selecting an owner's or admin's face never lowers the level: role never trades for a PIN", () => {
+    for (const capability of DEVICE_CAPABILITIES) {
+      for (const pointsPin of ['off', 'kids', 'everyone'] as const) {
+        const member = requiredLevel(capability, { pointsPin, actorRole: 'member' });
+        for (const actorRole of ['owner', 'admin'] as const) {
+          assert.equal(requiredLevel(capability, { pointsPin, actorRole }), member, `${capability} ${pointsPin} ${actorRole}`);
+        }
+      }
+      if (policy(capability).levelClass === 'admin-pin') assert.equal(requiredLevel(capability, { pointsPin: 'off', actorRole: 'owner' }), 'admin-pin', capability);
+    }
+  });
+
+  it('an actor rule\'s permission counts only at PIN level (another person\'s entry is never undone by a face tap)', () => {
+    for (const capability of DEVICE_CAPABILITIES) {
+      const entry = policy(capability);
+      if (entry.actorRule === 'original-actor-or-delete-permission') assert.ok(entry.actorRulePermission, capability);
+    }
+    // The gate's rule (src/lib/server/device-gate.ts assertActorRule) checks the level.
+    const gate = readFileSync('src/lib/server/device-gate.ts', 'utf8');
+    assert.match(gate, /actor\.permissions\[permission\] && authority\.level === 'pin'\) return;/);
+  });
+
+  it('face-level history is labelled as such: "as Alex (face) on Kitchen tablet"', () => {
+    assert.equal(describeAuditActor({ actorName: 'Alex', via: 'device', deviceName: 'Kitchen tablet', level: 'face' }), 'as Alex (face) on Kitchen tablet');
+    assert.equal(describeAuditActor({ actorName: 'Alex', via: 'device', deviceName: 'Kitchen tablet', level: 'pin' }), 'as Alex (PIN) on Kitchen tablet');
+  });
+});
+
 describe('refusal copy (8.5)', () => {
   it('maps every code to a tablet response', () => {
     const codes: DeviceRefusal[] = ['unauthenticated', 'device_revoked', 'not_a_device', 'wrong_household', 'household_deleting',
