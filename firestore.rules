@@ -345,6 +345,38 @@ service cloud.firestore {
              ownNotificationStateValid(request.resource.data.readBy, resource.data.readBy);
     }
 
+    // Audit 3 HH-05: information inherits its source's permissions. A module notice
+    // (chores, pets, shopping, maintenance, automation) is readable only with that module's
+    // view permission; system and general notices need none (as categoryViewPermission in
+    // functions/src/shared/push-audience.ts, which the push sender, the bell, the center and
+    // the dashboard use). The category is read directly, never with a default: a default lets an
+    // unconstrained query pass as if every notice had it. A notice without a category, or
+    // with an unknown one, is readable only through the first branch (every writer sets one). Rules do not filter queries: a member who lacks a
+    // module's view permission must constrain `category` to the ones they may see
+    // (notificationWindowQuery does); a member who holds every module view permission
+    // (the first branch, which reads no notice field) may query without it.
+    // One member read, role defaults and overrides as memberHasPermission (the caller's
+    // approval and status are checked by the rule's notifications.view conjunct); kept
+    // cheap because the read and update rules evaluate it per notice.
+    function memberHoldsView(member, permission) {
+      return member.role == 'owner' ||
+        (permission in member.get('permissions', {})
+          ? member.get('permissions', {})[permission] == true
+          : roleHasPermission(member.role, permission));
+    }
+
+    function notificationCategoryVisible(householdId) {
+      let member = myMember(householdId);
+      return (memberHoldsView(member, 'chores.view') &&
+          memberHoldsView(member, 'pets.view') &&
+          memberHoldsView(member, 'shopping.view') &&
+          memberHoldsView(member, 'maintenance.view') &&
+          memberHoldsView(member, 'automation.view')) ||
+        resource.data.category in ['system', 'general'] ||
+        (resource.data.category in ['chores', 'pets', 'shopping', 'maintenance', 'automation'] &&
+          memberHoldsView(member, resource.data.category + '.view'));
+    }
+
     function resolvesMaintenanceNotification() {
       return resource.data.category == 'maintenance' &&
              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['resolvedAt', 'resolvedBy']) &&
@@ -2046,11 +2078,13 @@ service cloud.firestore {
         // (or array-contains of either value); one without it is refused.
         // A tablet reads household-wide notices of the sections it shows, through
         // where('audience', 'array-contains', '*') and where('category', '==', c).
+        // HH-05: and only categories the reader may view (notificationCategoryVisible).
         allow get, list: if (hasHouseholdPermission(householdId, 'notifications.view') &&
-          resource.data.audience.hasAny([request.auth.uid, '*'])) ||
+          resource.data.audience.hasAny([request.auth.uid, '*']) &&
+          notificationCategoryVisible(householdId)) ||
           deviceNotificationReadable(householdId);
         allow create: if false;
-        allow update: if notificationAddressedToCaller() && (
+        allow update: if notificationAddressedToCaller() && notificationCategoryVisible(householdId) && (
           (hasHouseholdPermission(householdId, 'notifications.view') && updatesOnlyOwnReadState()) ||
           (hasHouseholdPermission(householdId, 'notifications.dismiss') && updatesOnlyOwnNotificationState()) ||
           (hasHouseholdPermission(householdId, 'maintenance.edit') && resolvesMaintenanceNotification()));

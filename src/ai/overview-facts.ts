@@ -7,6 +7,7 @@ import type { HomeOverviewFacts } from '@/ai/overview-types';
 import { DAY_MS, dayDistance, label, summarizeOverviewMaintenance, summarizeOverviewPantry, toDate } from '@/ai/overview-fact-helpers';
 import { isAssignedTo, type AssigneeRecord } from '@functions/shared/assignee';
 import { isAddressedToMember } from '@functions/shared/notification-audience';
+import { canSeeCategory } from '@functions/shared/push-audience';
 
 const getNow = () => {
   const configured = process.env.HOMEHUB_TEST_NOW;
@@ -97,7 +98,9 @@ export const aggregateHomeOverviewFacts = async (user: AuthorizedHouseholdUser):
       const expires = toDate(notification.expiresAt);
       // `audience` when present ([uid] or ['*']), else the legacy targeting;
       // the same check as the bell, center and push sender.
-      const targetMatches = isAddressedToMember(notification, { uid: user.uid, email: user.email });
+      const targetMatches = isAddressedToMember(notification, { uid: user.uid, email: user.email }) &&
+        // Audit 3 HH-05: only categories the member may view (as the bell and the rules).
+        canSeeCategory(notification.category, (permission) => Boolean(user.permissions[permission]));
       const dismissedBy = notification.dismissedBy && typeof notification.dismissedBy === 'object' ? notification.dismissedBy as Record<string, unknown> : {};
       return targetMatches && (!expires || expires > now) && !notification.resolvedAt && !dismissedBy[user.uid];
     });

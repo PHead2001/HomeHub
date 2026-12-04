@@ -75,6 +75,15 @@ describe('download my data (PR-26)', () => {
     assert.deepEqual(data.notifications.map((n) => n.id).sort(), ['n-backfilled', 'n-email', 'n-me']);
   });
 
+  test('notices of a category the caller may not view now are left out (audit 3 HH-05)', async () => {
+    await house().collection('members').doc(me.uid).update({ permissions: { 'automation.view': false } });
+    await house().collection('notifications').doc('n-automation').set({ title: 'Garage', message: 'Door opened', category: 'automation', audience: [me.uid] });
+    await house().collection('notifications').doc('n-chores').set({ title: 'Chore', message: 'Yours', category: 'chores', audience: [me.uid] });
+    const data = await exportMyData(me, NOW);
+    assert.deepEqual(data.notifications.map((n) => n.id).sort(), ['n-chores', 'n-me']);
+    assert.ok(!JSON.stringify(data).includes('Door opened'));
+  });
+
   test('someone without a household gets their profile only', async () => {
     await profile(me).update({ householdId: null });
     const data = await exportMyData(me, NOW);
