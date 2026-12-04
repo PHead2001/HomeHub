@@ -316,7 +316,7 @@ describe('audit 3 HH-10: face selection is attribution, not authentication', () 
     assert.match(gate, /actor\.permissions\[permission\] && authority\.level === 'pin'\) return;/);
   });
 
-  it('face-level history is labelled as such: "as Alex (face) on Kitchen tablet"', () => {
+  it('Activity labels a tablet entry with its level: "as Alex (PIN) on Kitchen tablet" (face-level actions are not logged there, JC-19)', () => {
     assert.equal(describeAuditActor({ actorName: 'Alex', via: 'device', deviceName: 'Kitchen tablet', level: 'face' }), 'as Alex (face) on Kitchen tablet');
     assert.equal(describeAuditActor({ actorName: 'Alex', via: 'device', deviceName: 'Kitchen tablet', level: 'pin' }), 'as Alex (PIN) on Kitchen tablet');
   });
