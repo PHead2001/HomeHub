@@ -127,7 +127,7 @@ service firebase.storage {
     // the file name without its extension): before it expires, at most its size, exactly its
     // content type (JPEG, PNG or WebP), with only `uploadedByUid` (the uploader) and `ticket`
     // (the ticket id) as metadata. Once only: nobody changes or overwrites it. The uploader
-    // reads their own photo; members who may edit chores (the approvers) read it only once the
+    // reads their own photo while they are a member who may view chores (HH-11: removal ends it); members who may edit chores (the approvers) read it only once the
     // server has decoded it and marked it `validated` (photos from before tickets, which
     // carry no `ticket`, stay readable to them). The server deletes it once it is reviewed
     // (chores.delete holders may too). No device uploads (tablets have no photo proof).
@@ -149,7 +149,8 @@ service firebase.storage {
 
     match /households/{householdId}/chore-proofs/{choreId}/{fileName} {
       allow read: if signedIn() && (
-        resource.metadata.get('uploadedByUid', '') == request.auth.uid ||
+        // Audit 3 HH-11: the uploader only while still a member who may view chores.
+        (resource.metadata.get('uploadedByUid', '') == request.auth.uid && hasPermission(householdId, 'chores.view')) ||
         (hasPermission(householdId, 'chores.edit') &&
           (resource.metadata.get('validated', '') == 'true' || !('ticket' in resource.metadata))));
       allow create: if hasPermission(householdId, 'chores.complete') &&

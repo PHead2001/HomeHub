@@ -6,7 +6,7 @@ import {
   initializeTestEnvironment,
   type RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
-import { Timestamp, deleteField, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { Timestamp, deleteDoc, deleteField, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { deleteObject, getBytes, ref, updateMetadata, uploadBytes } from 'firebase/storage';
 
 // CH-30: photo proof for kids. Firestore: `requiresPhoto` on a library chore is a bool;
@@ -125,6 +125,30 @@ describe('photo proof in Storage (CH-30, HH-12)', () => {
     // be shown here, as in maintenance-receipts.rules.test.ts. Every ticket has a fresh name.)
     await assertFails(deleteObject(proofObject(users.kid, 'photo-day', mine)));
     await assertSucceeds(deleteObject(proofObject(users.owner, 'photo-day', mine)));
+  });
+
+  test('HH-11: the uploader reads their photo only while a member who may view chores', async () => {
+    const mine = `${users.kid.uid}-ReMoVeD123456.png`;
+    await issueTicket(users.kid, 'photo-day', mine);
+    await assertSucceeds(uploadBytes(proofObject(users.kid, 'photo-day', mine), png, asKid(users.kid.uid, mine)));
+    await assertSucceeds(getBytes(proofObject(users.kid, 'photo-day', mine)));
+    const memberDoc = (context: { firestore(): ReturnType<ReturnType<typeof contextOf>['firestore']> }) => doc(context.firestore(), 'households', HOUSE, 'members', users.kid.uid);
+    await environment.withSecurityRulesDisabled(async (context) => {
+      await updateDoc(memberDoc(context), { permissions: { 'chores.view': false } });
+    });
+    await assertFails(getBytes(proofObject(users.kid, 'photo-day', mine)));
+    await environment.withSecurityRulesDisabled(async (context) => {
+      await updateDoc(memberDoc(context), { permissions: deleteField() });
+    });
+    await assertSucceeds(getBytes(proofObject(users.kid, 'photo-day', mine)));
+    // Removed from the household: no access, although the photo still names them as uploader.
+    await environment.withSecurityRulesDisabled(async (context) => {
+      await deleteDoc(memberDoc(context));
+    });
+    await assertFails(getBytes(proofObject(users.kid, 'photo-day', mine)));
+    await environment.withSecurityRulesDisabled(async (context) => {
+      await setDoc(memberDoc(context), { uid: users.kid.uid, role: 'child', status: 'active', displayName: users.kid.uid });
+    });
   });
 
   test('photos from before tickets stay readable to approvers', async () => {

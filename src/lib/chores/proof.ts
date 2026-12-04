@@ -113,6 +113,14 @@ export type SubmitOutcome =
   | { choreId: string; status: 'pending' }
   | { choreId: string; status: 'refused'; refused: 'missing' | 'completed' | 'early' | 'not-required' | 'photo-missing' | 'photo-invalid' | 'already-pending' };
 
+/**
+ * Audit 3 HH-11: a reviewer's view of a waiting photo, served by the server after it checks the
+ * reviewer and the chore (no download link: links outlive the access they were made with).
+ */
+export type ViewProofOutcome =
+  | { choreId: string; status: 'ok'; dataUrl: string }
+  | { choreId: string; status: 'refused'; refused: 'missing' | 'not-pending' | 'forbidden' | 'changed' | 'unavailable' };
+
 export type ReviewOutcome =
   | { choreId: string; status: 'approved' | 'sent-back' }
   | { choreId: string; status: 'refused'; refused: 'missing' | 'not-pending' | 'own-photo' | 'forbidden' | 'changed' };
