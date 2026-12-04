@@ -206,7 +206,7 @@ describe('device reads of household data (positive)', () => {
     const db = activeDb();
     await assertSucceeds(getDoc(doc(db, 'households', H)));
     await assertSucceeds(getDoc(doc(db, 'households', H, 'members', people.owner.uid)));
-    await assertSucceeds(getDocs(collection(db, 'households', H, 'members')));
+    await assertSucceeds(getDocs(query(collection(db, 'households', H, 'members'), where('role', 'in', ['owner', 'admin', 'member', 'child', 'guest']))));
   });
 
   for (const { section, path } of SECTION_DOCS) {
@@ -262,7 +262,7 @@ describe('device reads refused', () => {
     const db = deviceDb(D.off);
     for (const { path } of SECTION_DOCS) await assertFails(read(db, H, path));
     await assertSucceeds(getDoc(doc(db, 'households', H)));
-    await assertSucceeds(getDocs(collection(db, 'households', H, 'members')));
+    await assertSucceeds(getDocs(query(collection(db, 'households', H, 'members'), where('role', 'in', ['owner', 'admin', 'member', 'child', 'guest']))));
   });
 
   test('a household that still carries legacy email fields: no household document (section data still per section)', async () => {
@@ -331,7 +331,7 @@ describe('the list queries a tablet runs', () => {
 
   test('the section lists a tablet opens (members, chores, shopping, pets, maintenance)', async () => {
     const db = activeDb();
-    await assertSucceeds(getDocs(collection(db, 'households', H, 'members')));
+    await assertSucceeds(getDocs(query(collection(db, 'households', H, 'members'), where('role', 'in', ['owner', 'admin', 'member', 'child', 'guest']))));
     await assertSucceeds(getDocs(collection(db, 'households', H, 'chores')));
     await assertSucceeds(getDocs(query(collection(db, 'households', H, 'chores'), where('isCompleted', '==', false))));
     await assertSucceeds(getDocs(collection(db, 'households', H, 'rooms')));

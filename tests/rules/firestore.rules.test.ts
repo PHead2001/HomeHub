@@ -272,9 +272,16 @@ describe('membership is authoritative; legacy fields grant nothing', () => {
   });
 
   test('approved members list and read membership records', async () => {
+    // Audit 3 HH-07: members who do not manage membership list the approved roles only.
     for (const user of [users.owner, users.admin, users.member, users.child, users.guest]) {
-      await assertSucceeds(getDocs(collection(dbFor(user), 'households', householdA, 'members')));
+      await assertSucceeds(getDocs(query(collection(dbFor(user), 'households', householdA, 'members'), where('role', 'in', ['owner', 'admin', 'member', 'child', 'guest']))));
       await assertSucceeds(getDoc(doc(dbFor(user), 'households', householdA, 'members', users.owner.uid)));
+    }
+    for (const user of [users.owner, users.admin]) {
+      await assertSucceeds(getDocs(collection(dbFor(user), 'households', householdA, 'members')));
+    }
+    for (const user of [users.member, users.child, users.guest]) {
+      await assertFails(getDocs(collection(dbFor(user), 'households', householdA, 'members')));
     }
     await assertFails(getDocs(collection(dbFor(users.ownerB), 'households', householdA, 'members')));
   });
@@ -379,7 +386,7 @@ describe('membership and household writes are server-only', () => {
     await environment.withSecurityRulesDisabled(context =>
       updateDoc(doc(context.firestore(), 'households', householdA, 'members', users.pending.uid), { role: 'member', status: 'active' }));
     await assertSucceeds(getDoc(doc(dbFor(users.pending), 'households', householdA, 'chores', 'task')));
-    await assertSucceeds(getDocs(collection(dbFor(users.pending), 'households', householdA, 'members')));
+    await assertSucceeds(getDocs(query(collection(dbFor(users.pending), 'households', householdA, 'members'), where('role', 'in', ['owner', 'admin', 'member', 'child', 'guest']))));
   });
 
   test('a household without ownerUid (legacy) keeps module access', async () => {
@@ -1186,7 +1193,7 @@ describe('household.view gates the Household Manager reads (HO-2a)', () => {
   const sharedReadsSucceed = async (user: Identity) => {
     const db = dbFor(user);
     await assertSucceeds(getDoc(doc(db, 'households', householdA)));
-    await assertSucceeds(getDocs(collection(db, 'households', householdA, 'members')));
+    await assertSucceeds(getDocs(query(collection(db, 'households', householdA, 'members'), where('role', 'in', ['owner', 'admin', 'member', 'child', 'guest']))));
     await assertSucceeds(getDoc(doc(db, 'households', householdA, 'members', user.uid)));
     await assertSucceeds(contact(user, user));
   };
@@ -3188,8 +3195,11 @@ describe('member privacy: closed reads and no emails in shared documents', () =>
       await assertFails(updateDoc(doc(dbFor(writer), 'households', householdA, 'members', users.member.uid), { email: deleteField() }));
     }
     await assertFails(updateDoc(doc(dbFor(users.pending), 'households', householdA, 'members', users.pending.uid), { email: users.pending.email }));
-    // Records without an email are read as before.
-    await assertSucceeds(getDoc(doc(dbFor(users.member), 'households', householdA, 'members', users.pending.uid)));
+    // Records without an email are read as before: a pending one by membership managers and
+    // the applicant only (audit 3 HH-07), never by other members.
+    await assertSucceeds(getDoc(doc(dbFor(users.owner), 'households', householdA, 'members', users.pending.uid)));
+    await assertFails(getDoc(doc(dbFor(users.member), 'households', householdA, 'members', users.pending.uid)));
+    await assertSucceeds(getDoc(doc(dbFor(users.member), 'households', householdA, 'members', users.owner.uid)));
     await assertSucceeds(getDoc(doc(dbFor(users.pending), 'households', householdA, 'members', users.pending.uid)));
   });
 
