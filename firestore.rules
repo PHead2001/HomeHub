@@ -2043,9 +2043,20 @@ service cloud.firestore {
       allow delete: if false;
 
       match /members/{memberUid} {
-        allow get: if isApprovedMember(householdId) || (signedIn() && request.auth.uid == memberUid) ||
-          deviceActive(householdId);
-        allow list: if isApprovedMember(householdId) || deviceActive(householdId);
+        // Audit 3 HH-07: a pending applicant (role newuser) is visible only to holders of
+        // household.manageMembers (with household.view) and to the applicant themselves; other
+        // approved members and tablets read the roster without them. Rules do not filter
+        // queries: their member lists ask for the approved roles only
+        // (src/lib/household/listed-members.ts, where('role', 'in', LISTED_MEMBER_ROLES)),
+        // which proves `role != 'newuser'` for every result. `role` is read directly, never
+        // with a default (a default lets an unconstrained query through).
+        allow get: if (isApprovedMember(householdId) &&
+            (resource.data.role != 'newuser' || hasHouseholdManagerPermission(householdId, 'household.manageMembers'))) ||
+          (signedIn() && request.auth.uid == memberUid) ||
+          (deviceActive(householdId) && resource.data.role != 'newuser');
+        allow list: if (isApprovedMember(householdId) &&
+            (resource.data.role != 'newuser' || hasHouseholdManagerPermission(householdId, 'household.manageMembers'))) ||
+          (deviceActive(householdId) && resource.data.role != 'newuser');
 
         // Membership records are written only by the server (household creation,
         // joining, approval, role and permission changes, removal, leaving, transfer).

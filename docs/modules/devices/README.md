@@ -445,7 +445,7 @@ Auth: users `device_<deviceId>` with no email, custom claims as above. Browser: 
 | Path | Tablet read |
 |---|---|
 | `households/{h}` | get, when `deviceActive(h)` and the document has no `memberEmails`/`ownerEmail` |
-| `members/{uid}` | get and list, `deviceActive(h)` |
+| `members/{uid}` | get and list, `deviceActive(h)`, never a pending applicant (role `newuser`, audit 3 HH-07): lists must carry `where('role', 'in', LISTED_MEMBER_ROLES)`, as the roster listener does |
 | `members/{uid}/private/*` | never |
 | `devices/{d}` | its own record only, in every status (`isDevice(h) && d == hh_device`); owners and admins get and list; no client writes |
 | `devices/{d}/**` | never (catch-all) |

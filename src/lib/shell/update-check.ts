@@ -79,7 +79,11 @@ export function shouldCheckOnVisible(lastCheckAt: number, now: number, minGapMs 
  * 2026-11-10T20:34:02Z. Raised to 2026-12-04T03:08:39Z, the merge of audit 3
  * HH-06 (#293): builds from before it write "New chore assigned" notices
  * themselves, which the rules now refuse, so their chore saves fail until they
- * reload; every build stamped before then predates it. Raise it
+ * reload; every build stamped before then predates it. Raised to 2026-12-04T08:26:11Z, the
+ * merge of audit 3 HH-07 part 1 (#298): builds from before it list household members
+ * without the approved-role filter, which the members rule now refuses for anyone who does
+ * not manage membership (and tablets), so their dashboards, chores and calendars fail to
+ * load members until they reload. Raise it
  * in the release that needs every open tab on a newer build; the
  * `HOMEHUB_MINIMUM_BUILD_ID` environment variable (read when the worker route is
  * built or served) can only raise it further.
@@ -87,7 +91,7 @@ export function shouldCheckOnVisible(lastCheckAt: number, now: number, minGapMs 
  * Only pages that contain this check (release C and later) honour it: a page
  * from an older build ignores the field and keeps its "HomeHub updated" prompt.
  */
-export const MINIMUM_SUPPORTED_BUILD_ID = '20261204T030839000Z';
+export const MINIMUM_SUPPORTED_BUILD_ID = '20261204T082611000Z';
 
 /** The minimum build the worker publishes: the code's floor, or a later valid override. */
 export function minimumBuildId(override?: string | null): string {

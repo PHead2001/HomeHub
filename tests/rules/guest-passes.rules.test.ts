@@ -6,7 +6,7 @@ import {
   initializeTestEnvironment,
   type RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
-import { Timestamp, collection, doc, getDoc, getDocs, setDoc, type Firestore } from 'firebase/firestore';
+import { Timestamp, collection, doc, getDoc, getDocs, query, setDoc, where, type Firestore } from 'firebase/firestore';
 import { getBytes, ref, uploadBytes } from 'firebase/storage';
 
 // Guest passes (audit HO-14, HO-24; src/lib/guest-pass.ts): a membership record with
@@ -66,13 +66,13 @@ describe('guest passes in the rules (HO-14)', () => {
   test('a running pass reads what a guest may read', async () => {
     await assertSucceeds(getDoc(doc(personDb(current), 'households', H)));
     await assertSucceeds(getDocs(collection(personDb(current), 'households', H, 'chores')));
-    await assertSucceeds(getDocs(collection(personDb(current), 'households', H, 'members')));
+    await assertSucceeds(getDocs(query(collection(personDb(current), 'households', H, 'members'), where('role', 'in', ['owner', 'admin', 'member', 'child', 'guest']))));
   });
 
   test('an ended pass reads nothing of the household, though its record still exists', async () => {
     await assertFails(getDoc(doc(personDb(ended), 'households', H)));
     await assertFails(getDocs(collection(personDb(ended), 'households', H, 'chores')));
-    await assertFails(getDocs(collection(personDb(ended), 'households', H, 'members')));
+    await assertFails(getDocs(query(collection(personDb(ended), 'households', H, 'members'), where('role', 'in', ['owner', 'admin', 'member', 'child', 'guest']))));
     // Their own record stays readable, so the app can say the pass ended.
     await assertSucceeds(getDoc(doc(personDb(ended), 'households', H, 'members', ended.uid)));
   });

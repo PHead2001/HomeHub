@@ -165,11 +165,12 @@ describe('minimum supported build (member privacy release C)', () => {
   const old = '20261101T000000000Z';
   const current = '20261205T000000000Z';
 
-  test('the floor is the audit 3 HH-06 merge time, and an override can only raise it', () => {
+  test('the floor is the audit 3 HH-07 part 1 merge time, and an override can only raise it', () => {
     assert.ok(isBuildId(MINIMUM_SUPPORTED_BUILD_ID));
-    assert.equal(MINIMUM_SUPPORTED_BUILD_ID, '20261204T030839000Z');
-    // A build from just before HH-06 (it still writes its own notices) is below it.
-    assert.equal(isBelowMinimumBuild('20261204T010121000Z', MINIMUM_SUPPORTED_BUILD_ID), true);
+    assert.equal(MINIMUM_SUPPORTED_BUILD_ID, '20261204T082611000Z');
+    // A build from just before HH-07 part 1 (it lists members without the role filter) is below it.
+    assert.equal(isBelowMinimumBuild('20261204T071000000Z', MINIMUM_SUPPORTED_BUILD_ID), true);
+    assert.equal(isBelowMinimumBuild('20261204T082614000Z', MINIMUM_SUPPORTED_BUILD_ID), false);
     assert.equal(minimumBuildId(undefined), MINIMUM_SUPPORTED_BUILD_ID);
     assert.equal(minimumBuildId('not-a-build'), MINIMUM_SUPPORTED_BUILD_ID);
     assert.equal(minimumBuildId(old), MINIMUM_SUPPORTED_BUILD_ID);
