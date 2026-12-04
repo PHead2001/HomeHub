@@ -110,7 +110,10 @@ const fetchOpenFoodFacts = async (barcode: string): Promise<OpenFoodFactsOutcome
   }
 };
 
-export const lookupBarcodeForAuthorizedUser = async (
+// Not exported: every export of a 'use server' module is a server action anyone can call, and
+// this takes an already-authorized user from its caller (audit 3 EH-12; only lookupBarcode,
+// which authorizes first, calls it).
+const lookupBarcodeForAuthorizedUser = async (
   rawInput: LookupBarcodeInput,
   user: AuthorizedHouseholdUser
 ): Promise<LookupBarcodeOutput> => {

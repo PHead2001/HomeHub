@@ -3,16 +3,14 @@ import 'server-only';
 import type { QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import type { AuthorizedHouseholdUser } from '@/ai/action-auth';
 import { adminDb } from '@/lib/server/firebase-admin';
+import { serverNow } from '@/lib/server/clock';
 import type { HomeOverviewFacts } from '@/ai/overview-types';
 import { DAY_MS, dayDistance, label, summarizeOverviewMaintenance, summarizeOverviewPantry, toDate } from '@/ai/overview-fact-helpers';
 import { isAssignedTo, type AssigneeRecord } from '@functions/shared/assignee';
 import { isAddressedToMember } from '@functions/shared/notification-audience';
 
-const getNow = () => {
-  const configured = process.env.HOMEHUB_TEST_NOW;
-  const parsed = configured ? new Date(configured) : new Date();
-  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
-};
+// Audit 3 EH-15: the guarded clock (HOMEHUB_TEST_NOW only against the emulator).
+const getNow = () => serverNow();
 
 const docsData = (snapshot: { docs: QueryDocumentSnapshot[] }): Array<Record<string, unknown> & { id: string }> => snapshot.docs.map(document => ({
   id: document.id,

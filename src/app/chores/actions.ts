@@ -1,5 +1,6 @@
 'use server';
 
+import { serverNow } from '@/lib/server/clock';
 import { Timestamp } from 'firebase-admin/firestore';
 import { authorizeHouseholdAction, type AuthorizedHouseholdUser } from '@/ai/action-auth';
 import { HomeHubAiError } from '@/ai/errors';
@@ -23,13 +24,9 @@ import { notifyChoreAssignmentAs, parseAssignmentSource, type ChoreAssignmentNot
 // Runs the same idempotent upkeep the hourly Cloud Function runs (recurring
 // chores, retention, reminders), on demand for the caller's household, so a
 // newly assigned recurring chore appears immediately.
-// End-to-end tests pin the browser clock; the server follows the same pinned instant,
-// but only against the emulator, so production always uses the real time.
-const upkeepNow = () => {
-  const configured = process.env.FIRESTORE_EMULATOR_HOST ? process.env.HOMEHUB_TEST_NOW : undefined;
-  const parsed = configured ? new Date(configured) : new Date();
-  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
-};
+// End-to-end tests pin the browser clock; the server follows the same pinned instant, but
+// only against the emulator (serverNow, audit 3 EH-15), so production uses the real time.
+const upkeepNow = () => serverNow();
 
 export async function syncHouseholdUpkeep(context: { idToken: string; householdId: string }) {
   try {
