@@ -1,5 +1,6 @@
 'use server';
 
+import { serverNow } from '@/lib/server/clock';
 import { Timestamp } from 'firebase-admin/firestore';
 import { authorizeHouseholdAction, type AuthorizedHouseholdUser } from '@/ai/action-auth';
 import { HomeHubAiError } from '@/ai/errors';
@@ -11,9 +12,9 @@ import { personalOperationContext } from '@/lib/server/operation-context';
 import { PlannedMoveError, movePlannedOccurrence, undoPlannedMove } from '@/lib/server/planned-chore-move';
 import { ChoreSkipError, skipChoreDays, undoSkipChoreDays } from '@/lib/server/chore-day-skips';
 import { ChorePauseError, pauseChoresAs, type PauseOutcome } from '@/lib/server/chore-pause';
-import { ChoreProofError, beginChoreProofUploadAs, reviewChoreProofAs, submitChoreProofAs, type ProofBucket } from '@/lib/server/chore-proof';
+import { ChoreProofError, beginChoreProofUploadAs, reviewChoreProofAs, submitChoreProofAs, viewChoreProofAs, type ProofBucket } from '@/lib/server/chore-proof';
 import { adminStorageBucket } from '@/lib/server/firebase-admin';
-import type { BeginUploadOutcome, ReviewOutcome, SubmitOutcome } from '@/lib/chores/proof';
+import type { BeginUploadOutcome, ReviewOutcome, SubmitOutcome, ViewProofOutcome } from '@/lib/chores/proof';
 import { ChoreSwapError, answerSwapAs, listSwapOffersAs, offerSwapAs } from '@/lib/server/chore-swap';
 import type { AnswerOutcome, ListedSwapOffer, OfferOutcome } from '@/lib/chores/swap';
 import { notifyChoreAssignmentAs, parseAssignmentSource, type ChoreAssignmentNoticeOutcome } from '@/lib/server/chore-assignment-notice';
@@ -23,13 +24,9 @@ import { notifyChoreAssignmentAs, parseAssignmentSource, type ChoreAssignmentNot
 // Runs the same idempotent upkeep the hourly Cloud Function runs (recurring
 // chores, retention, reminders), on demand for the caller's household, so a
 // newly assigned recurring chore appears immediately.
-// End-to-end tests pin the browser clock; the server follows the same pinned instant,
-// but only against the emulator, so production always uses the real time.
-const upkeepNow = () => {
-  const configured = process.env.FIRESTORE_EMULATOR_HOST ? process.env.HOMEHUB_TEST_NOW : undefined;
-  const parsed = configured ? new Date(configured) : new Date();
-  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
-};
+// End-to-end tests pin the browser clock; the server follows the same pinned instant, but
+// only against the emulator (serverNow, audit 3 EH-15), so production uses the real time.
+const upkeepNow = () => serverNow();
 
 export async function syncHouseholdUpkeep(context: { idToken: string; householdId: string }) {
   try {
@@ -198,6 +195,19 @@ export async function submitChoreProof(input: ChoreActionContext & { choreId: st
   try {
     const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, 'chores.complete');
     return { ok: true, data: await submitChoreProofAs(adminDb, proofBucket(), user.householdId, { uid: user.uid, authorize: user.recheck }, input, upkeepNow()) };
+  } catch (error) {
+    return proofFailure(error);
+  }
+}
+
+/**
+ * Audit 3 HH-11: a member who may edit chores looks at a waiting photo. The server checks them
+ * and the chore every time and returns the image itself, never a download link.
+ */
+export async function viewChoreProof(input: ChoreActionContext & { choreId: string; photoPath: string }): Promise<ChoreActionResult<ViewProofOutcome>> {
+  try {
+    const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, 'chores.edit');
+    return { ok: true, data: await viewChoreProofAs(adminDb, proofBucket(), user.householdId, { uid: user.uid, authorize: user.recheck }, input) };
   } catch (error) {
     return proofFailure(error);
   }

@@ -4,7 +4,7 @@ import { Timestamp } from 'firebase-admin/firestore';
 import { adminDb } from '../../src/lib/server/firebase-admin';
 import { completeChoresAs, completionProofPhotos } from '../../src/lib/server/chore-completion';
 import sharp from 'sharp';
-import { PROOF_UPLOAD_BUDGETS, beginChoreProofUploadAs, reviewChoreProofAs, submitChoreProofAs, type ProofBucket } from '../../src/lib/server/chore-proof';
+import { PROOF_UPLOAD_BUDGETS, beginChoreProofUploadAs, reviewChoreProofAs, submitChoreProofAs, viewChoreProofAs, type ProofBucket } from '../../src/lib/server/chore-proof';
 import { PROOF_UPLOAD_FOLDER, proofPath, proofTicketId } from '../../src/lib/chores/proof';
 import { sweepExpiredProofUploads, sweepOrphanProofPhotos, type ProofSweepBucket } from '../../functions/src/chore-proof-sweep';
 import { validateProofImage } from '../../src/lib/server/proof-image';
@@ -35,7 +35,14 @@ const bucket: ProofBucket = {
     },
     setMetadata: async ({ metadata }) => {
       const stored = files.get(path);
-      if (stored) stored.metadata = { ...stored.metadata, ...metadata };
+      if (!stored) return;
+      // As Cloud Storage: a null value removes the key.
+      const next: Record<string, string> = { ...stored.metadata };
+      for (const [key, value] of Object.entries(metadata)) {
+        if (value === null) delete next[key];
+        else next[key] = value;
+      }
+      stored.metadata = next;
     },
     delete: async () => { deleted.push(path); files.delete(path); },
   }),
@@ -290,6 +297,28 @@ describe('photo proof for kids (CH-30)', () => {
     assert.equal((await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: good }, SENT)).status, 'pending');
     assert.equal(files.get(good)!.metadata.validated, 'true', 'marked for reviewers only after decoding');
     assert.equal((await tickets().doc(proofTicketId(good)!).get()).exists, false, 'the ticket is used up');
+  });
+
+  test('HH-11: a sent photo keeps no download token; reviewers see it only through the server, checked each time', async () => {
+    const path = await upload('dishes-day', { metadata: { uploadedByUid: kid.uid, ticket: '', firebaseStorageDownloadTokens: 'tok-123' } });
+    files.get(path)!.metadata.ticket = proofTicketId(path)!;
+    assert.equal((await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: path }, SENT)).status, 'pending');
+    assert.equal('firebaseStorageDownloadTokens' in files.get(path)!.metadata, false, 'the download token is gone');
+    assert.equal(files.get(path)!.metadata.validated, 'true');
+
+    const shown = await viewChoreProofAs(adminDb, bucket, HOUSE, parent, { choreId: 'dishes-day', photoPath: path });
+    assert.equal(shown.status, 'ok');
+    assert.ok(shown.status === 'ok' && shown.dataUrl === `data:image/jpeg;base64,${Buffer.from(JPEG).toString('base64')}`);
+    // The kid (no chores.edit), another photo than the waiting one, and a removed reviewer are refused.
+    assert.deepEqual(await viewChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: path }), { choreId: 'dishes-day', status: 'refused', refused: 'forbidden' });
+    assert.deepEqual(await viewChoreProofAs(adminDb, bucket, HOUSE, parent, { choreId: 'dishes-day', photoPath: path + 'x' }), { choreId: 'dishes-day', status: 'refused', refused: 'changed' });
+    assert.deepEqual(await viewChoreProofAs(adminDb, bucket, HOUSE, member, { choreId: 'bins-day', photoPath: path }), { choreId: 'bins-day', status: 'refused', refused: 'not-pending' });
+    await house().collection('members').doc(member.uid).delete();
+    assert.deepEqual(await viewChoreProofAs(adminDb, bucket, HOUSE, member, { choreId: 'dishes-day', photoPath: path }), { choreId: 'dishes-day', status: 'refused', refused: 'forbidden' });
+    // A photo the server has not validated is never handed out (as the Storage rules).
+    delete files.get(path)!.metadata.validated;
+    assert.deepEqual(await viewChoreProofAs(adminDb, bucket, HOUSE, parent, { choreId: 'dishes-day', photoPath: path }), { choreId: 'dishes-day', status: 'refused', refused: 'unavailable' });
+    await assert.rejects(viewChoreProofAs(adminDb, bucket, HOUSE, parent, { choreId: 'dishes-day' }), /invalid/);
   });
 
   test('HH-12: the image check itself (format by signature, still image, pixel limits)', async () => {

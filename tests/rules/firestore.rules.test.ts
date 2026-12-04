@@ -3214,8 +3214,17 @@ describe('member privacy: closed reads and no emails in shared documents', () =>
         readBy: { [users.owner.uid]: { at: now(), uid: users.owner.uid, email: users.owner.email } },
         dismissedBy: {},
       }));
+      // A child cannot view maintenance (audit 3 HH-05), so theirs is a chores notice.
+      await setDoc(doc(context.firestore(), 'households', householdA, 'notifications', 'legacy-entries-chores'), notification({
+        category: 'chores',
+        readBy: { [users.owner.uid]: { at: now(), uid: users.owner.uid, email: users.owner.email } },
+        dismissedBy: {},
+      }));
     });
-    const ref = (user: Identity) => doc(dbFor(user), 'households', householdA, 'notifications', 'legacy-entries');
+    const ref = (user: Identity) => doc(dbFor(user), 'households', householdA, 'notifications', user === users.child ? 'legacy-entries-chores' : 'legacy-entries');
+    await assertFails(updateDoc(doc(dbFor(users.child), 'households', householdA, 'notifications', 'legacy-entries'), {
+      [`readBy.${users.child.uid}`]: { at: now(), uid: users.child.uid, displayName: 'Someone' },
+    }));
     for (const user of [users.member, users.child]) {
       await assertFails(updateDoc(ref(user), { [`readBy.${user.uid}`]: { at: now(), uid: user.uid, email: user.email } }));
       await assertFails(updateDoc(ref(user), { [`dismissedBy.${user.uid}`]: { at: now(), uid: user.uid, email: user.email } }));

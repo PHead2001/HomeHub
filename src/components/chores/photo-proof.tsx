@@ -3,14 +3,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { format } from 'date-fns';
 import { Camera, Check, Loader2, Undo2 } from 'lucide-react';
-import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
+import { ref as storageRef, uploadBytes } from 'firebase/storage';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { FieldError } from '@/components/field-error';
 import { storage } from '@/lib/firebase';
 import { downscaleErrorCopy, downscaleImage } from '@/lib/images/downscale';
 import { MAX_PROOF_BYTES, readProof } from '@/lib/chores/proof';
-import { beginProofUploadOnServer, completionFailureMessage, reviewProofOnServer, submitProofOnServer } from '@/lib/chores/complete-client';
+import { beginProofUploadOnServer, completionFailureMessage, reviewProofOnServer, submitProofOnServer, viewProofOnServer } from '@/lib/chores/complete-client';
 import type { ChoreRecord } from '@/lib/chores/dates';
 
 const SUBMIT_REFUSED: Record<string, string> = {
@@ -135,9 +135,12 @@ export function ProofReviewList({ chores, householdId, currentUid, onReviewed }:
   const [urls, setUrls] = useState<Record<string, string | null>>({});
   const [busy, setBusy] = useState<string | null>(null);
   if (chores.length === 0) return null;
-  const show = async (path: string) => {
+  // Audit 3 HH-11: the server checks this reviewer and the chore and sends the image itself
+  // (a data URL), never a download link that would keep working after their access ends.
+  const show = async (choreId: string, path: string) => {
     try {
-      const url = await getDownloadURL(storageRef(storage, path));
+      const result = await viewProofOnServer(householdId, choreId, path);
+      const url = result.ok && result.data.status === 'ok' ? result.data.dataUrl : null;
       setUrls(previous => ({ ...previous, [path]: url }));
     } catch {
       setUrls(previous => ({ ...previous, [path]: null }));
@@ -173,7 +176,7 @@ export function ProofReviewList({ chores, householdId, currentUid, onReviewed }:
               {url && <img src={url} alt={`Photo for ${chore.task}`} className="mt-2 max-h-56 w-full rounded-md object-contain" />}
               {url === null && <p className="mt-1 text-xs text-destructive">The photo could not be loaded. Try again.</p>}
               <div className="mt-2 flex flex-wrap gap-2">
-                {proof.photoPath && !url && <Button size="sm" variant="outline" onClick={() => void show(proof.photoPath!)}>{url === null ? 'Try again' : 'View photo'}</Button>}
+                {proof.photoPath && !url && <Button size="sm" variant="outline" onClick={() => void show(chore.id, proof.photoPath!)}>{url === null ? 'Try again' : 'View photo'}</Button>}
                 {!own && proof.photoPath && (
                   <>
                     <Button size="sm" disabled={busy === chore.id} onClick={() => void review(chore, proof.photoPath!, true)}><Check className="mr-1 h-4 w-4" /> Approve</Button>

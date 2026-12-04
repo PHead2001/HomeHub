@@ -7,13 +7,13 @@ import {
   type RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
 import { Timestamp, deleteField, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { deleteObject, getBytes, ref, updateMetadata, uploadBytes } from 'firebase/storage';
+import { deleteObject, getBytes, getDownloadURL, ref, updateMetadata, uploadBytes } from 'firebase/storage';
 
 // CH-30: photo proof for kids. Firestore: `requiresPhoto` on a library chore is a bool;
 // `proof` on a chore is server-only; a chore whose library chore asks for a photo is
 // never completed by a client write. Storage (audit 3 HH-12): a kid uploads only as a
-// server-issued ticket says (path, type, size, lifetime, metadata); the uploader reads it,
-// approvers only once the server has validated it; nobody overwrites it.
+// server-issued ticket says (path, type, size, lifetime, metadata); no client reads it (HH-11:
+// the server shows it to approvers); nobody overwrites it.
 const projectId = 'demo-homehub-e2e';
 const HOUSE = 'chores-proof-rules-house';
 let environment: RulesTestEnvironment;
@@ -104,22 +104,26 @@ describe('photo proof in Firestore (CH-30)', () => {
 });
 
 describe('photo proof in Storage (CH-30, HH-12)', () => {
-  test('a kid uploads as their ticket says; approvers read it only once the server validated it', async () => {
+  test('a kid uploads as their ticket says; no client reads it, validated or not (HH-11)', async () => {
     const mine = `${users.kid.uid}-AbCdEf123456.png`;
     await issueTicket(users.kid, 'photo-day', mine);
     await assertSucceeds(uploadBytes(proofObject(users.kid, 'photo-day', mine), png, asKid(users.kid.uid, mine)));
-    await assertSucceeds(getBytes(proofObject(users.kid, 'photo-day', mine)));
-    // Not validated yet: unverified content stays out of everyone else's view.
-    await assertFails(getBytes(proofObject(users.owner, 'photo-day', mine)));
-    await assertFails(getBytes(proofObject(users.member, 'photo-day', mine)));
+    // Nobody reads it from the client: not the uploader, not an approver. (A client read
+    // would also let getDownloadURL mint a download link that outlives the reader's access.)
+    for (const user of [users.kid, users.owner, users.member, users.guest]) {
+      await assertFails(getBytes(proofObject(user, 'photo-day', mine)));
+      await assertFails(getDownloadURL(proofObject(user, 'photo-day', mine)));
+    }
     // The kid cannot mark it validated themselves.
     await assertFails(updateMetadata(proofObject(users.kid, 'photo-day', mine), { customMetadata: { validated: 'true' } }));
     await environment.withSecurityRulesDisabled(async (context) => {
       await updateMetadata(ref(context.storage(), `households/${HOUSE}/chore-proofs/photo-day/${mine}`), { customMetadata: { validated: 'true' } });
     });
-    await assertSucceeds(getBytes(proofObject(users.owner, 'photo-day', mine)));
-    await assertSucceeds(getBytes(proofObject(users.member, 'photo-day', mine)));
-    await assertFails(getBytes(proofObject(users.guest, 'photo-day', mine)));
+    // Validated by the server: still not readable from a client (reviewers see it through viewChoreProofAs).
+    for (const user of [users.kid, users.owner, users.member]) {
+      await assertFails(getBytes(proofObject(user, 'photo-day', mine)));
+      await assertFails(getDownloadURL(proofObject(user, 'photo-day', mine)));
+    }
     // Only chores.delete removes it. (storage.rules refuses overwrites with `allow update: if
     // false`; the Storage emulator evaluates an overwrite as a create, so that refusal cannot
     // be shown here, as in maintenance-receipts.rules.test.ts. Every ticket has a fresh name.)
@@ -127,12 +131,13 @@ describe('photo proof in Storage (CH-30, HH-12)', () => {
     await assertSucceeds(deleteObject(proofObject(users.owner, 'photo-day', mine)));
   });
 
-  test('photos from before tickets stay readable to approvers', async () => {
+  test('photos from before tickets are not readable from a client either (HH-11)', async () => {
     const legacy = `${users.kid.uid}-LeGaCy123456.jpg`;
     await environment.withSecurityRulesDisabled(async (context) => {
       await uploadBytes(ref(context.storage(), `households/${HOUSE}/chore-proofs/pending-day/${legacy}`), png, { contentType: 'image/jpeg', customMetadata: { uploadedByUid: users.kid.uid } });
     });
-    await assertSucceeds(getBytes(proofObject(users.owner, 'pending-day', legacy)));
+    await assertFails(getBytes(proofObject(users.owner, 'pending-day', legacy)));
+    await assertFails(getDownloadURL(proofObject(users.owner, 'pending-day', legacy)));
   });
 
   test('no upload without a matching, unexpired ticket', async () => {
