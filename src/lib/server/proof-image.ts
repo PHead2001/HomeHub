@@ -1,6 +1,5 @@
 import 'server-only';
 
-import sharp from 'sharp';
 import { MAX_PROOF_BYTES, type ProofImageType } from '@/lib/chores/proof';
 
 /**
@@ -9,7 +8,19 @@ import { MAX_PROOF_BYTES, type ProofImageType } from '@/lib/chores/proof';
  * content type it was uploaded with), a single still image within the size and pixel limits,
  * and every pixel must decode. libvips (sharp) refuses anything larger than
  * `MAX_PROOF_PIXELS` before decoding it.
+ *
+ * sharp (a native module) is loaded only here, on first use, so the chores server actions that
+ * share this module's bundle never depend on it: if it could not load, only proof photos are
+ * refused (fail closed, logged), and completing, moving or swapping chores is unaffected.
  */
+let sharpModule: Promise<typeof import('sharp')> | null = null;
+const loadSharp = () => {
+  sharpModule ??= import('sharp').catch((error: unknown) => {
+    sharpModule = null;
+    throw error;
+  });
+  return sharpModule;
+};
 export const MAX_PROOF_EDGE = 4096;
 export const MAX_PROOF_PIXELS = MAX_PROOF_EDGE * MAX_PROOF_EDGE;
 
@@ -21,6 +32,13 @@ export type ProofImageCheck =
 
 export async function validateProofImage(bytes: Uint8Array, declared: ProofImageType): Promise<ProofImageCheck> {
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_PROOF_BYTES) return { ok: false, reason: 'size' };
+  let sharp: Awaited<ReturnType<typeof loadSharp>>['default'];
+  try {
+    sharp = (await loadSharp()).default;
+  } catch (error) {
+    console.error('Proof photos cannot be checked: the image library did not load', error instanceof Error ? error.message : String(error));
+    throw new Error('Image validation is unavailable');
+  }
   try {
     const image = sharp(bytes, { limitInputPixels: MAX_PROOF_PIXELS, failOn: 'error', animated: true });
     const meta = await image.metadata();
