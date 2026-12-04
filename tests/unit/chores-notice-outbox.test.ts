@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
-import { describe, test } from 'node:test';
+import { beforeEach, describe, test } from 'node:test';
 import {
+  MAX_ASSIGNMENT_NOTICE_TEMPLATES,
   OUTBOX_KEY,
+  assignmentNoticeSources,
   OUTBOX_MAX_AGE_MS,
   dropAssignmentNotice,
   enqueueAssignmentNotice,
   flushAssignmentNotices,
   readOutbox,
+  resetOutboxMemory,
   type SendOutcome,
 } from '../../src/lib/chores/notice-outbox';
 
@@ -18,6 +21,7 @@ const memoryStorage = () => {
 const chore = (choreId: string) => ({ kind: 'chore' as const, choreId });
 
 describe('assignment notice outbox', () => {
+  beforeEach(resetOutboxMemory);
   test('a request is kept until the server answers it; "not synced yet" keeps it', async () => {
     const storage = memoryStorage();
     enqueueAssignmentNotice('alex', 'h1', chore('c1'), 1_000, storage);
@@ -50,6 +54,7 @@ describe('assignment notice outbox', () => {
     assert.equal(readOutbox(storage).length, 0);
     enqueueAssignmentNotice('alex', 'h1', chore('c2'), 0, storage);
     assert.equal(await flushAssignmentNotices('alex', async () => { throw new Error('network'); }, 1, storage), 1);
+    resetOutboxMemory();
     storage.setItem(OUTBOX_KEY, '{not json');
     assert.deepEqual(readOutbox(storage), []);
     storage.setItem(OUTBOX_KEY, JSON.stringify([{ key: 'x' }, null, 3]));
@@ -70,5 +75,23 @@ describe('assignment notice outbox', () => {
     };
     await Promise.all([flushAssignmentNotices('alex', send, 1, storage), flushAssignmentNotices('alex', send, 1, storage)]);
     assert.equal(most, 1);
+  });
+
+  test('without working storage, this page still sends its requests', async () => {
+    const broken = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('quota'); } };
+    enqueueAssignmentNotice('alex', 'h9', chore('offline-storage'), 0, broken);
+    const sent: string[] = [];
+    await flushAssignmentNotices('alex', async (_h, source) => { sent.push((source as { choreId: string }).choreId); return 'done'; }, 1, broken);
+    assert.deepEqual(sent, ['offline-storage']);
+    assert.equal(await flushAssignmentNotices('alex', async () => 'done', 2, broken), 0, 'sent once');
+  });
+
+  test('a large library assignment is split into requests the server accepts', () => {
+    const ids = Array.from({ length: MAX_ASSIGNMENT_NOTICE_TEMPLATES * 2 + 1 }, (_, i) => `t${i}`);
+    const sources = assignmentNoticeSources(ids, 'sam', 'as1');
+    assert.equal(sources.length, 3);
+    assert.deepEqual(sources.map((s) => s.kind === 'assignment' && s.templateIds.length), [50, 50, 1]);
+    assert.deepEqual(sources.map((s) => s.kind === 'assignment' && s.assignmentId), ['as1-0', 'as1-1', 'as1-2']);
+    assert.deepEqual(assignmentNoticeSources(['a', 'b'], 'sam', 'as2'), [{ kind: 'assignment', templateIds: ['a', 'b'], targetUid: 'sam', assignmentId: 'as2' }]);
   });
 });

@@ -13,6 +13,24 @@ import type { AssignmentNoticeSource } from './complete-client';
 export const OUTBOX_KEY = 'homehub.assignmentNotices';
 export const OUTBOX_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const OUTBOX_MAX_ENTRIES = 50;
+/** Most library chores one assignment notice names (the server refuses more); larger assignments send several. */
+export const MAX_ASSIGNMENT_NOTICE_TEMPLATES = 50;
+
+/** Splits a library assignment's chores into requests the server accepts, each with its own id. */
+export function assignmentNoticeSources(templateIds: readonly string[], targetUid: string, assignmentId: string): AssignmentNoticeSource[] {
+  const parts: string[][] = [];
+  for (let index = 0; index < templateIds.length; index += MAX_ASSIGNMENT_NOTICE_TEMPLATES) parts.push(templateIds.slice(index, index + MAX_ASSIGNMENT_NOTICE_TEMPLATES));
+  return parts.map((part, index) => ({ kind: 'assignment', templateIds: part, targetUid, assignmentId: parts.length > 1 ? `${assignmentId}-${index}` : assignmentId }));
+}
+
+/**
+ * This page's requests, also when `localStorage` cannot keep them (blocked, full): they are
+ * still sent from this page, just not after a reload.
+ */
+const memory = new Map<string, OutboxEntry>();
+
+/** Tests only: forgets this page's in-memory requests. */
+export const resetOutboxMemory = () => memory.clear();
 
 export type OutboxEntry = { key: string; uid: string; householdId: string; source: AssignmentNoticeSource; at: number };
 export type SendOutcome = 'done' | 'retry';
@@ -29,6 +47,12 @@ const storageOrNull = (): Storage | null => {
 const keyOf = (householdId: string, source: AssignmentNoticeSource) => JSON.stringify([householdId, source]);
 
 export function readOutbox(storage: Storage | null = storageOrNull()): OutboxEntry[] {
+  const stored = readStored(storage);
+  const keys = new Set(stored.map((entry) => entry.key));
+  return [...stored, ...[...memory.values()].filter((entry) => !keys.has(entry.key))];
+}
+
+function readStored(storage: Storage | null): OutboxEntry[] {
   try {
     const parsed: unknown = JSON.parse(storage?.getItem(OUTBOX_KEY) ?? '[]');
     return Array.isArray(parsed) ? parsed.filter((entry): entry is OutboxEntry => Boolean(entry) && typeof entry === 'object'
@@ -50,14 +74,19 @@ function writeOutbox(entries: OutboxEntry[], storage: Storage | null) {
 /** Keeps a request before the save is even sent, so it outlives the page with the queued write. */
 export function enqueueAssignmentNotice(uid: string, householdId: string, source: AssignmentNoticeSource, nowMs = Date.now(), storage: Storage | null = storageOrNull()): void {
   const key = keyOf(householdId, source);
-  const entries = readOutbox(storage).filter((entry) => entry.key !== key);
-  writeOutbox([...entries, { key, uid, householdId, source, at: nowMs }], storage);
+  const entry = { key, uid, householdId, source, at: nowMs };
+  memory.set(key, entry);
+  writeOutbox([...readStored(storage).filter((other) => other.key !== key), entry], storage);
 }
+
+const forget = (key: string, storage: Storage | null) => {
+  memory.delete(key);
+  writeOutbox(readStored(storage).filter((entry) => entry.key !== key), storage);
+};
 
 /** Forgets a request whose save failed (nothing to announce). */
 export function dropAssignmentNotice(householdId: string, source: AssignmentNoticeSource, storage: Storage | null = storageOrNull()): void {
-  const key = keyOf(householdId, source);
-  writeOutbox(readOutbox(storage).filter((entry) => entry.key !== key), storage);
+  forget(keyOf(householdId, source), storage);
 }
 
 let flushing: Promise<void> | null = null;
@@ -80,7 +109,7 @@ export async function flushAssignmentNotices(
       if (entry.uid !== uid) continue;
       const expired = nowMs - entry.at > OUTBOX_MAX_AGE_MS;
       const outcome = expired ? 'done' : await send(entry.householdId, entry.source).catch((): SendOutcome => 'retry');
-      if (outcome === 'done') writeOutbox(readOutbox(storage).filter((other) => other.key !== entry.key), storage);
+      if (outcome === 'done') forget(entry.key, storage);
     }
     return readOutbox(storage).filter((entry) => entry.uid === uid).length;
   } finally {

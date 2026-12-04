@@ -8,6 +8,7 @@ import { createNoticeAs, type CreateNoticeOutcome, type NoticeFields, type Notic
 import type { TxAuthorityCheck } from '@/lib/server/operation-context';
 import { assigneeEmailOf, assigneeUidOf } from '../../../functions/src/shared/assignee';
 import type { HouseholdPermission } from '@/lib/types';
+import { MAX_ASSIGNMENT_NOTICE_TEMPLATES as MAX_TEMPLATES } from '@/lib/chores/notice-outbox';
 
 /**
  * "New chore assigned" notices, created by the server (audit 3 HH-06). The client names only
@@ -27,7 +28,6 @@ export type ChoreAssignmentNoticeOutcome =
   | { status: 'skipped'; reason: 'self' | 'unassigned' | 'recipient-cannot-see' | 'done' }
   | { status: 'refused'; reason: 'invalid' | 'missing' | 'not-yours' | 'not-assigned' };
 
-const MAX_TEMPLATES = 50;
 const ASSIGNMENT_ID = /^[A-Za-z0-9_-]{1,100}$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
