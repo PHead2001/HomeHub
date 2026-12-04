@@ -33,6 +33,9 @@ const FORBIDDEN_TRIGGERS = ['pull_request_target', 'workflow_run'];
 const PRIVILEGED_TRIGGERS = ['push', 'workflow_dispatch'];
 const SHA = /^[0-9a-f]{40}$/;
 
+/** The action reference on a `uses:` line, without quotes. */
+const actionRef = line => line.replace(/^\s*(-\s+)?uses:\s*/, '').trim().replace(/^['"]|['"]$/g, '');
+
 const indentOf = line => line.length - line.trimStart().length;
 const stripComment = line => line.replace(/(^|\s)#.*$/, '').trimEnd();
 
@@ -54,7 +57,8 @@ const listValue = value => value.replace(/^\[|\]$/g, '').split(',').map(s => s.t
 const parseTriggers = lines => {
   const index = lines.findIndex(l => /^(on|"on"|'on'):/.test(l));
   if (index < 0) return { triggers: [], pushBranches: null };
-  const inline = lines[index].replace(/^[^:]+:\s*/, '');
+  const inline = lines[index].replace(/^[^:]+:\s*/, '').trim();
+  if (inline.startsWith('{')) return { triggers: [], pushBranches: null, unreadable: true };
   if (inline) return { triggers: listValue(inline), pushBranches: null };
   const triggers = [];
   let pushBranches = null;
@@ -141,9 +145,13 @@ const checkSteps = (path, raw, lines) => {
   const problems = [];
   raw.forEach((rawLine, i) => {
     const line = lines[i];
-    if (!/^\s*(-\s+)?uses:/.test(line)) return;
-    const ref = line.replace(/^\s*(-\s+)?uses:\s*/, '').replace(/^['"]|['"]$/g, '');
     const where = `${path}:${i + 1}`;
+    if (!/^\s*(-\s+)?uses:/.test(line)) {
+      // A flow-style step ({ uses: ... }) or a quoted key: not a form the scan reads, so it fails.
+      if (/["'{\s]uses["']?\s*:/.test(line)) problems.push(`${where}: can't classify this uses: line; write it as - uses: owner/repo@<sha>`);
+      return;
+    }
+    const ref = actionRef(line);
     if (ref.startsWith('./')) return;
     if (ref.startsWith('docker://')) {
       if (!/@sha256:[0-9a-f]{64}$/.test(ref)) problems.push(`${where}: ${ref} is a container image without an @sha256 digest`);
@@ -162,7 +170,7 @@ const checkSteps = (path, raw, lines) => {
 
   // Checkout never leaves the token in .git/config.
   lines.forEach((line, i) => {
-    if (!/^\s*(-\s+)?uses:\s*actions\/checkout@/.test(line)) return;
+    if (!/^\s*(-\s+)?uses:/.test(line) || !actionRef(line).startsWith('actions/checkout@')) return;
     const stepIndent = indentOf(line.replace(/-\s+/, ' '));
     let persisted = true;
     for (let j = i + 1; j < lines.length; j++) {
@@ -193,8 +201,9 @@ export function checkWorkflow(path, text) {
   const problems = checkSteps(path, raw, lines);
 
   // Triggers.
-  const { triggers, pushBranches } = parseTriggers(lines);
-  if (!triggers.length) problems.push(`${path}: no triggers found`);
+  const { triggers, pushBranches, unreadable } = parseTriggers(lines);
+  if (unreadable) problems.push(`${path}: can't read an inline on: map; list the triggers as a block`);
+  else if (!triggers.length) problems.push(`${path}: no triggers found`);
   for (const trigger of triggers) {
     if (FORBIDDEN_TRIGGERS.includes(trigger)) problems.push(`${path}: the ${trigger} trigger runs with base-repository privileges for pull requests`);
   }
@@ -220,12 +229,26 @@ export function checkWorkflow(path, text) {
       problems.push(`${path}: job ${job.name} has id-token: write but push is not limited to main`);
     }
   }
+  // Catch-all for layouts the job parser doesn't read (flow-style jobs, unusual indentation): every
+  // id-token: write line must belong to a job the checks above have already passed or failed.
+  const tokenLines = lines.filter(l => /\bid-token['"]?\s*:\s*['"]?write\b/.test(l)).length;
+  const tokenGrants = allPerms.filter(([, perms]) => perms?.grants['id-token'] === 'write').length;
+  if (tokenLines > tokenGrants) problems.push(`${path}: id-token: write appears where the scan can't tie it to a job; use the standard layout`);
+
   if (prTriggered) {
     for (const [who, perms] of allPerms) {
       if (grantsWrite(perms)) problems.push(`${path}: ${who} grants write permission in a pull-request workflow`);
     }
     lines.forEach((line, i) => {
-      if (/secrets\./.test(line)) problems.push(`${path}:${i + 1}: a pull-request workflow reads a secret`);
+      if (/^\s*['"]?[\w-]+['"]?\s*:\s*['"]?write(-all)?['"]?\s*$/.test(line) || /[{,]\s*[\w-]+\s*:\s*write\b/.test(line)) {
+        problems.push(`${path}:${i + 1}: a write grant in a pull-request workflow`);
+      }
+    });
+    lines.forEach((line, i) => {
+      // secrets.X, secrets['X'], toJSON(secrets) inside an expression, and secrets: inherit for a called workflow.
+      if (/\$\{\{[^}]*\bsecrets\b/.test(line) || /^\s*secrets:\s*inherit\b/.test(line)) {
+        problems.push(`${path}:${i + 1}: a pull-request workflow reads a secret`);
+      }
     });
   }
 

@@ -161,6 +161,34 @@ describe('workflow policy (HH-08)', () => {
     assert.ok(unpinned.some(p => /not pinned to a full commit SHA/.test(p)), unpinned.join('\n'));
   });
 
+  test('inline trigger maps fail rather than hide a trigger', () => {
+    const text = pr(checkout).replace('on:\n  pull_request:\n    branches:\n      - main\n', 'on: { pull_request_target: {} }\n');
+    assert.ok(check('x.yml', text).some(p => /inline on: map/.test(p)));
+  });
+
+  test('every way of reading a secret in a pull-request workflow fails', () => {
+    for (const read of ["${{ secrets['DEPLOY_KEY'] }}", '${{ toJSON(secrets) }}', '${{ secrets.DEPLOY_KEY }}']) {
+      const problems = check('x.yml', pr(checkout + `      - run: echo "${read}"\n`));
+      assert.ok(problems.some(p => /reads a secret/.test(p)), read);
+    }
+    const inherit = pr('').replace('    runs-on: ubuntu-latest\n    steps:\n', `    uses: actions/checkout/.github/workflows/x.yml@${SHA} # v6.1.0\n    secrets: inherit\n`);
+    assert.ok(check('x.yml', inherit).some(p => /reads a secret/.test(p)));
+  });
+
+  test('quoted and flow-style uses lines are still checked', () => {
+    const quoted = check('x.yml', pr(`      - uses: "actions/checkout@${SHA}" # v6.1.0\n`));
+    assert.ok(quoted.some(p => /persist-credentials: false/.test(p)), quoted.join('\n'));
+    const flow = check('x.yml', pr(checkout + '      - { uses: actions/cache@v6 }\n'));
+    assert.ok(flow.some(p => /can't classify/.test(p)), flow.join('\n'));
+  });
+
+  test('grants in layouts the job parser skips still fail', () => {
+    const flowJob = deploy(pushMain).replace(/  deploy:\n[\s\S]*$/, '  deploy: { runs-on: ubuntu-latest, permissions: { id-token: write }, steps: [] }\n');
+    assert.ok(check('d.yml', flowJob).some(p => /can't tie it to a job/.test(p)));
+    const deepWrite = pr(checkout).replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        x: [1]\n      permissions:\n        contents: write\n');
+    assert.ok(check('x.yml', deepWrite).some(p => /write grant in a pull-request workflow/.test(p)));
+  });
+
   test('checkout must not persist the token', () => {
     const problems = check('x.yml', pr(`      - uses: actions/checkout@${SHA} # v6.1.0\n      - run: npm ci\n`));
     assert.ok(problems.some(p => /persist-credentials: false/.test(p)), problems.join('\n'));
