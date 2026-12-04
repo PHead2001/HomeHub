@@ -61,7 +61,7 @@ Primary topology:
 - `users/{email}`
 - `users/{email}/private/push` (owner-only push tokens)
 - `households/{householdId}`
-- `households/{householdId}/members/{uid}` (also the public member data housemates read: name, photo, role, status, join time; `householdName` for people who joined by invite)
+- `households/{householdId}/members/{uid}` (also the public member data housemates read: name, photo, role, status, join time; `householdName` for people who joined by invite; a pending applicant's record only for membership managers and the applicant, audit 3 HH-07, so other members' and tablets' lists filter `role in` the approved roles)
 - `households/{householdId}/members/{uid}/private/contact` (the member's email; server-written, readable by the person and holders of `household.manageMembers` with `household.view`; see [Household Governance](../household-governance/README.md), "Member contact")
 - `households/{householdId}/members/{uid}/private/pin` and `private/pinGuard` (wall-tablet PIN hash and lockout state; server-only, no client access; see [Devices](../devices/README.md), "PINs"); kid profiles are `members/kid_<id>` records with `kind: 'identity'`
 - `households/{householdId}/devices/{deviceId}` with server-only `pinSessions`, `pinGuards` and `ops` (no client access; see [Devices](../devices/README.md))
