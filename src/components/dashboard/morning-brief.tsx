@@ -165,7 +165,7 @@ function HouseholdBrief({ facts, now, today, timeZone }: BriefProps) {
 }
 
 function BriefLine({ facts, name, now, today, timeZone }: BriefProps) {
-  const { currentUser } = useAuth();
+  const { currentUser, householdLoading } = useAuth();
   const ai = useBriefRewrite();
   const narrative = ai.result?.narrative ?? null;
   const label = ai.loading ? 'Rewriting the brief with AI' : 'Rewrite the brief with AI';
@@ -183,7 +183,10 @@ function BriefLine({ facts, name, now, today, timeZone }: BriefProps) {
         <button
           type="button"
           onClick={() => void ai.rewrite()}
-          disabled={ai.loading || !currentUser?.householdId}
+          // Not while the membership is still loading: the dashboard is keyed by the member's
+          // permissions, so a rewrite asked for before they arrive would be dropped with the
+          // remount that follows.
+          disabled={ai.loading || !currentUser?.householdId || householdLoading}
           aria-label={label}
           title={label}
           data-testid="brief-ai-rewrite"
