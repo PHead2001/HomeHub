@@ -363,7 +363,9 @@ export function ChoreChartClient() {
         }));
         // HH-06: the server writes the notice once the chore is saved (kept until then, also
         // across a reload while offline; notice-outbox.ts); best effort.
-        const notice = !anyone && shouldNotify(assignee.uid) ? requestAssignmentNotice(currentUser.uid, currentUser.householdId, { kind: 'chore', choreId: choreRef.id }) : null;
+        const notice = !anyone && shouldNotify(assignee.uid) ? requestAssignmentNotice(currentUser.uid, currentUser.householdId, {
+          kind: 'chore', choreId: choreRef.id, ...(choreRefs.length > 1 ? { otherChoreIds: choreRefs.slice(1).map(({ ref }) => ref.id) } : {}),
+        }) : null;
         await batch.commit().catch((error: unknown) => { notice?.cancel(); throw error; });
         notice?.flush();
       } else {

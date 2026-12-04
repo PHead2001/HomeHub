@@ -91,8 +91,8 @@ export function dropAssignmentNotice(householdId: string, source: AssignmentNoti
 
 /** Whether the server's answer settles a request (`done`) or it is kept for the next try. */
 export function noticeRequestOutcome(result: { ok: true; data: { status: string; reason?: string } } | { ok: false; reason: string }): SendOutcome {
-  // Not allowed, or signed out: trying again cannot help.
-  if (!result.ok) return result.reason === 'forbidden' || result.reason === 'signed-out' ? 'done' : 'retry';
+  // Not allowed: trying again cannot help. Signed out keeps it for the owner's next session.
+  if (!result.ok) return result.reason === 'forbidden' ? 'done' : 'retry';
   // Not there yet (a save queued offline that has not synced): keep it for the next try.
   const notSynced = result.data.status === 'refused' && (result.data.reason === 'missing' || result.data.reason === 'not-assigned');
   return notSynced ? 'retry' : 'done';

@@ -19,7 +19,7 @@ import { MAX_ASSIGNMENT_NOTICE_TEMPLATES as MAX_TEMPLATES } from '@/lib/chores/n
  * makes a second notice.
  */
 export type ChoreAssignmentSource =
-  | { kind: 'chore'; choreId: string }
+  | { kind: 'chore'; choreId: string; otherChoreIds?: string[] }
   | { kind: 'template'; templateId: string }
   | { kind: 'assignment'; templateIds: string[]; targetUid: string; assignmentId: string };
 
@@ -28,6 +28,8 @@ export type ChoreAssignmentNoticeOutcome =
   | { status: 'skipped'; reason: 'self' | 'unassigned' | 'recipient-cannot-see' | 'done' }
   | { status: 'refused'; reason: 'invalid' | 'missing' | 'not-yours' | 'not-assigned' };
 
+/** Most other room chores one notice names (one chore document per room). */
+const MAX_ROOM_CHORES = 30;
 const ASSIGNMENT_ID = /^[A-Za-z0-9_-]{1,100}$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -39,7 +41,14 @@ const isDocId = (value: unknown): value is string => typeof value === 'string' &
 export const parseAssignmentSource = (value: unknown): ChoreAssignmentSource | null => {
   if (!value || typeof value !== 'object') return null;
   const source = value as Record<string, unknown>;
-  if (source.kind === 'chore') return isDocId(source.choreId) ? { kind: 'chore', choreId: source.choreId } : null;
+  if (source.kind === 'chore') {
+    if (!isDocId(source.choreId)) return null;
+    // A chore added to several rooms is one chore document per room (CH-25), one notice.
+    const others = source.otherChoreIds;
+    if (others === undefined) return { kind: 'chore', choreId: source.choreId };
+    if (!Array.isArray(others) || others.length > MAX_ROOM_CHORES || !others.every(isDocId) || new Set([source.choreId, ...others]).size !== others.length + 1) return null;
+    return { kind: 'chore', choreId: source.choreId, otherChoreIds: others as string[] };
+  }
   if (source.kind === 'template') return isDocId(source.templateId) ? { kind: 'template', templateId: source.templateId } : null;
   if (source.kind === 'assignment') {
     const ids = source.templateIds;
@@ -108,19 +117,27 @@ export async function notifyChoreAssignmentAs(
   };
 
   if (source.kind === 'chore') {
-    const chore = await house.collection('chores').doc(source.choreId).get();
+    // The first room's chore names the notice (the id the pages always used); the notice is
+    // due while any of the room chores is still open and the recipient's.
+    const snaps = await db.getAll(...[source.choreId, ...(source.otherChoreIds ?? [])].map((id) => house.collection('chores').doc(id)));
+    const [chore] = snaps;
     if (!chore.exists) return { status: 'refused', reason: 'missing' };
     const data = chore.data() ?? {};
     // Only the person who added it tells its assignee about it (the chore records its creator).
     if (data.createdByUid !== caller.uid) return { status: 'refused', reason: 'not-yours' };
-    if (data.isCompleted === true) return { status: 'skipped', reason: 'done' };
     const recipient = assigneeOf(data);
     if (!recipient) return { status: 'skipped', reason: 'unassigned' };
     if (recipient === caller.uid) return { status: 'skipped', reason: 'self' };
+    const theirs = snaps.filter((snap) => snap.exists && snap.get('createdByUid') === caller.uid && assigneeOf(snap.data() ?? {}) === recipient);
+    if (theirs.every((snap) => snap.get('isCompleted') === true)) return { status: 'skipped', reason: 'done' };
     const day = dueText(data);
     if (!day) return { status: 'refused', reason: 'invalid' };
     const stateKey = `assigned|${day}|${recipient}`;
-    return create(getDeterministicNotificationId({ sourceType: 'chore-assignment', sourceId: chore.id, stateKey }), recipient, { refs: [chore.ref], stillValid: stillAssigned(recipient, true) }, {
+    return create(getDeterministicNotificationId({ sourceType: 'chore-assignment', sourceId: chore.id, stateKey }), recipient, {
+      refs: theirs.map((snap) => snap.ref),
+      // Still the recipient's, and at least one room's chore still open.
+      stillValid: (current) => current.some((snap) => snap.exists && snap.get('isCompleted') !== true && assigneeOf(snap.data() ?? {}) === recipient),
+    }, {
       title: 'New chore assigned',
       message: `You have a new chore: ${taskOf(chore)}. Due ${format(new Date(`${day}T12:00:00`), 'MMM d, yyyy')}.`,
       sourceId: chore.id,

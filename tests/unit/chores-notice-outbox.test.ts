@@ -106,5 +106,6 @@ describe('assignment notice outbox', () => {
     assert.equal(noticeRequestOutcome({ ok: false, reason: 'offline' }), 'retry');
     assert.equal(noticeRequestOutcome({ ok: false, reason: 'failed' }), 'retry');
     assert.equal(noticeRequestOutcome({ ok: false, reason: 'forbidden' }), 'done');
+    assert.equal(noticeRequestOutcome({ ok: false, reason: 'signed-out' }), 'retry', 'kept for the owner\'s next session');
   });
 });

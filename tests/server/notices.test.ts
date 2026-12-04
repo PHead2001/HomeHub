@@ -179,4 +179,22 @@ describe('notifyChoreAssignmentAs (the server composes and checks every notice)'
       assert.ok(choreExists || !noticeExists, `notice left for undone chore ${choreId}`);
     }
   });
+
+  test('a chore added to several rooms: one notice while any room\'s chore is still open', async () => {
+    await chore('room-a', { isCompleted: true });
+    await chore('room-b', {});
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'chore', choreId: 'room-a', otherChoreIds: ['room-b'] }), { status: 'created' });
+    const id = getDeterministicNotificationId({ sourceType: 'chore-assignment', sourceId: 'room-a', stateKey: 'assigned|2026-08-04|nt-member' });
+    assert.equal((await notices().doc(id).get()).exists, true);
+    await chore('done-a', { isCompleted: true });
+    await chore('done-b', { isCompleted: true });
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'chore', choreId: 'done-a', otherChoreIds: ['done-b'] }), { status: 'skipped', reason: 'done' });
+    // Another person's chore never keeps a notice due.
+    await chore('mine-done', { isCompleted: true });
+    await chore('not-mine', { createdByUid: 'nt-member' });
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'chore', choreId: 'mine-done', otherChoreIds: ['not-mine'] }), { status: 'skipped', reason: 'done' });
+    assert.equal(parseAssignmentSource({ kind: 'chore', choreId: 'a', otherChoreIds: ['a'] }), null);
+    assert.equal(parseAssignmentSource({ kind: 'chore', choreId: 'a', otherChoreIds: Array.from({ length: 31 }, (_, i) => `r${i}`) }), null);
+    assert.deepEqual(parseAssignmentSource({ kind: 'chore', choreId: 'a', otherChoreIds: ['b'] }), { kind: 'chore', choreId: 'a', otherChoreIds: ['b'] });
+  });
 });

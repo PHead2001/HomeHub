@@ -79,7 +79,7 @@ export function reviewProofOnServer(householdId: string, choreId: string, approv
 
 /** What the server is asked to tell an assignee about (audit 3 HH-06). */
 export type AssignmentNoticeSource =
-  | { kind: 'chore'; choreId: string }
+  | { kind: 'chore'; choreId: string; otherChoreIds?: string[] }
   | { kind: 'template'; templateId: string }
   | { kind: 'assignment'; templateIds: string[]; targetUid: string; assignmentId: string };
 
@@ -89,7 +89,9 @@ export type AssignmentNoticeSource =
  * not be answered yet: offline, a failure, or the chore or assignment has not reached the server
  * (`missing`, `not-assigned`; `notice-outbox.ts` keeps the request). Never undoes the chore.
  */
-export async function notifyAssignmentOnServer(householdId: string, source: AssignmentNoticeSource): Promise<'done' | 'retry'> {
+export async function notifyAssignmentOnServer(householdId: string, source: AssignmentNoticeSource, ownerUid?: string): Promise<'done' | 'retry'> {
+  // Another account signed in (or nobody): the request waits for its owner.
+  if (ownerUid !== undefined && auth.currentUser?.uid !== ownerUid) return 'retry';
   return noticeRequestOutcome(await call(householdId, context => notifyChoreAssignment({ ...context, source })));
 }
 
@@ -97,7 +99,7 @@ export async function notifyAssignmentOnServer(householdId: string, source: Assi
 export function requestAssignmentNotice(uid: string, householdId: string, source: AssignmentNoticeSource): { flush: () => void; cancel: () => void } {
   enqueueAssignmentNotice(uid, householdId, source);
   return {
-    flush: () => { void flushAssignmentNotices(uid, notifyAssignmentOnServer); },
+    flush: () => { void flushAssignmentNotices(uid, (h, s) => notifyAssignmentOnServer(h, s, uid)); },
     cancel: () => dropAssignmentNotice(householdId, source),
   };
 }

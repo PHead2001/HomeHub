@@ -26,7 +26,7 @@ export function AssignmentNoticeOutbox() {
     const clear = () => { if (timer !== null) window.clearTimeout(timer); timer = null; };
     // Flush now, then again after each delay while anything is still waiting.
     const run = (attempt: number, current = generation) => {
-      void flushAssignmentNotices(uid, notifyAssignmentOnServer).then((left) => {
+      void flushAssignmentNotices(uid, (householdId, source) => notifyAssignmentOnServer(householdId, source, uid)).then((left) => {
         if (cancelled || current !== generation || left === 0 || attempt >= RETRY_DELAYS_MS.length) return;
         clear();
         timer = window.setTimeout(() => run(attempt + 1, current), RETRY_DELAYS_MS[attempt]);
