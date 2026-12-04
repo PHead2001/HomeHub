@@ -28,6 +28,8 @@ export type ChoreAssignmentNoticeOutcome =
   | { status: 'skipped'; reason: 'self' | 'unassigned' | 'recipient-cannot-see' | 'done' }
   | { status: 'refused'; reason: 'invalid' | 'missing' | 'not-yours' | 'not-assigned' };
 
+/** A library assignment's one-time chores count as evidence this long after they were added (the outbox keeps a request 7 days). */
+const ASSIGNMENT_EVIDENCE_MS = 8 * 24 * 60 * 60 * 1000;
 /** Most other room chores one notice names (one chore document per room). */
 const MAX_ROOM_CHORES = 30;
 const ASSIGNMENT_ID = /^[A-Za-z0-9_-]{1,100}$/;
@@ -166,18 +168,19 @@ export async function notifyChoreAssignmentAs(
   if (recipient === caller.uid) return { status: 'skipped', reason: 'self' };
   const templates = await db.getAll(...source.templateIds.map((id) => house.collection('chore-templates').doc(id)));
   if (templates.some((template) => !template.exists)) return { status: 'refused', reason: 'missing' };
-  // Each chore is now the recipient's: the repeating chore itself (a recurring assignment), or
-  // an open one-time chore of it that the caller just added for them.
+  // Each chore is now the recipient's: the repeating chore itself (a recurring assignment), or a
+  // one-time chore of it that the caller added for them recently (done or not: completing one
+  // before a delayed notice is sent does not undo the assignment).
+  const since = nowMs - ASSIGNMENT_EVIDENCE_MS;
   for (const template of templates) {
     if (assigneeOf(template.data() ?? {}) === recipient) continue;
     const added = await house.collection('chores')
       .where('templateId', '==', template.id)
       .where('createdByUid', '==', caller.uid)
       .where('assignedToUid', '==', recipient)
-      .where('isCompleted', '==', false)
-      .limit(1)
+      .limit(20)
       .get();
-    if (added.empty) return { status: 'refused', reason: 'not-assigned' };
+    if (!added.docs.some((snap) => (snap.createTime?.toMillis() ?? 0) >= since)) return { status: 'refused', reason: 'not-assigned' };
   }
   const sourceId = source.templateIds.join(',');
   return create(assignmentNotificationId(sourceId, recipient, source.assignmentId), recipient, { refs: templates.map((template) => template.ref), stillValid: (snaps) => snaps.every((snap) => snap.exists) }, {

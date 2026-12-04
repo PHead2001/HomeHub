@@ -197,4 +197,18 @@ describe('notifyChoreAssignmentAs (the server composes and checks every notice)'
     assert.equal(parseAssignmentSource({ kind: 'chore', choreId: 'a', otherChoreIds: Array.from({ length: 31 }, (_, i) => `r${i}`) }), null);
     assert.deepEqual(parseAssignmentSource({ kind: 'chore', choreId: 'a', otherChoreIds: ['b'] }), { kind: 'chore', choreId: 'a', otherChoreIds: ['b'] });
   });
+
+  test('a library assignment still notifies after one of its chores was already completed', async () => {
+    const templates = house.collection('chore-templates');
+    await templates.doc('lib-x').set({ task: 'Mop', assignedToUid: '' });
+    await templates.doc('lib-y').set({ task: 'Sweep', assignedToUid: '' });
+    await chore('x-1', { templateId: 'lib-x', sourceType: 'template', isCompleted: true });
+    await chore('y-1', { templateId: 'lib-y', sourceType: 'template' });
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'assignment', templateIds: ['lib-x', 'lib-y'], targetUid: 'nt-member', assignmentId: 'as9' }), { status: 'created' });
+    // Evidence older than the outbox keeps a request does not count.
+    assert.deepEqual(
+      await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'assignment', templateIds: ['lib-x', 'lib-y'], targetUid: 'nt-member', assignmentId: 'as10' }, Date.now() + 9 * 24 * 60 * 60 * 1000),
+      { status: 'refused', reason: 'not-assigned' },
+    );
+  });
 });
