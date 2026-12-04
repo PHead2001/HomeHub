@@ -12,6 +12,8 @@
 //   manual dispatch.
 // - A workflow a pull request triggers grants no write permission and reads no secrets.
 // - actions/checkout sets persist-credentials: false, so no later step inherits the token.
+// Local action definitions (.github/actions/*/action.yml) get the two step rules only.
+// Permissions written in a form the scan can't read fail rather than pass.
 // The scan is line based (no YAML dependency) and assumes GitHub's usual two-space layout.
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -78,15 +80,30 @@ const parseTriggers = lines => {
 };
 
 /** Permission lines (`name: level` or a scalar like write-all) for the `permissions:` key at line `index`. */
-const permissionsAt = (lines, index) => {
-  const inline = lines[index].replace(/^\s*permissions:\s*/, '');
-  if (inline) return { scalar: inline, grants: {} };
+const unquote = value => value.trim().replace(/^['"]|['"]$/g, '');
+
+/** `name: level` pairs from block lines or from an inline `{ name: level, ... }` map; null when a pair can't be read. */
+const readGrants = pairs => {
   const grants = {};
-  for (const line of blockAfter(lines, index)) {
-    const match = line.trim().match(/^([\w-]+):\s*(\S+)$/);
-    if (match) grants[match[1]] = match[2];
+  for (const pair of pairs) {
+    const match = pair.trim().match(/^['"]?([\w-]+)['"]?\s*:\s*(\S+)$/);
+    if (!match) return null;
+    grants[match[1]] = unquote(match[2]);
   }
-  return { scalar: null, grants };
+  return grants;
+};
+
+/** The `permissions:` key at line `index`: a scalar (read-all, write-all), an inline map or a block map. */
+const permissionsAt = (lines, index) => {
+  const inline = lines[index].replace(/^\s*permissions:\s*/, '').trim();
+  if (inline.startsWith('{')) {
+    const inner = inline.replace(/^\{|\}$/g, '').trim();
+    const grants = readGrants(inner ? inner.split(',') : []);
+    return grants ? { scalar: null, grants } : { scalar: inline, grants: {}, unreadable: true };
+  }
+  if (inline) return { scalar: unquote(inline), grants: {}, unreadable: !/^(read-all|write-all)$/.test(unquote(inline)) };
+  const grants = readGrants(blockAfter(lines, index));
+  return grants ? { scalar: null, grants } : { scalar: null, grants: {}, unreadable: true };
 };
 
 const parseJobs = lines => {
@@ -105,24 +122,23 @@ const parseJobs = lines => {
   return jobs.map(job => {
     const own = lines.slice(job.start, job.end);
     const permIndex = own.findIndex(l => indentOf(l) === 4 && /^\s*permissions:/.test(l));
-    const envLine = own.find(l => indentOf(l) === 4 && /^\s*environment:/.test(l));
-    return {
-      name: job.name,
-      permissions: permIndex >= 0 ? permissionsAt(own, permIndex) : null,
-      environment: envLine ? envLine.replace(/^\s*environment:\s*/, '').replace(/^['"]|['"]$/g, '') : null,
-    };
+    const envIndex = own.findIndex(l => indentOf(l) === 4 && /^\s*environment:/.test(l));
+    let environment = null;
+    if (envIndex >= 0) {
+      const inline = own[envIndex].replace(/^\s*environment:\s*/, '').trim();
+      const nameLine = inline ? null : blockAfter(own, envIndex).find(l => /^\s*name:/.test(l));
+      const inlineName = inline.startsWith('{') ? (inline.match(/name\s*:\s*([^,}]+)/) ?? [])[1] : null;
+      environment = unquote(inline.startsWith('{') ? inlineName ?? '' : inline || (nameLine ?? '').replace(/^\s*name:\s*/, ''));
+    }
+    return { name: job.name, permissions: permIndex >= 0 ? permissionsAt(own, permIndex) : null, environment };
   });
 };
 
 const grantsWrite = perms => perms && (/write/.test(perms.scalar ?? '') || Object.values(perms.grants).includes('write'));
 
-/** Policy violations in one workflow file (`path` is only used in messages). */
-export function checkWorkflow(path, text) {
+/** Pinned, approved actions and checkouts that don't persist credentials: the rules for any file with steps. */
+const checkSteps = (path, raw, lines) => {
   const problems = [];
-  const raw = text.replace(/\r\n/g, '\n').split('\n');
-  const lines = raw.map(stripComment);
-
-  // Pinned, approved actions.
   raw.forEach((rawLine, i) => {
     const line = lines[i];
     if (!/^\s*(-\s+)?uses:/.test(line)) return;
@@ -144,6 +160,38 @@ export function checkWorkflow(path, text) {
     if (SHA.test(version) && !/#\s*v?\d/.test(rawLine)) problems.push(`${where}: add the release the SHA was reviewed at as a comment (# vX.Y.Z)`);
   });
 
+  // Checkout never leaves the token in .git/config.
+  lines.forEach((line, i) => {
+    if (!/^\s*(-\s+)?uses:\s*actions\/checkout@/.test(line)) return;
+    const stepIndent = indentOf(line.replace(/-\s+/, ' '));
+    let persisted = true;
+    for (let j = i + 1; j < lines.length; j++) {
+      const next = lines[j];
+      if (!next.trim()) continue;
+      if (/^\s*-\s/.test(next) || indentOf(next) < stepIndent) break;
+      if (/^\s*persist-credentials:\s*false\s*$/.test(next)) persisted = false;
+    }
+    if (persisted) problems.push(`${path}:${i + 1}: actions/checkout needs with: persist-credentials: false`);
+  });
+  return problems;
+};
+
+const splitLines = text => {
+  const raw = text.replace(/\r\n/g, '\n').split('\n');
+  return { raw, lines: raw.map(stripComment) };
+};
+
+/** Policy violations in a local action definition (.github/actions/<name>/action.yml): its steps only. */
+export function checkAction(path, text) {
+  const { raw, lines } = splitLines(text);
+  return checkSteps(path, raw, lines);
+}
+
+/** Policy violations in one workflow file (`path` is only used in messages). */
+export function checkWorkflow(path, text) {
+  const { raw, lines } = splitLines(text);
+  const problems = checkSteps(path, raw, lines);
+
   // Triggers.
   const { triggers, pushBranches } = parseTriggers(lines);
   if (!triggers.length) problems.push(`${path}: no triggers found`);
@@ -159,7 +207,8 @@ export function checkWorkflow(path, text) {
   const jobs = parseJobs(lines);
   const allPerms = [['the workflow', top], ...jobs.map(j => [`job ${j.name}`, j.permissions])];
   for (const [who, perms] of allPerms) {
-    if (perms?.scalar && /write-all|read-all/.test(perms.scalar)) problems.push(`${path}: ${who} uses permissions: ${perms.scalar}; list each permission`);
+    if (perms?.unreadable) problems.push(`${path}: can't read the permissions of ${who}; list each permission as name: level`);
+    else if (perms?.scalar) problems.push(`${path}: ${who} uses permissions: ${perms.scalar}; list each permission`);
   }
   if (top?.grants['id-token']) problems.push(`${path}: id-token belongs on the deploy job, not the whole workflow`);
   for (const job of jobs) {
@@ -180,41 +229,39 @@ export function checkWorkflow(path, text) {
     });
   }
 
-  // Checkout never leaves the token in .git/config.
-  lines.forEach((line, i) => {
-    if (!/^\s*(-\s+)?uses:\s*actions\/checkout@/.test(line)) return;
-    const stepIndent = indentOf(line.replace(/-\s+/, ' '));
-    let persisted = true;
-    for (let j = i + 1; j < lines.length; j++) {
-      const next = lines[j];
-      if (!next.trim()) continue;
-      if (/^\s*-\s/.test(next) || indentOf(next) < stepIndent) break;
-      if (/^\s*persist-credentials:\s*false\s*$/.test(next)) persisted = false;
-    }
-    if (persisted) problems.push(`${path}:${i + 1}: actions/checkout needs with: persist-credentials: false`);
-  });
-
   return problems;
 }
 
-/** Every workflow and local action definition under .github. */
-export function workflowFiles(root = '.') {
+const yamlFiles = dir => {
   const files = [];
-  const walk = dir => {
-    if (!existsSync(dir)) return;
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const full = join(dir, entry.name);
+  const walk = current => {
+    if (!existsSync(current)) return;
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const full = join(current, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (/\.ya?ml$/.test(entry.name)) files.push(full);
+      else if (/\.ya?ml$/.test(entry.name)) files.push(full.replace(/\\/g, '/'));
     }
   };
-  walk(join(root, '.github', 'workflows'));
-  walk(join(root, '.github', 'actions'));
+  walk(dir);
   return files;
+};
+
+/** Every workflow under .github/workflows. */
+export const workflowFiles = (root = '.') => yamlFiles(join(root, '.github', 'workflows'));
+
+/** Every local action definition under .github/actions. */
+export const actionFiles = (root = '.') => yamlFiles(join(root, '.github', 'actions'));
+
+/** Every policy violation in the repository's .github directory. */
+export function checkRepository(root = '.') {
+  return [
+    ...workflowFiles(root).flatMap(file => checkWorkflow(file, readFileSync(file, 'utf8'))),
+    ...actionFiles(root).flatMap(file => checkAction(file, readFileSync(file, 'utf8'))),
+  ];
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const problems = workflowFiles().flatMap(file => checkWorkflow(file.replace(/\\/g, '/'), readFileSync(file, 'utf8')));
+  const problems = checkRepository();
   for (const problem of problems) console.error(problem);
   if (problems.length) process.exit(1);
   console.log('Workflow policy: ok');

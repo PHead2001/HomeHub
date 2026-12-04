@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
-import { checkWorkflow, workflowFiles } from '../../scripts/ci/check-workflow-policy.mjs';
+import { checkAction, checkRepository, checkWorkflow, workflowFiles } from '../../scripts/ci/check-workflow-policy.mjs';
 
 // Audit 3 HH-08: actions pinned to reviewed commits, the deploy identity only on the production
 // deploy job, and no pull-request code with production privileges. The policy itself is in
@@ -40,10 +40,8 @@ const pushMain = 'on:\n  push:\n    branches:\n      - main\n  workflow_dispatch
 
 describe('workflow policy (HH-08)', () => {
   test('every workflow in the repository passes', () => {
-    const files = workflowFiles() as string[];
-    assert.ok(files.length >= 2, 'expected the e2e and deploy workflows');
-    const problems = files.flatMap(file => check(file, readFileSync(file, 'utf8')));
-    assert.deepEqual(problems, []);
+    assert.ok(workflowFiles().length >= 2, 'expected the e2e and deploy workflows');
+    assert.deepEqual(checkRepository(), []);
   });
 
   test('the deploy workflow keeps the token on one production job', () => {
@@ -135,6 +133,32 @@ describe('workflow policy (HH-08)', () => {
     const problems = check('d.yml', deploy('on:\n  push:\n    branches:\n      - "**"\n'));
     assert.ok(problems.some(p => /not limited to main/.test(p)), problems.join('\n'));
     assert.ok(check('d.yml', deploy('on:\n  push:\n')).some(p => /not limited to main/.test(p)));
+  });
+
+  test('inline permission maps are read, and an unreadable form fails', () => {
+    const top = check('d.yml', deploy(pushMain, '    environment: production\n', 'permissions: { contents: read, id-token: write }\n'));
+    assert.ok(top.some(p => /not the whole workflow/.test(p)), top.join('\n'));
+    const job = check('d.yml', deploy('on:\n  push:\n    branches:\n      - untrusted\n', '    permissions: { id-token: write }\n'));
+    assert.ok(job.some(p => /without environment: production/.test(p)), job.join('\n'));
+    assert.ok(job.some(p => /not limited to main/.test(p)), job.join('\n'));
+    const pull = check('x.yml', pr(checkout).replace('permissions:\n  contents: read\n', 'permissions: { contents: write }\n'));
+    assert.ok(pull.some(p => /write permission in a pull-request workflow/.test(p)), pull.join('\n'));
+    const odd = check('x.yml', pr(checkout).replace('permissions:\n  contents: read\n', 'permissions: ${{ inputs.perms }}\n'));
+    assert.ok(odd.some(p => /can't read the permissions/.test(p)), odd.join('\n'));
+  });
+
+  test('an environment written as a map counts', () => {
+    const named = deploy(pushMain, '    environment:\n      name: production\n    permissions:\n      contents: read\n      id-token: write\n');
+    assert.deepEqual(check('d.yml', named), []);
+    const inline = deploy(pushMain, '    environment: { name: staging }\n    permissions:\n      contents: read\n      id-token: write\n');
+    assert.ok(check('d.yml', inline).some(p => /without environment: production/.test(p)));
+  });
+
+  test('a local action is checked for its steps, not as a workflow', () => {
+    const action = (step: string) => `name: Local\nruns:\n  using: composite\n  steps:\n${step}`;
+    assert.deepEqual(checkAction('a.yml', action('    - run: echo hi\n      shell: bash\n')), []);
+    const unpinned = checkAction('a.yml', action('    - uses: actions/cache@v6\n'));
+    assert.ok(unpinned.some(p => /not pinned to a full commit SHA/.test(p)), unpinned.join('\n'));
   });
 
   test('checkout must not persist the token', () => {
