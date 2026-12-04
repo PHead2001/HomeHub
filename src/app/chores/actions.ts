@@ -11,9 +11,9 @@ import { personalOperationContext } from '@/lib/server/operation-context';
 import { PlannedMoveError, movePlannedOccurrence, undoPlannedMove } from '@/lib/server/planned-chore-move';
 import { ChoreSkipError, skipChoreDays, undoSkipChoreDays } from '@/lib/server/chore-day-skips';
 import { ChorePauseError, pauseChoresAs, type PauseOutcome } from '@/lib/server/chore-pause';
-import { ChoreProofError, beginChoreProofUploadAs, reviewChoreProofAs, submitChoreProofAs, type ProofBucket } from '@/lib/server/chore-proof';
+import { ChoreProofError, beginChoreProofUploadAs, reviewChoreProofAs, submitChoreProofAs, viewChoreProofAs, type ProofBucket } from '@/lib/server/chore-proof';
 import { adminStorageBucket } from '@/lib/server/firebase-admin';
-import type { BeginUploadOutcome, ReviewOutcome, SubmitOutcome } from '@/lib/chores/proof';
+import type { BeginUploadOutcome, ReviewOutcome, SubmitOutcome, ViewProofOutcome } from '@/lib/chores/proof';
 import { ChoreSwapError, answerSwapAs, listSwapOffersAs, offerSwapAs } from '@/lib/server/chore-swap';
 import type { AnswerOutcome, ListedSwapOffer, OfferOutcome } from '@/lib/chores/swap';
 import { notifyChoreAssignmentAs, parseAssignmentSource, type ChoreAssignmentNoticeOutcome } from '@/lib/server/chore-assignment-notice';
@@ -198,6 +198,19 @@ export async function submitChoreProof(input: ChoreActionContext & { choreId: st
   try {
     const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, 'chores.complete');
     return { ok: true, data: await submitChoreProofAs(adminDb, proofBucket(), user.householdId, { uid: user.uid, authorize: user.recheck }, input, upkeepNow()) };
+  } catch (error) {
+    return proofFailure(error);
+  }
+}
+
+/**
+ * Audit 3 HH-11: a member who may edit chores looks at a waiting photo. The server checks them
+ * and the chore every time and returns the image itself, never a download link.
+ */
+export async function viewChoreProof(input: ChoreActionContext & { choreId: string; photoPath: string }): Promise<ChoreActionResult<ViewProofOutcome>> {
+  try {
+    const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, 'chores.edit');
+    return { ok: true, data: await viewChoreProofAs(adminDb, proofBucket(), user.householdId, { uid: user.uid, authorize: user.recheck }, input) };
   } catch (error) {
     return proofFailure(error);
   }

@@ -20,6 +20,7 @@ import {
   type BeginUploadOutcome,
   type ReviewOutcome,
   type SubmitOutcome,
+  type ViewProofOutcome,
 } from '@/lib/chores/proof';
 import { checkRateBudgets, type RateBudget } from '@/lib/server/rate-budget';
 import { validateProofImage, type ProofImageCheck } from '@/lib/server/proof-image';
@@ -64,7 +65,8 @@ export type ProofBucket = {
     exists(): Promise<[boolean]>;
     getMetadata(): Promise<[{ contentType?: string; size?: number | string; metadata?: Record<string, unknown> | null }]>;
     download(): Promise<[Uint8Array]>;
-    setMetadata(metadata: { metadata: Record<string, string> }): Promise<unknown>;
+    /** A `null` value removes that key (Cloud Storage custom metadata). */
+    setMetadata(metadata: { metadata: Record<string, string | null> }): Promise<unknown>;
     delete(options?: { ignoreNotFound?: boolean }): Promise<unknown>;
   };
 };
@@ -217,8 +219,10 @@ export async function submitChoreProofAs(
     await ticket.delete().catch(() => undefined);
     return { choreId, status: 'refused', refused: 'photo-invalid' };
   }
-  // Only a decoded photo may be shown to a reviewer (storage.rules reads `validated`).
-  await bucket.file(photoPath).setMetadata({ metadata: { uploadedByUid: caller.uid, ticket: ticketId, validated: 'true' } });
+  // Only a decoded photo may be shown to a reviewer (storage.rules reads `validated`). Audit 3
+  // HH-11: its download token is removed, so no link to it exists that would outlive a
+  // member's access; reviewers see it through `viewChoreProofAs`.
+  await bucket.file(photoPath).setMetadata({ metadata: { uploadedByUid: caller.uid, ticket: ticketId, validated: 'true', firebaseStorageDownloadTokens: null } });
   // The photo a pending proof already points at (a retry of the same send): never deleted.
   let inUse: string | null = null;
   const outcome = await db.runTransaction(async (tx): Promise<SubmitOutcome> => {
@@ -253,6 +257,55 @@ export async function submitChoreProofAs(
     await ticket.delete().catch(() => undefined);
   }
   return outcome;
+}
+
+/**
+ * Audit 3 HH-11: the waiting photo for a reviewer, as a data URL. The same checks as reviewing
+ * (`chores.edit` now, in a transaction with the caller's authority re-checked; the chore's
+ * pending photo is the one asked for), and the same Storage condition as the rules (decoded and
+ * `validated`, or from before tickets). Nothing is handed out that works later without these
+ * checks: no download link, no token.
+ */
+export async function viewChoreProofAs(
+  db: Firestore,
+  bucket: ProofBucket | null,
+  householdId: string,
+  caller: { uid: string; authorize?: TxAuthorityCheck },
+  input: { choreId?: unknown; photoPath?: unknown },
+): Promise<ViewProofOutcome> {
+  const house = houseOf(db, householdId);
+  const choreId = choreIdOf(input?.choreId);
+  if (typeof input.photoPath !== 'string' || !input.photoPath || input.photoPath.length > 2000) throw new ChoreProofError('invalid');
+  const photoPath = input.photoPath;
+  const refusal = await db.runTransaction(async (tx): Promise<ViewProofOutcome | null> => {
+    await caller.authorize?.(tx);
+    const [home, viewer, chore] = await tx.getAll(house, house.collection('members').doc(caller.uid), house.collection('chores').doc(choreId));
+    if (!home.exists || home.get('deletingAt')) throw new ChoreProofError('not-found');
+    const permissions: Partial<Record<HouseholdPermission, boolean>> = viewer.exists ? getMemberPermissions(viewer.data() as HouseholdMember) : {};
+    if (!permissions['chores.edit']) return { choreId, status: 'refused', refused: 'forbidden' };
+    if (!chore.exists) return { choreId, status: 'refused', refused: 'missing' };
+    const proof = readProof(chore.get('proof'));
+    if (chore.get('isCompleted') === true || proof?.status !== 'pending') return { choreId, status: 'refused', refused: 'not-pending' };
+    if (proof.photoPath !== photoPath) return { choreId, status: 'refused', refused: 'changed' };
+    return null;
+  }, { readOnly: true });
+  if (refusal) return refusal;
+  if (!bucket) return { choreId, status: 'refused', refused: 'unavailable' };
+  try {
+    const file = bucket.file(photoPath);
+    const [meta] = await file.getMetadata();
+    const custom = meta.metadata ?? {};
+    const size = Number(meta.size ?? NaN);
+    const contentType = meta.contentType ?? '';
+    const checked = custom.validated === 'true' || !('ticket' in custom);
+    if (!checked || !isProofImageType(contentType) || !Number.isFinite(size) || size <= 0 || size > MAX_PROOF_BYTES) {
+      return { choreId, status: 'refused', refused: 'unavailable' };
+    }
+    const [bytes] = await file.download();
+    return { choreId, status: 'ok', dataUrl: `data:${contentType};base64,${Buffer.from(bytes).toString('base64')}` };
+  } catch {
+    return { choreId, status: 'refused', refused: 'unavailable' };
+  }
 }
 
 export async function reviewChoreProofAs(

@@ -126,10 +126,10 @@ service firebase.storage {
     // server issued for this kid, chore and file (`households/{h}/proof-uploads/{uid}-{random}`,
     // the file name without its extension): before it expires, at most its size, exactly its
     // content type (JPEG, PNG or WebP), with only `uploadedByUid` (the uploader) and `ticket`
-    // (the ticket id) as metadata. Once only: nobody changes or overwrites it. The uploader
-    // reads their own photo; members who may edit chores (the approvers) read it only once the
-    // server has decoded it and marked it `validated` (photos from before tickets, which
-    // carry no `ticket`, stay readable to them). The server deletes it once it is reviewed
+    // (the ticket id) as metadata. Once only: nobody changes or overwrites it. No client reads
+    // it (HH-11): the server shows it to members who may edit chores (the approvers) once it
+    // has decoded it and marked it `validated` (photos from before tickets, which carry no
+    // `ticket`, too), and removes its download token. The server deletes it once it is reviewed
     // (chores.delete holders may too). No device uploads (tablets have no photo proof).
     // Storage rules read at most two Firestore documents: the member record and the ticket.
     function proofTicketPath(householdId, fileName) {
@@ -148,10 +148,11 @@ service firebase.storage {
     }
 
     match /households/{householdId}/chore-proofs/{choreId}/{fileName} {
-      allow read: if signedIn() && (
-        resource.metadata.get('uploadedByUid', '') == request.auth.uid ||
-        (hasPermission(householdId, 'chores.edit') &&
-          (resource.metadata.get('validated', '') == 'true' || !('ticket' in resource.metadata))));
+      // Audit 3 HH-11: no client reads. Reviewers see a waiting photo through the server
+      // (viewChoreProofAs checks chores.edit, the chore and `validated` each time). A client
+      // read would also let getDownloadURL mint a new download token, a link that keeps
+      // working after the reader leaves the household.
+      allow read: if false;
       allow create: if hasPermission(householdId, 'chores.complete') &&
         fileName.matches(request.auth.uid + '-[A-Za-z0-9]{6,40}[.](jpg|png|webp)') &&
         request.resource.contentType in ['image/jpeg', 'image/png', 'image/webp'] &&

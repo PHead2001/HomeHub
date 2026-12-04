@@ -8,8 +8,8 @@
  * `OFFLINE_COMPLETION_MESSAGE` and the row stays open. (A queued client write
  * could not be checked for eligibility or attributed by the server.)
  */
-import { beginChoreProofUpload, completeChores, notifyChoreAssignment, reopenChore, reviewChoreProof, submitChoreProof, undoChoreCompletion } from '@/app/chores/actions';
-import type { BeginUploadOutcome, ReviewOutcome, SubmitOutcome } from './proof';
+import { beginChoreProofUpload, completeChores, notifyChoreAssignment, reopenChore, reviewChoreProof, submitChoreProof, undoChoreCompletion, viewChoreProof } from '@/app/chores/actions';
+import type { BeginUploadOutcome, ReviewOutcome, SubmitOutcome, ViewProofOutcome } from './proof';
 import { auth } from '@/lib/firebase';
 import { dropAssignmentNotice, enqueueAssignmentNotice, flushAssignmentNotices, noticeRequestOutcome } from './notice-outbox';
 import { MAX_COMPLETION_BATCH, type ChoreCompletionOutcome, type CompletionRecord, type ReopenOutcome, type SubTaskRestore, type UndoOutcome } from './completion';
@@ -75,6 +75,11 @@ export function beginProofUploadOnServer(householdId: string, choreId: string, c
 /** CH-30: a kid sends the photo already uploaded to `photoPath`; the chore waits for a parent. */
 export function submitProofOnServer(householdId: string, choreId: string, photoPath: string): Promise<Result<SubmitOutcome>> {
   return call(householdId, context => submitChoreProof({ ...context, choreId, photoPath }));
+}
+
+/** HH-11: the waiting photo at `photoPath` for a reviewer, as a data URL (checked by the server each time). */
+export function viewProofOnServer(householdId: string, choreId: string, photoPath: string): Promise<Result<ViewProofOutcome>> {
+  return call(householdId, context => viewChoreProof({ ...context, choreId, photoPath }));
 }
 
 /** CH-30: approve (completes the chore for the kid) or send back the photo at `photoPath` (the one the reviewer saw). */
