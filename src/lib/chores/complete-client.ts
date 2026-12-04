@@ -11,7 +11,7 @@
 import { completeChores, notifyChoreAssignment, reopenChore, reviewChoreProof, submitChoreProof, undoChoreCompletion } from '@/app/chores/actions';
 import type { ReviewOutcome, SubmitOutcome } from './proof';
 import { auth } from '@/lib/firebase';
-import { dropAssignmentNotice, enqueueAssignmentNotice, flushAssignmentNotices } from './notice-outbox';
+import { dropAssignmentNotice, enqueueAssignmentNotice, flushAssignmentNotices, noticeRequestOutcome } from './notice-outbox';
 import { MAX_COMPLETION_BATCH, type ChoreCompletionOutcome, type CompletionRecord, type ReopenOutcome, type SubTaskRestore, type UndoOutcome } from './completion';
 import type { ChoreRecord } from './dates';
 
@@ -86,13 +86,11 @@ export type AssignmentNoticeSource =
 /**
  * Asks the server to send the "New chore assigned" notice for a chore this device saved (the
  * server composes and rate limits it; clients no longer write notices). `retry` when it could
- * not be answered yet: offline, a failure, or the chore has not reached the server
- * (`notice-outbox.ts` keeps the request). Never undoes the chore.
+ * not be answered yet: offline, a failure, or the chore or assignment has not reached the server
+ * (`missing`, `not-assigned`; `notice-outbox.ts` keeps the request). Never undoes the chore.
  */
 export async function notifyAssignmentOnServer(householdId: string, source: AssignmentNoticeSource): Promise<'done' | 'retry'> {
-  const result = await call(householdId, context => notifyChoreAssignment({ ...context, source }));
-  if (!result.ok) return result.reason === 'forbidden' || result.reason === 'signed-out' ? 'done' : 'retry';
-  return result.data.status === 'refused' && result.data.reason === 'missing' ? 'retry' : 'done';
+  return noticeRequestOutcome(await call(householdId, context => notifyChoreAssignment({ ...context, source })));
 }
 
 /** Keeps the request (it outlives the page with an offline save) and sends what is waiting. */

@@ -8,6 +8,7 @@ import {
   dropAssignmentNotice,
   enqueueAssignmentNotice,
   flushAssignmentNotices,
+  noticeRequestOutcome,
   readOutbox,
   resetOutboxMemory,
   type SendOutcome,
@@ -93,5 +94,17 @@ describe('assignment notice outbox', () => {
     assert.deepEqual(sources.map((s) => s.kind === 'assignment' && s.templateIds.length), [50, 50, 1]);
     assert.deepEqual(sources.map((s) => s.kind === 'assignment' && s.assignmentId), ['as1-0', 'as1-1', 'as1-2']);
     assert.deepEqual(assignmentNoticeSources(['a', 'b'], 'sam', 'as2'), [{ kind: 'assignment', templateIds: ['a', 'b'], targetUid: 'sam', assignmentId: 'as2' }]);
+  });
+
+  test('only answers that settle a request drop it; "not synced yet" keeps it', () => {
+    const refused = (reason: string) => noticeRequestOutcome({ ok: true, data: { status: 'refused', reason } });
+    assert.equal(refused('missing'), 'retry');
+    assert.equal(refused('not-assigned'), 'retry', 'a library assignment queued offline has not synced yet');
+    assert.equal(refused('not-yours'), 'done');
+    assert.equal(noticeRequestOutcome({ ok: true, data: { status: 'created' } }), 'done');
+    assert.equal(noticeRequestOutcome({ ok: true, data: { status: 'rate_limited' } }), 'done');
+    assert.equal(noticeRequestOutcome({ ok: false, reason: 'offline' }), 'retry');
+    assert.equal(noticeRequestOutcome({ ok: false, reason: 'failed' }), 'retry');
+    assert.equal(noticeRequestOutcome({ ok: false, reason: 'forbidden' }), 'done');
   });
 });
