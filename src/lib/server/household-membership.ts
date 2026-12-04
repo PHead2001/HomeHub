@@ -320,9 +320,13 @@ export const redeemInvite = async (caller: VerifiedCaller, rawCode: string, now 
     // One document per join event and approver: a rejoin creates new documents (so the
     // push trigger fires), while a retry of this transaction reuses the same IDs.
     const eventId = `${caller.uid}-${now.getTime()}`;
+    // Audit 3 HH-07: only people who may decide on the request (household.manageMembers with
+    // household.view, as the Household Manager's own reads) learn the applicant's name.
+    const deciders = new Set(approverUids(approversSnap));
     for (const approver of approversSnap.docs) {
       const approverData = approver.data();
       if (approverData.status && approverData.status !== 'active') continue;
+      if (!deciders.has(approver.id)) continue;
       transaction.set(householdRef.collection('notifications').doc(`household-newuser-${eventId}-${approver.id}`), {
         householdId,
         category: 'system',
@@ -883,11 +887,12 @@ export const createHousehold = async (
 
 /**
  * The people who may approve a pending person: active accounts (not kid profiles)
- * holding `household.manageMembers` (role default or override).
+ * holding `household.manageMembers` and `household.view` (role default or override; the same
+ * pair the rules require to read applicants, audit 3 HH-07).
  */
 const approverUids = (members: FirebaseFirestore.QuerySnapshot): string[] => members.docs
   .map(d => toStoredMember(d))
-  .filter((m): m is StoredMember => Boolean(m) && m!.kind !== 'identity' && holdsPermission(m, 'household.manageMembers'))
+  .filter((m): m is StoredMember => Boolean(m) && m!.kind !== 'identity' && holdsPermission(m, 'household.manageMembers') && holdsPermission(m, 'household.view'))
   .map(m => m.uid);
 
 /**

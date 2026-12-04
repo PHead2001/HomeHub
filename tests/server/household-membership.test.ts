@@ -322,6 +322,16 @@ describe('leaving and deleting', () => {
     assert.equal((await house.collection('members').doc(second.uid).get()).exists, false);
   });
 
+  test('the join request is announced only to people who may approve it (audit 3 HH-07)', async () => {
+    const house = adminDb.collection('households').doc(HOUSE);
+    // An admin whose member management is switched off never learns the applicant's name.
+    await house.collection('members').doc(admin.uid).update({ permissions: { 'household.manageMembers': false } });
+    await invite('ONLY-APPR-OV');
+    await redeemInvite(newcomer, 'ONLY-APPR-OV', NOW);
+    const targets = (await house.collection('notifications').where('sourceType', '==', 'household-newuser').get()).docs.map(d => d.get('targetUserUid'));
+    assert.deepEqual(targets, [owner.uid]);
+  });
+
   test('a pending person cancels their request (HO-3): record and pointer gone, approval notices resolved, free to join elsewhere', async () => {
     const house = adminDb.collection('households').doc(HOUSE);
     await invite('CANC-ELME-XX');
