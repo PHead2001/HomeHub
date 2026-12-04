@@ -2140,6 +2140,12 @@ service cloud.firestore {
         allow delete: if false;
       }
 
+      // Photo-proof upload tickets (audit 3 HH-12, src/lib/server/chore-proof.ts): written,
+      // read and deleted only by the server. Storage rules read them to allow an upload.
+      match /proof-uploads/{ticketId} {
+        allow read, write: if false;
+      }
+
       // Undo records of calendar moves and skips (audit CA-15, CA-27): written and read only
       // by the server (src/lib/server/planned-chore-move.ts, chore-day-skips.ts).
       match /calendar-ops/{opId} {

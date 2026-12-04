@@ -18,7 +18,7 @@ import {
 } from "./reminders";
 import {sweepEndedGuestPasses} from "./guest-pass-sweep";
 import {
-  sweepOrphanProofPhotos, type ProofSweepBucket,
+  sweepExpiredProofUploads, sweepOrphanProofPhotos, type ProofSweepBucket,
 } from "./chore-proof-sweep";
 import {getAuth} from "firebase-admin/auth";
 import {getStorage} from "firebase-admin/storage";
@@ -354,6 +354,14 @@ export const householdUpkeep = onSchedule(
       // Kids' proof photos nothing points at any more (CH-30): a chore deleted,
       // paused or skipped while its photo waited, or a send that never came.
       try {
+        // Expired upload tickets first (HH-12), then anything unreferenced.
+        const tickets = await sweepExpiredProofUploads(db, proofBucket,
+          household.id, now);
+        if (tickets > 0) {
+          logger.info("Removed expired chore proof upload tickets.", {
+            householdId: household.id, tickets,
+          });
+        }
         const removed = await sweepOrphanProofPhotos(db, proofBucket,
           household.id, now);
         if (removed > 0) {

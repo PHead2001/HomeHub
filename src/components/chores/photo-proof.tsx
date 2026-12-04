@@ -4,14 +4,13 @@ import { useEffect, useRef, useState } from 'react';
 import { format } from 'date-fns';
 import { Camera, Check, Loader2, Undo2 } from 'lucide-react';
 import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
-import { doc, collection } from 'firebase/firestore';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { FieldError } from '@/components/field-error';
-import { db, storage } from '@/lib/firebase';
+import { storage } from '@/lib/firebase';
 import { downscaleErrorCopy, downscaleImage } from '@/lib/images/downscale';
-import { MAX_PROOF_BYTES, proofPath, readProof } from '@/lib/chores/proof';
-import { completionFailureMessage, reviewProofOnServer, submitProofOnServer } from '@/lib/chores/complete-client';
+import { MAX_PROOF_BYTES, readProof } from '@/lib/chores/proof';
+import { beginProofUploadOnServer, completionFailureMessage, reviewProofOnServer, submitProofOnServer } from '@/lib/chores/complete-client';
 import type { ChoreRecord } from '@/lib/chores/dates';
 
 const SUBMIT_REFUSED: Record<string, string> = {
@@ -20,10 +19,10 @@ const SUBMIT_REFUSED: Record<string, string> = {
   early: "That chore isn't due yet.",
   'not-required': 'That chore does not need a photo. Tick it instead.',
   'photo-missing': "The photo didn't arrive. Try again.",
+  'photo-invalid': "That photo couldn't be read. Take another one.",
   'already-pending': 'A photo is already waiting for a parent.',
+  'rate-limited': 'Too many photos for now. Try again in a while.',
 };
-
-const extensionOf = (type: string) => (type === 'image/png' ? 'png' : type === 'image/webp' ? 'webp' : 'jpg');
 
 /**
  * CH-30: a kid's Done on a chore that asks for a photo opens this. The photo is shrunk
@@ -68,9 +67,13 @@ export function PhotoProofDialog({ chore, householdId, uid, onClose, onSent }: {
     try {
       const shrunk = await downscaleImage(file, { maxEdge: 1600, maxBytes: MAX_PROOF_BYTES, force: true });
       if (!shrunk.ok) return setError(downscaleErrorCopy(shrunk.reason, MAX_PROOF_BYTES));
-      // A Firestore auto-id is a convenient random name part.
-      const path = proofPath(householdId, chore.id, uid, doc(collection(db, 'ids')).id, extensionOf(shrunk.file.type));
-      await uploadBytes(storageRef(storage, path), shrunk.file, { contentType: shrunk.file.type, customMetadata: { uploadedByUid: uid } });
+      // HH-12: the server checks the chore and issues the one path this upload may use.
+      const ticket = await beginProofUploadOnServer(householdId, chore.id, shrunk.file.type);
+      if (!ticket.ok) return setError(completionFailureMessage(ticket, 'complete'));
+      if (ticket.data.status === 'refused') return setError(SUBMIT_REFUSED[ticket.data.refused] ?? "Couldn't send the photo.");
+      const path = ticket.data.path;
+      const ticketId = path.slice(path.lastIndexOf('/') + 1).split('.')[0];
+      await uploadBytes(storageRef(storage, path), shrunk.file, { contentType: ticket.data.contentType, customMetadata: { uploadedByUid: uid, ticket: ticketId } });
       const result = await submitProofOnServer(householdId, chore.id, path);
       if (!result.ok) return setError(completionFailureMessage(result, 'complete'));
       if (result.data.status === 'refused') return setError(SUBMIT_REFUSED[result.data.refused] ?? "Couldn't send the photo.");

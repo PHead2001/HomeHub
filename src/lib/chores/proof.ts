@@ -14,6 +14,31 @@ export const PROOF_FOLDER = 'chore-proofs';
 /** Largest photo accepted (Storage rules too). */
 export const MAX_PROOF_BYTES = 5 * 1024 * 1024;
 
+/**
+ * Audit 3 HH-12: what a proof upload may be. The page always re-encodes the photo (JPEG, or
+ * PNG and WebP kept as they are), so only these three are accepted, and the server decodes
+ * every one before anyone else may look at it.
+ */
+export const PROOF_IMAGE_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' } as const;
+export type ProofImageType = keyof typeof PROOF_IMAGE_TYPES;
+export const isProofImageType = (value: unknown): value is ProofImageType => typeof value === 'string' && Object.hasOwn(PROOF_IMAGE_TYPES, value);
+
+/** Folder of the server-issued upload tickets: `households/{h}/proof-uploads/{uid}-{random}`. */
+export const PROOF_UPLOAD_FOLDER = 'proof-uploads';
+/** A ticket allows one upload within this long. */
+export const PROOF_UPLOAD_TTL_MS = 10 * 60 * 1000;
+
+/** The ticket id of a proof photo: its file name without the extension (`{uid}-{random}`). */
+export const proofTicketId = (path: string): string | null => {
+  const file = path.slice(path.lastIndexOf('/') + 1);
+  const dot = file.indexOf('.');
+  return dot > 0 ? file.slice(0, dot) : null;
+};
+
+export type BeginUploadOutcome =
+  | { choreId: string; status: 'ready'; path: string; contentType: ProofImageType; maxBytes: number; expiresAt: string }
+  | { choreId: string; status: 'refused'; refused: 'missing' | 'completed' | 'early' | 'not-required' | 'already-pending' | 'rate-limited' };
+
 export type ProofStatus = 'pending' | 'rejected';
 
 /** The proof on a chore (server-written; clients may not set, change or remove it). */
@@ -34,7 +59,7 @@ export function needsPhotoProof(role: unknown, template: { requiresPhoto?: unkno
 }
 
 const SEGMENT = /^[A-Za-z0-9_.|-]{1,1500}$/;
-const FILE = /^[A-Za-z0-9_-]{1,128}-[A-Za-z0-9]{6,40}\.(jpg|jpeg|png|webp|heic|heif)$/;
+const FILE = /^[A-Za-z0-9_-]{1,128}-[A-Za-z0-9]{6,40}\.(jpg|png|webp)$/;
 
 /** The object path a kid uploads to; the file name starts with their uid. */
 export function proofPath(householdId: string, choreId: string, uid: string, random: string, extension = 'jpg'): string {
@@ -86,7 +111,7 @@ export const PHOTO_REFUSAL = {
 
 export type SubmitOutcome =
   | { choreId: string; status: 'pending' }
-  | { choreId: string; status: 'refused'; refused: 'missing' | 'completed' | 'early' | 'not-required' | 'photo-missing' | 'already-pending' };
+  | { choreId: string; status: 'refused'; refused: 'missing' | 'completed' | 'early' | 'not-required' | 'photo-missing' | 'photo-invalid' | 'already-pending' };
 
 export type ReviewOutcome =
   | { choreId: string; status: 'approved' | 'sent-back' }

@@ -6,16 +6,42 @@ import { FieldValue, Timestamp, type Firestore } from 'firebase-admin/firestore'
 import { safeTimeZone } from '@functions/shared/calendar';
 import { isDocId } from '@functions/shared/push-media';
 import { completionEligibility, isChoreDocId, stringList } from '@/lib/chores/completion';
-import { MAX_PROOF_BYTES, isProofPathFor, needsPhotoProof, readProof, type ReviewOutcome, type SubmitOutcome } from '@/lib/chores/proof';
+import {
+  MAX_PROOF_BYTES,
+  PROOF_IMAGE_TYPES,
+  PROOF_UPLOAD_FOLDER,
+  PROOF_UPLOAD_TTL_MS,
+  isProofImageType,
+  isProofPathFor,
+  needsPhotoProof,
+  proofPath,
+  proofTicketId,
+  readProof,
+  type BeginUploadOutcome,
+  type ReviewOutcome,
+  type SubmitOutcome,
+} from '@/lib/chores/proof';
+import { checkRateBudgets, type RateBudget } from '@/lib/server/rate-budget';
+import { validateProofImage, type ProofImageCheck } from '@/lib/server/proof-image';
+import type { DocumentReference, DocumentSnapshot, Transaction } from 'firebase-admin/firestore';
 import { publicDisplayName } from '@/lib/member-directory';
 import { getMemberPermissions } from '@/lib/permissions';
 import type { HouseholdMember, HouseholdPermission } from '@/lib/types';
 
 /**
- * Photo proof for kids (CH-30) through the Admin SDK. Submitting needs `chores.complete`
- * (the server action) and a child role; the photo must already be in Storage under this
- * chore's folder, named for the caller, an image no bigger than 5 MB, with the caller as
- * `uploadedByUid` (the Storage rules require the same on upload). The chore stays open
+ * Photo proof for kids (CH-30) through the Admin SDK. Audit 3 HH-12, the upload lifecycle:
+ * 1. `beginChoreProofUploadAs`: the server checks the chore is one this kid may send a photo
+ *    for now (the same check as sending) and the upload budget, and issues a ticket
+ *    (`households/{h}/proof-uploads/{uid}-{random}`): the one object path, content type, size
+ *    limit and a 10-minute lifetime. The Storage rules accept the upload only as that ticket
+ *    says, once (no overwrite).
+ * 2. `submitChoreProofAs`: the server downloads the photo and decodes it
+ *    (`validateProofImage`); only then is it marked `validated`, the only state in which the
+ *    Storage rules let a reviewer read it. An invalid photo is deleted with its ticket.
+ * 3. Abandoned tickets and their uploads are removed by hourly upkeep (`sweepProofUploads`).
+ * Submitting needs `chores.complete` (the server action) and a child role; the photo must be
+ * the ticket's, in Storage under this chore's folder, named for the caller, no bigger than
+ * 5 MB, with the caller as `uploadedByUid`. The chore stays open
  * with `proof.status: 'pending'`: no points. Reviewing needs `chores.edit` and is never
  * by the person who sent the photo: approving completes the chore in one transaction,
  * credited to the kid at the instant they sent it; sending it back leaves it open
@@ -37,11 +63,84 @@ export type ProofBucket = {
   file(path: string): {
     exists(): Promise<[boolean]>;
     getMetadata(): Promise<[{ contentType?: string; size?: number | string; metadata?: Record<string, unknown> | null }]>;
+    download(): Promise<[Uint8Array]>;
+    setMetadata(metadata: { metadata: Record<string, string> }): Promise<unknown>;
     delete(options?: { ignoreNotFound?: boolean }): Promise<unknown>;
   };
 };
 
-const IMAGE = /^image\/(png|jpeg|webp|gif|heic|heif|avif)$/;
+const HOUR_MS = 60 * 60 * 1000;
+/** HH-12: upload tickets per kid and per household in any rolling hour. */
+export const PROOF_UPLOAD_BUDGETS = { perUploader: 10, perHousehold: 60, windowMs: HOUR_MS } as const;
+
+const uploadBudgets = (householdId: string, uid: string): RateBudget[] => [
+  { key: `proof-upload:household:${householdId}`, limit: PROOF_UPLOAD_BUDGETS.perHousehold, windowMs: PROOF_UPLOAD_BUDGETS.windowMs },
+  { key: `proof-upload:uploader:${householdId}:${uid}`, limit: PROOF_UPLOAD_BUDGETS.perUploader, windowMs: PROOF_UPLOAD_BUDGETS.windowMs },
+];
+
+const ticketRef = (house: DocumentReference, ticketId: string) => house.collection(PROOF_UPLOAD_FOLDER).doc(ticketId);
+
+type EligibilityRefusal = 'missing' | 'completed' | 'early' | 'not-required' | 'already-pending';
+
+/**
+ * Whether this kid may send a photo for this chore now. The one check both issuing a ticket and
+ * sending the photo run, so they can never disagree. Throws `not-found` for a household that is
+ * gone or being deleted.
+ */
+async function proofRefusal(tx: Transaction, house: DocumentReference, choreId: string, uid: string, now: Date): Promise<{ refusal: EligibilityRefusal | null; member: DocumentSnapshot; chore: DocumentSnapshot }> {
+  const [home, member, chore] = await tx.getAll(house, house.collection('members').doc(uid), house.collection('chores').doc(choreId));
+  if (!home.exists || home.get('deletingAt')) throw new ChoreProofError('not-found');
+  if (!chore.exists) return { refusal: 'missing', member, chore };
+  if (chore.get('isCompleted') === true) return { refusal: 'completed', member, chore };
+  const templateId = chore.get('templateId');
+  const template = typeof templateId === 'string' && isDocId(templateId) ? await tx.get(house.collection('chore-templates').doc(templateId)) : null;
+  if (!needsPhotoProof(member.get('role'), template?.exists ? template.data() : null)) return { refusal: 'not-required', member, chore };
+  if (completionEligibility(chore.data()!, now, safeTimeZone(home.get('timeZone'))) === 'early') return { refusal: 'early', member, chore };
+  if (readProof(chore.get('proof'))?.status === 'pending') return { refusal: 'already-pending', member, chore };
+  return { refusal: null, member, chore };
+}
+
+/**
+ * HH-12 step 1: issues a one-time upload ticket for a photo of this chore (see the module
+ * comment). Refused without a ticket, and without spending budget, when the chore cannot take
+ * a photo from this kid now; `rate-limited` when the kid or the household has used up the
+ * hour's uploads.
+ */
+export async function beginChoreProofUploadAs(
+  db: Firestore,
+  householdId: string,
+  caller: { uid: string; authorize?: TxAuthorityCheck },
+  input: { choreId?: unknown; contentType?: unknown },
+  now: Date,
+  nowMs: number = Date.now(),
+): Promise<BeginUploadOutcome> {
+  const house = houseOf(db, householdId);
+  const choreId = choreIdOf(input?.choreId);
+  if (!isProofImageType(input?.contentType)) throw new ChoreProofError('invalid');
+  const contentType = input.contentType;
+  const ticketId = `${caller.uid}-${randomUUID().replace(/-/g, '')}`;
+  const path = proofPath(householdId, choreId, caller.uid, ticketId.slice(caller.uid.length + 1), PROOF_IMAGE_TYPES[contentType]);
+  const expiresAt = new Date(nowMs + PROOF_UPLOAD_TTL_MS);
+  return db.runTransaction(async (tx): Promise<BeginUploadOutcome> => {
+    await caller.authorize?.(tx);
+    const { refusal } = await proofRefusal(tx, house, choreId, caller.uid, now);
+    if (refusal) return { choreId, status: 'refused', refused: refusal };
+    const budget = await checkRateBudgets(tx, db, uploadBudgets(householdId, caller.uid), nowMs);
+    if (!budget.ok) return { choreId, status: 'refused', refused: 'rate-limited' };
+    budget.record();
+    tx.create(ticketRef(house, ticketId), {
+      uid: caller.uid,
+      choreId,
+      fileName: path.slice(path.lastIndexOf('/') + 1),
+      path,
+      contentType,
+      maxBytes: MAX_PROOF_BYTES,
+      createdAt: Timestamp.fromMillis(nowMs),
+      expiresAt: Timestamp.fromDate(expiresAt),
+    });
+    return { choreId, status: 'ready', path, contentType, maxBytes: MAX_PROOF_BYTES, expiresAt: expiresAt.toISOString() };
+  });
+}
 
 const houseOf = (db: Firestore, householdId: string) => {
   if (!isDocId(householdId)) throw new ChoreProofError('invalid');
@@ -53,8 +152,8 @@ const choreIdOf = (value: unknown): string => {
   return value;
 };
 
-/** The photo is there, is an image within the limit, and the caller uploaded it. */
-async function photoIsTheirs(bucket: ProofBucket | null, path: string, uid: string): Promise<boolean> {
+/** The photo is there, within the limit, uploaded by the caller under this ticket as its content type. */
+async function photoIsTheirs(bucket: ProofBucket | null, path: string, uid: string, ticket: { id: string; contentType: string }): Promise<boolean> {
   if (!bucket) return false;
   try {
     const file = bucket.file(path);
@@ -62,10 +161,21 @@ async function photoIsTheirs(bucket: ProofBucket | null, path: string, uid: stri
     if (!exists) return false;
     const [meta] = await file.getMetadata();
     const size = Number(meta.size ?? NaN);
-    return IMAGE.test(meta.contentType ?? '') && Number.isFinite(size) && size > 0 && size <= MAX_PROOF_BYTES
-      && meta.metadata?.uploadedByUid === uid;
+    return meta.contentType === ticket.contentType && Number.isFinite(size) && size > 0 && size <= MAX_PROOF_BYTES
+      && meta.metadata?.uploadedByUid === uid && meta.metadata?.ticket === ticket.id;
   } catch {
     return false;
+  }
+}
+
+/** HH-12 step 2: the photo's own bytes, decoded; `null` when it could not be read at all. */
+async function checkPhotoBytes(bucket: ProofBucket, path: string, contentType: string): Promise<ProofImageCheck | null> {
+  if (!isProofImageType(contentType)) return { ok: false, reason: 'format' };
+  try {
+    const [bytes] = await bucket.file(path).download();
+    return await validateProofImage(bytes, contentType);
+  } catch {
+    return null;
   }
 }
 
@@ -87,22 +197,39 @@ export async function submitChoreProofAs(
   const choreId = choreIdOf(input?.choreId);
   if (!isProofPathFor(input.photoPath, householdId, choreId, caller.uid)) throw new ChoreProofError('invalid');
   const photoPath = input.photoPath;
-  if (!(await photoIsTheirs(bucket, photoPath, caller.uid))) return { choreId, status: 'refused', refused: 'photo-missing' };
+  const ticketId = proofTicketId(photoPath);
+  if (!ticketId) throw new ChoreProofError('invalid');
+  const ticket = ticketRef(house, ticketId);
+  // The ticket this photo was uploaded under (HH-12): issued to this kid, for this chore and path.
+  const [issued, current] = await Promise.all([ticket.get(), house.collection('chores').doc(choreId).get()]);
+  const ticketMatches = (snap: DocumentSnapshot) => snap.exists && snap.get('uid') === caller.uid
+    && snap.get('choreId') === choreId && snap.get('path') === photoPath;
+  // A retry of a send that already went through (its ticket is used up): the photo waits.
+  if (!issued.exists && readProof(current.get('proof'))?.photoPath === photoPath) return { choreId, status: 'refused', refused: 'already-pending' };
+  if (!ticketMatches(issued) || !bucket) return { choreId, status: 'refused', refused: 'photo-missing' };
+  const contentType = String(issued.get('contentType'));
+  if (!(await photoIsTheirs(bucket, photoPath, caller.uid, { id: ticketId, contentType }))) return { choreId, status: 'refused', refused: 'photo-missing' };
+  const check = await checkPhotoBytes(bucket, photoPath, contentType);
+  if (!check) return { choreId, status: 'refused', refused: 'photo-missing' };
+  if (!check.ok) {
+    console.warn('A proof photo failed validation and was deleted', check.reason);
+    await deleteProofPhotos(bucket, [photoPath]);
+    await ticket.delete().catch(() => undefined);
+    return { choreId, status: 'refused', refused: 'photo-invalid' };
+  }
+  // Only a decoded photo may be shown to a reviewer (storage.rules reads `validated`).
+  await bucket.file(photoPath).setMetadata({ metadata: { uploadedByUid: caller.uid, ticket: ticketId, validated: 'true' } });
   // The photo a pending proof already points at (a retry of the same send): never deleted.
   let inUse: string | null = null;
   const outcome = await db.runTransaction(async (tx): Promise<SubmitOutcome> => {
     await caller.authorize?.(tx);
     inUse = null;
-    const [home, member, chore] = await tx.getAll(house, house.collection('members').doc(caller.uid), house.collection('chores').doc(choreId));
-    if (!home.exists || home.get('deletingAt')) throw new ChoreProofError('not-found');
-    if (!chore.exists) return { choreId, status: 'refused', refused: 'missing' };
-    inUse = readProof(chore.get('proof'))?.photoPath ?? null;
-    if (chore.get('isCompleted') === true) return { choreId, status: 'refused', refused: 'completed' };
-    const templateId = chore.get('templateId');
-    const template = typeof templateId === 'string' && isDocId(templateId) ? await tx.get(house.collection('chore-templates').doc(templateId)) : null;
-    if (!needsPhotoProof(member.get('role'), template?.exists ? template.data() : null)) return { choreId, status: 'refused', refused: 'not-required' };
-    if (completionEligibility(chore.data()!, now, safeTimeZone(home.get('timeZone'))) === 'early') return { choreId, status: 'refused', refused: 'early' };
-    if (readProof(chore.get('proof'))?.status === 'pending') return { choreId, status: 'refused', refused: 'already-pending' };
+    // Reads first (Firestore transactions need every read before a write).
+    const current = await tx.get(ticket);
+    const { refusal, member, chore } = await proofRefusal(tx, house, choreId, caller.uid, now);
+    if (chore.exists) inUse = readProof(chore.get('proof'))?.photoPath ?? null;
+    if (refusal) return { choreId, status: 'refused', refused: refusal };
+    if (!ticketMatches(current)) return { choreId, status: 'refused', refused: 'photo-missing' };
     tx.update(chore.ref, {
       proof: {
         status: 'pending',
@@ -114,12 +241,17 @@ export async function submitChoreProofAs(
         submittedAtServer: FieldValue.serverTimestamp(),
       },
     });
+    // The ticket is used: the photo now belongs to the chore's pending proof.
+    tx.delete(ticket);
     return { choreId, status: 'pending' };
   });
   // A refused send (the chore was completed, deleted or changed meanwhile) leaves the
   // uploaded photo with nothing pointing at it, and the kid may not delete it: remove it
-  // here, unless it is the photo a pending proof already holds.
-  if (outcome.status === 'refused' && photoPath !== inUse) await deleteProofPhotos(bucket, [photoPath]);
+  // and its ticket here, unless it is the photo a pending proof already holds.
+  if (outcome.status === 'refused' && photoPath !== inUse) {
+    await deleteProofPhotos(bucket, [photoPath]);
+    await ticket.delete().catch(() => undefined);
+  }
   return outcome;
 }
 

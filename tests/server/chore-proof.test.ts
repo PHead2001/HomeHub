@@ -3,47 +3,75 @@ import { after, beforeEach, describe, test } from 'node:test';
 import { Timestamp } from 'firebase-admin/firestore';
 import { adminDb } from '../../src/lib/server/firebase-admin';
 import { completeChoresAs, completionProofPhotos } from '../../src/lib/server/chore-completion';
-import { reviewChoreProofAs, submitChoreProofAs, type ProofBucket } from '../../src/lib/server/chore-proof';
-import { proofPath } from '../../src/lib/chores/proof';
-import { sweepOrphanProofPhotos, type ProofSweepBucket } from '../../functions/src/chore-proof-sweep';
+import sharp from 'sharp';
+import { PROOF_UPLOAD_BUDGETS, beginChoreProofUploadAs, reviewChoreProofAs, submitChoreProofAs, type ProofBucket } from '../../src/lib/server/chore-proof';
+import { PROOF_UPLOAD_FOLDER, proofPath, proofTicketId } from '../../src/lib/chores/proof';
+import { sweepExpiredProofUploads, sweepOrphanProofPhotos, type ProofSweepBucket } from '../../functions/src/chore-proof-sweep';
+import { validateProofImage } from '../../src/lib/server/proof-image';
 import { chorePoints } from '../../src/lib/chores/stats';
 import type { ChoreRecord } from '../../src/lib/chores/dates';
 
 // Photo proof for kids (CH-30) through the Admin SDK, against the Firestore emulator.
-// Storage is a test double: the operations only ask whether the photo exists, what it is
-// and who uploaded it, and delete it after the review.
+// Storage is a test double: the operations ask whether the photo exists, what it is and who
+// uploaded it under which ticket, download its bytes (real images, decoded by the server:
+// audit 3 HH-12), mark it validated, and delete it after the review.
 const HOUSE = 'server-chore-proof-house';
 const house = () => adminDb.collection('households').doc(HOUSE);
 const chores = () => house().collection('chores');
 // Noon on Fri Nov 27, 2026 in Chicago; the approval comes the next day.
 const SENT = new Date('2026-11-27T18:00:00Z');
 
-type FakeFile = { contentType: string; size: number; metadata: Record<string, string> };
+type FakeFile = { contentType: string; size: number; metadata: Record<string, string>; bytes: Uint8Array };
 const files = new Map<string, FakeFile>();
 const deleted: string[] = [];
 const bucket: ProofBucket = {
   file: (path: string) => ({
     exists: async () => [files.has(path)],
     getMetadata: async () => [files.get(path) ?? {}],
+    download: async () => {
+      const stored = files.get(path);
+      if (!stored) throw new Error('No such object');
+      return [stored.bytes];
+    },
+    setMetadata: async ({ metadata }) => {
+      const stored = files.get(path);
+      if (stored) stored.metadata = { ...stored.metadata, ...metadata };
+    },
     delete: async () => { deleted.push(path); files.delete(path); },
   }),
 };
+let JPEG: Uint8Array = new Uint8Array();
 
 const kid = { uid: 'proof-kid', displayName: 'Kid' };
 const parent = { uid: 'proof-parent' };
 const member = { uid: 'proof-member' };
 
-const upload = (choreId: string, uid = kid.uid, extra: Partial<FakeFile> = {}, random = 'AbCdEf123456') => {
+/** An object placed straight into the double, with no ticket (as an older build uploaded). */
+const place = (choreId: string, uid = kid.uid, extra: Partial<FakeFile> = {}, random = 'AbCdEf123456') => {
   const path = proofPath(HOUSE, choreId, uid, random);
-  files.set(path, { contentType: 'image/jpeg', size: 200_000, metadata: { uploadedByUid: uid }, ...extra });
+  files.set(path, { contentType: 'image/jpeg', size: JPEG.byteLength, metadata: { uploadedByUid: uid }, bytes: JPEG, ...extra });
   return path;
 };
+/** HH-12: the kid asks for a ticket, then uploads exactly as it says (what the Storage rules allow). */
+const upload = async (choreId: string, extra: Partial<FakeFile> = {}) => {
+  const begun = await beginChoreProofUploadAs(adminDb, HOUSE, kid, { choreId, contentType: 'image/jpeg' }, SENT);
+  if (begun.status !== 'ready') throw new Error(`no ticket: ${begun.refused}`);
+  files.set(begun.path, {
+    contentType: 'image/jpeg', size: JPEG.byteLength, bytes: JPEG,
+    metadata: { uploadedByUid: kid.uid, ticket: proofTicketId(begun.path)! }, ...extra,
+  });
+  return begun.path;
+};
+const tickets = () => house().collection(PROOF_UPLOAD_FOLDER);
 const read = async (id: string) => (await chores().doc(id).get()).data()!;
 
 // Direct completions delete a waiting photo through the same double.
 completionProofPhotos.bucket = () => bucket;
 
 beforeEach(async () => {
+  if (JPEG.byteLength === 0) JPEG = await sharp({ create: { width: 64, height: 48, channels: 3, background: '#7a9' } }).jpeg().toBuffer();
+  const budgets = await adminDb.collection('rateBudgets').listDocuments();
+  await Promise.all(budgets.filter((ref) => ref.id.includes(HOUSE)).map((ref) => ref.delete()));
   files.clear();
   deleted.length = 0;
   await adminDb.recursiveDelete(house());
@@ -75,7 +103,7 @@ describe('photo proof for kids (CH-30)', () => {
   });
 
   test('the photo leaves the chore pending with no points; approval completes it for the kid at the time they sent it', async () => {
-    const path = upload('dishes-day');
+    const path = await upload('dishes-day');
     assert.deepEqual(await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: path }, SENT), { choreId: 'dishes-day', status: 'pending' });
     const pending = await read('dishes-day');
     assert.equal(pending.isCompleted, false);
@@ -96,35 +124,42 @@ describe('photo proof for kids (CH-30)', () => {
   });
 
   test('sending it back leaves the chore open and the kid may send another', async () => {
-    const path = upload('dishes-day');
+    const path = await upload('dishes-day');
     await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: path }, SENT);
     assert.equal((await reviewChoreProofAs(adminDb, bucket, HOUSE, parent, { choreId: 'dishes-day', approve: false, photoPath: path })).status, 'sent-back');
     const back = await read('dishes-day');
     assert.equal(back.isCompleted, false);
     assert.equal(back.proof.status, 'rejected');
     assert.equal(back.proof.photoPath, null);
-    const again = upload('dishes-day');
+    const again = await upload('dishes-day');
     assert.equal((await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: again }, SENT)).status, 'pending');
   });
 
   test('refuses forged, missing or foreign photos, chores that need none, and early ones', async () => {
-    const theirs = upload('dishes-day', member.uid);
+    const theirs = place('dishes-day', member.uid);
     await assert.rejects(submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: theirs }, SENT), /invalid/);
     await assert.rejects(submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: 'households/other/chore-proofs/dishes-day/proof-kid-AbCdEf123456.jpg' }, SENT), /invalid/);
     const missing = proofPath(HOUSE, 'dishes-day', kid.uid, 'ZZZZZZ999999');
     assert.equal((await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: missing }, SENT)).status, 'refused');
     // Named for the kid but uploaded by someone else, or not an image.
-    const forged = upload('dishes-day', kid.uid, { metadata: { uploadedByUid: member.uid } });
+    const forged = await upload('dishes-day', { metadata: { uploadedByUid: member.uid } });
     assert.deepEqual(await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: forged }, SENT), { choreId: 'dishes-day', status: 'refused', refused: 'photo-missing' });
-    const pdf = upload('dishes-day', kid.uid, { contentType: 'application/pdf' });
+    const pdf = await upload('dishes-day', { contentType: 'application/pdf' });
     assert.equal((await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: pdf }, SENT)).status, 'refused');
-    assert.deepEqual(await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'bins-day', photoPath: upload('bins-day') }, SENT), { choreId: 'bins-day', status: 'refused', refused: 'not-required' });
-    assert.deepEqual(await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-tomorrow', photoPath: upload('dishes-tomorrow') }, SENT), { choreId: 'dishes-tomorrow', status: 'refused', refused: 'early' });
+    // HH-12: a photo uploaded with no ticket (as builds before it did) is never accepted.
+    const unticketed = place('dishes-day', kid.uid, {}, 'NoTiCkEt0001');
+    assert.deepEqual(await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: unticketed }, SENT), { choreId: 'dishes-day', status: 'refused', refused: 'photo-missing' });
+    // Prevention first: no ticket at all for a chore that needs no photo, or is not due yet.
+    assert.deepEqual(await beginChoreProofUploadAs(adminDb, HOUSE, kid, { choreId: 'bins-day', contentType: 'image/jpeg' }, SENT), { choreId: 'bins-day', status: 'refused', refused: 'not-required' });
+    assert.deepEqual(await beginChoreProofUploadAs(adminDb, HOUSE, kid, { choreId: 'dishes-tomorrow', contentType: 'image/jpeg' }, SENT), { choreId: 'dishes-tomorrow', status: 'refused', refused: 'early' });
+    assert.deepEqual(await beginChoreProofUploadAs(adminDb, HOUSE, member, { choreId: 'dishes-day', contentType: 'image/jpeg' }, SENT), { choreId: 'dishes-day', status: 'refused', refused: 'not-required' });
+    assert.deepEqual(await beginChoreProofUploadAs(adminDb, HOUSE, kid, { choreId: 'made-up', contentType: 'image/jpeg' }, SENT), { choreId: 'made-up', status: 'refused', refused: 'missing' });
+    await assert.rejects(beginChoreProofUploadAs(adminDb, HOUSE, kid, { choreId: 'dishes-day', contentType: 'image/heic' }, SENT), /invalid/);
     assert.equal((await read('dishes-day')).proof, undefined);
   });
 
   test('only a member who may edit chores reviews, and never their own photo', async () => {
-    const path = upload('dishes-day');
+    const path = await upload('dishes-day');
     await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: path }, SENT);
     assert.deepEqual(await reviewChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', approve: true, photoPath: path }), { choreId: 'dishes-day', status: 'refused', refused: 'forbidden' });
     // A kid given chores.edit still cannot approve their own photo.
@@ -136,10 +171,10 @@ describe('photo proof for kids (CH-30)', () => {
   });
 
   test('a review names the photo it saw: a newer one sent meanwhile is refused, and the old cached image never stands in for it', async () => {
-    const first = upload('dishes-day');
+    const first = await upload('dishes-day');
     await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: first }, SENT);
     assert.equal((await reviewChoreProofAs(adminDb, bucket, HOUSE, member, { choreId: 'dishes-day', approve: false, photoPath: first })).status, 'sent-back');
-    const second = upload('dishes-day', kid.uid, {}, 'XyZxYz654321');
+    const second = await upload('dishes-day');
     await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: second }, SENT);
     // A delayed approval of the first photo does not approve the second.
     assert.deepEqual(await reviewChoreProofAs(adminDb, bucket, HOUSE, parent, { choreId: 'dishes-day', approve: true, photoPath: first }), { choreId: 'dishes-day', status: 'refused', refused: 'changed' });
@@ -150,7 +185,7 @@ describe('photo proof for kids (CH-30)', () => {
   });
 
   test('an adult completing the chore while a photo waits deletes that photo', async () => {
-    const path = upload('dishes-day');
+    const path = await upload('dishes-day');
     await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: path }, SENT);
     const [done] = await completeChoresAs(adminDb, { uid: parent.uid, email: 'p@example.test' }, HOUSE, { choreIds: ['dishes-day'] }, SENT);
     assert.equal(done.status, 'completed');
@@ -159,34 +194,46 @@ describe('photo proof for kids (CH-30)', () => {
   });
 
   test('a send refused because the chore changed meanwhile deletes its upload, never the photo already waiting', async () => {
-    const path = upload('dishes-day');
+    const path = await upload('dishes-day');
     await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: path }, SENT);
     // The same send retried: already waiting, and its photo is the waiting one.
     assert.equal((await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: path }, SENT)).status, 'refused');
     assert.equal(files.has(path), true);
-    // Another photo while one waits: refused, and that upload goes.
-    const extra = upload('dishes-day', kid.uid, {}, 'QwErTy987654');
-    assert.deepEqual(await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: extra }, SENT), { choreId: 'dishes-day', status: 'refused', refused: 'already-pending' });
-    assert.equal(files.has(extra), false);
-    // A chore that asks for no photo (a parent changed the library chore meanwhile).
-    const bins = upload('bins-day');
-    assert.equal((await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'bins-day', photoPath: bins }, SENT)).status, 'refused');
-    assert.equal(files.has(bins), false);
-    // The chore was deleted meanwhile.
-    await chores().doc('dishes-tomorrow').delete();
-    const gone = upload('dishes-tomorrow');
-    assert.deepEqual(await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-tomorrow', photoPath: gone }, SENT), { choreId: 'dishes-tomorrow', status: 'refused', refused: 'missing' });
-    assert.equal(files.has(gone), false);
+    // No new ticket while a photo waits.
+    assert.deepEqual(await beginChoreProofUploadAs(adminDb, HOUSE, kid, { choreId: 'dishes-day', contentType: 'image/jpeg' }, SENT), { choreId: 'dishes-day', status: 'refused', refused: 'already-pending' });
     assert.equal(files.has(path), true, 'the waiting photo is untouched');
   });
 
-  test('hourly upkeep deletes photos nothing points at once they are an hour old, never a waiting one', async () => {
-    const waiting = upload('dishes-day');
-    await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: waiting }, SENT);
-    const deletedChore = upload('dishes-tomorrow');
+  test('a ticket issued before the chore changed: the send is refused and the upload and ticket go', async () => {
+    // Two tickets before either photo is sent: the second send finds one already waiting.
+    const first = await upload('dishes-day');
+    const extra = await upload('dishes-day');
+    assert.equal((await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: first }, SENT)).status, 'pending');
+    assert.deepEqual(await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: extra }, SENT), { choreId: 'dishes-day', status: 'refused', refused: 'already-pending' });
+    assert.equal(files.has(extra), false);
+    assert.equal((await tickets().doc(proofTicketId(extra)!).get()).exists, false);
+    // A parent changed the library chore to need no photo after the ticket was issued.
+    await chores().doc('bins-day').update({ templateId: 'dishes' });
+    const bins = await upload('bins-day');
+    await chores().doc('bins-day').update({ templateId: 'bins' });
+    assert.deepEqual(await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'bins-day', photoPath: bins }, SENT), { choreId: 'bins-day', status: 'refused', refused: 'not-required' });
+    assert.equal(files.has(bins), false);
+    // The chore was deleted after the ticket was issued.
+    await chores().doc('dishes-tomorrow').update({ originalDueDate: '2026-11-27', dueDate: '2026-11-27T06:00:00.000Z' });
+    const gone = await upload('dishes-tomorrow');
     await chores().doc('dishes-tomorrow').delete();
-    const neverSent = upload('bins-day', kid.uid, {}, 'NeVeRsEnT123');
-    const fresh = upload('bins-day', kid.uid, {}, 'FrEsH0000001');
+    assert.deepEqual(await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-tomorrow', photoPath: gone }, SENT), { choreId: 'dishes-tomorrow', status: 'refused', refused: 'missing' });
+    assert.equal(files.has(gone), false);
+    assert.equal(files.has(first), true, 'the waiting photo is untouched');
+  });
+
+  test('hourly upkeep deletes photos nothing points at once they are an hour old, never a waiting one', async () => {
+    const waiting = await upload('dishes-day');
+    await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: waiting }, SENT);
+    const deletedChore = place('dishes-tomorrow', kid.uid, {}, 'DeLeTeD00001');
+    await chores().doc('dishes-tomorrow').delete();
+    const neverSent = place('bins-day', kid.uid, {}, 'NeVeRsEnT123');
+    const fresh = place('bins-day', kid.uid, {}, 'FrEsH0000001');
     const created = new Map<string, string>([
       [waiting, '2026-11-27T18:00:00.000Z'],
       [deletedChore, '2026-11-27T18:00:00.000Z'],
@@ -195,7 +242,7 @@ describe('photo proof for kids (CH-30)', () => {
     ]);
     // More unused photos than one listing page: the sweep walks every page.
     for (let index = 0; index < 205; index++) {
-      const extra = upload('dishes-tomorrow', kid.uid, {}, `OlDpHoTo${String(index).padStart(4, '0')}`);
+      const extra = place('dishes-tomorrow', kid.uid, {}, `OlDpHoTo${String(index).padStart(4, '0')}`);
       created.set(extra, '2026-11-27T18:00:00.000Z');
     }
     let pages = 0;
@@ -212,6 +259,7 @@ describe('photo proof for kids (CH-30)', () => {
           delete: async () => { deleted.push(name); files.delete(name); },
         })), next];
       },
+      file: (name: string) => ({ delete: async () => { deleted.push(name); files.delete(name); } }),
     };
     assert.equal(await sweepOrphanProofPhotos(adminDb, sweepBucket, HOUSE, new Date('2026-11-28T12:00:00Z')), 207);
     assert.ok(pages >= 2, 'more than one page');
@@ -220,5 +268,113 @@ describe('photo proof for kids (CH-30)', () => {
     assert.equal(files.has(deletedChore), false);
     assert.equal(files.has(neverSent), false);
     assert.equal(await sweepOrphanProofPhotos(adminDb, null, HOUSE, new Date('2026-11-28T12:00:00Z')), 0);
+  });
+
+  test('HH-12: the bytes are decoded before anyone else may see them; anything else is deleted with its ticket', async () => {
+    const tiny = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const png = await sharp({ create: { width: 20, height: 20, channels: 4, background: '#fff' } }).png().toBuffer();
+    const cases: [string, Uint8Array][] = [
+      ['an 8-byte "PNG" uploaded as a JPEG', tiny],
+      ['PNG bytes uploaded as a JPEG', png],
+      ['a truncated JPEG', JPEG.slice(0, Math.floor(JPEG.byteLength / 2))],
+    ];
+    for (const [, bytes] of cases) {
+      const path = await upload('dishes-day', { bytes, size: bytes.byteLength });
+      assert.deepEqual(await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: path }, SENT), { choreId: 'dishes-day', status: 'refused', refused: 'photo-invalid' });
+      assert.equal(files.has(path), false);
+      assert.equal((await tickets().doc(proofTicketId(path)!).get()).exists, false);
+    }
+    assert.equal((await read('dishes-day')).proof, undefined);
+    const good = await upload('dishes-day');
+    assert.equal(files.get(good)!.metadata.validated, undefined);
+    assert.equal((await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: good }, SENT)).status, 'pending');
+    assert.equal(files.get(good)!.metadata.validated, 'true', 'marked for reviewers only after decoding');
+    assert.equal((await tickets().doc(proofTicketId(good)!).get()).exists, false, 'the ticket is used up');
+  });
+
+  test('HH-12: the image check itself (format by signature, still image, pixel limits)', async () => {
+    assert.deepEqual(await validateProofImage(JPEG, 'image/jpeg'), { ok: true, width: 64, height: 48 });
+    assert.deepEqual(await validateProofImage(JPEG, 'image/png'), { ok: false, reason: 'format' });
+    assert.deepEqual(await validateProofImage(new Uint8Array(), 'image/jpeg'), { ok: false, reason: 'size' });
+    const wide = await sharp({ create: { width: 5000, height: 2, channels: 3, background: '#000' } }).png().toBuffer();
+    assert.deepEqual(await validateProofImage(wide, 'image/png'), { ok: false, reason: 'dimensions' });
+    const frame = (background: string) => sharp({ create: { width: 8, height: 8, channels: 3, background } }).png().toBuffer();
+    const animated = await sharp([await frame('#f00'), await frame('#00f')], { join: { animated: true } }).webp().toBuffer();
+    assert.deepEqual(await validateProofImage(animated, 'image/webp'), { ok: false, reason: 'animated' });
+    assert.deepEqual(await validateProofImage(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>'), 'image/png'), { ok: false, reason: 'undecodable' });
+  });
+
+  test('HH-12: tickets are budgeted per kid', async () => {
+    const outcomes = [];
+    for (let i = 0; i <= PROOF_UPLOAD_BUDGETS.perUploader; i += 1) {
+      outcomes.push((await beginChoreProofUploadAs(adminDb, HOUSE, kid, { choreId: 'dishes-day', contentType: 'image/png' }, SENT)).status);
+    }
+    assert.equal(outcomes.filter((s) => s === 'ready').length, PROOF_UPLOAD_BUDGETS.perUploader);
+    assert.deepEqual(await beginChoreProofUploadAs(adminDb, HOUSE, kid, { choreId: 'dishes-day', contentType: 'image/png' }, SENT), { choreId: 'dishes-day', status: 'refused', refused: 'rate-limited' });
+    assert.equal((await tickets().get()).size, PROOF_UPLOAD_BUDGETS.perUploader);
+  });
+
+  test('HH-12: a ticket says exactly what may be uploaded, and expires', async () => {
+    const nowMs = Date.parse('2026-11-27T18:00:00Z');
+    const begun = await beginChoreProofUploadAs(adminDb, HOUSE, kid, { choreId: 'dishes-day', contentType: 'image/webp' }, SENT, nowMs);
+    assert.equal(begun.status, 'ready');
+    if (begun.status !== 'ready') return;
+    assert.match(begun.path, new RegExp(`^households/${HOUSE}/chore-proofs/dishes-day/${kid.uid}-[A-Za-z0-9]{32}\\.webp$`));
+    const stored = (await tickets().doc(proofTicketId(begun.path)!).get()).data()!;
+    assert.equal(stored.uid, kid.uid);
+    assert.equal(stored.contentType, 'image/webp');
+    assert.equal(stored.maxBytes, 5 * 1024 * 1024);
+    assert.equal((stored.expiresAt as Timestamp).toMillis(), nowMs + 10 * 60 * 1000);
+  });
+
+  test('HH-12: upkeep removes expired tickets and their uploads, never a waiting photo', async () => {
+    const waiting = await upload('dishes-day');
+    // Uploaded under a ticket but never sent.
+    const abandoned = await upload('dishes-day');
+    await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: waiting }, SENT);
+    const neverUploaded = await beginChoreProofUploadAs(adminDb, HOUSE, kid, { choreId: 'dishes-day', contentType: 'image/png' }, SENT);
+    assert.equal(neverUploaded.status, 'refused', 'a photo is waiting now');
+    const sweepBucket: ProofSweepBucket = {
+      getFiles: async () => [[], null],
+      file: (name: string) => ({ delete: async () => { deleted.push(name); files.delete(name); } }),
+    };
+    // Not expired yet: nothing goes.
+    assert.equal(await sweepExpiredProofUploads(adminDb, sweepBucket, HOUSE, new Date()), 0);
+    assert.equal(await sweepExpiredProofUploads(adminDb, sweepBucket, HOUSE, new Date(Date.now() + 11 * 60 * 1000)), 1);
+    assert.equal(files.has(abandoned), false);
+    assert.equal(files.has(waiting), true);
+    assert.equal((await tickets().get()).size, 0);
+    assert.equal(await sweepExpiredProofUploads(adminDb, null, HOUSE, new Date()), 0);
+  });
+
+  test('HH-12: a late send and the sweep never leave a waiting proof without its photo', async () => {
+    const sweepBucket: ProofSweepBucket = {
+      getFiles: async () => [[], null],
+      file: (name: string) => ({ delete: async () => { deleted.push(name); files.delete(name); } }),
+    };
+    const later = new Date(Date.now() + 11 * 60 * 1000);
+    // The send first: its ticket is used up, so the sweep leaves the photo alone.
+    const sentFirst = await upload('dishes-day');
+    assert.equal((await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: sentFirst }, SENT)).status, 'pending');
+    assert.equal(await sweepExpiredProofUploads(adminDb, sweepBucket, HOUSE, later), 0);
+    assert.equal(files.has(sentFirst), true);
+    await reviewChoreProofAs(adminDb, bucket, HOUSE, parent, { choreId: 'dishes-day', approve: false, photoPath: sentFirst });
+    // The sweep first: the ticket is claimed, so the late send is refused and nothing waits.
+    const sweptFirst = await upload('dishes-day');
+    assert.equal(await sweepExpiredProofUploads(adminDb, sweepBucket, HOUSE, later), 1);
+    assert.equal(files.has(sweptFirst), false);
+    assert.equal((await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: sweptFirst }, SENT)).status, 'refused');
+    assert.notEqual((await read('dishes-day')).proof?.status, 'pending');
+    // Both at once, a few times: a waiting proof always has its photo.
+    for (let i = 0; i < 4; i += 1) {
+      await chores().doc('dishes-day').update({ proof: null });
+      const raced = await upload('dishes-day');
+      await Promise.all([
+        submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: raced }, SENT).catch(() => null),
+        sweepExpiredProofUploads(adminDb, sweepBucket, HOUSE, later),
+      ]);
+      const proof = (await read('dishes-day')).proof;
+      if (proof?.status === 'pending') assert.equal(files.has(proof.photoPath), true, 'the waiting photo is there');
+    }
   });
 });

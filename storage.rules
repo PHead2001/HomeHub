@@ -121,19 +121,46 @@ service firebase.storage {
       allow delete: if hasPermission(householdId, 'maintenance.delete');
     }
 
-    // CH-30: a kid's photo proof for a chore. Anyone who may complete chores uploads an
-    // image (5 MB at most) into the chore's folder, named for themselves and marked as
-    // theirs; the server action checks the same before it trusts the path. Only members
-    // who may edit chores (the approvers) and the uploader read it; nobody changes it;
-    // the server deletes it once it is reviewed (chores.delete holders may too). No device
-    // uploads (tablets have no photo proof).
+    // CH-30: a kid's photo proof for a chore, with audit 3 HH-12's upload lifecycle
+    // (docs/modules/chores/README.md, "Photo proof for kids"). An upload needs a ticket the
+    // server issued for this kid, chore and file (`households/{h}/proof-uploads/{uid}-{random}`,
+    // the file name without its extension): before it expires, at most its size, exactly its
+    // content type (JPEG, PNG or WebP), with only `uploadedByUid` (the uploader) and `ticket`
+    // (the ticket id) as metadata. Once only: nobody changes or overwrites it. The uploader
+    // reads their own photo; members who may edit chores (the approvers) read it only once the
+    // server has decoded it and marked it `validated` (photos from before tickets, which
+    // carry no `ticket`, stay readable to them). The server deletes it once it is reviewed
+    // (chores.delete holders may too). No device uploads (tablets have no photo proof).
+    // Storage rules read at most two Firestore documents: the member record and the ticket.
+    function proofTicketPath(householdId, fileName) {
+      return /databases/(default)/documents/households/$(householdId)/proof-uploads/$(fileName.split('[.]')[0]);
+    }
+
+    function proofUploadMatchesTicket(householdId, choreId, fileName) {
+      let ticket = firestore.get(proofTicketPath(householdId, fileName)).data;
+      return ticket.uid == request.auth.uid &&
+        ticket.choreId == choreId &&
+        ticket.fileName == fileName &&
+        request.time < ticket.expiresAt &&
+        request.resource.size > 0 &&
+        request.resource.size <= ticket.maxBytes &&
+        request.resource.contentType == ticket.contentType;
+    }
+
     match /households/{householdId}/chore-proofs/{choreId}/{fileName} {
-      allow read: if signedIn() && (hasPermission(householdId, 'chores.edit') ||
-        resource.metadata.get('uploadedByUid', '') == request.auth.uid);
-      allow create: if hasPermission(householdId, 'chores.complete') && isImage(5 * 1024 * 1024) &&
-        fileName.matches(request.auth.uid + '-[A-Za-z0-9]{6,40}[.](jpg|jpeg|png|webp|heic|heif)') &&
+      allow read: if signedIn() && (
+        resource.metadata.get('uploadedByUid', '') == request.auth.uid ||
+        (hasPermission(householdId, 'chores.edit') &&
+          (resource.metadata.get('validated', '') == 'true' || !('ticket' in resource.metadata))));
+      allow create: if hasPermission(householdId, 'chores.complete') &&
+        fileName.matches(request.auth.uid + '-[A-Za-z0-9]{6,40}[.](jpg|png|webp)') &&
+        request.resource.contentType in ['image/jpeg', 'image/png', 'image/webp'] &&
         request.resource.metadata != null &&
-        request.resource.metadata.get('uploadedByUid', '') == request.auth.uid;
+        request.resource.metadata.keys().hasOnly(['uploadedByUid', 'ticket']) &&
+        request.resource.metadata.get('uploadedByUid', '') == request.auth.uid &&
+        request.resource.metadata.get('ticket', '') == fileName.split('[.]')[0] &&
+        firestore.exists(proofTicketPath(householdId, fileName)) &&
+        proofUploadMatchesTicket(householdId, choreId, fileName);
       allow update: if false;
       allow delete: if hasPermission(householdId, 'chores.delete');
     }
