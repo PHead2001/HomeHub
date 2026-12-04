@@ -76,7 +76,10 @@ export function shouldCheckOnVisible(lastCheckAt: number, now: number, minGapMs 
  * message); a page built before it must reload before it keeps writing, because
  * it may still write data in a shape newer releases no longer read. Release A
  * (#120, the first build that writes chore assignees by uid) merged at
- * 2026-11-10T20:34:02Z, so every build stamped before then predates it. Raise it
+ * 2026-11-10T20:34:02Z. Raised to 2026-12-04T03:08:39Z, the merge of audit 3
+ * HH-06 (#293): builds from before it write "New chore assigned" notices
+ * themselves, which the rules now refuse, so their chore saves fail until they
+ * reload; every build stamped before then predates it. Raise it
  * in the release that needs every open tab on a newer build; the
  * `HOMEHUB_MINIMUM_BUILD_ID` environment variable (read when the worker route is
  * built or served) can only raise it further.
@@ -84,7 +87,7 @@ export function shouldCheckOnVisible(lastCheckAt: number, now: number, minGapMs 
  * Only pages that contain this check (release C and later) honour it: a page
  * from an older build ignores the field and keeps its "HomeHub updated" prompt.
  */
-export const MINIMUM_SUPPORTED_BUILD_ID = '20261110T203402000Z';
+export const MINIMUM_SUPPORTED_BUILD_ID = '20261204T030839000Z';
 
 /** The minimum build the worker publishes: the code's floor, or a later valid override. */
 export function minimumBuildId(override?: string | null): string {

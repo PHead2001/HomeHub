@@ -303,34 +303,9 @@ service cloud.firestore {
     // Notifications
     // ---------------------------------------------------------------------
 
-    // An in-app path: one leading slash not followed by a slash or backslash,
-    // and no control characters anywhere (URL parsing drops tabs and newlines,
-    // so "/<tab>/evil" would otherwise open as "//evil").
-    function validDeepLink(data) {
-      return !('deepLink' in data) ||
-        (data.deepLink is string && data.deepLink.matches('^/([^/\\\\\\x00-\\x1f\\x7f][^\\x00-\\x1f\\x7f]*)?$') && data.deepLink.size() <= 300);
-    }
-
-    // A notification names its target by account ID only (`targetUserUid`, a
-    // member of this household); `targetUserEmail` is not accepted.
-    function validNotificationTarget(householdId, data) {
-      return !('targetUserUid' in data) ||
-        (data.targetUserUid is string && exists(memberPath(householdId, data.targetUserUid)));
-    }
-
-    // `audience` names who the notification is for: [targetUserUid] for one
-    // member, ['*'] for the household (the derivation of notificationAudience).
-    // Required on every client create, because reads return only documents
-    // whose audience names the reader or everyone. A client may not write an
-    // email-only target: without a uid it could not name anyone.
-    function validNotificationAudience(data) {
-      return data.audience is list &&
-        data.audience.size() == 1 &&
-        data.audience[0] is string &&
-        ('targetUserUid' in data
-          ? data.audience[0] == data.targetUserUid
-          : (!('targetUserEmail' in data) && data.audience[0] == '*'));
-    }
+    // Audit 3 HH-06: notifications are created only by the server (createNoticeAs,
+    // src/lib/server/notices.ts, and the server's own writers), with durable budgets,
+    // deduplication and the recipient checks; no client creates one.
 
     // The reader is in the notification's audience. Used by the update rule;
     // the read rule spells the same check out so list queries are proven
@@ -338,64 +313,6 @@ service cloud.firestore {
     function notificationAddressedToCaller() {
       return resource.data.audience is list &&
         resource.data.audience.hasAny([request.auth.uid, '*']);
-    }
-
-    function canSendCategory(householdId, category) {
-      return (category == 'chores' && (hasHouseholdPermission(householdId, 'chores.assign') ||
-          hasHouseholdPermission(householdId, 'chores.create') || hasHouseholdPermission(householdId, 'chores.edit'))) ||
-        // Anyone who can see chores may remind themselves (daily/overdue reminders).
-        (category == 'chores' && hasHouseholdPermission(householdId, 'chores.view') &&
-          request.resource.data.get('sourceType', '') == 'chore-reminder' &&
-          request.resource.data.get('targetUserUid', '') == request.auth.uid) ||
-        (category == 'maintenance' && (hasHouseholdPermission(householdId, 'maintenance.createLogs') ||
-          hasHouseholdPermission(householdId, 'maintenance.edit'))) ||
-        (category == 'shopping' && hasHouseholdPermission(householdId, 'shopping.edit')) ||
-        (category == 'pets' && hasHouseholdPermission(householdId, 'pets.addLogs')) ||
-        (category == 'automation' && hasHouseholdPermission(householdId, 'automation.manage')) ||
-        (category in ['system', 'general'] && isOwnerOrAdmin(householdId));
-    }
-
-    // Audit 3 HH-06: the server creates notices (createNoticeAs, src/lib/server/notices.ts),
-    // with durable budgets and deduplication. Until builds from before that change have
-    // aged out, a client may still create the one notice those builds write, a chore
-    // assignment for someone else; every other client create is refused. The follow-up
-    // release refuses this one too.
-    function legacyChoreAssignmentNotice(householdId, data) {
-      return data.category == 'chores' &&
-        data.get('sourceType', '') == 'chore-assignment' &&
-        data.get('targetUserUid', '') is string &&
-        data.get('targetUserUid', '') != '' &&
-        data.targetUserUid != request.auth.uid &&
-        canSendCategory(householdId, 'chores');
-    }
-
-    function validNewNotification(householdId) {
-      let data = request.resource.data;
-      return isApprovedMember(householdId) &&
-        legacyChoreAssignmentNotice(householdId, data) &&
-        // No future-dated notifications (they would win de-duplication). Past dates are
-        // allowed: device clocks drift and older entries cannot override newer ones.
-        data.createdAt < request.time + duration.value(15, 'm') &&
-        data.expiresAt <= request.time + duration.value(8, 'd') &&
-        (!('createdByUid' in data) || data.createdByUid == request.auth.uid) &&
-        data.householdId == householdId &&
-        data.keys().hasAll(['householdId', 'category', 'message', 'createdAt', 'expiresAt', 'readBy', 'dismissedBy', 'audience']) &&
-        data.keys().hasOnly([
-          'householdId', 'category', 'title', 'message', 'createdAt', 'expiresAt',
-          'deepLink', 'sourceType', 'sourceId', 'stateKey',
-          'targetUserUid', 'readBy', 'dismissedBy', 'createdByUid',
-          'audience'
-        ]) &&
-        data.category in ['chores', 'shopping', 'pets', 'maintenance', 'automation', 'system', 'general'] &&
-        data.message is string && data.message.size() > 0 && data.message.size() <= 1000 &&
-        (!('title' in data) || (data.title is string && data.title.size() <= 120)) &&
-        data.createdAt is timestamp &&
-        data.expiresAt is timestamp &&
-        data.readBy == {} &&
-        data.dismissedBy == {} &&
-        validDeepLink(data) &&
-        validNotificationTarget(householdId, data) &&
-        validNotificationAudience(data);
     }
 
     // Who read, dismissed or resolved a notification: `{ at, uid, displayName }`
@@ -2132,7 +2049,7 @@ service cloud.firestore {
         allow get, list: if (hasHouseholdPermission(householdId, 'notifications.view') &&
           resource.data.audience.hasAny([request.auth.uid, '*'])) ||
           deviceNotificationReadable(householdId);
-        allow create: if validNewNotification(householdId);
+        allow create: if false;
         allow update: if notificationAddressedToCaller() && (
           (hasHouseholdPermission(householdId, 'notifications.view') && updatesOnlyOwnReadState()) ||
           (hasHouseholdPermission(householdId, 'notifications.dismiss') && updatesOnlyOwnNotificationState()) ||
