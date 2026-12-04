@@ -5,13 +5,14 @@ import { useAuth } from '@/hooks/use-auth';
 import { flushAssignmentNotices } from '@/lib/chores/notice-outbox';
 import { notifyAssignmentOnServer } from '@/lib/chores/complete-client';
 
-/** Retries after start-up while requests wait for their chore to sync (5 s, 30 s, 2 min). */
+/** Retries while requests wait for their chore to sync (5 s, 30 s, 2 min after a flush). */
 const RETRY_DELAYS_MS = [5_000, 30_000, 120_000];
 
 /**
  * Sends "New chore assigned" requests left waiting by an earlier page (a chore saved offline,
- * then the page closed; audit 3 HH-06, `notice-outbox.ts`): on start, a few times while the
- * queued chore syncs, and whenever the device comes back online. Renders nothing.
+ * then the page closed; audit 3 HH-06, `notice-outbox.ts`): on start and whenever the device
+ * comes back online, each time followed by a few retries while the queued chore syncs (a request
+ * can reach the server before the chore does). Renders nothing.
  */
 export function AssignmentNoticeOutbox() {
   const { currentUser } = useAuth();
@@ -19,21 +20,25 @@ export function AssignmentNoticeOutbox() {
   useEffect(() => {
     if (!uid) return;
     let cancelled = false;
-    const timers: number[] = [];
-    const flush = () => flushAssignmentNotices(uid, notifyAssignmentOnServer);
-    const schedule = (attempt: number) => {
-      if (attempt >= RETRY_DELAYS_MS.length) return;
-      timers.push(window.setTimeout(() => {
-        if (cancelled) return;
-        void flush().then((left) => { if (left > 0 && !cancelled) schedule(attempt + 1); });
-      }, RETRY_DELAYS_MS[attempt]));
+    let timer: number | null = null;
+    // A reconnect starts a new schedule; an older flush still running never schedules again.
+    let generation = 0;
+    const clear = () => { if (timer !== null) window.clearTimeout(timer); timer = null; };
+    // Flush now, then again after each delay while anything is still waiting.
+    const run = (attempt: number, current = generation) => {
+      void flushAssignmentNotices(uid, notifyAssignmentOnServer).then((left) => {
+        if (cancelled || current !== generation || left === 0 || attempt >= RETRY_DELAYS_MS.length) return;
+        clear();
+        timer = window.setTimeout(() => run(attempt + 1, current), RETRY_DELAYS_MS[attempt]);
+      });
     };
-    void flush().then((left) => { if (left > 0 && !cancelled) schedule(0); });
-    const online = () => { void flush(); };
+    run(0);
+    // Back online: start the schedule over (the queued chore uploads only now).
+    const online = () => { generation += 1; clear(); run(0); };
     window.addEventListener('online', online);
     return () => {
       cancelled = true;
-      timers.forEach((timer) => window.clearTimeout(timer));
+      clear();
       window.removeEventListener('online', online);
     };
   }, [uid]);
