@@ -42,7 +42,7 @@ import type { FoodType, PortionUnit } from '@/lib/pets/types';
 import type { QuickAddEntry } from '@/lib/shopping/items';
 import { addItemsToList } from '@/lib/shopping/add-items';
 import { shoppingAddOutcome, type ShoppingAddOutcome } from '@/lib/dashboard/quick-add';
-import { notifyAssignmentOnServer } from '@/lib/chores/complete-client';
+import { requestAssignmentNotice } from '@/lib/chores/complete-client';
 import { DEFAULT_SHOPPING_CATEGORIES, normalizeStoredCategories } from '@/lib/shopping-items';
 import { assigneeFields } from '@functions/shared/assignee';
 import { publicDisplayName } from '@/lib/member-directory';
@@ -307,13 +307,12 @@ export async function createOneTimeChore({
   batch.set(choreRef, chore);
   // Like the other quick-add writes: offline, the batch stays queued (it syncs on
   // reconnect) instead of waiting for a server acknowledgement that cannot come.
-  const committed = batch.commit();
   // No "new chore" notification for a chore you give yourself. For someone else, the
-  // server writes it once the chore has reached the server (HH-06), also after a queued
-  // write syncs; best effort.
-  if (assignee.uid !== viewer.uid) {
-    committed.then(() => notifyAssignmentOnServer(householdId, { kind: 'chore', choreId: choreRef.id })).catch(() => undefined);
-  }
+  // server writes it once the chore has reached the server (HH-06); the request is kept
+  // with the queued write, also across a reload while offline (notice-outbox.ts).
+  const notice = assignee.uid !== viewer.uid ? requestAssignmentNotice(viewer.uid, householdId, { kind: 'chore', choreId: choreRef.id }) : null;
+  const committed = batch.commit();
+  committed.then(() => notice?.flush(), () => notice?.cancel());
   const status = await awaitWriteUnlessOffline(committed, onLateError);
   return { choreId: choreRef.id, status };
 }
@@ -359,13 +358,12 @@ export async function createRepeatingChore({
     // CH-24: the creator manages it (edit, stop, delete) like a chore added in Chores.
     creatorUid: viewer.uid,
   });
+  // As in Chores: the notice is best effort and never undoes the chore. The server
+  // writes it once the template has reached the server (HH-06; a fixed id, so a retry
+  // never adds a second one); the request is kept until then (notice-outbox.ts).
+  const notice = assignee.uid !== viewer.uid ? requestAssignmentNotice(viewer.uid, householdId, { kind: 'template', templateId }) : null;
   const saved = setDoc(doc(templates, templateId), template);
-  if (assignee.uid !== viewer.uid) {
-    // As in Chores: the notice is best effort and never undoes the chore. The server
-    // writes it once the template has reached the server (HH-06; a fixed id, so a retry
-    // never adds a second one).
-    saved.then(() => notifyAssignmentOnServer(householdId, { kind: 'template', templateId })).catch(() => undefined);
-  }
+  saved.then(() => notice?.flush(), () => notice?.cancel());
   const status = await awaitWriteUnlessOffline(saved, onLateError);
 
   const user = auth.currentUser;

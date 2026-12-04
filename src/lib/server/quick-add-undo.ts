@@ -3,6 +3,7 @@ import 'server-only';
 import type { TxAuthorityCheck } from '@/lib/server/operation-context';
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import { choreUndoPlan, itemUndoPlan, type ItemUndo } from '@/lib/dashboard/quick-add-undo';
+import { oneTimeChoreNoticeId } from '@/lib/server/chore-assignment-notice';
 
 /**
  * Takes back quick-add shopping entries (QA-9), each in its own transaction so one
@@ -71,8 +72,14 @@ export async function undoQuickAddChoreOnServer(
       updatedMs: snapshot.updateTime?.toMillis() ?? null,
     }, input.uid, input.nowMs ?? Date.now());
     if (plan.action !== 'delete') return false;
+    // The assignment notice the server writes (HH-06), read by its id inside this transaction:
+    // a notice created concurrently is either seen here and deleted, or its own transaction
+    // finds the chore gone and writes nothing.
+    const noticeId = oneTimeChoreNoticeId(input.choreId, data);
+    const pending = noticeId ? await transaction.get(household.collection('notifications').doc(noticeId)) : null;
     transaction.delete(ref);
     for (const notice of notices.docs) transaction.delete(notice.ref);
+    if (pending?.exists && !notices.docs.some((notice) => notice.id === pending.id)) transaction.delete(pending.ref);
     return true;
   });
 }

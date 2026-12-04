@@ -1,0 +1,90 @@
+/**
+ * "New chore assigned" requests that must survive the page (audit 3 HH-06). The server writes
+ * the notice once the chore has reached it (`notifyChoreAssignment`); a chore saved offline
+ * syncs from Firestore's persisted queue only when HomeHub is opened again on that device, so
+ * the request is kept in `localStorage` with it and sent then: right after the save settles,
+ * when the app starts, and when the device comes back online. The server's check and its fixed
+ * notice ids make a resend harmless. A request is dropped once the server answered it (sent, a
+ * duplicate, skipped or refused) or after `OUTBOX_MAX_AGE_MS`; "not found" (the chore has not
+ * synced yet) and failures keep it for the next try.
+ */
+import type { AssignmentNoticeSource } from './complete-client';
+
+export const OUTBOX_KEY = 'homehub.assignmentNotices';
+export const OUTBOX_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+export const OUTBOX_MAX_ENTRIES = 50;
+
+export type OutboxEntry = { key: string; uid: string; householdId: string; source: AssignmentNoticeSource; at: number };
+export type SendOutcome = 'done' | 'retry';
+type Storage = Pick<globalThis.Storage, 'getItem' | 'setItem'>;
+
+const storageOrNull = (): Storage | null => {
+  try {
+    return typeof window === 'undefined' ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+};
+
+const keyOf = (householdId: string, source: AssignmentNoticeSource) => JSON.stringify([householdId, source]);
+
+export function readOutbox(storage: Storage | null = storageOrNull()): OutboxEntry[] {
+  try {
+    const parsed: unknown = JSON.parse(storage?.getItem(OUTBOX_KEY) ?? '[]');
+    return Array.isArray(parsed) ? parsed.filter((entry): entry is OutboxEntry => Boolean(entry) && typeof entry === 'object'
+      && typeof entry.key === 'string' && typeof entry.uid === 'string' && typeof entry.householdId === 'string'
+      && typeof entry.at === 'number' && Boolean(entry.source) && typeof entry.source === 'object') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeOutbox(entries: OutboxEntry[], storage: Storage | null) {
+  try {
+    storage?.setItem(OUTBOX_KEY, JSON.stringify(entries.slice(-OUTBOX_MAX_ENTRIES)));
+  } catch {
+    // Storage full or blocked: the request still goes out from this page while it is open.
+  }
+}
+
+/** Keeps a request before the save is even sent, so it outlives the page with the queued write. */
+export function enqueueAssignmentNotice(uid: string, householdId: string, source: AssignmentNoticeSource, nowMs = Date.now(), storage: Storage | null = storageOrNull()): void {
+  const key = keyOf(householdId, source);
+  const entries = readOutbox(storage).filter((entry) => entry.key !== key);
+  writeOutbox([...entries, { key, uid, householdId, source, at: nowMs }], storage);
+}
+
+/** Forgets a request whose save failed (nothing to announce). */
+export function dropAssignmentNotice(householdId: string, source: AssignmentNoticeSource, storage: Storage | null = storageOrNull()): void {
+  const key = keyOf(householdId, source);
+  writeOutbox(readOutbox(storage).filter((entry) => entry.key !== key), storage);
+}
+
+let flushing: Promise<void> | null = null;
+
+/**
+ * Sends this person's waiting requests, one at a time. Only one flush runs at a time; a call
+ * while one runs waits for it. Returns how many are still waiting for this person.
+ */
+export async function flushAssignmentNotices(
+  uid: string,
+  send: (householdId: string, source: AssignmentNoticeSource) => Promise<SendOutcome>,
+  nowMs = Date.now(),
+  storage: Storage | null = storageOrNull(),
+): Promise<number> {
+  while (flushing) await flushing;
+  let release!: () => void;
+  flushing = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    for (const entry of readOutbox(storage)) {
+      if (entry.uid !== uid) continue;
+      const expired = nowMs - entry.at > OUTBOX_MAX_AGE_MS;
+      const outcome = expired ? 'done' : await send(entry.householdId, entry.source).catch((): SendOutcome => 'retry');
+      if (outcome === 'done') writeOutbox(readOutbox(storage).filter((other) => other.key !== entry.key), storage);
+    }
+    return readOutbox(storage).filter((entry) => entry.uid === uid).length;
+  } finally {
+    flushing = null;
+    release();
+  }
+}

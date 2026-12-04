@@ -1,6 +1,6 @@
 import 'server-only';
 
-import type { Firestore, Transaction } from 'firebase-admin/firestore';
+import type { DocumentReference, DocumentSnapshot, Firestore, Transaction } from 'firebase-admin/firestore';
 import { buildNotificationDocument } from '@/lib/notifications';
 import { checkRateBudgets, type RateBudget } from '@/lib/server/rate-budget';
 import type { TxAuthorityCheck } from '@/lib/server/operation-context';
@@ -28,13 +28,22 @@ export const memberNoticeBudgets = (householdId: string, senderUid: string, reci
 };
 
 export type NoticeFields = Omit<Parameters<typeof buildNotificationDocument>[0], 'householdId' | 'createdBy'>;
-export type CreateNoticeOutcome = 'created' | 'duplicate' | 'rate_limited';
+export type CreateNoticeOutcome = 'created' | 'duplicate' | 'rate_limited' | 'source_changed';
+
+/**
+ * What the notice is about, re-read inside the creating transaction: when `stillValid` is false
+ * (the chore was undone, completed or reassigned meanwhile) nothing is written. Anything that
+ * removes the source and its notice in one transaction (quick-add Undo reads the notice by id)
+ * is then ordered with this one, so a notice never outlives what it announces.
+ */
+export type NoticeSource = { refs: DocumentReference[]; stillValid: (snaps: DocumentSnapshot[]) => boolean };
 
 /**
  * The shared way the server creates a notice (audit 3 EH-25, HH-06). One transaction:
  * - `authorize` (HH-03) runs first, so a sender who lost access meanwhile writes nothing;
  * - a notice whose id already exists is a duplicate: nothing is written, no budget spent,
  *   and no second push (the push trigger runs on create only);
+ * - its `source`, re-read here, must still hold (`source_changed` otherwise, nothing written);
  * - a member's notice is charged to `memberNoticeBudgets`; a full budget writes nothing;
  * - the notice is created with `create`, never overwritten.
  * The caller decides who may receive it (HH-05) and composes its text from stored data,
@@ -42,13 +51,15 @@ export type CreateNoticeOutcome = 'created' | 'duplicate' | 'rate_limited';
  */
 export async function createNoticeAs(
   db: Firestore,
-  input: { householdId: string; id: string; sender: NoticeSender; notice: NoticeFields; authorize?: TxAuthorityCheck },
+  input: { householdId: string; id: string; sender: NoticeSender; notice: NoticeFields; source?: NoticeSource; authorize?: TxAuthorityCheck },
   nowMs: number = Date.now(),
 ): Promise<CreateNoticeOutcome> {
   const ref = db.collection('households').doc(input.householdId).collection('notifications').doc(input.id);
   return db.runTransaction(async (tx: Transaction) => {
     await input.authorize?.(tx);
-    if ((await tx.get(ref)).exists) return 'duplicate';
+    const [existing, ...sources] = await tx.getAll(ref, ...(input.source?.refs ?? []));
+    if (existing.exists) return 'duplicate';
+    if (input.source && !input.source.stillValid(sources)) return 'source_changed';
     const budget = await checkRateBudgets(tx, db, memberNoticeBudgets(input.householdId, input.sender.uid, input.notice.targetUser?.uid), nowMs);
     if (!budget.ok) return 'rate_limited';
     budget.record();

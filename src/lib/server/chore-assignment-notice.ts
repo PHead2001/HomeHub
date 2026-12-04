@@ -4,7 +4,7 @@ import { format } from 'date-fns';
 import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import { assignmentNotificationId, getDeterministicNotificationId } from '@/lib/notifications';
 import { resolveMemberAuthority } from '@/lib/member-authority';
-import { createNoticeAs, type CreateNoticeOutcome, type NoticeFields } from '@/lib/server/notices';
+import { createNoticeAs, type CreateNoticeOutcome, type NoticeFields, type NoticeSource } from '@/lib/server/notices';
 import type { TxAuthorityCheck } from '@/lib/server/operation-context';
 import { assigneeEmailOf, assigneeUidOf } from '../../../functions/src/shared/assignee';
 import type { HouseholdPermission } from '@/lib/types';
@@ -63,6 +63,18 @@ const dueText = (data: Record<string, unknown>): string | null => {
   return original ?? fromDue;
 };
 
+/** The deterministic id of a one-time chore's assignment notice (the id the pages always used). */
+export const oneTimeChoreNoticeId = (choreId: string, data: Record<string, unknown>): string | null => {
+  const recipient = assigneeOf(data);
+  const day = dueText(data);
+  if (!recipient || !day) return null;
+  return getDeterministicNotificationId({ sourceType: 'chore-assignment', sourceId: choreId, stateKey: `assigned|${day}|${recipient}` });
+};
+
+/** Still the open chore or repeating chore of `recipient` the notice announces. */
+const stillAssigned = (recipient: string, mustBeOpen: boolean) => (snaps: DocumentSnapshot[]) => snaps.every((snap) =>
+  snap.exists && assigneeOf(snap.data() ?? {}) === recipient && !(mustBeOpen && snap.get('isCompleted') === true));
+
 const taskOf = (snap: DocumentSnapshot) => {
   const task = snap.get('task');
   return typeof task === 'string' && task.trim() ? task.trim().slice(0, 200) : 'a chore';
@@ -82,13 +94,14 @@ export async function notifyChoreAssignmentAs(
     const member = await house.collection('members').doc(uid).get();
     return Boolean(resolveMemberAuthority(uid, member.data(), nowMs)?.permissions['chores.view']);
   };
-  const create = async (id: string, recipient: string, notice: Omit<NoticeFields, 'targetUser' | 'category' | 'deepLink' | 'sourceType'>): Promise<ChoreAssignmentNoticeOutcome> => {
+  const create = async (id: string, recipient: string, source: NoticeSource, notice: Omit<NoticeFields, 'targetUser' | 'category' | 'deepLink' | 'sourceType'>): Promise<ChoreAssignmentNoticeOutcome> => {
     if (!(await recipientMaySee(recipient))) return { status: 'skipped', reason: 'recipient-cannot-see' };
     const status = await createNoticeAs(db, {
       householdId,
       id,
       sender: { kind: 'member', uid: caller.uid },
       authorize: caller.authorize,
+      source,
       notice: { ...notice, category: 'chores', deepLink: '/chores', sourceType: 'chore-assignment', targetUser: { uid: recipient } },
     }, nowMs);
     return { status };
@@ -107,7 +120,7 @@ export async function notifyChoreAssignmentAs(
     const day = dueText(data);
     if (!day) return { status: 'refused', reason: 'invalid' };
     const stateKey = `assigned|${day}|${recipient}`;
-    return create(getDeterministicNotificationId({ sourceType: 'chore-assignment', sourceId: chore.id, stateKey }), recipient, {
+    return create(getDeterministicNotificationId({ sourceType: 'chore-assignment', sourceId: chore.id, stateKey }), recipient, { refs: [chore.ref], stillValid: stillAssigned(recipient, true) }, {
       title: 'New chore assigned',
       message: `You have a new chore: ${taskOf(chore)}. Due ${format(new Date(`${day}T12:00:00`), 'MMM d, yyyy')}.`,
       sourceId: chore.id,
@@ -123,7 +136,7 @@ export async function notifyChoreAssignmentAs(
     const recipient = assigneeOf(data);
     if (!recipient) return { status: 'skipped', reason: 'unassigned' };
     if (recipient === caller.uid) return { status: 'skipped', reason: 'self' };
-    return create(assignmentNotificationId(template.id, recipient), recipient, {
+    return create(assignmentNotificationId(template.id, recipient), recipient, { refs: [template.ref], stillValid: stillAssigned(recipient, false) }, {
       title: 'New chore assigned',
       message: `You have a new repeating chore: ${taskOf(template)}.`,
       sourceId: template.id,
@@ -150,7 +163,7 @@ export async function notifyChoreAssignmentAs(
     if (added.empty) return { status: 'refused', reason: 'not-assigned' };
   }
   const sourceId = source.templateIds.join(',');
-  return create(assignmentNotificationId(sourceId, recipient, source.assignmentId), recipient, {
+  return create(assignmentNotificationId(sourceId, recipient, source.assignmentId), recipient, { refs: templates.map((template) => template.ref), stillValid: (snaps) => snaps.every((snap) => snap.exists) }, {
     title: templates.length > 1 ? 'New chores assigned' : 'New chore assigned',
     message: templates.length > 1 ? `You have been assigned ${templates.length} new chores.` : `You have a new chore: ${taskOf(templates[0])}.`,
     sourceId,

@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import {
+  OUTBOX_KEY,
+  OUTBOX_MAX_AGE_MS,
+  dropAssignmentNotice,
+  enqueueAssignmentNotice,
+  flushAssignmentNotices,
+  readOutbox,
+  type SendOutcome,
+} from '../../src/lib/chores/notice-outbox';
+
+// Audit 3 HH-06: "New chore assigned" requests outlive the page with an offline save.
+const memoryStorage = () => {
+  const data = new Map<string, string>();
+  return { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); }, data };
+};
+const chore = (choreId: string) => ({ kind: 'chore' as const, choreId });
+
+describe('assignment notice outbox', () => {
+  test('a request is kept until the server answers it; "not synced yet" keeps it', async () => {
+    const storage = memoryStorage();
+    enqueueAssignmentNotice('alex', 'h1', chore('c1'), 1_000, storage);
+    enqueueAssignmentNotice('alex', 'h1', chore('c1'), 2_000, storage);
+    assert.equal(readOutbox(storage).length, 1, 'the same request is kept once');
+    const sent: string[] = [];
+    const retry = async (): Promise<SendOutcome> => { sent.push('retry'); return 'retry'; };
+    assert.equal(await flushAssignmentNotices('alex', retry, 3_000, storage), 1);
+    const done = async (householdId: string, source: { kind: string }): Promise<SendOutcome> => { sent.push(`${householdId}:${source.kind}`); return 'done'; };
+    assert.equal(await flushAssignmentNotices('alex', done, 4_000, storage), 0);
+    assert.deepEqual(sent, ['retry', 'h1:chore']);
+  });
+
+  test('only the signed-in person\'s requests are sent; old ones are dropped unsent', async () => {
+    const storage = memoryStorage();
+    enqueueAssignmentNotice('alex', 'h1', chore('mine'), 0, storage);
+    enqueueAssignmentNotice('sam', 'h1', chore('theirs'), 0, storage);
+    enqueueAssignmentNotice('alex', 'h1', chore('recent'), OUTBOX_MAX_AGE_MS, storage);
+    const sent: string[] = [];
+    const send = async (_h: string, source: { kind: string; choreId?: string }): Promise<SendOutcome> => { sent.push(source.choreId!); return 'done'; };
+    await flushAssignmentNotices('alex', send, OUTBOX_MAX_AGE_MS + 1, storage);
+    assert.deepEqual(sent, ['recent']);
+    assert.deepEqual(readOutbox(storage).map((entry) => entry.uid), ['sam']);
+  });
+
+  test('a failed save drops its request; a throwing send keeps it; bad storage is ignored', async () => {
+    const storage = memoryStorage();
+    enqueueAssignmentNotice('alex', 'h1', chore('c1'), 0, storage);
+    dropAssignmentNotice('h1', chore('c1'), storage);
+    assert.equal(readOutbox(storage).length, 0);
+    enqueueAssignmentNotice('alex', 'h1', chore('c2'), 0, storage);
+    assert.equal(await flushAssignmentNotices('alex', async () => { throw new Error('network'); }, 1, storage), 1);
+    storage.setItem(OUTBOX_KEY, '{not json');
+    assert.deepEqual(readOutbox(storage), []);
+    storage.setItem(OUTBOX_KEY, JSON.stringify([{ key: 'x' }, null, 3]));
+    assert.deepEqual(readOutbox(storage), []);
+    assert.equal(await flushAssignmentNotices('alex', async () => 'done', 1, null), 0);
+  });
+
+  test('flushes never overlap', async () => {
+    const storage = memoryStorage();
+    enqueueAssignmentNotice('alex', 'h1', chore('c1'), 0, storage);
+    let active = 0;
+    let most = 0;
+    const send = async (): Promise<SendOutcome> => {
+      active += 1; most = Math.max(most, active);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      active -= 1;
+      return 'retry';
+    };
+    await Promise.all([flushAssignmentNotices('alex', send, 1, storage), flushAssignmentNotices('alex', send, 1, storage)]);
+    assert.equal(most, 1);
+  });
+});

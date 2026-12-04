@@ -11,6 +11,7 @@
 import { completeChores, notifyChoreAssignment, reopenChore, reviewChoreProof, submitChoreProof, undoChoreCompletion } from '@/app/chores/actions';
 import type { ReviewOutcome, SubmitOutcome } from './proof';
 import { auth } from '@/lib/firebase';
+import { dropAssignmentNotice, enqueueAssignmentNotice, flushAssignmentNotices } from './notice-outbox';
 import { MAX_COMPLETION_BATCH, type ChoreCompletionOutcome, type CompletionRecord, type ReopenOutcome, type SubTaskRestore, type UndoOutcome } from './completion';
 import type { ChoreRecord } from './dates';
 
@@ -83,13 +84,24 @@ export type AssignmentNoticeSource =
   | { kind: 'assignment'; templateIds: string[]; targetUid: string; assignmentId: string };
 
 /**
- * Asks the server to send the "New chore assigned" notice for a chore this device just saved
- * (the server composes and rate limits it; clients no longer write notices). Best effort: a
- * failure is logged and never undoes the chore.
+ * Asks the server to send the "New chore assigned" notice for a chore this device saved (the
+ * server composes and rate limits it; clients no longer write notices). `retry` when it could
+ * not be answered yet: offline, a failure, or the chore has not reached the server
+ * (`notice-outbox.ts` keeps the request). Never undoes the chore.
  */
-export async function notifyAssignmentOnServer(householdId: string, source: AssignmentNoticeSource): Promise<void> {
+export async function notifyAssignmentOnServer(householdId: string, source: AssignmentNoticeSource): Promise<'done' | 'retry'> {
   const result = await call(householdId, context => notifyChoreAssignment({ ...context, source }));
-  if (!result.ok) console.warn('Chore saved, but the notification was not sent:', result.reason);
+  if (!result.ok) return result.reason === 'forbidden' || result.reason === 'signed-out' ? 'done' : 'retry';
+  return result.data.status === 'refused' && result.data.reason === 'missing' ? 'retry' : 'done';
+}
+
+/** Keeps the request (it outlives the page with an offline save) and sends what is waiting. */
+export function requestAssignmentNotice(uid: string, householdId: string, source: AssignmentNoticeSource): { flush: () => void; cancel: () => void } {
+  enqueueAssignmentNotice(uid, householdId, source);
+  return {
+    flush: () => { void flushAssignmentNotices(uid, notifyAssignmentOnServer); },
+    cancel: () => dropAssignmentNotice(householdId, source),
+  };
 }
 
 /** The local fields of a completed chore, from what the server recorded. */

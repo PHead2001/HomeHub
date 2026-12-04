@@ -3,6 +3,7 @@ import { after, beforeEach, describe, test } from 'node:test';
 import { adminDb } from '../../src/lib/server/firebase-admin';
 import { MEMBER_NOTICE_BUDGETS, createNoticeAs, memberNoticeBudgets } from '../../src/lib/server/notices';
 import { notifyChoreAssignmentAs, parseAssignmentSource } from '../../src/lib/server/chore-assignment-notice';
+import { undoQuickAddChoreOnServer } from '../../src/lib/server/quick-add-undo';
 import { assignmentNotificationId, getDeterministicNotificationId } from '../../src/lib/notifications';
 
 // Audit 3 HH-06: notices are created by the server, deduplicated by id, and what members
@@ -141,5 +142,41 @@ describe('notifyChoreAssignmentAs (the server composes and checks every notice)'
     assert.equal(parseAssignmentSource({ kind: 'assignment', templateIds: Array.from({ length: 51 }, (_, i) => `t${i}`), targetUid: 'u', assignmentId: 'x' }), null);
     assert.equal(parseAssignmentSource({ kind: 'broadcast', message: 'hi' }), null);
     assert.deepEqual(parseAssignmentSource({ kind: 'template', templateId: 't1', extra: 1 }), { kind: 'template', templateId: 't1' });
+  });
+
+  test('a notice is never written for a chore undone, completed or reassigned meanwhile', async () => {
+    const ref = house.collection('chores').doc('gone');
+    await chore('gone', {});
+    const input = { householdId: HOUSE, id: 'race-1', sender: { kind: 'member' as const, uid: owner.uid }, notice: { category: 'chores' as const, message: 'M', targetUser: { uid: 'nt-member' } } };
+    await ref.delete();
+    assert.equal(await createNoticeAs(adminDb, { ...input, source: { refs: [ref], stillValid: (snaps) => snaps.every((s) => s.exists) } }), 'source_changed');
+    assert.equal((await notices().doc('race-1').get()).exists, false);
+  });
+
+  test('quick-add Undo takes back the server-written notice with the chore, in one transaction', async () => {
+    await chore('qa1', {});
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'chore', choreId: 'qa1' }), { status: 'created' });
+    const id = getDeterministicNotificationId({ sourceType: 'chore-assignment', sourceId: 'qa1', stateKey: 'assigned|2026-08-04|nt-member' });
+    assert.equal((await notices().doc(id).get()).exists, true);
+    assert.equal(await undoQuickAddChoreOnServer(adminDb, { householdId: HOUSE, uid: owner.uid, choreId: 'qa1' }), true);
+    assert.equal((await notices().doc(id).get()).exists, false);
+    assert.equal((await house.collection('chores').doc('qa1').get()).exists, false);
+    // A request that arrives after the Undo finds nothing to announce.
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'chore', choreId: 'qa1' }), { status: 'refused', reason: 'missing' });
+  });
+
+  test('concurrent notice and Undo: never a notice without its chore', async () => {
+    for (let i = 0; i < 5; i += 1) {
+      const choreId = `race-${i}`;
+      await chore(choreId, {});
+      await Promise.all([
+        notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'chore', choreId }).catch(() => null),
+        undoQuickAddChoreOnServer(adminDb, { householdId: HOUSE, uid: owner.uid, choreId }),
+      ]);
+      const choreExists = (await house.collection('chores').doc(choreId).get()).exists;
+      const id = getDeterministicNotificationId({ sourceType: 'chore-assignment', sourceId: choreId, stateKey: 'assigned|2026-08-04|nt-member' });
+      const noticeExists = (await notices().doc(id).get()).exists;
+      assert.ok(choreExists || !noticeExists, `notice left for undone chore ${choreId}`);
+    }
   });
 });
