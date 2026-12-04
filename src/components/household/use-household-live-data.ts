@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Timestamp, collection, doc, limit, onSnapshot, orderBy, query, where, type Query, type Unsubscribe } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { inviteDateToIso } from '@/lib/invite-codes';
+import { listedMembersQuery } from '@/lib/household/listed-members';
 import type { AuditLog, HouseholdMember, InviteCode } from '@/lib/types';
 import { withContactEmails } from '@functions/shared/member-contact';
 import { AUDIT_PAGE_SIZE, INVITE_LIST_LIMIT, choreStatsByMember, mergeInviteLists, unexpiredInviteCutoffMs, mergeChoresById, sortMembers, startOfNextWeek, startOfWeek, type ChoreLike, type MemberChoreStats } from './household-model';
@@ -100,8 +101,10 @@ export function useHouseholdLiveData({ householdId: requestedHouseholdId, enable
     if (!householdId) return;
     const stops: Unsubscribe[] = [];
     // The household document (live name) comes from the auth context's own listener.
+    // HH-07: pending applicants (role newuser) only for holders of household.manageMembers;
+    // everyone else lists approved members only (the rules refuse them anything wider).
     stops.push(onSnapshot(
-      collection(db, 'households', householdId, 'members'),
+      canManageMembers ? collection(db, 'households', householdId, 'members') : listedMembersQuery(db, householdId),
       (snapshot) => {
         setRawMembers(snapshot.docs.map((d) => ({ ...d.data(), uid: d.id }) as HouseholdMember));
         setMembersFailed(false);
@@ -113,7 +116,7 @@ export function useHouseholdLiveData({ householdId: requestedHouseholdId, enable
       },
     ));
     return () => stops.forEach((stop) => stop());
-  }, [householdId]);
+  }, [householdId, canManageMembers]);
 
   useEffect(() => {
     if (!householdId || !canListInvites) return;

@@ -16,6 +16,7 @@ import { ChevronLeft, ChevronRight, Gift, Loader2, Share2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { db } from '@/lib/firebase';
+import { householdCollectionQuery } from '@/lib/household/listed-members';
 import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { DURATION, EASE } from '@/lib/motion';
@@ -138,7 +139,7 @@ export function HomeWrapped() {
       }));
       if (permissions['chores.view']) {
         // Member names label the champion; scores are grouped by uid (see summarizeChores).
-        const members = await getDocs(base('members')).catch(() => null);
+        const members = await getDocs(householdCollectionQuery(base('members'))).catch(() => null);
         const names = new Map((members?.docs ?? []).flatMap((member) => {
           const data = member.data() as { displayName?: unknown };
           return typeof data.displayName === 'string' ? [[member.id, data.displayName] as const] : [];

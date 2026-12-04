@@ -34,6 +34,7 @@ import {
   Timestamp,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { householdCollectionQuery } from '@/lib/household/listed-members';
 import { useDashboardScope } from './dashboard-scope';
 import { TABLET_DENIED_RECOVERY_MS } from '@/lib/devices/tablet-listener';
 import { householdDayStart, householdDayZone, useHouseholdToday } from '@/lib/household-day';
@@ -288,9 +289,9 @@ export function useDashboardData(enabled = true, options: { sections?: boolean }
       'chores.doneLegacy': () => watchQuery('chores.doneLegacy', 'chores', query(base('chores'), where('completedAt', '>=', dayStartIso)), (s, r) => ({ ...r, doneToday: docs(s) })),
       // Streaks (H22/H06): every retained completion and the approved members, as the Chores page reads them.
       'streaks.completed': () => watchQuery('streaks.completed', STREAKS_FAILURE, query(base('chores'), where('isCompleted', '==', true)), (s, r) => ({ ...r, completedChores: docs(s) })),
-      'streaks.members': () => watchQuery('streaks.members', STREAKS_FAILURE, query(base('members')), (s, r) => ({ ...r, members: docs(s) })),
+      'streaks.members': () => watchQuery('streaks.members', STREAKS_FAILURE, householdCollectionQuery(base('members')), (s, r) => ({ ...r, members: docs(s) })),
       // The same query as streaks.members (the SDK shares one watch); kept apart so the greeting needs no Chores access.
-      'birthdays.members': () => watchQuery('birthdays.members', BIRTHDAYS_FAILURE, query(base('members')), (s, r) => ({ ...r, birthdayMembers: docs(s) })),
+      'birthdays.members': () => watchQuery('birthdays.members', BIRTHDAYS_FAILURE, householdCollectionQuery(base('members')), (s, r) => ({ ...r, birthdayMembers: docs(s) })),
       // CH-7 expired missed days (stats/missed-recent): they still break fair streaks (CH-19).
       'streaks.missed': () => watch<DocumentSnapshot<DocumentData>>(
         'streaks.missed',

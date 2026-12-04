@@ -42,6 +42,7 @@ import {
   type SessionSignal,
 } from '@/lib/devices/device-session';
 import { deleteDeviceDatabase } from '@/lib/devices/device-store';
+import { LISTED_MEMBER_ROLES } from '@/lib/household/listed-member-roles';
 import { tabletListener, TABLET_DENIED_RECOVERY_MS } from '@/lib/devices/tablet-listener';
 import { setPetListenerRecovery } from '@/lib/pets/live-listener';
 import type { DocumentSnapshot, QuerySnapshot } from 'firebase/firestore';
@@ -310,7 +311,8 @@ function TabletRuntime({ householdId, deviceId, generation }: { householdId: str
         },
       ).stop);
       stops.current.push(tabletListener<QuerySnapshot>(
-        (next, error) => onSnapshot(collection(db, 'households', householdId, 'members'), { includeMetadataChanges: true }, next, error),
+        // HH-07: a tablet never lists pending applicants.
+        (next, error) => onSnapshot(fs.query(collection(db, 'households', householdId, 'members'), fs.where('role', 'in', [...LISTED_MEMBER_ROLES])), { includeMetadataChanges: true }, next, error),
         {
           confirmed: fromServer,
           next: (snapshot) => {
