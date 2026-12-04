@@ -212,8 +212,11 @@ describe('workflow policy (HH-08)', () => {
   });
 
   test('local actions must live under .github/actions', () => {
-    const problems = check('x.yml', pr(checkout + '      - uses: ./tools/my-action\n'));
-    assert.ok(problems.some(p => /outside \.github\/actions/.test(p)), problems.join('\n'));
+    for (const local of ['./tools/my-action', './.github/actions/../../tools/my-action', './.github/actions/../x']) {
+      const problems = check('x.yml', pr(checkout + `      - uses: ${local}\n`));
+      assert.ok(problems.some(p => /outside \.github\/actions/.test(p)), local);
+    }
+    assert.deepEqual(check('x.yml', pr(checkout + '      - uses: ./.github/actions/setup\n')), []);
   });
 
   test('a file that is not valid YAML fails', () => {

@@ -16,7 +16,7 @@
 // Files are parsed with the yaml package, so quoting, flow style, anchors and multi-line values
 // read the way GitHub reads them; a shape the policy doesn't recognise fails rather than passes.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parse } from 'yaml';
 
@@ -65,7 +65,8 @@ const checkUses = (path, ref, problems, where) => {
   }
   if (ref.startsWith('./')) {
     // Local actions must live where this policy scans them.
-    if (!ref.startsWith('./.github/actions/') && !ref.startsWith('./.github/workflows/')) {
+    const resolved = posix.normalize(ref);
+    if (!resolved.startsWith('.github/actions/') && !resolved.startsWith('.github/workflows/')) {
       problems.push(`${path}: ${where}: local action ${ref} is outside .github/actions, so the policy can't check it`);
     }
     return;
