@@ -84,6 +84,16 @@ describe('tablet guest passes (HO-24, WT-21)', () => {
     assert.throws(() => checkActorEligible('acct-guest', { exists: true, data: () => ({ role: 'guest', status: 'active' }) } as unknown as FirebaseFirestore.DocumentSnapshot));
   });
 
+  test('the gate judges a pass by the operation\'s own instant, not the wall clock (audit 3 EH-15)', () => {
+    const ended = Date.now() - 60_000;
+    const snap = { exists: true, data: () => ({ role: 'guest', kind: 'identity', status: 'active', accessUntil: Timestamp.fromMillis(ended) }) } as unknown as FirebaseFirestore.DocumentSnapshot;
+    const id = 'guest_' + 'a'.repeat(20);
+    // Before the pass ended (an injected instant): eligible, though the wall clock is past it.
+    assert.equal(checkActorEligible(id, snap, ended - 1000).role, 'guest');
+    // At or after it: refused.
+    assert.throws(() => checkActorEligible(id, snap, ended + 1000), /actor_inactive/);
+  });
+
   test('"Who\'s here?" lists a running pass after the family and drops it when it ends', () => {
     const at = NOW.getTime();
     const roster = rosterFrom([

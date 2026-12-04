@@ -287,7 +287,7 @@ export const checkActorEligible = (actorUid: unknown, member: FirebaseFirestore.
   // A guest pass (tablet or account) ends at `accessUntil` (HO-14, WT-21).
   // The caller's instant (EH-15: one clock per operation, injectable in tests).
   if (guestPassEnded(data, nowMs)) throw new DeviceActionError('actor_inactive');
-  if (!memberIsCurrent(data) || !ELIGIBLE_ROLES.includes(data.role)) throw new DeviceActionError('actor_inactive');
+  if (!memberIsCurrent(data, nowMs) || !ELIGIBLE_ROLES.includes(data.role)) throw new DeviceActionError('actor_inactive');
   const role = data.role as DeviceActor['role'];
   return {
     uid: actorUid,
