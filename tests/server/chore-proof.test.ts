@@ -346,4 +346,35 @@ describe('photo proof for kids (CH-30)', () => {
     assert.equal((await tickets().get()).size, 0);
     assert.equal(await sweepExpiredProofUploads(adminDb, null, HOUSE, new Date()), 0);
   });
+
+  test('HH-12: a late send and the sweep never leave a waiting proof without its photo', async () => {
+    const sweepBucket: ProofSweepBucket = {
+      getFiles: async () => [[], null],
+      file: (name: string) => ({ delete: async () => { deleted.push(name); files.delete(name); } }),
+    };
+    const later = new Date(Date.now() + 11 * 60 * 1000);
+    // The send first: its ticket is used up, so the sweep leaves the photo alone.
+    const sentFirst = await upload('dishes-day');
+    assert.equal((await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: sentFirst }, SENT)).status, 'pending');
+    assert.equal(await sweepExpiredProofUploads(adminDb, sweepBucket, HOUSE, later), 0);
+    assert.equal(files.has(sentFirst), true);
+    await reviewChoreProofAs(adminDb, bucket, HOUSE, parent, { choreId: 'dishes-day', approve: false, photoPath: sentFirst });
+    // The sweep first: the ticket is claimed, so the late send is refused and nothing waits.
+    const sweptFirst = await upload('dishes-day');
+    assert.equal(await sweepExpiredProofUploads(adminDb, sweepBucket, HOUSE, later), 1);
+    assert.equal(files.has(sweptFirst), false);
+    assert.equal((await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: sweptFirst }, SENT)).status, 'refused');
+    assert.notEqual((await read('dishes-day')).proof?.status, 'pending');
+    // Both at once, a few times: a waiting proof always has its photo.
+    for (let i = 0; i < 4; i += 1) {
+      await chores().doc('dishes-day').update({ proof: null });
+      const raced = await upload('dishes-day');
+      await Promise.all([
+        submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: raced }, SENT).catch(() => null),
+        sweepExpiredProofUploads(adminDb, sweepBucket, HOUSE, later),
+      ]);
+      const proof = (await read('dishes-day')).proof;
+      if (proof?.status === 'pending') assert.equal(files.has(proof.photoPath), true, 'the waiting photo is there');
+    }
+  });
 });

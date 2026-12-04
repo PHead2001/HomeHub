@@ -108,9 +108,10 @@ const sweepPage = async (
 };
 
 /**
- * Audit 3 HH-12: upload tickets that expired without a send. Each one's
- * upload (if it was made) is deleted, unless a chore holds it as its waiting
- * proof, and then the ticket. At most PROOF_SWEEP_LIMIT tickets a run; the
+ * Audit 3 HH-12: upload tickets that expired without a send. Each one is
+ * claimed (deleted) in a transaction first, so a late send can no longer use
+ * it, then its upload (if it was made) is deleted unless a chore holds it as
+ * its waiting proof. At most PROOF_SWEEP_LIMIT tickets a run; the
  * next run continues.
  * @param {Firestore} db Firestore (Admin SDK).
  * @param {ProofSweepBucket | null} bucket Storage bucket (null: skipped).
@@ -132,8 +133,21 @@ export const sweepExpiredProofUploads = async (
     .get();
   let removed = 0;
   for (const ticket of expired.docs) {
-    const path = ticket.get("path");
-    const choreId = ticket.get("choreId");
+    // Claim the ticket first, in a transaction: a send commits only while its
+    // ticket exists (src/lib/server/chore-proof.ts), so either that send went
+    // through and the ticket is gone (nothing to do here), or it can no
+    // longer make this upload a waiting proof.
+    const claimed = await db.runTransaction(async (tx) => {
+      const fresh = await tx.get(ticket.ref);
+      const expiresAt = fresh.get("expiresAt");
+      if (!fresh.exists || !(expiresAt?.toMillis?.() < now.getTime())) {
+        return null;
+      }
+      tx.delete(fresh.ref);
+      return {path: fresh.get("path"), choreId: fresh.get("choreId")};
+    });
+    if (!claimed) continue;
+    const {path, choreId} = claimed;
     if (typeof path === "string" &&
       path.startsWith(proofPhotoPrefix(householdId))) {
       const chore = typeof choreId === "string" && choreId ?
@@ -142,7 +156,6 @@ export const sweepExpiredProofUploads = async (
         await bucket.file(path).delete({ignoreNotFound: true});
       }
     }
-    await ticket.ref.delete();
     removed++;
   }
   return removed;
