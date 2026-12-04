@@ -131,8 +131,8 @@ describe('workflow policy (HH-08)', () => {
 
   test('id-token on a push to any branch but main fails', () => {
     const problems = check('d.yml', deploy('on:\n  push:\n    branches:\n      - "**"\n'));
-    assert.ok(problems.some(p => /not limited to main/.test(p)), problems.join('\n'));
-    assert.ok(check('d.yml', deploy('on:\n  push:\n')).some(p => /not limited to main/.test(p)));
+    assert.ok(problems.some(p => /not limited to the main branch/.test(p)), problems.join('\n'));
+    assert.ok(check('d.yml', deploy('on:\n  push:\n')).some(p => /not limited to the main branch/.test(p)));
   });
 
   test('inline permission maps are read, and an unreadable form fails', () => {
@@ -140,11 +140,11 @@ describe('workflow policy (HH-08)', () => {
     assert.ok(top.some(p => /not the whole workflow/.test(p)), top.join('\n'));
     const job = check('d.yml', deploy('on:\n  push:\n    branches:\n      - untrusted\n', '    permissions: { id-token: write }\n'));
     assert.ok(job.some(p => /without environment: production/.test(p)), job.join('\n'));
-    assert.ok(job.some(p => /not limited to main/.test(p)), job.join('\n'));
+    assert.ok(job.some(p => /not limited to the main branch/.test(p)), job.join('\n'));
     const pull = check('x.yml', pr(checkout).replace('permissions:\n  contents: read\n', 'permissions: { contents: write }\n'));
     assert.ok(pull.some(p => /write permission in a pull-request workflow/.test(p)), pull.join('\n'));
     const odd = check('x.yml', pr(checkout).replace('permissions:\n  contents: read\n', 'permissions: ${{ inputs.perms }}\n'));
-    assert.ok(odd.some(p => /can't read the permissions/.test(p)), odd.join('\n'));
+    assert.ok(odd.some(p => /list each permission/.test(p)), odd.join('\n'));
   });
 
   test('an environment written as a map counts', () => {
@@ -161,9 +161,13 @@ describe('workflow policy (HH-08)', () => {
     assert.ok(unpinned.some(p => /not pinned to a full commit SHA/.test(p)), unpinned.join('\n'));
   });
 
-  test('inline trigger maps fail rather than hide a trigger', () => {
-    const text = pr(checkout).replace('on:\n  pull_request:\n    branches:\n      - main\n', 'on: { pull_request_target: {} }\n');
-    assert.ok(check('x.yml', text).some(p => /inline on: map/.test(p)));
+  test('inline and quoted trigger names are read', () => {
+    const inline = pr(checkout).replace('on:\n  pull_request:\n    branches:\n      - main\n', 'on: { pull_request_target: {} }\n');
+    assert.ok(check('x.yml', inline).some(p => /pull_request_target trigger/.test(p)));
+    const quoted = pr(checkout).replace('  pull_request:\n', '  "pull_request_target":\n');
+    assert.ok(check('x.yml', quoted).some(p => /pull_request_target trigger/.test(p)));
+    const quotedPr = pr(checkout + '      - run: echo "${{ secrets.KEY }}"\n').replace('  pull_request:\n', "  'pull_request':\n");
+    assert.ok(check('x.yml', quotedPr).some(p => /reads a secret/.test(p)));
   });
 
   test('every way of reading a secret in a pull-request workflow fails', () => {
@@ -172,21 +176,48 @@ describe('workflow policy (HH-08)', () => {
       assert.ok(problems.some(p => /reads a secret/.test(p)), read);
     }
     const inherit = pr('').replace('    runs-on: ubuntu-latest\n    steps:\n', `    uses: actions/checkout/.github/workflows/x.yml@${SHA} # v6.1.0\n    secrets: inherit\n`);
-    assert.ok(check('x.yml', inherit).some(p => /reads a secret/.test(p)));
+    assert.ok(check('x.yml', inherit).some(p => /passes secrets/.test(p)));
+    const multiline = pr(checkout + '      - run: echo "$KEY"\n        env:\n          KEY: >-\n            ${{\n            secrets.KEY }}\n');
+    assert.ok(check('x.yml', multiline).some(p => /reads a secret/.test(p)), 'an expression split across lines');
   });
 
   test('quoted and flow-style uses lines are still checked', () => {
     const quoted = check('x.yml', pr(`      - uses: "actions/checkout@${SHA}" # v6.1.0\n`));
     assert.ok(quoted.some(p => /persist-credentials: false/.test(p)), quoted.join('\n'));
     const flow = check('x.yml', pr(checkout + '      - { uses: actions/cache@v6 }\n'));
-    assert.ok(flow.some(p => /can't classify/.test(p)), flow.join('\n'));
+    assert.ok(flow.some(p => /not pinned to a full commit SHA/.test(p)), flow.join('\n'));
   });
 
-  test('grants in layouts the job parser skips still fail', () => {
+  test('flow-style jobs and anchors are read like any other', () => {
     const flowJob = deploy(pushMain).replace(/  deploy:\n[\s\S]*$/, '  deploy: { runs-on: ubuntu-latest, permissions: { id-token: write }, steps: [] }\n');
-    assert.ok(check('d.yml', flowJob).some(p => /can't tie it to a job/.test(p)));
-    const deepWrite = pr(checkout).replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        x: [1]\n      permissions:\n        contents: write\n');
-    assert.ok(check('x.yml', deepWrite).some(p => /write grant in a pull-request workflow/.test(p)));
+    assert.ok(check('d.yml', flowJob).some(p => /without environment: production/.test(p)));
+    const anchored = pr(checkout).replace('permissions:\n  contents: read\n', 'x-perms: &perms\n  contents: write\npermissions: *perms\n');
+    assert.ok(check('x.yml', anchored).some(p => /write permission in a pull-request workflow/.test(p)));
+  });
+
+  test('push with tags alongside main is not limited to main', () => {
+    const problems = check('d.yml', deploy('on:\n  push:\n    branches:\n      - main\n    tags:\n      - "*"\n'));
+    assert.ok(problems.some(p => /not limited to the main branch/.test(p)), problems.join('\n'));
+  });
+
+  test('container and service images need a digest', () => {
+    const digest = 'node@sha256:' + 'b'.repeat(64);
+    const withImages = (container: string, service: string) =>
+      pr(checkout).replace('    runs-on: ubuntu-latest\n', `    runs-on: ubuntu-latest\n    container: ${container}\n    services:\n      db:\n        image: ${service}\n`);
+    assert.deepEqual(check('x.yml', withImages(digest, digest)), []);
+    const problems = check('x.yml', withImages('node:24', 'postgres:17'));
+    assert.equal(problems.filter(p => /needs an @sha256 digest/.test(p)).length, 2, problems.join('\n'));
+    const dockerAction = checkAction('a.yml', 'name: D\nruns:\n  using: docker\n  image: Dockerfile\n');
+    assert.ok(dockerAction.some(p => /needs an @sha256 digest/.test(p)));
+  });
+
+  test('local actions must live under .github/actions', () => {
+    const problems = check('x.yml', pr(checkout + '      - uses: ./tools/my-action\n'));
+    assert.ok(problems.some(p => /outside \.github\/actions/.test(p)), problems.join('\n'));
+  });
+
+  test('a file that is not valid YAML fails', () => {
+    assert.ok(check('x.yml', 'on: [push\n').some(p => /can't parse YAML/.test(p)));
   });
 
   test('checkout must not persist the token', () => {
