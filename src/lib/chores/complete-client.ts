@@ -8,7 +8,7 @@
  * `OFFLINE_COMPLETION_MESSAGE` and the row stays open. (A queued client write
  * could not be checked for eligibility or attributed by the server.)
  */
-import { completeChores, reopenChore, reviewChoreProof, submitChoreProof, undoChoreCompletion } from '@/app/chores/actions';
+import { completeChores, notifyChoreAssignment, reopenChore, reviewChoreProof, submitChoreProof, undoChoreCompletion } from '@/app/chores/actions';
 import type { ReviewOutcome, SubmitOutcome } from './proof';
 import { auth } from '@/lib/firebase';
 import { MAX_COMPLETION_BATCH, type ChoreCompletionOutcome, type CompletionRecord, type ReopenOutcome, type SubTaskRestore, type UndoOutcome } from './completion';
@@ -74,6 +74,22 @@ export function submitProofOnServer(householdId: string, choreId: string, photoP
 /** CH-30: approve (completes the chore for the kid) or send back the photo at `photoPath` (the one the reviewer saw). */
 export function reviewProofOnServer(householdId: string, choreId: string, approve: boolean, photoPath: string): Promise<Result<ReviewOutcome>> {
   return call(householdId, context => reviewChoreProof({ ...context, choreId, approve, photoPath }));
+}
+
+/** What the server is asked to tell an assignee about (audit 3 HH-06). */
+export type AssignmentNoticeSource =
+  | { kind: 'chore'; choreId: string }
+  | { kind: 'template'; templateId: string }
+  | { kind: 'assignment'; templateIds: string[]; targetUid: string; assignmentId: string };
+
+/**
+ * Asks the server to send the "New chore assigned" notice for a chore this device just saved
+ * (the server composes and rate limits it; clients no longer write notices). Best effort: a
+ * failure is logged and never undoes the chore.
+ */
+export async function notifyAssignmentOnServer(householdId: string, source: AssignmentNoticeSource): Promise<void> {
+  const result = await call(householdId, context => notifyChoreAssignment({ ...context, source }));
+  if (!result.ok) console.warn('Chore saved, but the notification was not sent:', result.reason);
 }
 
 /** The local fields of a completed chore, from what the server recorded. */

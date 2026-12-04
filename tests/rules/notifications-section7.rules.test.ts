@@ -54,13 +54,18 @@ after(async () => {
 });
 
 describe('held push fields are server-only (NO-3)', () => {
-  test('an owner may create a household notice, but not with hold or release fields', async () => {
+  test('no client creates a household notice (HH-06), and a legacy chore assignment never carries hold or release fields', async () => {
     const db = personDb(people.owner);
-    await assertSucceeds(setDoc(doc(db, 'households', H, 'notifications', 'plain'), notice()));
+    await assertFails(setDoc(doc(db, 'households', H, 'notifications', 'plain'), notice()));
+    // What builds from before HH-06 still write: a chore assignment for someone else.
+    const assignment = (fields: Record<string, unknown> = {}) => notice({
+      category: 'chores', sourceType: 'chore-assignment', sourceId: 'c1', targetUserUid: people.member.uid, audience: [people.member.uid], ...fields,
+    });
+    await assertSucceeds(setDoc(doc(db, 'households', H, 'notifications', 'legacy-assignment'), assignment()));
     for (const [key, value] of [
       ['pushHeld', {}], ['pushHeldNext', later()], ['pushRelease', { at: now(), uids: [people.member.uid] }], ['holdUntilMorning', true],
     ] as const) {
-      await assertFails(setDoc(doc(db, 'households', H, 'notifications', `with-${key}`), notice({ [key]: value })));
+      await assertFails(setDoc(doc(db, 'households', H, 'notifications', `with-${key}`), assignment({ [key]: value })));
     }
   });
 

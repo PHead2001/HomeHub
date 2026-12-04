@@ -355,10 +355,24 @@ service cloud.firestore {
         (category in ['system', 'general'] && isOwnerOrAdmin(householdId));
     }
 
+    // Audit 3 HH-06: the server creates notices (createNoticeAs, src/lib/server/notices.ts),
+    // with durable budgets and deduplication. Until builds from before that change have
+    // aged out, a client may still create the one notice those builds write, a chore
+    // assignment for someone else; every other client create is refused. The follow-up
+    // release refuses this one too.
+    function legacyChoreAssignmentNotice(householdId, data) {
+      return data.category == 'chores' &&
+        data.get('sourceType', '') == 'chore-assignment' &&
+        data.get('targetUserUid', '') is string &&
+        data.get('targetUserUid', '') != '' &&
+        data.targetUserUid != request.auth.uid &&
+        canSendCategory(householdId, 'chores');
+    }
+
     function validNewNotification(householdId) {
       let data = request.resource.data;
       return isApprovedMember(householdId) &&
-        canSendCategory(householdId, data.category) &&
+        legacyChoreAssignmentNotice(householdId, data) &&
         // No future-dated notifications (they would win de-duplication). Past dates are
         // allowed: device clocks drift and older entries cannot override newer ones.
         data.createdAt < request.time + duration.value(15, 'm') &&

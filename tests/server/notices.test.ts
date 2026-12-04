@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import { after, beforeEach, describe, test } from 'node:test';
+import { adminDb } from '../../src/lib/server/firebase-admin';
+import { MEMBER_NOTICE_BUDGETS, createNoticeAs, memberNoticeBudgets } from '../../src/lib/server/notices';
+import { notifyChoreAssignmentAs, parseAssignmentSource } from '../../src/lib/server/chore-assignment-notice';
+import { assignmentNotificationId, getDeterministicNotificationId } from '../../src/lib/notifications';
+
+// Audit 3 HH-06: notices are created by the server, deduplicated by id, and what members
+// cause is charged to durable budgets. EH-25: one shared operation (createNoticeAs).
+const HOUSE = 'notices-test-house';
+const house = adminDb.collection('households').doc(HOUSE);
+const notices = () => house.collection('notifications');
+const owner = { uid: 'nt-owner', permissions: { 'chores.assign': true, 'chores.create': true } };
+const kidCreator = { uid: 'nt-kid', permissions: { 'chores.create': true } };
+
+const clearBudgets = async () => {
+  const docs = await adminDb.collection('rateBudgets').listDocuments();
+  await Promise.all(docs.filter((ref) => ref.id.includes(HOUSE)).map((ref) => ref.delete()));
+};
+
+beforeEach(async () => {
+  await adminDb.recursiveDelete(house);
+  await clearBudgets();
+  await house.set({ name: 'Notices', timeZone: 'UTC' });
+  const member = (uid: string, role: string, permissions: Record<string, boolean> = {}) =>
+    house.collection('members').doc(uid).set({ uid, role, status: 'active', permissions, displayName: uid });
+  await member('nt-owner', 'owner');
+  await member('nt-member', 'member');
+  await member('nt-kid', 'child', { 'chores.create': true });
+  await member('nt-blind', 'member', { 'chores.view': false });
+  await house.collection('members').doc('nt-gone').set({ uid: 'nt-gone', role: 'member', status: 'inactive', displayName: 'gone' });
+});
+
+after(async () => {
+  await adminDb.recursiveDelete(house);
+  await clearBudgets();
+});
+
+const chore = (id: string, fields: Record<string, unknown>) => house.collection('chores').doc(id).set({
+  task: 'Change the filter', isCompleted: false, sourceType: 'temporary', originalDueDate: '2026-08-04',
+  dueDate: '2026-08-04T12:00:00.000Z', createdByUid: owner.uid, assignedToUid: 'nt-member', ...fields,
+});
+
+describe('createNoticeAs', () => {
+  const fields = { category: 'chores' as const, title: 'T', message: 'M', targetUser: { uid: 'nt-member' } };
+
+  test('creates once; a repeat is a duplicate that spends nothing', async () => {
+    const input = { householdId: HOUSE, id: 'n-1', sender: { kind: 'member' as const, uid: owner.uid }, notice: fields };
+    assert.equal(await createNoticeAs(adminDb, input), 'created');
+    assert.equal(await createNoticeAs(adminDb, input), 'duplicate');
+    const stored = (await notices().doc('n-1').get()).data()!;
+    assert.equal(stored.createdByUid, owner.uid);
+    assert.deepEqual(stored.audience, ['nt-member']);
+    const [household] = memberNoticeBudgets(HOUSE, owner.uid, 'nt-member');
+    assert.equal(((await adminDb.collection('rateBudgets').doc(household.key).get()).get('hits') as number[]).length, 1);
+  });
+
+  test('members are limited per sender, and nothing is written past the budget', async () => {
+    const now = Date.now();
+    const send = (i: number, recipient = 'nt-member') => createNoticeAs(adminDb, {
+      householdId: HOUSE, id: `burst-${recipient}-${i}`, sender: { kind: 'member', uid: owner.uid }, notice: { ...fields, targetUser: { uid: recipient } },
+    }, now + i);
+    const outcomes = [];
+    for (let i = 0; i < MEMBER_NOTICE_BUDGETS.perSender + 2; i += 1) outcomes.push(await send(i, i % 2 ? 'nt-member' : 'nt-kid'));
+    assert.equal(outcomes.filter((o) => o === 'created').length, MEMBER_NOTICE_BUDGETS.perSender);
+    assert.deepEqual(outcomes.slice(-2), ['rate_limited', 'rate_limited']);
+    assert.equal((await notices().get()).size, MEMBER_NOTICE_BUDGETS.perSender);
+  });
+
+  test('a sender who lost access meanwhile writes nothing (HH-03)', async () => {
+    const refused = new Error('forbidden');
+    await assert.rejects(createNoticeAs(adminDb, {
+      householdId: HOUSE, id: 'n-2', sender: { kind: 'member', uid: owner.uid }, notice: fields, authorize: async () => { throw refused; },
+    }), refused);
+    assert.equal((await notices().doc('n-2').get()).exists, false);
+  });
+});
+
+describe('notifyChoreAssignmentAs (the server composes and checks every notice)', () => {
+  test('a one-time chore for someone else: the stored task and day, the id older builds used', async () => {
+    await chore('c1', {});
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'chore', choreId: 'c1' }), { status: 'created' });
+    const id = getDeterministicNotificationId({ sourceType: 'chore-assignment', sourceId: 'c1', stateKey: 'assigned|2026-08-04|nt-member' });
+    const stored = (await notices().doc(id).get()).data()!;
+    assert.equal(stored.message, 'You have a new chore: Change the filter. Due Aug 4, 2026.');
+    assert.equal(stored.targetUserUid, 'nt-member');
+    assert.equal(stored.createdByUid, owner.uid);
+    // A retry, or an older build's own copy, is never a second notice.
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'chore', choreId: 'c1' }), { status: 'duplicate' });
+  });
+
+  test('only the chore\'s creator, about an open, assigned chore of someone else who may see chores', async () => {
+    await chore('c2', { createdByUid: 'nt-member' });
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'chore', choreId: 'c2' }), { status: 'refused', reason: 'not-yours' });
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'chore', choreId: 'none' }), { status: 'refused', reason: 'missing' });
+    await chore('c3', { assignedToUid: owner.uid });
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'chore', choreId: 'c3' }), { status: 'skipped', reason: 'self' });
+    await chore('c4', { assignedToUid: '' });
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'chore', choreId: 'c4' }), { status: 'skipped', reason: 'unassigned' });
+    await chore('c5', { isCompleted: true });
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'chore', choreId: 'c5' }), { status: 'skipped', reason: 'done' });
+    // HH-05: never told about chores they cannot see, nor after leaving.
+    await chore('c6', { assignedToUid: 'nt-blind' });
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'chore', choreId: 'c6' }), { status: 'skipped', reason: 'recipient-cannot-see' });
+    await chore('c7', { assignedToUid: 'nt-gone' });
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'chore', choreId: 'c7' }), { status: 'skipped', reason: 'recipient-cannot-see' });
+    // A record that still carries an assignee email (an older build) never notifies by its uid.
+    await chore('c8', { assignedToEmail: 'someone@example.test' });
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'chore', choreId: 'c8' }), { status: 'skipped', reason: 'unassigned' });
+    assert.equal((await notices().get()).size, 0);
+  });
+
+  test('a repeating chore: its creator tells its assignee', async () => {
+    await house.collection('chore-templates').doc('t1').set({ task: 'Water plants', createdByUid: kidCreator.uid, assignedToUid: 'nt-member', recurrence: { type: 'weekly' } });
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, kidCreator, { kind: 'template', templateId: 't1' }), { status: 'created' });
+    const stored = (await notices().doc(assignmentNotificationId('t1', 'nt-member')).get()).data()!;
+    assert.equal(stored.message, 'You have a new repeating chore: Water plants.');
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'template', templateId: 't1' }), { status: 'refused', reason: 'not-yours' });
+  });
+
+  test('a library assignment needs chores.assign and must really be the recipient\'s now', async () => {
+    const templates = house.collection('chore-templates');
+    await templates.doc('lib-a').set({ task: 'Vacuum', assignedToUid: 'nt-member', recurrence: { type: 'weekly' } });
+    await templates.doc('lib-b').set({ task: 'Dust', assignedToUid: '' });
+    const source = { kind: 'assignment' as const, templateIds: ['lib-a', 'lib-b'], targetUid: 'nt-member', assignmentId: 'as1' };
+    // lib-b is neither assigned to them nor has an open one-time chore the caller added for them.
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, source), { status: 'refused', reason: 'not-assigned' });
+    await chore('one-time-b', { templateId: 'lib-b', sourceType: 'template' });
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, kidCreator, source), { status: 'refused', reason: 'not-yours' });
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, source), { status: 'created' });
+    const stored = (await notices().doc(assignmentNotificationId('lib-a,lib-b', 'nt-member', 'as1')).get()).data()!;
+    assert.equal(stored.message, 'You have been assigned 2 new chores.');
+    assert.equal(stored.stateKey, 'as1');
+  });
+
+  test('the client\'s source is validated', () => {
+    assert.equal(parseAssignmentSource(null), null);
+    assert.equal(parseAssignmentSource({ kind: 'chore', choreId: 'a/b' }), null);
+    assert.equal(parseAssignmentSource({ kind: 'assignment', templateIds: ['a,b'], targetUid: 'u', assignmentId: 'x' }), null);
+    assert.equal(parseAssignmentSource({ kind: 'assignment', templateIds: ['a', 'a'], targetUid: 'u', assignmentId: 'x' }), null);
+    assert.equal(parseAssignmentSource({ kind: 'assignment', templateIds: Array.from({ length: 51 }, (_, i) => `t${i}`), targetUid: 'u', assignmentId: 'x' }), null);
+    assert.equal(parseAssignmentSource({ kind: 'broadcast', message: 'hi' }), null);
+    assert.deepEqual(parseAssignmentSource({ kind: 'template', templateId: 't1', extra: 1 }), { kind: 'template', templateId: 't1' });
+  });
+});
