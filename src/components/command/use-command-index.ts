@@ -12,6 +12,7 @@ import { HOUSEHOLD_FORGOTTEN_EVENT } from '@/lib/auth/household-scope';
 import { indexCacheKey } from '@/lib/dashboard/command-search';
 import { collection, query, where, type DocumentData, type QuerySnapshot } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { householdCollectionQuery } from '@/lib/household/listed-members';
 import { getDocsOfflineAware } from '@/lib/firestore-offline';
 import { useAuth } from '@/hooks/use-auth';
 import type { QuickAddAsset, QuickAddList, QuickAddMember, QuickAddPet, QuickAddRoom, QuickAddVehicle } from '@/lib/dashboard/quick-add';
@@ -93,7 +94,7 @@ export function useCommandIndex(open: boolean): CommandIndex {
 
     (async () => {
       const [members, lists, pets, chores, assets, vehicles, rooms, pantry] = await Promise.all([
-        safe(getDocsOfflineAware(base('members'))),
+        safe(getDocsOfflineAware(householdCollectionQuery(base('members')))),
         permissions['shopping.view'] ? safe(getDocsOfflineAware(base('shopping-lists'))) : null,
         permissions['pets.view'] ? safe(getDocsOfflineAware(base('pets'))) : null,
         permissions['chores.view'] ? safe(getDocsOfflineAware(query(base('chores'), where('isCompleted', '==', false)))) : null,

@@ -1,10 +1,11 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { collection, onSnapshot, query, type QuerySnapshot } from 'firebase/firestore';
+import { collection, onSnapshot, type QuerySnapshot } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { resilientListener, type ResilientHandle } from '@/lib/dashboard/resilient-listener';
 import type { LiveDoc } from '@/lib/chores/live';
+import { householdCollectionQuery } from '@/lib/household/listed-members';
 
 /** One collection to listen to: `key` names it in the result, `path` is its Firestore path. */
 export type LiveSpec = { key: string; path: readonly string[] };
@@ -47,7 +48,8 @@ export function useLiveDocs(specs: readonly LiveSpec[]): LiveDocsState & { retry
     for (const spec of specs) {
       if (active.has(spec.key)) continue;
       const [first, ...rest] = spec.path;
-      const source = query(collection(db, first, ...rest));
+      // HH-07: a `members` path lists members without pending applicants.
+      const source = householdCollectionQuery(collection(db, first, ...rest));
       let answered = false;
       let fromServer = false;
       // A restarted listener keeps what it showed until its new answer arrives.
