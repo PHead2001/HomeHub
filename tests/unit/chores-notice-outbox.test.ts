@@ -94,10 +94,15 @@ describe('assignment notice outbox', () => {
     assert.deepEqual(sources.map((s) => s.kind === 'assignment' && s.templateIds.length), [50, 50, 1]);
     assert.deepEqual(sources.map((s) => s.kind === 'assignment' && s.assignmentId), ['as1-0', 'as1-1', 'as1-2']);
     assert.deepEqual(assignmentNoticeSources(['a', 'b'], 'sam', 'as2'), [{ kind: 'assignment', templateIds: ['a', 'b'], targetUid: 'sam', assignmentId: 'as2' }]);
-    // A one-time assignment's chores go with their own library chore's request.
+    // A one-time assignment names one added chore per library chore, in that library chore's request.
     const added = [{ id: 'c0', templateId: 't0' }, { id: 'c1', templateId: 't0' }, { id: 'c99', templateId: 't100' }];
     const withChores = assignmentNoticeSources(ids, 'sam', 'as3', added);
-    assert.deepEqual(withChores.map((s) => s.kind === 'assignment' && s.choreIds), [['c0', 'c1'], false, ['c99']].map((v) => v === false ? undefined : v));
+    assert.deepEqual(withChores.map((s) => s.kind === 'assignment' ? s.choreIds : null), [['c0'], undefined, ['c99']]);
+    // Every library chore in seven rooms: still at most one chore per library chore a request.
+    const rooms = ids.flatMap((templateId) => Array.from({ length: 7 }, (_, room) => ({ id: `${templateId}-r${room}`, templateId })));
+    for (const source of assignmentNoticeSources(ids, 'sam', 'as4', rooms)) {
+      assert.ok(source.kind === 'assignment' && (source.choreIds?.length ?? 0) <= MAX_ASSIGNMENT_NOTICE_TEMPLATES);
+    }
   });
 
   test('only answers that settle a request drop it; "not synced yet" keeps it', () => {

@@ -18,8 +18,9 @@ export const MAX_ASSIGNMENT_NOTICE_TEMPLATES = 50;
 
 /**
  * Splits a library assignment's chores into requests the server accepts, each with its own id.
- * A one-time assignment names the chores it added (`addedChores`), each request those of its
- * own library chores: the server checks them, never a search.
+ * A one-time assignment names one chore it added per library chore (`addedChores`, the first
+ * room's), each request those of its own library chores: the server checks them by id, never a
+ * search, and a request names at most `MAX_ASSIGNMENT_NOTICE_TEMPLATES` of each.
  */
 export function assignmentNoticeSources(
   templateIds: readonly string[],
@@ -30,7 +31,9 @@ export function assignmentNoticeSources(
   const parts: string[][] = [];
   for (let index = 0; index < templateIds.length; index += MAX_ASSIGNMENT_NOTICE_TEMPLATES) parts.push(templateIds.slice(index, index + MAX_ASSIGNMENT_NOTICE_TEMPLATES));
   return parts.map((part, index) => {
-    const choreIds = addedChores.filter((chore) => part.includes(chore.templateId)).map((chore) => chore.id);
+    // One added chore per library chore is all the server needs (its first room's), so a request
+    // never names more chores than library chores.
+    const choreIds = part.flatMap((templateId) => addedChores.find((chore) => chore.templateId === templateId)?.id ?? []);
     return {
       kind: 'assignment',
       templateIds: part,

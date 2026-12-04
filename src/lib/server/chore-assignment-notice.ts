@@ -30,8 +30,8 @@ export type ChoreAssignmentNoticeOutcome =
 
 /** A library assignment's one-time chores count as evidence this long after they were added (the outbox keeps a request 7 days). */
 const ASSIGNMENT_EVIDENCE_MS = 8 * 24 * 60 * 60 * 1000;
-/** Most one-time chores a library assignment notice names (its library chores times their rooms). */
-const MAX_ASSIGNMENT_CHORES = 300;
+/** Most one-time chores a library assignment notice names: one per library chore. */
+const MAX_ASSIGNMENT_CHORES = MAX_TEMPLATES;
 /** Most other room chores one notice names (one chore document per room). */
 const MAX_ROOM_CHORES = 30;
 const ASSIGNMENT_ID = /^[A-Za-z0-9_-]{1,100}$/;
