@@ -123,7 +123,7 @@ describe('notifyChoreAssignmentAs (the server composes and checks every notice)'
     const templates = house.collection('chore-templates');
     await templates.doc('lib-a').set({ task: 'Vacuum', assignedToUid: 'nt-member', recurrence: { type: 'weekly' } });
     await templates.doc('lib-b').set({ task: 'Dust', assignedToUid: '' });
-    const source = { kind: 'assignment' as const, templateIds: ['lib-a', 'lib-b'], targetUid: 'nt-member', assignmentId: 'as1' };
+    const source = { kind: 'assignment' as const, templateIds: ['lib-a', 'lib-b'], targetUid: 'nt-member', assignmentId: 'as1', choreIds: ['one-time-b'] };
     // lib-b is neither assigned to them nor has an open one-time chore the caller added for them.
     assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, source), { status: 'refused', reason: 'not-assigned' });
     await chore('one-time-b', { templateId: 'lib-b', sourceType: 'template' });
@@ -204,11 +204,25 @@ describe('notifyChoreAssignmentAs (the server composes and checks every notice)'
     await templates.doc('lib-y').set({ task: 'Sweep', assignedToUid: '' });
     await chore('x-1', { templateId: 'lib-x', sourceType: 'template', isCompleted: true });
     await chore('y-1', { templateId: 'lib-y', sourceType: 'template' });
-    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'assignment', templateIds: ['lib-x', 'lib-y'], targetUid: 'nt-member', assignmentId: 'as9' }), { status: 'created' });
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'assignment', templateIds: ['lib-x', 'lib-y'], targetUid: 'nt-member', assignmentId: 'as9', choreIds: ['x-1', 'y-1'] }), { status: 'created' });
     // Evidence older than the outbox keeps a request does not count.
     assert.deepEqual(
-      await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'assignment', templateIds: ['lib-x', 'lib-y'], targetUid: 'nt-member', assignmentId: 'as10' }, Date.now() + 9 * 24 * 60 * 60 * 1000),
+      await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'assignment', templateIds: ['lib-x', 'lib-y'], targetUid: 'nt-member', assignmentId: 'as10', choreIds: ['x-1', 'y-1'] }, Date.now() + 9 * 24 * 60 * 60 * 1000),
       { status: 'refused', reason: 'not-assigned' },
     );
+  });
+
+  test('a library assignment is checked against the chores it names, however many older ones exist', async () => {
+    const templates = house.collection('chore-templates');
+    await templates.doc('lib-many').set({ task: 'Dust', assignedToUid: '' });
+    for (let i = 0; i < 25; i += 1) await chore(`old-${i}`, { templateId: 'lib-many', sourceType: 'template', isCompleted: true });
+    await chore('new-one', { templateId: 'lib-many', sourceType: 'template' });
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'assignment', templateIds: ['lib-many'], targetUid: 'nt-member', assignmentId: 'as11', choreIds: ['new-one'] }), { status: 'created' });
+    // Naming a chore of another library chore, or someone else's, proves nothing.
+    await templates.doc('lib-other').set({ task: 'Wipe', assignedToUid: '' });
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'assignment', templateIds: ['lib-other'], targetUid: 'nt-member', assignmentId: 'as12', choreIds: ['new-one'] }), { status: 'refused', reason: 'not-assigned' });
+    await chore('by-member', { templateId: 'lib-other', sourceType: 'template', createdByUid: 'nt-member' });
+    assert.deepEqual(await notifyChoreAssignmentAs(adminDb, HOUSE, owner, { kind: 'assignment', templateIds: ['lib-other'], targetUid: 'nt-member', assignmentId: 'as13', choreIds: ['by-member'] }), { status: 'refused', reason: 'not-assigned' });
+    assert.equal(parseAssignmentSource({ kind: 'assignment', templateIds: ['a'], targetUid: 'u', assignmentId: 'x', choreIds: ['c', 'c'] }), null);
   });
 });

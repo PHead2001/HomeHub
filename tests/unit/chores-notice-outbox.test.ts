@@ -94,6 +94,10 @@ describe('assignment notice outbox', () => {
     assert.deepEqual(sources.map((s) => s.kind === 'assignment' && s.templateIds.length), [50, 50, 1]);
     assert.deepEqual(sources.map((s) => s.kind === 'assignment' && s.assignmentId), ['as1-0', 'as1-1', 'as1-2']);
     assert.deepEqual(assignmentNoticeSources(['a', 'b'], 'sam', 'as2'), [{ kind: 'assignment', templateIds: ['a', 'b'], targetUid: 'sam', assignmentId: 'as2' }]);
+    // A one-time assignment's chores go with their own library chore's request.
+    const added = [{ id: 'c0', templateId: 't0' }, { id: 'c1', templateId: 't0' }, { id: 'c99', templateId: 't100' }];
+    const withChores = assignmentNoticeSources(ids, 'sam', 'as3', added);
+    assert.deepEqual(withChores.map((s) => s.kind === 'assignment' && s.choreIds), [['c0', 'c1'], false, ['c99']].map((v) => v === false ? undefined : v));
   });
 
   test('only answers that settle a request drop it; "not synced yet" keeps it', () => {

@@ -21,7 +21,7 @@ import { MAX_ASSIGNMENT_NOTICE_TEMPLATES as MAX_TEMPLATES } from '@/lib/chores/n
 export type ChoreAssignmentSource =
   | { kind: 'chore'; choreId: string; otherChoreIds?: string[] }
   | { kind: 'template'; templateId: string }
-  | { kind: 'assignment'; templateIds: string[]; targetUid: string; assignmentId: string };
+  | { kind: 'assignment'; templateIds: string[]; targetUid: string; assignmentId: string; choreIds?: string[] };
 
 export type ChoreAssignmentNoticeOutcome =
   | { status: CreateNoticeOutcome }
@@ -30,6 +30,8 @@ export type ChoreAssignmentNoticeOutcome =
 
 /** A library assignment's one-time chores count as evidence this long after they were added (the outbox keeps a request 7 days). */
 const ASSIGNMENT_EVIDENCE_MS = 8 * 24 * 60 * 60 * 1000;
+/** Most one-time chores a library assignment notice names (its library chores times their rooms). */
+const MAX_ASSIGNMENT_CHORES = 300;
 /** Most other room chores one notice names (one chore document per room). */
 const MAX_ROOM_CHORES = 30;
 const ASSIGNMENT_ID = /^[A-Za-z0-9_-]{1,100}$/;
@@ -56,7 +58,12 @@ export const parseAssignmentSource = (value: unknown): ChoreAssignmentSource | n
     const ids = source.templateIds;
     if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_TEMPLATES || !ids.every(isDocId) || new Set(ids).size !== ids.length) return null;
     if (!isDocId(source.targetUid) || typeof source.assignmentId !== 'string' || !ASSIGNMENT_ID.test(source.assignmentId)) return null;
-    return { kind: 'assignment', templateIds: ids as string[], targetUid: source.targetUid, assignmentId: source.assignmentId };
+    const choreIds = source.choreIds;
+    if (choreIds !== undefined && (!Array.isArray(choreIds) || choreIds.length > MAX_ASSIGNMENT_CHORES || !choreIds.every(isDocId) || new Set(choreIds).size !== choreIds.length)) return null;
+    return {
+      kind: 'assignment', templateIds: ids as string[], targetUid: source.targetUid, assignmentId: source.assignmentId,
+      ...(choreIds !== undefined ? { choreIds: choreIds as string[] } : {}),
+    };
   }
   return null;
 };
@@ -169,18 +176,17 @@ export async function notifyChoreAssignmentAs(
   const templates = await db.getAll(...source.templateIds.map((id) => house.collection('chore-templates').doc(id)));
   if (templates.some((template) => !template.exists)) return { status: 'refused', reason: 'missing' };
   // Each chore is now the recipient's: the repeating chore itself (a recurring assignment), or a
-  // one-time chore of it that the caller added for them recently (done or not: completing one
-  // before a delayed notice is sent does not undo the assignment).
+  // one-time chore of it that this assignment added for them (named by the page, read here;
+  // done or not: completing one before a delayed notice is sent does not undo the assignment),
+  // added in the last 8 days so an old chore cannot stand in for a new assignment.
   const since = nowMs - ASSIGNMENT_EVIDENCE_MS;
+  const added = source.choreIds?.length ? await db.getAll(...source.choreIds.map((id) => house.collection('chores').doc(id))) : [];
+  const evidence = new Set(added
+    .filter((snap) => snap.exists && snap.get('createdByUid') === caller.uid && assigneeOf(snap.data() ?? {}) === recipient
+      && (snap.createTime?.toMillis() ?? 0) >= since)
+    .map((snap) => snap.get('templateId')));
   for (const template of templates) {
-    if (assigneeOf(template.data() ?? {}) === recipient) continue;
-    const added = await house.collection('chores')
-      .where('templateId', '==', template.id)
-      .where('createdByUid', '==', caller.uid)
-      .where('assignedToUid', '==', recipient)
-      .limit(20)
-      .get();
-    if (!added.docs.some((snap) => (snap.createTime?.toMillis() ?? 0) >= since)) return { status: 'refused', reason: 'not-assigned' };
+    if (assigneeOf(template.data() ?? {}) !== recipient && !evidence.has(template.id)) return { status: 'refused', reason: 'not-assigned' };
   }
   const sourceId = source.templateIds.join(',');
   return create(assignmentNotificationId(sourceId, recipient, source.assignmentId), recipient, { refs: templates.map((template) => template.ref), stillValid: (snaps) => snaps.every((snap) => snap.exists) }, {

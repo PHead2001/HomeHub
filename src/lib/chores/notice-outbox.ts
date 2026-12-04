@@ -16,11 +16,29 @@ export const OUTBOX_MAX_ENTRIES = 50;
 /** Most library chores one assignment notice names (the server refuses more); larger assignments send several. */
 export const MAX_ASSIGNMENT_NOTICE_TEMPLATES = 50;
 
-/** Splits a library assignment's chores into requests the server accepts, each with its own id. */
-export function assignmentNoticeSources(templateIds: readonly string[], targetUid: string, assignmentId: string): AssignmentNoticeSource[] {
+/**
+ * Splits a library assignment's chores into requests the server accepts, each with its own id.
+ * A one-time assignment names the chores it added (`addedChores`), each request those of its
+ * own library chores: the server checks them, never a search.
+ */
+export function assignmentNoticeSources(
+  templateIds: readonly string[],
+  targetUid: string,
+  assignmentId: string,
+  addedChores: readonly { id: string; templateId: string }[] = [],
+): AssignmentNoticeSource[] {
   const parts: string[][] = [];
   for (let index = 0; index < templateIds.length; index += MAX_ASSIGNMENT_NOTICE_TEMPLATES) parts.push(templateIds.slice(index, index + MAX_ASSIGNMENT_NOTICE_TEMPLATES));
-  return parts.map((part, index) => ({ kind: 'assignment', templateIds: part, targetUid, assignmentId: parts.length > 1 ? `${assignmentId}-${index}` : assignmentId }));
+  return parts.map((part, index) => {
+    const choreIds = addedChores.filter((chore) => part.includes(chore.templateId)).map((chore) => chore.id);
+    return {
+      kind: 'assignment',
+      templateIds: part,
+      targetUid,
+      assignmentId: parts.length > 1 ? `${assignmentId}-${index}` : assignmentId,
+      ...(choreIds.length > 0 ? { choreIds } : {}),
+    };
+  });
 }
 
 /**

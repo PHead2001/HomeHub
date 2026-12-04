@@ -484,6 +484,8 @@ export function ChoreChartClient() {
     // This assignment's own identity (an auto ID): its notification is keyed on it, so
     // assigning the same chores to the same member again notifies again (NO-11).
     const assignmentId = doc(choresCollection).id;
+    // The one-time chores this assignment adds: the notice names them as its evidence (HH-06).
+    const addedChores: { id: string; templateId: string }[] = [];
     const batch = writeBatch(db);
     let commit = () => batch.commit();
     if (schedule.type === 'recurring') {
@@ -528,7 +530,9 @@ export function ChoreChartClient() {
           // Auto ID: a one-time assignment is its own chore. It must never share the
           // deterministic ID of a generated occurrence (or an earlier assignment), which
           // would overwrite that chore, including a moved or completed one.
-          batch.set(doc(choresCollection), {
+          const added = doc(choresCollection);
+          addedChores.push({ id: added.id, templateId: template.id });
+          batch.set(added, {
             task: template.task,
             ...fields,
             assignedToDisplayName,
@@ -552,7 +556,7 @@ export function ChoreChartClient() {
     // then; notice-outbox.ts); best effort.
     // At most 50 chores a request (the server's limit); a larger assignment sends several.
     const notices = shouldNotify(user.uid)
-      ? assignmentNoticeSources(templatesToAssign.map(template => template.id), user.uid, assignmentId).map(source => requestAssignmentNotice(currentUser.uid, householdId, source))
+      ? assignmentNoticeSources(templatesToAssign.map(template => template.id), user.uid, assignmentId, addedChores).map(source => requestAssignmentNotice(currentUser.uid, householdId, source))
       : [];
     try {
       await commit().catch((error: unknown) => { notices.forEach(notice => notice.cancel()); throw error; });

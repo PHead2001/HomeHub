@@ -81,7 +81,7 @@ export function reviewProofOnServer(householdId: string, choreId: string, approv
 export type AssignmentNoticeSource =
   | { kind: 'chore'; choreId: string; otherChoreIds?: string[] }
   | { kind: 'template'; templateId: string }
-  | { kind: 'assignment'; templateIds: string[]; targetUid: string; assignmentId: string };
+  | { kind: 'assignment'; templateIds: string[]; targetUid: string; assignmentId: string; choreIds?: string[] };
 
 /**
  * Asks the server to send the "New chore assigned" notice for a chore this device saved (the
