@@ -593,7 +593,7 @@ export const verifyDevicePin = async (
     const dGuardRef = deviceGuardRef(householdRef, claims.hh_device, actorUid);
     const recheck = (household: Snap, record: Snap, member: Snap) => {
       checkHouseholdAndRecord(household, record, claims);
-      return checkActorEligible(actorUid, member);
+      return checkActorEligible(actorUid, member, now.getTime());
     };
     {
       const [household, record, member] = await Promise.all([householdRef.get(), recordRef.get(), memberRef.get()]);
@@ -850,6 +850,6 @@ export const devicePinStatus = async (
     pinRecordRef(householdRef, actorUid).get(), memberGuardRef(householdRef, actorUid).get(),
   ]);
   checkHouseholdAndRecord(household, record, claims);
-  checkActorEligible(actorUid, member);
+  checkActorEligible(actorUid, member, now.getTime());
   return { hasPin: hasPin(pinSnap), locked: Boolean(guard.get('lockedAt')) };
 };

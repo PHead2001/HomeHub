@@ -279,14 +279,15 @@ export const publicName = (value: unknown): string => {
  * (accounts and kid profiles), or a tablet guest pass (`guest_<id>`, WT-21) until its
  * `accessUntil`; never an account guest, a pending or departing person, or a device.
  */
-export const checkActorEligible = (actorUid: unknown, member: FirebaseFirestore.DocumentSnapshot | null): DeviceActor => {
+export const checkActorEligible = (actorUid: unknown, member: FirebaseFirestore.DocumentSnapshot | null, nowMs: number = Date.now()): DeviceActor => {
   if (typeof actorUid !== 'string' || !actorUid) throw new DeviceActionError('actor_required');
   if (actorUid.startsWith('device_') || !member || !member.exists) throw new DeviceActionError('actor_not_member');
   const data = member.data() || {};
   if (data.role === 'guest' && !(data.kind === 'identity' && isGuestIdentityUid(actorUid))) throw new DeviceActionError('actor_guest');
   // A guest pass (tablet or account) ends at `accessUntil` (HO-14, WT-21).
-  if (guestPassEnded(data, Date.now())) throw new DeviceActionError('actor_inactive');
-  if (!memberIsCurrent(data) || !ELIGIBLE_ROLES.includes(data.role)) throw new DeviceActionError('actor_inactive');
+  // The caller's instant (EH-15: one clock per operation, injectable in tests).
+  if (guestPassEnded(data, nowMs)) throw new DeviceActionError('actor_inactive');
+  if (!memberIsCurrent(data, nowMs) || !ELIGIBLE_ROLES.includes(data.role)) throw new DeviceActionError('actor_inactive');
   const role = data.role as DeviceActor['role'];
   return {
     uid: actorUid,
@@ -368,7 +369,7 @@ const evaluate = (
     return { actor: null, level: 'device', required: 'device', sessionInUse: false, deviceName: settings.name, timeZone };
   }
   // Step 7: the actor.
-  const actor = checkActorEligible(request.actorUid, snaps.member);
+  const actor = checkActorEligible(request.actorUid, snaps.member, now.getTime());
   // Step 8: capability.
   if (policy.levelClass === 'admin-pin') {
     if (actor.role !== 'owner' && actor.role !== 'admin') throw new DeviceActionError('admin_pin_required');

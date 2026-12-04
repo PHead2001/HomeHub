@@ -1,5 +1,6 @@
 'use server';
 
+import { serverNow } from '@/lib/server/clock';
 import type { HouseholdPermission } from '@/lib/types';
 import { authorizeHouseholdAction, type AuthorizedHouseholdUser } from '@/ai/action-auth';
 import { exceedsPayloadBudget } from '@/lib/payload-budget';
@@ -75,13 +76,9 @@ const MAX_EDIT_PAYLOAD = 2 * MAX_PAYLOAD + 16 * 1024;
 const payloadBudget = (payload: unknown) =>
   payload && typeof payload === 'object' && 'base' in payload && (payload as { base?: unknown }).base ? MAX_EDIT_PAYLOAD : MAX_PAYLOAD;
 
-// End-to-end tests pin the browser clock; the server follows the same pinned
-// instant, but only against the emulator, so production always uses the real time.
-const operationNow = () => {
-  const configured = process.env.FIRESTORE_EMULATOR_HOST ? process.env.HOMEHUB_TEST_NOW : undefined;
-  const parsed = configured ? new Date(configured) : new Date();
-  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
-};
+// End-to-end tests pin the browser clock; the server follows the same pinned instant, but
+// only against the emulator (serverNow, audit 3 EH-15), so production uses the real time.
+const operationNow = () => serverNow();
 
 const failure = (code: MaintenanceFailureCode): { ok: false; code: MaintenanceFailureCode; message: string } =>
   ({ ok: false, code, message: MESSAGES[code] });
