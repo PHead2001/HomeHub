@@ -1,8 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { collection, onSnapshot, query, type QuerySnapshot } from 'firebase/firestore';
+import { collection, onSnapshot, type QuerySnapshot } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { householdCollectionQuery } from '@/lib/household/listed-members';
 import { resilientListener, type ResilientHandle } from '@/lib/dashboard/resilient-listener';
 import {
   CHORE_COLLECTIONS, choreLiveReducer, choreLiveStatus, initialChoreLiveState,
@@ -35,7 +36,8 @@ export function useChoreLiveData(householdId: string | null | undefined, key: st
     if (!key || !householdId) return;
     const session = ++lastSession;
     const started = CHORE_COLLECTIONS.map((name) => {
-      const source = query(collection(db, 'households', householdId, name));
+      // HH-07: `members` without pending applicants (householdCollectionQuery).
+      const source = householdCollectionQuery(collection(db, 'households', householdId, name));
       let answered = false;
       let fromServer = false;
       return resilientListener<QuerySnapshot>(

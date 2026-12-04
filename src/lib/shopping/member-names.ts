@@ -1,9 +1,10 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { collection, getDocs } from 'firebase/firestore';
+import { getDocs } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { memberNameMap } from '@/lib/shopping/attribution';
+import { listedMembersQuery } from '@/lib/household/listed-members';
 
 const EMPTY: ReadonlyMap<string, string> = new Map();
 
@@ -18,7 +19,7 @@ export function useMemberNames(householdId: string | null | undefined): Readonly
   useEffect(() => {
     if (!householdId) return;
     let cancelled = false;
-    getDocs(collection(db, 'households', householdId, 'members'))
+    getDocs(listedMembersQuery(db, householdId))
       .then((snapshot) => {
         if (cancelled) return;
         setState({
