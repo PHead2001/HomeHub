@@ -13,11 +13,14 @@
 // URLs (`URL_FIELDS`) are pointed at the new token, then the old token is
 // dropped, so remaining members never see a broken image. Re-runnable:
 // stored URLs are set to each object's current token, not swapped old for
-// new, and a rerun adds a fresh token again. Profile photos under users/
-// are not household files and are not rotated (see
+// new, and a rerun adds a fresh token again. The profile photos of the
+// people still in the household (`users/{uid}/avatars/`) are rotated the
+// same way, with every copy of their link: the person's profile and their
+// member record in each household (see
 // docs/modules/household-governance/README.md, "Download links after a
 // departure").
 import {randomUUID} from "node:crypto";
+import {contactEmailOf} from "./member-contact";
 import type {
   DocumentReference,
   DocumentSnapshot,
@@ -247,6 +250,51 @@ const collectionsAt = async (
 };
 
 /**
+ * Points one document's URL fields at the current tokens. The update is
+ * conditional on the document's update time; a document changed meanwhile
+ * is read again.
+ * @param {DocumentReference} ref The document.
+ * @param {string[]} fields The URL fields.
+ * @param {function} prefixOf The object path prefix the document's fields
+ *     may name, or null: leave the document alone.
+ * @param {string} bucket The bucket name.
+ * @param {Map<string, string>} current Object path to current token.
+ * @param {string[]} origins Trusted origins.
+ * @return {Promise<boolean>} Whether the document was rewritten.
+ */
+const pointAtCurrentTokens = async (
+  ref: DocumentReference,
+  fields: readonly string[],
+  prefixOf: (snap: DocumentSnapshot) => string | null,
+  bucket: string,
+  current: ReadonlyMap<string, string>,
+  origins: readonly string[],
+): Promise<boolean> => {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const snap = await ref.get();
+    if (!snap.exists) return false;
+    const prefix = prefixOf(snap);
+    if (prefix === null) return false;
+    const patch: Record<string, string> = {};
+    for (const field of fields) {
+      const next = currentTokenUrl(snap.get(field), bucket, current, prefix,
+        origins);
+      if (next !== null) patch[field] = next;
+    }
+    if (Object.keys(patch).length === 0) return false;
+    try {
+      await ref.update(patch, {lastUpdateTime: snap.updateTime!});
+      return true;
+    } catch (error) {
+      // FAILED_PRECONDITION: changed since it was read; read it again.
+      const conflict = (error as {code?: number}).code === 9;
+      if (!conflict || attempt === 4) throw error;
+    }
+  }
+  return false;
+};
+
+/**
  * Points the stored URLs in `URL_FIELDS` at the current tokens. A document
  * changed meanwhile is read again (the update is conditional on its update
  * time).
@@ -267,29 +315,113 @@ const rewriteStoredUrls = async (
   for (const target of URL_FIELDS) {
     for (const collection of await collectionsAt(house, target.path)) {
       for (const ref of await collection.listDocuments()) {
-        for (let attempt = 0; attempt < 5; attempt++) {
-          const snap = await ref.get();
-          if (!snap.exists) break;
+        if (await pointAtCurrentTokens(ref, target.fields, (snap) => {
           const prefix = target.prefix(snap);
-          if (prefix === null) break;
-          const patch: Record<string, string> = {};
-          for (const field of target.fields) {
-            const next = currentTokenUrl(snap.get(field), bucket, current,
-              base + prefix, origins);
-            if (next !== null) patch[field] = next;
-          }
-          if (Object.keys(patch).length === 0) break;
-          try {
-            await ref.update(patch, {lastUpdateTime: snap.updateTime!});
-            rewritten++;
-            break;
-          } catch (error) {
-            // FAILED_PRECONDITION: changed since it was read; read it again.
-            const conflict = (error as {code?: number}).code === 9;
-            if (!conflict || attempt === 4) throw error;
-          }
-        }
+          return prefix === null ? null : base + prefix;
+        }, bucket, current, origins)) rewritten++;
       }
+    }
+  }
+  return rewritten;
+};
+
+/**
+ * A person's profile photo folder (`users/{uid}/avatars/`, the account-ID
+ * folder; older email-named folders are never copied to member records).
+ * @param {string} uid The account.
+ * @return {string} The object path prefix.
+ */
+const profilePhotoPrefix = (uid: string): string =>
+  "users/" + uid + "/avatars/";
+
+/** An account listed in the household, whose profile photo members see. */
+type PhotoOwner = {uid: string; email: string};
+
+/**
+ * The accounts listed in the household (every membership record but a kid
+ * or tablet identity), with the email from their contact document.
+ * @param {DocumentReference} house The household document.
+ * @return {Promise<PhotoOwner[]>} The accounts.
+ */
+const photoOwners = async (
+  house: DocumentReference,
+): Promise<PhotoOwner[]> => {
+  const owners: PhotoOwner[] = [];
+  for (const member of (await house.collection("members").get()).docs) {
+    if (member.get("kind") === "identity") continue;
+    const contact = await member.ref.collection("private").doc("contact")
+      .get();
+    owners.push({uid: member.id, email: contactEmailOf(contact.data())});
+  }
+  return owners;
+};
+
+/**
+ * The profile photos of these accounts, with their custom metadata.
+ * @param {RotationBucket} bucket The bucket.
+ * @param {PhotoOwner[]} owners The accounts.
+ * @return {Promise<Array>} The files and their custom metadata.
+ */
+const profilePhotoFiles = async (
+  bucket: RotationBucket,
+  owners: readonly PhotoOwner[],
+): Promise<Array<{file: RotationFile; custom: Record<string, unknown>}>> => {
+  const out: Array<{file: RotationFile; custom: Record<string, unknown>}> = [];
+  for (const owner of owners) {
+    const [files] = await bucket.getFiles({
+      prefix: profilePhotoPrefix(owner.uid),
+    });
+    for (const file of files) {
+      const [meta] = await file.getMetadata();
+      out.push({file, custom: meta.metadata ?? {}});
+    }
+  }
+  return out;
+};
+
+/**
+ * Points every copy of each account's profile photo link at its current
+ * token: the profile (`users/{email}`) and the account's membership record
+ * in every household (the record whose id is the account). Only a link
+ * into the account's own photo folder is rewritten.
+ * @param {Firestore} db Firestore (Admin SDK).
+ * @param {DocumentReference} house The household document.
+ * @param {string} bucket The bucket name.
+ * @param {PhotoOwner[]} owners The accounts.
+ * @param {Map<string, string>} current Object path to current token.
+ * @param {string[]} origins Trusted origins.
+ * @return {Promise<number>} How many documents were rewritten.
+ */
+const rewriteProfilePhotoUrls = async (
+  db: Firestore,
+  house: DocumentReference,
+  bucket: string,
+  owners: readonly PhotoOwner[],
+  current: ReadonlyMap<string, string>,
+  origins: readonly string[],
+): Promise<number> => {
+  let rewritten = 0;
+  for (const owner of owners) {
+    const prefix = profilePhotoPrefix(owner.uid);
+    if (![...current.keys()].some((path) => path.startsWith(prefix))) continue;
+    const records = await db.collectionGroup("members")
+      .where("uid", "==", owner.uid).get();
+    const refs = new Map<string, DocumentReference>();
+    const own = house.collection("members").doc(owner.uid);
+    refs.set(own.path, own);
+    for (const doc of records.docs) {
+      if (doc.id === owner.uid &&
+        doc.ref.parent.parent?.parent.id === "households") {
+        refs.set(doc.ref.path, doc.ref);
+      }
+    }
+    if (owner.email) {
+      const profile = db.collection("users").doc(owner.email);
+      refs.set(profile.path, profile);
+    }
+    for (const ref of refs.values()) {
+      if (await pointAtCurrentTokens(ref, ["avatarUrl"], () => prefix, bucket,
+        current, origins)) rewritten++;
     }
   }
   return rewritten;
@@ -319,7 +451,8 @@ const householdFiles = async (
 };
 
 /**
- * Points every stored URL of a household file at that file's current token
+ * Points every stored URL of a household file, and every copy of the
+ * household's people's profile photo links, at that file's current token
  * (its newest one). Repairs a URL a save wrote with a token a rotation had
  * already dropped (an upload in flight during the rotation). Changes no
  * token.
@@ -335,14 +468,20 @@ export const repairHouseholdLinks = async (
   householdId: string,
   origins: readonly string[] = downloadOrigins(),
 ): Promise<number> => {
+  const house = db.collection("households").doc(householdId);
+  const owners = await photoOwners(house);
   const current = new Map<string, string>();
-  for (const {file, custom} of await householdFiles(bucket, householdId)) {
+  for (const {file, custom} of [
+    ...await householdFiles(bucket, householdId),
+    ...await profilePhotoFiles(bucket, owners),
+  ]) {
     const tokens = tokenList(custom[TOKENS]);
     if (tokens.length > 0) current.set(file.name, tokens[tokens.length - 1]);
   }
   if (current.size === 0) return 0;
-  return rewriteStoredUrls(db.collection("households").doc(householdId),
-    bucket.name, current, origins);
+  return await rewriteStoredUrls(house, bucket.name, current, origins) +
+    await rewriteProfilePhotoUrls(db, house, bucket.name, owners, current,
+      origins);
 };
 
 /** Removes one download token from a file (Firebase Storage's token API). */
@@ -431,32 +570,44 @@ export const rotateHouseholdLinks = async (
   if (claim === "busy") return {status: "busy"};
 
   const current = new Map<string, string>();
+  const found = new Map<string, string[]>();
   const rotated: RotationFile[] = [];
+  const owners = claim.deleting ? [] : await photoOwners(house);
   if (!claim.deleting) {
-    for (const {file, custom} of await householdFiles(bucket, householdId)) {
+    for (const {file, custom} of [
+      ...await householdFiles(bucket, householdId),
+      ...await profilePhotoFiles(bucket, owners),
+    ]) {
       const tokens = tokenList(custom[TOKENS]);
       if (tokens.length === 0) continue;
       // Always a fresh token, never one already on the file (a token left by
       // an interrupted attempt, or anything a client put in the metadata):
-      // the final step keeps only this one.
+      // the final step drops every token listed here.
       const token = randomUUID();
       await file.setMetadata({metadata: {
         [TOKENS]: [...tokens, token].join(","),
       }});
       current.set(file.name, token);
+      found.set(file.name, tokens);
       rotated.push(file);
     }
   }
   let documents = current.size > 0 ?
-    await rewriteStoredUrls(house, bucket.name, current, origins) : 0;
+    await rewriteStoredUrls(house, bucket.name, current, origins) +
+    await rewriteProfilePhotoUrls(db, house, bucket.name, owners, current,
+      origins) : 0;
   // Only now do the old links stop working.
   for (const file of rotated) {
-    // Every other token goes, one by one; the new one is never removed, so a
-    // file is never left without a token, wherever a run stops.
-    const [meta] = await file.getMetadata();
-    const keep = current.get(file.name)!;
-    for (const token of tokenList(meta.metadata?.[TOKENS])) {
-      if (token === keep) continue;
+    // The tokens the file had before this run added its own go, one by one.
+    // A token added after that listing is never removed here: neither this
+    // run's own nor one added by an overlapping run (a profile photo is
+    // shared by every household its owner belongs to, and each household's
+    // run has its own lease). So the token of whichever run listed last
+    // always survives, and a file is never left without a token, wherever
+    // a run stops. A token an overlapping run added is dropped by the next
+    // rotation, which lists it.
+    for (const token of found.get(file.name)!) {
+      if (token === current.get(file.name)) continue;
       await options.removeToken(bucket.name, file.name, token);
     }
   }
