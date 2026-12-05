@@ -122,7 +122,9 @@ One Cloud Function triggered by an event's creation, with retries enabled, becau
    - Read `households/{h}/automationRuns/{eventId}__{ruleId}` in a transaction. If it doesn't exist, create it as `running` with the rule's revision and a lease (an expiry time).
    - **A finished claim** (`ran`, `skipped`, `failed`, `partial`) is a duplicate delivery: stop and acknowledge (T2).
    - **An unfinished claim whose lease is still live** means another instance may be working on it. This delivery must not acknowledge the event as done: it fails so the trigger's retry comes back later.
-   - **An unfinished claim whose lease has expired** is taken over with a new lease. The run resumes from its per-action ledger, never restarted blind: an action already `succeeded` or `uncertain` is not repeated.
+   - **An unfinished claim whose lease has expired** is taken over with a new lease. The run resumes from its per-action ledger, never restarted blind:
+     - an action already `succeeded` or `uncertain` is not repeated;
+     - an external action left `pending` is treated as possibly applied, since the worker may have crashed after Home Assistant acted but before the outcome was saved. It is reconciled by read-back (scenes, which have no readable result, are not re-run) and recorded `succeeded`, `failed` or `uncertain`. It is never re-sent blind.
    - **Durable recovery:** retries are bounded, so hourly upkeep also resumes runs left `running` past their lease. A crash can't strand a run once the trigger stops retrying.
 3. **Check, in this order, and record the first reason that stops the run** (each reason is shown in the history):
    - household paused (`paused`);
@@ -200,7 +202,7 @@ State lives in `households/{h}/automationSettings/state`: `paused`, `pausedAt`, 
 
 ## 10. Acceptance tests (HH-A01)
 
-The owner's HH-A01 note lists ten hostile and concurrent cases, and adds one rule for cloud and local runners: eleven required tests (A1 to A11). The outside report's list maps onto them, and the concurrency and delegation cases (C1 to C7) are added. All must pass before any automatic mode can be enabled.
+The owner's HH-A01 note lists ten hostile and concurrent cases, and adds one rule for cloud and local runners: eleven required tests (A1 to A11). The outside report's list maps onto them, and the concurrency, recovery and delegation cases (C1 to C8) are added. All must pass before any automatic mode can be enabled.
 
 | # | Case | Expected | Suite |
 |---|---|---|---|
@@ -220,6 +222,7 @@ The owner's HH-A01 note lists ten hostile and concurrent cases, and adds one rul
 | C5 | A restock commits between the runner's early check and the shopping action's transaction | The action's transaction sees the restock and skips (`no_longer_needed`); nothing is added | server |
 | C6 | A runner crashes after claiming; its retry arrives while the lease is live, then after it expires | The live-lease retry fails without acknowledging; after expiry the run resumes from its ledger with no repeated effect; upkeep resumes it if retries ran out | server |
 | C7 | A manager without `automation.control` creates a scene rule and assigns it to the owner, or edits the owner's scene rule | The revision waits in `awaiting_owner` and runs nothing until the owner accepts it | server |
+| C8 | A worker crashes after a Home Assistant command took effect but before its outcome is saved (ledger left `pending`) | Takeover reconciles by read-back, records the result or `uncertain`, and never re-sends the command | server, with a fake Home Assistant |
 | C2 | Rule edited (new revision) or disabled while its run is claimed, including between two actions of one run | `rule_changed`; no effect from the old revision commits after the edit, and later actions don't run | server |
 | C3 | Execution storm: 100 events for one rule | The durable budget caps runs; the excess is recorded `budget_exhausted` | server |
 
@@ -227,7 +230,7 @@ Mapping of the report's list:
 - forged or replayed events: A1, A2, A7;
 - revoke-before-execute: A3, C1;
 - duplicate delivery: A2;
-- retry after partial external success: A6;
+- retry after partial external success: A6, C8;
 - loops: A5;
 - stale scenes: A8;
 - emergency-stop races: A9.
@@ -253,6 +256,6 @@ These are recommendations; changing them needs a written reason, not a change to
 ## 13. Build sequence (step 7a, after its gates)
 
 1. Event contract, emission from the first producers, and the rules test that denies clients.
-2. Runner with claim, checks, history, dry run and emergency stop; the A1 to A11 and C1 to C7 tests.
+2. Runner with claim, checks, history, dry run and emergency stop; the A1 to A11 and C1 to C8 tests.
 3. The first three rules (dog food, filter, leak) in Suggest mode.
 4. Automatic modes behind a per-household switch, enabled only after section 10 passes and the owner approves.
