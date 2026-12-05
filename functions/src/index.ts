@@ -328,14 +328,31 @@ export const rotateLinksOnRequest = onDocumentWritten(
   {document: "households/{householdId}/ops/link-rotation",
     timeoutSeconds: 540, retry: false},
   async (event) => {
-    if (!linkRotationDue(event.data?.after.data())) return;
-    if (!getApp().options.storageBucket) return;
-    const outcome = await rotateHouseholdLinks(db,
-      getStorage().bucket() as unknown as RotationBucket,
-      event.params.householdId, new Date(), Timestamp, {settleMs: 30_000});
-    logger.info("Download link rotation.", {
-      householdId: event.params.householdId, ...outcome,
-    });
+    const after = event.data?.after.data();
+    if (!after || !getApp().options.storageBucket) return;
+    const bucket = getStorage().bucket() as unknown as RotationBucket;
+    const now = new Date();
+    if (linkRotationDue(after)) {
+      const outcome = await rotateHouseholdLinks(db, bucket,
+        event.params.householdId, now, Timestamp, {settleMs: 30_000});
+      logger.info("Download link rotation.", {
+        householdId: event.params.householdId, ...outcome,
+      });
+      return;
+    }
+    // Upkeep's hourly nudge during the repair window.
+    const before = event.data?.before.data();
+    const nudged = after.repairNudgedAt &&
+      !after.repairNudgedAt.isEqual?.(before?.repairNudgedAt);
+    if (nudged && linkRepairDue(after, now)) {
+      const repaired = await repairHouseholdLinks(db, bucket,
+        event.params.householdId);
+      if (repaired > 0) {
+        logger.info("Repaired download links.", {
+          householdId: event.params.householdId, repaired,
+        });
+      }
+    }
   },
 );
 
@@ -380,23 +397,18 @@ export const householdUpkeep = onSchedule(
         try {
           const job = await db.collection("households").doc(household.id)
             .collection("ops").doc("link-rotation").get();
-          const links = proofBucket as unknown as RotationBucket;
-          if (job.exists && linkRotationDue(job.data())) {
-            const outcome = await rotateHouseholdLinks(db, links,
-              household.id, now, Timestamp, {settleMs: 30_000});
-            logger.info("Resumed download link rotation.", {
-              householdId: household.id, ...outcome,
+          // Upkeep only nudges the rotation worker (rotateLinksOnRequest),
+          // which has its own time budget: a run that stopped is resumed once
+          // its lease has passed, and for a day after a rotation the stored
+          // links are repaired.
+          const data = job.data();
+          const lease = data?.leaseUntil?.toMillis?.() ?? 0;
+          if (job.exists && linkRotationDue(data) && lease <= now.getTime()) {
+            await job.ref.update({nudgedAt: FieldValue.serverTimestamp()});
+          } else if (job.exists && linkRepairDue(data, now)) {
+            await job.ref.update({
+              repairNudgedAt: FieldValue.serverTimestamp(),
             });
-          } else if (job.exists && linkRepairDue(job.data(), now)) {
-            // For a day after a rotation: a link a save wrote with a dropped
-            // token is pointed at the current one.
-            const repaired = await repairHouseholdLinks(db, links,
-              household.id);
-            if (repaired > 0) {
-              logger.info("Repaired download links.", {
-                householdId: household.id, repaired,
-              });
-            }
           }
         } catch (error) {
           totals.failed++;

@@ -168,15 +168,15 @@ Time-limited access for a babysitter, a dog walker or a visitor (`src/lib/guest-
 
 Household files (pet photos, Barcode Library images, kid profile photos, maintenance files) are shown through Storage download URLs. Their token works without signing in, so someone who copied one could keep opening it after leaving. Storage rules already refuse a departed person a new link (each of these paths needs current membership), so the old links are ended by rotating the tokens.
 - **Requested by every account departure:** removal, leaving and an ended account guest pass (the Household page's sweep and hourly upkeep). Each increments `ops/link-rotation.requests` in its own transaction (`requestLinkRotation`, `functions/src/shared/link-rotation.ts`). Requests are therefore ordered by commit: a departure that commits while a run is already going is due again afterwards. Several departures before a run share one rotation. Kid profiles and tablet passes have no account and request none.
-- **Run by** the `rotateLinksOnRequest` Cloud Function, usually within a minute or two. Hourly upkeep resumes a run that stopped once its 9-minute lease has passed. The departure itself returns at once, so for that short time the old links still open.
+- **Run by** the `rotateLinksOnRequest` Cloud Function, usually within a minute or two. Hourly upkeep only nudges that function: it resumes a run that stopped once its 9-minute lease has passed, and asks for the repair pass during the repair window. The departure itself returns at once, so for that short time the old links still open.
 - **Per file under `pets/`, `barcode-library/`, `maintenance/` and `members/`:**
   1. A new token is added beside the old one.
   2. Every stored URL anywhere in the household that names one of these files is pointed at the file's current token: the records themselves and every copy (shopping items, notices, maintenance attachments, kid records). Each document is updated only if unchanged since it was read.
   3. The old token is removed. From then on the old links fail, while everyone still in the household sees the new URLs through their listeners.
   4. A repair pass runs about 30 seconds later, and hourly upkeep repeats it for a day (`repairUntil`). It points any URL a save wrote with a dropped token (an upload in flight during the rotation) at the current one.
-  Only URLs on Firebase Storage's own origin (or the emulator's, in tests) are rewritten. A link planted on another host that names a household file never receives the new token.
+  Only URLs on Firebase Storage's own origin (or the emulator's, in tests) are rewritten. A link planted on another host that names a household file never receives the new token. A membership record that its own person may read without having file access (an applicant, an inactive record) is never rewritten, so an applicant can't obtain a working link through their own record. Each run adds a fresh token and keeps only that one, never a token already on the file.
   A file nobody made a link for gets none.
-- **Re-runnable:** a run that stops at any step can run again. URLs are set to the current token, and a token an interrupted attempt added is reused. A household being deleted is skipped.
+- **Re-runnable:** a run that stops at any step can run again. It adds a fresh token, sets URLs to the current token and drops every other token, including one an interrupted attempt added. A household being deleted is skipped.
 - **Not covered:**
   - Profile photos under `users/{uid}/avatars/` are personal files that any signed-in account may read, so rotating them would end nothing (an owner decision).
   - A removed wall tablet, and a person who keeps their membership but loses a permission, keep links they already had.

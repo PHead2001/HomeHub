@@ -147,20 +147,23 @@ describe('download link rotation (HH-11)', () => {
     assert.equal(linkRotationDue((await job().get()).data()), true, 'guest pass ended');
   });
 
-  test('a run interrupted after adding new tokens finishes with one token per file, and a live lease is respected', async () => {
+  test('a run interrupted after adding new tokens finishes with one fresh token per file, and a live lease is respected', async () => {
     await removeMember(owner, H, leaver.uid);
-    const requests = (await job().get()).get('requests') as number;
-    // An earlier attempt of this rotation added a token to the pet photo, then stopped.
-    await bucket().file(FILES.pet).setMetadata({ metadata: { firebaseStorageDownloadTokens: `${OLD},half-done`, homehubLinkRotation: String(requests) } });
+    // An earlier attempt added a token to the pet photo and pointed the record at it, then stopped.
+    // (A token anyone put on the file, through metadata a client may write, is treated the same.)
+    await bucket().file(FILES.pet).setMetadata({ metadata: { firebaseStorageDownloadTokens: `${OLD},half-done`, homehubLinkRotation: '1' } });
+    await house(H).collection('pets').doc('rex').update({ photoUrl: urlOf(FILES.pet, 'half-done') });
     await job().set({ leaseUntil: Timestamp.fromMillis(Date.now() + 60_000), runId: 'other' }, { merge: true });
     assert.deepEqual(await rotateHouseholdLinks(adminDb, rotationBucket(), H, new Date(), Timestamp), { status: 'busy' });
     // The lease passes.
     await job().set({ leaseUntil: Timestamp.fromMillis(Date.now() - 1) }, { merge: true });
     const outcome = await rotateHouseholdLinks(adminDb, rotationBucket(), H, new Date(), Timestamp);
     assert.equal(outcome.status, 'done');
-    assert.equal(await tokensOf(FILES.pet), 'half-done', 'the earlier attempt\'s token is reused, the old one dropped');
-    assert.equal((await house(H).collection('pets').doc('rex').get()).get('photoUrl'), urlOf(FILES.pet, 'half-done'));
+    const fresh = await tokensOf(FILES.pet);
+    assert.ok(fresh && !fresh.includes(',') && fresh !== 'half-done' && fresh !== OLD, `one fresh token (${fresh})`);
+    assert.equal((await house(H).collection('pets').doc('rex').get()).get('photoUrl'), urlOf(FILES.pet, fresh));
     assert.equal(await opens(urlOf(FILES.pet, OLD)), false);
+    assert.equal(await opens(urlOf(FILES.pet, 'half-done')), false, 'no token known before the run survives');
   });
 
   test('a departure that commits while a rotation runs is due again afterwards', async () => {
@@ -193,6 +196,18 @@ describe('download link rotation (HH-11)', () => {
     assert.equal(await repairHouseholdLinks(adminDb, rotationBucket(), H), 1);
     assert.equal((await house(H).collection('pets').doc('rex').get()).get('photoUrl'), urlOf(FILES.pet, await tokensOf(FILES.pet)));
     assert.equal(await repairHouseholdLinks(adminDb, rotationBucket(), H), 0, 'nothing left to repair');
+  });
+
+  test('an applicant\'s own record never receives a fresh token', async () => {
+    // A removed person rejoins as an applicant and puts an old household link in their record.
+    await house(H).collection('members').doc('lr-applicant').set({ uid: 'lr-applicant', role: 'newuser', status: 'active', displayName: 'Ann', avatarUrl: urlOf(FILES.pet, OLD) });
+    await removeMember(owner, H, leaver.uid);
+    await rotateHouseholdLinks(adminDb, rotationBucket(), H, new Date(), Timestamp);
+    assert.equal((await house(H).collection('members').doc('lr-applicant').get()).get('avatarUrl'), urlOf(FILES.pet, OLD));
+    assert.equal(await repairHouseholdLinks(adminDb, rotationBucket(), H), 0);
+    assert.equal((await house(H).collection('members').doc('lr-applicant').get()).get('avatarUrl'), urlOf(FILES.pet, OLD));
+    // An approved kid record is rewritten as usual.
+    assert.equal((await house(H).collection('members').doc('kid_aaaaaaaaaaaaaaaaaaaa').get()).get('avatarUrl'), urlOf(FILES.kid, await tokensOf(FILES.kid)));
   });
 
   test('a household being deleted is not rotated (its files are being removed)', async () => {

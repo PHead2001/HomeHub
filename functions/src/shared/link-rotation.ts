@@ -8,13 +8,15 @@
 //
 // A departure (leaving, removal, an ended account guest pass) requests a
 // rotation in its own transaction (`requestLinkRotation`); a Cloud Function
-// runs it (`rotateHouseholdLinks`), and hourly upkeep resumes one that
+// runs it (`rotateHouseholdLinks`), and hourly upkeep nudges one that
 // stopped. Per file: a new token is added beside the old one, every stored
 // URL in the household is pointed at the new token, then the old token is
 // dropped, so remaining members never see a broken image. Re-runnable:
 // stored URLs are set to each object's current token, not swapped old for
-// new. Profile photos under users/ are not household files and are not
-// rotated (see docs/modules/household-governance/README.md, "Removal").
+// new, and a rerun adds a fresh token again. Profile photos under users/
+// are not household files and are not rotated (see
+// docs/modules/household-governance/README.md, "Download links after a
+// departure").
 import {randomUUID} from "node:crypto";
 import type {
   DocumentReference,
@@ -34,7 +36,6 @@ export const ROTATED_FOLDERS = [
 export const LINK_ROTATION_LEASE_MS = 9 * 60 * 1000;
 
 const TOKENS = "firebaseStorageDownloadTokens";
-const MARKER = "homehubLinkRotation";
 
 type MillisLike = {toMillis(): number};
 type TimestampFactory = {fromMillis(ms: number): unknown};
@@ -207,6 +208,17 @@ const tokenList = (raw: unknown): string[] =>
   typeof raw === "string" ?
     raw.split(",").map((token) => token.trim()).filter(Boolean) : [];
 
+const APPROVED_ROLES = ["owner", "admin", "member", "child", "guest"];
+
+/**
+ * Whether a membership record is approved and active (it may read files).
+ * @param {DocumentSnapshot} snap The record.
+ * @return {boolean} True for an approved, active record.
+ */
+const approvedRecord = (snap: DocumentSnapshot): boolean =>
+  APPROVED_ROLES.includes(String(snap.get("role"))) &&
+  (snap.get("status") ?? "active") === "active";
+
 /**
  * Points every stored download URL in one document (and, recursively, its
  * subcollections) at the current tokens. A document changed meanwhile is
@@ -227,6 +239,10 @@ const rewriteTree = async (
   for (let attempt = 0; attempt < 5; attempt++) {
     const snap: DocumentSnapshot = await ref.get();
     if (!snap.exists) break;
+    // A membership record its own person may read while they can't read the
+    // household's files (an applicant, an inactive or departing record) is
+    // never given a fresh token: it could hand one to someone without access.
+    if (ref.parent.id === "members" && !approvedRecord(snap)) break;
     const patch: Record<string, unknown> = {};
     for (const [field, value] of Object.entries(snap.data() ?? {})) {
       const result = pointAtCurrentTokens(value, bucket, current, origins);
@@ -358,17 +374,14 @@ export const rotateHouseholdLinks = async (
   const current = new Map<string, string>();
   const rotated: RotationFile[] = [];
   if (!claim.deleting) {
-    const marker = String(claim.target);
     for (const {file, custom} of await householdFiles(bucket, householdId)) {
-      const tokens = tokenList(custom[TOKENS]);
-      // Added by an earlier attempt of this same rotation: reuse it.
-      let token = tokens[tokens.length - 1];
-      if (custom[MARKER] !== marker) {
-        token = randomUUID();
-        await file.setMetadata({metadata: {
-          [TOKENS]: [...tokens, token].join(","), [MARKER]: marker,
-        }});
-      }
+      // Always a fresh token, never one already on the file (a token left by
+      // an interrupted attempt, or anything a client put in the metadata):
+      // the final step keeps only this one.
+      const token = randomUUID();
+      await file.setMetadata({metadata: {
+        [TOKENS]: [...tokenList(custom[TOKENS]), token].join(","),
+      }});
       current.set(file.name, token);
       rotated.push(file);
     }
@@ -377,9 +390,7 @@ export const rotateHouseholdLinks = async (
     await rewriteTree(house, bucket.name, current, origins) : 0;
   // Only now do the old links stop working.
   for (const file of rotated) {
-    await file.setMetadata({metadata: {
-      [TOKENS]: current.get(file.name)!, [MARKER]: null,
-    }});
+    await file.setMetadata({metadata: {[TOKENS]: current.get(file.name)!}});
   }
   if (rotated.length > 0) {
     // A save in flight may have written an old token meanwhile: repair it now,
