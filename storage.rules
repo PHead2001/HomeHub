@@ -203,11 +203,12 @@ service firebase.storage {
       return signedIn() && (request.auth.uid == owner || request.auth.token.email == owner);
     }
 
-    // A tablet reads profile photos for its "Who's here?" row: account-ID folders only,
-    // never an email-named folder (the folder name is an email).
+    // Audit 3 HH-11: only the person reads their own photos through Storage (the upload's
+    // getDownloadURL). Housemates and tablets show the download link stored on the member
+    // record, which the link rotation renews when someone leaves; reading the file here
+    // would let a departed person mint a fresh link to it.
     match /users/{owner}/avatars/{allPaths=**} {
-      allow read: if signedIn() ||
-        (isDevicePrincipal() && deviceActiveForStorage(request.auth.token.hh_household) && !owner.matches('.*@.*'));
+      allow read: if ownsAvatarFolder(owner);
       allow create, update: if signedIn() && request.auth.uid == owner && isImage(5 * 1024 * 1024);
       allow delete: if ownsAvatarFolder(owner);
     }

@@ -37,6 +37,10 @@ const FILES = {
   thumb: `households/${H}/maintenance/home_asset/boiler/receipt-thumb.jpg`,
 } as const;
 const OLD = 'old-token';
+// Profile photos: the owner's stays (they remain), the leaver's is theirs to keep.
+const PROFILE = `users/${owner.uid}/avatars/me.jpg`;
+const LEAVER_PROFILE = `users/${leaver.uid}/avatars/me.jpg`;
+const G = 'link-rotation-other';
 /** A link planted on another host that names a household file. */
 const planted = () => `https://attacker.example/v0/b/${bucket().name}/o/${encodeURIComponent(FILES.pet)}?alt=media&token=${OLD}`;
 
@@ -61,10 +65,28 @@ async function seedFiles() {
   await h.collection('shopping-lists').doc('weekly').collection('items').doc('i2').set({ name: 'Not a product', imageUrl: urlOf(FILES.receipt, OLD) });
   await h.collection('members').doc(member.uid).set({ avatarUrl: urlOf(FILES.pet, OLD) }, { merge: true });
   await h.collection('pets').doc('maple').set({ name: 'Maple', photoUrl: urlOf('users/lr-owner/avatars/me.jpg', OLD) });
+  // The owner's profile photo: in their profile, their record here and their record in another household.
+  for (const path of [PROFILE, LEAVER_PROFILE]) {
+    await bucket().file(path).save(Buffer.from('file'), { contentType: 'image/jpeg', metadata: { metadata: { firebaseStorageDownloadTokens: OLD } } });
+  }
+  await adminDb.collection('users').doc(owner.email).set({ displayName: 'Olive', avatarUrl: urlOf(PROFILE, OLD) });
+  await h.collection('members').doc(owner.uid).set({ avatarUrl: urlOf(PROFILE, OLD) }, { merge: true });
+  await house(G).set({ name: 'Other', ownerUid: owner.uid });
+  await house(G).collection('members').doc(owner.uid).set({ uid: owner.uid, role: 'owner', status: 'active', avatarUrl: urlOf(PROFILE, OLD) });
+  // Another person pointing their profile and their record at the owner's photo gets no token for it.
+  await adminDb.collection('users').doc(member.email).set({ displayName: 'Max', avatarUrl: urlOf(PROFILE, OLD) });
+  await house(G).collection('members').doc(member.uid).set({ uid: member.uid, role: 'member', status: 'active', avatarUrl: urlOf(PROFILE, OLD) });
+}
+
+async function clearProfiles() {
+  await adminDb.recursiveDelete(house(G));
+  for (const person of [owner, member, leaver]) await adminDb.collection('users').doc(person.email).delete();
+  for (const path of [PROFILE, LEAVER_PROFILE]) await bucket().file(path).delete({ ignoreNotFound: true });
 }
 
 beforeEach(async () => {
   await adminDb.recursiveDelete(house(H));
+  await clearProfiles();
   await bucket().deleteFiles({ prefix: `households/${H}/` }).catch(() => undefined);
   await seedHousehold(H, [owner, member, leaver]);
   for (const person of [owner, member, leaver]) {
@@ -75,6 +97,7 @@ beforeEach(async () => {
 
 after(async () => {
   await adminDb.recursiveDelete(house(H));
+  await clearProfiles();
   await bucket().deleteFiles({ prefix: `households/${H}/` }).catch(() => undefined);
 });
 
@@ -90,7 +113,7 @@ describe('download link rotation (HH-11)', () => {
 
     const outcome = await rotateHouseholdLinks(adminDb, rotationBucket(), H, new Date(), Timestamp);
     assert.equal(outcome.status, 'done');
-    assert.equal(outcome.status === 'done' && outcome.files, Object.keys(FILES).length);
+    assert.equal(outcome.status === 'done' && outcome.files, Object.keys(FILES).length + 1, 'household files and the owner\'s profile photo');
 
     for (const path of Object.values(FILES)) {
       const tokens = await tokensOf(path);
@@ -115,6 +138,21 @@ describe('download link rotation (HH-11)', () => {
     assert.equal(await field(h.collection('pets').doc('maple'), 'photoUrl'), urlOf('users/lr-owner/avatars/me.jpg', OLD), 'a profile photo');
 
     assert.equal(await tokensOf(`households/${H}/pets/rex/no-link.jpg`), '', 'a file without a link gets none');
+
+    // The profile photo of someone still in the household: the old link is dead, and every copy
+    // (their profile, their record here and in their other household) has the new one.
+    const fresh = await tokensOf(PROFILE);
+    assert.ok(fresh && !fresh.includes(',') && fresh !== OLD, `profile photo: one new token (${fresh})`);
+    assert.equal(await opens(urlOf(PROFILE, OLD)), false, 'profile photo: the old link is dead');
+    assert.equal(await opens(urlOf(PROFILE, fresh)), true);
+    assert.equal(await field(adminDb.collection('users').doc(owner.email), 'avatarUrl'), urlOf(PROFILE, fresh), 'the profile');
+    assert.equal(await field(h.collection('members').doc(owner.uid), 'avatarUrl'), urlOf(PROFILE, fresh), 'the record here');
+    assert.equal(await field(house(G).collection('members').doc(owner.uid), 'avatarUrl'), urlOf(PROFILE, fresh), 'the record in another household');
+    // Someone else's profile or record naming the owner's photo is never given its token.
+    assert.equal(await field(adminDb.collection('users').doc(member.email), 'avatarUrl'), urlOf(PROFILE, OLD), 'another person\'s profile');
+    assert.equal(await field(house(G).collection('members').doc(member.uid), 'avatarUrl'), urlOf(PROFILE, OLD), 'another person\'s record');
+    // The person who left keeps their own photo's link.
+    assert.equal(await tokensOf(LEAVER_PROFILE), OLD, 'the leaver\'s own photo is not rotated');
 
     const done = (await job().get()).data();
     assert.equal(linkRotationDue(done), false);
@@ -199,8 +237,11 @@ describe('download link rotation (HH-11)', () => {
     await rotateHouseholdLinks(adminDb, rotationBucket(), H, new Date(), Timestamp);
     // A pet save that started before the rotation writes the old link afterwards.
     await house(H).collection('pets').doc('rex').update({ photoUrl: urlOf(FILES.pet, OLD) });
-    assert.equal(await repairHouseholdLinks(adminDb, rotationBucket(), H), 1);
+    // A profile save in flight writes the old photo link to the profile.
+    await adminDb.collection('users').doc(owner.email).update({ avatarUrl: urlOf(PROFILE, OLD) });
+    assert.equal(await repairHouseholdLinks(adminDb, rotationBucket(), H), 2);
     assert.equal((await house(H).collection('pets').doc('rex').get()).get('photoUrl'), urlOf(FILES.pet, await tokensOf(FILES.pet)));
+    assert.equal((await adminDb.collection('users').doc(owner.email).get()).get('avatarUrl'), urlOf(PROFILE, await tokensOf(PROFILE)));
     assert.equal(await repairHouseholdLinks(adminDb, rotationBucket(), H), 0, 'nothing left to repair');
   });
 

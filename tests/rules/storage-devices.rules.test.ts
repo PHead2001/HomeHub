@@ -110,8 +110,8 @@ describe('household files for tablets', () => {
 });
 
 describe('profile photos for the face row', () => {
-  test('an active tablet reads account-ID folders, never email-named ones', async () => {
-    await assertSucceeds(getBytes(ref(deviceStorage(D.active), `users/${memberUid}/avatars/me.png`)));
+  test('no tablet reads profile photo files (the face row shows the member record\'s link; HH-11)', async () => {
+    await assertFails(getBytes(ref(deviceStorage(D.active), `users/${memberUid}/avatars/me.png`)));
     await assertFails(getBytes(ref(deviceStorage(D.active), `users/${memberEmail}/avatars/old.png`)));
   });
 
