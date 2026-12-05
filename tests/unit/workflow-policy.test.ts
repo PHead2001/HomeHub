@@ -45,7 +45,9 @@ describe('workflow policy (HH-08)', () => {
   });
 
   test('the deploy workflow keeps the token on one production job', () => {
-    const text = readFileSync('.github/workflows/deploy-firebase-config.yml', 'utf8');
+    // A Windows checkout with core.autocrlf has CRLF line endings; GitHub and the policy read the
+    // committed LF text, so compare that.
+    const text = readFileSync('.github/workflows/deploy-firebase-config.yml', 'utf8').replace(/\r\n/g, '\n');
     assert.match(text, /^permissions:\n  contents: read\n\n/m);
     assert.equal(text.match(/id-token: write/g)?.length, 1);
     const deployJob = text.slice(text.indexOf('\n  deploy:'));
