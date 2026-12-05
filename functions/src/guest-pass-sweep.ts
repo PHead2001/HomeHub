@@ -25,6 +25,7 @@ import {
   ownedAssignments,
 } from "./shared/departure";
 import {guestPassCurrent} from "./push-policy";
+import {requestLinkRotation} from "./shared/link-rotation";
 
 /** The SDK values the sweep writes, from the same SDK copy as its db. */
 export type FirestoreValues = {
@@ -142,6 +143,11 @@ export const sweepEndedGuestPasses = async (
         const settled = departedIdentityFields(
           ops.exists ? ops.data() : undefined, uid, email, now);
         if (settled) tx.set(ops.ref, settled, {merge: true});
+      }
+      // HH-11: an account's copied download links stop working
+      // (shared/link-rotation.ts); a tablet pass never had any.
+      if (member.get("kind") !== "identity") {
+        requestLinkRotation(tx, house, now, Timestamp);
       }
       const memberEmails = home.get("memberEmails");
       tx.update(house, {

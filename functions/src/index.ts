@@ -1,5 +1,5 @@
 import {
-  onDocumentCreated, onDocumentUpdated,
+  onDocumentCreated, onDocumentUpdated, onDocumentWritten,
 } from "firebase-functions/v2/firestore";
 import {onSchedule} from "firebase-functions/v2/scheduler";
 import {getApp, initializeApp} from "firebase-admin/app";
@@ -27,6 +27,9 @@ import {
   resumeMaintenanceDeletions, type MaintenanceFileBucket,
 } from "./shared/maintenance-delete";
 import {withContactEmails} from "./shared/member-contact";
+import {
+  linkRotationDue, rotateHouseholdLinks, type RotationBucket,
+} from "./shared/link-rotation";
 import {
   clampText,
   isApprovedMember,
@@ -316,6 +319,25 @@ export const sendPushOnRenotify = onDocumentUpdated(
   },
 );
 
+// Audit 3 HH-11: a departure asks for the household's download links to be
+// rotated (shared/link-rotation.ts); this runs it. Its own writes to the
+// document trigger it again, which finds nothing due (or the next request).
+// Hourly upkeep resumes a run that stopped.
+export const rotateLinksOnRequest = onDocumentWritten(
+  {document: "households/{householdId}/ops/link-rotation",
+    timeoutSeconds: 540, retry: false},
+  async (event) => {
+    if (!linkRotationDue(event.data?.after.data())) return;
+    if (!getApp().options.storageBucket) return;
+    const outcome = await rotateHouseholdLinks(db,
+      getStorage().bucket() as unknown as RotationBucket,
+      event.params.householdId, new Date(), Timestamp);
+    logger.info("Download link rotation.", {
+      householdId: event.params.householdId, ...outcome,
+    });
+  },
+);
+
 // Hourly upkeep for every household: maintenance and chore reminders, the
 // next recurring chores, and finishing interrupted pet deletes. Runs without
 // anyone opening the app. Each household is isolated so one failure is
@@ -350,6 +372,28 @@ export const householdUpkeep = onSchedule(
           householdId: household.id,
           error: error instanceof Error ? error.message : String(error),
         });
+      }
+      // A download link rotation that stopped (HH-11): resumed once its
+      // lease has passed. Isolated like the sweep above.
+      if (proofBucket) {
+        try {
+          const job = await db.collection("households").doc(household.id)
+            .collection("ops").doc("link-rotation").get();
+          if (job.exists && linkRotationDue(job.data())) {
+            const outcome = await rotateHouseholdLinks(db,
+              proofBucket as unknown as RotationBucket, household.id, now,
+              Timestamp);
+            logger.info("Resumed download link rotation.", {
+              householdId: household.id, ...outcome,
+            });
+          }
+        } catch (error) {
+          totals.failed++;
+          logger.error("Download link rotation failed.", {
+            householdId: household.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
       // Kids' proof photos nothing points at any more (CH-30): a chore deleted,
       // paused or skipped while its photo waited, or a send that never came.

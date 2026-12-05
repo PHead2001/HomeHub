@@ -3154,6 +3154,18 @@ describe('member privacy: closed reads and no emails in shared documents', () =>
     await assertFails(getDocs(collection(dbFor(users.owner), 'households', householdA, 'ops')));
   });
 
+  test('the download link rotation job (HH-11) is never read or written by a client, owners included', async () => {
+    await environment.withSecurityRulesDisabled(context =>
+      setDoc(doc(context.firestore(), 'households', householdA, 'ops', 'link-rotation'), { requestedAt: 'x' }));
+    for (const user of [...approved, users.pending, users.ownerB, users.stranger]) {
+      const ref = doc(dbFor(user), 'households', householdA, 'ops', 'link-rotation');
+      await assertFails(getDoc(ref));
+      // A client can neither fake a request nor mark one done.
+      await assertFails(setDoc(ref, { requestedAt: 'y', completedFor: 'y' }));
+      await assertFails(deleteDoc(ref));
+    }
+  });
+
   test('household documents: no client write adds or changes ownerEmail or memberEmails', async () => {
     for (const user of [users.owner, users.admin]) {
       await assertFails(updateDoc(doc(dbFor(user), 'households', householdA), { memberEmails: [user.email], updatedAt: 'x' }));
