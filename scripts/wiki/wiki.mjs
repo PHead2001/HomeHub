@@ -123,8 +123,13 @@ function splitParts(inner) {
   return parts;
 }
 
-/** Removes internal tracker and audit references from one line of prose (owner decision 2). */
-export function stripTrackerIds(line) {
+// A parenthetical counts as a tracker reference only if it names one; a bare number such as an
+// HTTP status "(429)" or a count "Kitchen (1)" is product content unless a heading carries it.
+const TRACKER_CONTEXT = /\b(?:[A-Z]{1,4}-[A-Z]?\d+[a-z]*|[A-Z]\d+[a-z]?|audit|design|re-review|supersedes)\b/;
+const namesTracker = text => [...text.matchAll(new RegExp(TRACKER_CONTEXT.source, 'g'))].some(match => !NOT_TRACKER_IDS.test(match[0]));
+
+/** Removes internal tracker and audit references from one line (owner decision 2). In a heading, bare section numbers go too. */
+export function stripTrackerIds(line, { heading = false } = {}) {
   const saved = [];
   const keep = s => HOLD + (saved.push(s) - 1) + HOLD;
   const restore = s => s.replace(HELD, (_, i) => saved[Number(i)]);
@@ -133,6 +138,7 @@ export function stripTrackerIds(line) {
   // "..., audit 3 HH-07;" written inline.
   text = text.replace(/,?\s*\baudit(?: \d+)? [A-Z]{1,4}-[A-Z]?\d+[a-z]*(?:(?:,| and) [A-Z]{1,4}-[A-Z]?\d+[a-z]*)*/g, '');
   text = text.replace(/ ?\(([^()\n]*)\)/g, (whole, inner) => {
+    if (!heading && !namesTracker(restore(inner))) return whole;
     const parts = splitParts(restore(inner));
     const kept = parts.filter(part => part.trim() && !isIdOnly(part.trim()));
     if (kept.length === parts.length) return whole;
@@ -215,7 +221,7 @@ function registryModules(root) {
   }));
 }
 
-const cleanHeadingLine = line => line.replace(/^(#{2,3}) (.+)$/, (_, hashes, heading) => hashes + ' ' + stripTrackerIds(heading).trim());
+const cleanHeadingLine = line => line.replace(/^(#{2,3}) (.+)$/, (_, hashes, text) => hashes + ' ' + stripTrackerIds(text, { heading: true }).trim());
 
 function generateModulePage(root, page, nav, pageForSource) {
   const sourcePath = 'docs/modules/' + page.module + '/README.md';
@@ -225,7 +231,7 @@ function generateModulePage(root, page, nav, pageForSource) {
   const omitParagraphs = page.omitParagraphs ?? [];
   const title = /^# (.+)$/m.exec(text)?.[1] ?? page.page;
   const out = [
-    '# ' + stripTrackerIds(title),
+    '# ' + stripTrackerIds(title, { heading: true }),
     '',
     '> Generated from [' + sourcePath + '](' + BLOB + sourcePath + '). Edit that file through a pull request; this wiki is not edited directly.',
     '',
@@ -239,7 +245,7 @@ function generateModulePage(root, page, nav, pageForSource) {
       if (!current) leftOut.push(block.heading);
     }
     if (!current) continue;
-    if (block.level === 3 && omitSubsections.includes(stripTrackerIds(block.heading).trim())) continue;
+    if (block.level === 3 && omitSubsections.includes(stripTrackerIds(block.heading, { heading: true }).trim())) continue;
     let skipping = false;
     for (const line of block.lines) {
       if (line.trim() === '') skipping = false;
@@ -402,7 +408,7 @@ export function checkWiki({ root = defaultRoot, release = false, revision = null
     const text = read(root, path);
     const blocks = splitSections(text);
     const headings = blocks.filter(block => block.level === 2).map(block => block.heading);
-    const sub = blocks.filter(block => block.level === 3).map(block => stripTrackerIds(block.heading).trim());
+    const sub = blocks.filter(block => block.level === 3).map(block => stripTrackerIds(block.heading, { heading: true }).trim());
     for (const heading of page.sections ?? (page.module ? nav.moduleSections : [])) {
       if (!headings.includes(heading)) errors.push('docs/wiki/nav.yml: page ' + page.page + ' allows section "' + heading + '", which ' + path + ' no longer has');
     }
@@ -490,13 +496,24 @@ export function checkWiki({ root = defaultRoot, release = false, revision = null
 // ---------------------------------------------------------------------------------------------
 // Compare with the live wiki (read-only)
 
-/** Clones the public wiki read-only into a temporary directory. Returns the path, or null when the wiki has no pages yet. */
-export function cloneLiveWiki() {
+/**
+ * Clones the wiki read-only into a temporary directory. Returns null only when the wiki has no pages
+ * yet (GitHub answers "Repository not found" until the first page is saved, or the repository is
+ * empty). Any other failure throws, so a preview never reports a wiki it could not read as empty.
+ */
+export function cloneLiveWiki(remote = WIKI_REMOTE) {
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  const probe = spawnSync('git', ['ls-remote', remote], { encoding: 'utf8', env });
+  if (probe.status !== 0) {
+    if (/Repository not found/i.test(probe.stderr ?? '')) return null;
+    throw new Error('Could not read the live wiki: ' + ((probe.stderr || probe.error?.message || 'git ls-remote failed').trim().split('\n')[0]));
+  }
+  if (!probe.stdout.trim()) return null;
   const dir = mkdtempSync(join(tmpdir(), 'homehub-wiki-'));
-  const result = spawnSync('git', ['clone', '--quiet', '--depth', '1', WIKI_REMOTE, dir], { encoding: 'utf8' });
+  const result = spawnSync('git', ['clone', '--quiet', '--depth', '1', remote, dir], { encoding: 'utf8', env });
   if (result.status !== 0) {
     rmSync(dir, { recursive: true, force: true });
-    return null;
+    throw new Error('Could not clone the live wiki: ' + ((result.stderr || 'git clone failed').trim().split('\n')[0]));
   }
   return dir;
 }

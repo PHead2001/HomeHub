@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, test } from 'node:test';
-import { BLOB, buildWiki, checkWiki, diffWiki, parseMarkers, stripTrackerIds } from '../../scripts/wiki/wiki.mjs';
+import { spawnSync } from 'node:child_process';
+import { BLOB, buildWiki, checkWiki, cloneLiveWiki, diffWiki, parseMarkers, stripTrackerIds } from '../../scripts/wiki/wiki.mjs';
 
 // The wiki is generated from docs/wiki and docs/modules (docs/wiki/README.md). These tests run the
 // real repository through the checker and prove each rule fails when broken, using small fixture
@@ -13,7 +14,8 @@ type Files = Record<string, string>;
 type Result = { errors: string[]; warnings: string[]; build: { files: Map<string, string>; pending: string[] } };
 const check = checkWiki as (options?: { root?: string; release?: boolean; revision?: string | null; today?: string | null }) => Result;
 const build = buildWiki as (options?: { root?: string; revision?: string | null }) => { files: Map<string, string>; problems: string[]; pending: string[] };
-const strip = stripTrackerIds as (line: string) => string;
+const strip = stripTrackerIds as (line: string, options?: { heading?: boolean }) => string;
+const clone = cloneLiveWiki as (remote?: string) => string | null;
 
 const MODULE = [
   '# Widgets (WG-1)',
@@ -142,15 +144,20 @@ describe('wiki (docs/wiki)', () => {
     const { files } = build({ root: repo() });
     const page = files.get('Reference-Widgets.md') ?? '';
     assert.match(page, /\[Gadgets\]\(Reference-Gadgets#use\)/);
-    assert.match(page, new RegExp('\\(' + BLOB.replace(/[.]/g, '\\.') + 'src/widget\\.ts\\)'));
+    assert.ok(page.includes('(' + BLOB + 'src/widget.ts)'));
     assert.match(files.get('Home.md') ?? '', /\(Guide-Widgets\)/);
     assert.match(files.get('Home.md') ?? '', /\(Reference-Widgets\)/);
   });
 
   test('tracker IDs are removed from headings and prose, never from code or links', () => {
-    assert.equal(strip('Device actions: pets (F4b-2; design 8.2, 10.4; PE-17a/c/e, D-P6, JC-14)'), 'Device actions: pets');
-    assert.equal(strip('Device actions: shopping (audit HP-33, HP-36; WT-6a; supersedes JC-24)'), 'Device actions: shopping');
-    assert.equal(strip('PINs (7)'), 'PINs');
+    const h = { heading: true };
+    assert.equal(strip('Device actions: pets (F4b-2; design 8.2, 10.4; PE-17a/c/e, D-P6, JC-14)', h), 'Device actions: pets');
+    assert.equal(strip('Device actions: shopping (audit HP-33, HP-36; WT-6a; supersedes JC-24)', h), 'Device actions: shopping');
+    assert.equal(strip('PINs (7)', h), 'PINs');
+    assert.equal(strip('Actors and kid profiles (6.1, 6.2)', h), 'Actors and kid profiles');
+    assert.equal(strip('Rate limited (429), refused (401/403) or invalid (400).'), 'Rate limited (429), refused (401/403) or invalid (400).');
+    assert.equal(strip('Chips such as "Kitchen (1)".'), 'Chips such as "Kitchen (1)".');
+    assert.equal(strip('The pad (design 14.6, 9) opens.'), 'The pad opens.');
     assert.equal(strip('One form (BL-12, ' + '\x60src/gtin.ts\x60' + ').'), 'One form (' + '\x60src/gtin.ts\x60' + ').');
     assert.equal(strip('a pending applicant, audit 3 HH-07; the roster'), 'a pending applicant; the roster');
     assert.equal(strip('the clock (EH-15: only in tests).'), 'the clock (only in tests).');
@@ -255,6 +262,21 @@ describe('wiki (docs/wiki)', () => {
     assert.ok(errorsOf(root, { release: true, revision: 'b'.repeat(40) }).some(e => /Home page is not written yet/.test(e)));
     const footer = build({ root: repo(), revision: 'c'.repeat(40) }).files.get('_Footer.md') ?? '';
     assert.match(footer, /Built from \[cccccccccccc\]\(https:\/\/github\.com\/PHead2001\/HomeHub\/commit\/c{40}\) on main/);
+  });
+
+  test('reading the live wiki: absent and empty are "no pages", any other failure throws', () => {
+    const git = (args: string[], cwd?: string) => assert.equal(spawnSync('git', args, { cwd, encoding: 'utf8' }).status, 0);
+    const empty = mkdtempSync(join(tmpdir(), 'wiki-empty-'));
+    git(['init', '--quiet', '--bare', empty]);
+    assert.equal(clone(empty), null);
+    const source = mkdtempSync(join(tmpdir(), 'wiki-src-'));
+    git(['init', '--quiet', source]);
+    writeFileSync(join(source, 'Home.md'), 'placeholder\n');
+    git(['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'add', 'Home.md'], source);
+    git(['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'x'], source);
+    const dir = clone(source);
+    assert.ok(dir && readdirSync(dir).includes('Home.md'));
+    assert.throws(() => clone(join(tmpdir(), 'no-such-wiki-' + Date.now())), /Could not read the live wiki/);
   });
 
   test('the preview compares with the live wiki and never plans deletions', () => {
