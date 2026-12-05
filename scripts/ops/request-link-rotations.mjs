@@ -9,6 +9,7 @@
 //   node scripts/ops/request-link-rotations.mjs --project homehub-j91jb          # dry run: counts only
 //   node scripts/ops/request-link-rotations.mjs --project homehub-j91jb --apply  # writes the requests; safe to re-run
 // Auth: as the other scripts in this folder (./credentials.mjs). Output is counts only.
+import { FieldValue } from 'firebase-admin/firestore';
 import { parseOpsArgs } from './profile-privacy.mjs';
 import { opsFirestore } from './credentials.mjs';
 
@@ -23,7 +24,7 @@ for (const household of households.docs) {
     continue;
   }
   if (options.apply) {
-    await household.ref.collection('ops').doc('link-rotation').set({ requestedAt: new Date() }, { merge: true });
+    await household.ref.collection('ops').doc('link-rotation').set({ requests: FieldValue.increment(1), requestedAt: FieldValue.serverTimestamp() }, { merge: true });
   }
   counts.requested += 1;
 }

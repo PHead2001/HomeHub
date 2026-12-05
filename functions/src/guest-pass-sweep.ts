@@ -147,7 +147,7 @@ export const sweepEndedGuestPasses = async (
       // HH-11: an account's copied download links stop working
       // (shared/link-rotation.ts); a tablet pass never had any.
       if (member.get("kind") !== "identity") {
-        requestLinkRotation(tx, house, now, Timestamp);
+        requestLinkRotation(tx, house, FieldValue);
       }
       const memberEmails = home.get("memberEmails");
       tx.update(house, {

@@ -569,7 +569,7 @@ export const leaveHousehold = async (caller: VerifiedCaller, householdId: string
     foldDepartingStatsKey(transaction, statsSnap, caller.uid, caller.email);
     recordDepartedIdentity(transaction, householdRef, opsSnap, caller.uid, caller.email, now);
     // HH-11: the download links they may have copied stop working (functions/src/shared/link-rotation.ts).
-    requestLinkRotation(transaction, householdRef, now, Timestamp);
+    requestLinkRotation(transaction, householdRef, FieldValue);
     transaction.update(householdRef, { ...legacyMemberEmailRemoval(householdSnap.data(), caller.email), updatedAt: iso });
     transaction.set(profileRef, { householdId: null, role: 'member', permissions: {} }, { merge: true });
     chores.filter(d => !d.data().isCompleted).forEach(d => transaction.update(d.ref, unassignChoreFields()));
@@ -1304,7 +1304,7 @@ const removeAccountInTransaction = async (
     foldDepartingStatsKey(transaction, statsSnap, target.uid, departingEmail);
     recordDepartedIdentity(transaction, context.householdRef, opsSnap, target.uid, departingEmail, now);
     // HH-11: the download links they may have copied stop working (functions/src/shared/link-rotation.ts).
-    requestLinkRotation(transaction, context.householdRef, now, Timestamp);
+    requestLinkRotation(transaction, context.householdRef, FieldValue);
   }
   transaction.update(context.householdRef, {
     ...legacyMemberEmailRemoval(context.household, target.email),

@@ -28,7 +28,8 @@ import {
 } from "./shared/maintenance-delete";
 import {withContactEmails} from "./shared/member-contact";
 import {
-  linkRotationDue, rotateHouseholdLinks, type RotationBucket,
+  linkRepairDue, linkRotationDue, repairHouseholdLinks, rotateHouseholdLinks,
+  type RotationBucket,
 } from "./shared/link-rotation";
 import {
   clampText,
@@ -331,7 +332,7 @@ export const rotateLinksOnRequest = onDocumentWritten(
     if (!getApp().options.storageBucket) return;
     const outcome = await rotateHouseholdLinks(db,
       getStorage().bucket() as unknown as RotationBucket,
-      event.params.householdId, new Date(), Timestamp);
+      event.params.householdId, new Date(), Timestamp, {settleMs: 30_000});
     logger.info("Download link rotation.", {
       householdId: event.params.householdId, ...outcome,
     });
@@ -379,13 +380,23 @@ export const householdUpkeep = onSchedule(
         try {
           const job = await db.collection("households").doc(household.id)
             .collection("ops").doc("link-rotation").get();
+          const links = proofBucket as unknown as RotationBucket;
           if (job.exists && linkRotationDue(job.data())) {
-            const outcome = await rotateHouseholdLinks(db,
-              proofBucket as unknown as RotationBucket, household.id, now,
-              Timestamp);
+            const outcome = await rotateHouseholdLinks(db, links,
+              household.id, now, Timestamp, {settleMs: 30_000});
             logger.info("Resumed download link rotation.", {
               householdId: household.id, ...outcome,
             });
+          } else if (job.exists && linkRepairDue(job.data(), now)) {
+            // For a day after a rotation: a link a save wrote with a dropped
+            // token is pointed at the current one.
+            const repaired = await repairHouseholdLinks(db, links,
+              household.id);
+            if (repaired > 0) {
+              logger.info("Repaired download links.", {
+                householdId: household.id, repaired,
+              });
+            }
           }
         } catch (error) {
           totals.failed++;

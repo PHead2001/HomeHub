@@ -4,7 +4,7 @@ import { FieldValue, Timestamp, type DocumentReference } from 'firebase-admin/fi
 import { adminDb, adminStorageBucket } from '../../src/lib/server/firebase-admin';
 import { leaveHousehold, removeMember } from '../../src/lib/server/household-membership';
 import { sweepEndedGuestPasses } from '../../functions/src/guest-pass-sweep';
-import { LINK_ROTATION_PATH, linkRotationDue, rotateHouseholdLinks, type RotationBucket } from '../../functions/src/shared/link-rotation';
+import { LINK_ROTATION_PATH, linkRepairDue, linkRotationDue, repairHouseholdLinks, rotateHouseholdLinks, type RotationBucket } from '../../functions/src/shared/link-rotation';
 import { seedHousehold, type Person } from './device-test-helpers';
 import { house } from './device-actor-helpers';
 
@@ -70,6 +70,8 @@ async function seedFiles() {
     attachments: [{ name: 'Receipt', downloadUrl: urlOf(FILES.receipt, OLD), thumbnailUrl: urlOf(FILES.thumb, OLD), uploadedAt: Timestamp.now() }],
     // Not household files: left alone.
     manualUrl: 'https://example.com/manual.pdf?token=abc',
+    // A link planted on another host that names a household file: never given the new token.
+    planted: `https://attacker.example/v0/b/${bucket().name}/o/${encodeURIComponent(FILES.pet)}?alt=media&token=${OLD}`,
     profilePhoto: urlOf('users/lr-owner/avatars/me.jpg', OLD),
   });
 }
@@ -112,7 +114,7 @@ describe('download link rotation (HH-11)', () => {
     // Every stored copy points at the new token; no stored string still carries the old one
     // for a household file.
     const strings = await allStrings(house(H));
-    const stale = strings.filter((value) => value.includes(`token=${OLD}`) && value.includes(encodeURIComponent(`households/${H}/`)));
+    const stale = strings.filter((value) => value.includes(`token=${OLD}`) && value.includes(encodeURIComponent(`households/${H}/`)) && !value.startsWith('https://attacker.example'));
     assert.deepEqual(stale, []);
     const pet = (await house(H).collection('pets').doc('rex').get()).data()!;
     assert.equal(pet.photoUrl, urlOf(FILES.pet, await tokensOf(FILES.pet)));
@@ -122,12 +124,14 @@ describe('download link rotation (HH-11)', () => {
     assert.equal(boiler.attachments[0].downloadUrl, urlOf(FILES.receipt, await tokensOf(FILES.receipt)));
     assert.ok(boiler.attachments[0].uploadedAt instanceof Timestamp, 'other values keep their type');
     assert.equal(boiler.manualUrl, 'https://example.com/manual.pdf?token=abc');
+    assert.ok(!String(boiler.planted).includes(await tokensOf(FILES.pet)), 'a foreign host never receives the new token');
     assert.equal(boiler.profilePhoto, urlOf('users/lr-owner/avatars/me.jpg', OLD), 'profile photos are not household files');
     assert.equal(await tokensOf(`households/${H}/pets/rex/no-link.jpg`), '', 'a file without a link gets none');
 
     const done = (await job().get()).data();
     assert.equal(linkRotationDue(done), false);
     assert.equal(done?.leaseUntil, null);
+    assert.equal(linkRepairDue(done, new Date()), true, 'stored links are repaired for a day');
     // Nothing more to do.
     assert.deepEqual(await rotateHouseholdLinks(adminDb, rotationBucket(), H, new Date(), Timestamp), { status: 'idle' });
   });
@@ -143,9 +147,9 @@ describe('download link rotation (HH-11)', () => {
 
   test('a run interrupted after adding new tokens finishes with one token per file, and a live lease is respected', async () => {
     await removeMember(owner, H, leaver.uid);
-    const requested = (await job().get()).get('requestedAt') as Timestamp;
+    const requests = (await job().get()).get('requests') as number;
     // An earlier attempt of this rotation added a token to the pet photo, then stopped.
-    await bucket().file(FILES.pet).setMetadata({ metadata: { firebaseStorageDownloadTokens: `${OLD},half-done`, homehubLinkRotation: String(requested.toMillis()) } });
+    await bucket().file(FILES.pet).setMetadata({ metadata: { firebaseStorageDownloadTokens: `${OLD},half-done`, homehubLinkRotation: String(requests) } });
     await job().set({ leaseUntil: Timestamp.fromMillis(Date.now() + 60_000), runId: 'other' }, { merge: true });
     assert.deepEqual(await rotateHouseholdLinks(adminDb, rotationBucket(), H, new Date(), Timestamp), { status: 'busy' });
     // The lease passes.
@@ -155,6 +159,38 @@ describe('download link rotation (HH-11)', () => {
     assert.equal(await tokensOf(FILES.pet), 'half-done', 'the earlier attempt\'s token is reused, the old one dropped');
     assert.equal((await house(H).collection('pets').doc('rex').get()).get('photoUrl'), urlOf(FILES.pet, 'half-done'));
     assert.equal(await opens(urlOf(FILES.pet, OLD)), false);
+  });
+
+  test('a departure that commits while a rotation runs is due again afterwards', async () => {
+    await removeMember(owner, H, leaver.uid);
+    // A second departure commits while the run is listing files.
+    let departed = false;
+    const racing: RotationBucket = {
+      name: bucket().name,
+      getFiles: async (query) => {
+        if (!departed) {
+          departed = true;
+          await removeMember(owner, H, member.uid);
+        }
+        return rotationBucket().getFiles(query);
+      },
+    };
+    assert.equal((await rotateHouseholdLinks(adminDb, racing, H, new Date(), Timestamp)).status, 'done');
+    assert.equal(linkRotationDue((await job().get()).data()), true, 'the later departure still gets its own rotation');
+    const before = await tokensOf(FILES.pet);
+    assert.equal((await rotateHouseholdLinks(adminDb, rotationBucket(), H, new Date(), Timestamp)).status, 'done');
+    assert.notEqual(await tokensOf(FILES.pet), before, 'rotated again');
+    assert.equal(linkRotationDue((await job().get()).data()), false);
+  });
+
+  test('a link written with a dropped token after a rotation (a save in flight) is repaired', async () => {
+    await removeMember(owner, H, leaver.uid);
+    await rotateHouseholdLinks(adminDb, rotationBucket(), H, new Date(), Timestamp);
+    // A pet save that started before the rotation writes the old link afterwards.
+    await house(H).collection('pets').doc('rex').update({ photoUrl: urlOf(FILES.pet, OLD) });
+    assert.equal(await repairHouseholdLinks(adminDb, rotationBucket(), H), 1);
+    assert.equal((await house(H).collection('pets').doc('rex').get()).get('photoUrl'), urlOf(FILES.pet, await tokensOf(FILES.pet)));
+    assert.equal(await repairHouseholdLinks(adminDb, rotationBucket(), H), 0, 'nothing left to repair');
   });
 
   test('a household being deleted is not rotated (its files are being removed)', async () => {

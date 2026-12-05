@@ -38,6 +38,24 @@ const MARKER = "homehubLinkRotation";
 
 type MillisLike = {toMillis(): number};
 type TimestampFactory = {fromMillis(ms: number): unknown};
+type FieldValueFactory = {
+  increment(n: number): unknown;
+  serverTimestamp(): unknown;
+};
+
+/**
+ * The trusted download origins: Firebase Storage's, and an emulator's only
+ * while running against the emulator.
+ * @param {object} env The environment.
+ * @return {string[]} The origins.
+ */
+export const downloadOrigins = (
+  env: Partial<Record<string, string | undefined>> = process.env,
+): string[] => [
+  "https://firebasestorage.googleapis.com",
+  ...(env.FIREBASE_STORAGE_EMULATOR_HOST ?
+    ["http://" + env.FIREBASE_STORAGE_EMULATOR_HOST] : []),
+];
 
 /** The part of a Storage file the rotation uses. */
 export type RotationFile = {
@@ -60,58 +78,79 @@ const millis = (value: unknown): number | null =>
 
 /**
  * Inside a departure's transaction (after its reads): asks for the
- * household's download links to be rotated. Several departures before a run
- * share one rotation.
+ * household's download links to be rotated. Requests are counted with an
+ * increment, so they are ordered by commit, never by when a transaction
+ * started: a departure that commits after a run started is always due again.
+ * Several departures before a run share one rotation.
  * @param {object} tx The departure's transaction.
  * @param {DocumentReference} household The household document.
- * @param {Date} now The departure's instant.
- * @param {TimestampFactory} Timestamp Timestamp from the caller's SDK copy.
+ * @param {FieldValueFactory} FieldValue FieldValue from the caller's SDK.
  */
 export const requestLinkRotation = (
   tx: {set(ref: DocumentReference, data: object, options: object): unknown},
   household: DocumentReference,
-  now: Date,
-  Timestamp: TimestampFactory,
+  FieldValue: FieldValueFactory,
 ): void => {
   tx.set(household.collection(LINK_ROTATION_PATH[0])
-    .doc(LINK_ROTATION_PATH[1]),
-  {requestedAt: Timestamp.fromMillis(now.getTime())}, {merge: true});
+    .doc(LINK_ROTATION_PATH[1]), {
+    requests: FieldValue.increment(1),
+    requestedAt: FieldValue.serverTimestamp(),
+  }, {merge: true});
 };
 
+const count = (value: unknown): number =>
+  typeof value === "number" && Number.isFinite(value) ? value : 0;
+
 /**
- * Whether a rotation document asks for a run: requested after the last
- * completed one.
+ * Whether a rotation document asks for a run: more requests than the last
+ * completed run covered.
  * @param {object | undefined} data The rotation document's data.
  * @return {boolean} True when a run is due.
  */
 export const linkRotationDue = (
   data: Record<string, unknown> | undefined,
+): boolean => count(data?.requests) > count(data?.completedThrough);
+
+/**
+ * Whether stored URLs should still be repaired: a rotation finished
+ * recently, and a save that was in flight may have written a URL with a
+ * token that no longer works.
+ * @param {object | undefined} data The rotation document's data.
+ * @param {Date} now Current instant.
+ * @return {boolean} True while the repair window is open.
+ */
+export const linkRepairDue = (
+  data: Record<string, unknown> | undefined,
+  now: Date,
 ): boolean => {
-  const requested = millis(data?.requestedAt);
-  const done = millis(data?.completedFor);
-  return requested !== null && (done === null || done < requested);
+  const until = millis(data?.repairUntil);
+  return until !== null && until > now.getTime();
 };
 
 /**
  * A Storage download URL's bucket, object path and token, or null for any
- * other string (production and emulator hosts alike).
+ * other string. Only a trusted origin counts (`downloadOrigins`): a URL that
+ * names a household file on any other host is never given a fresh token, so
+ * a planted link can't send one elsewhere.
  * @param {string} value Any string.
+ * @param {string[]} origins Trusted origins.
  * @return {object | null} The parts, or null.
  */
 export const parseDownloadUrl = (
   value: string,
+  origins: readonly string[] = downloadOrigins(),
 ): {bucket: string; path: string; token: string | null} | null => {
-  const match = /^https?:\/\/[^/]+\/v0\/b\/([^/]+)\/o\/([^?#]+)\?([^#]*)$/
+  const match = /^(https?:\/\/[^/]+)\/v0\/b\/([^/]+)\/o\/([^?#]+)\?([^#]*)$/
     .exec(value);
-  if (!match) return null;
+  if (!match || !origins.includes(match[1])) return null;
   let path: string;
   try {
-    path = decodeURIComponent(match[2]);
+    path = decodeURIComponent(match[3]);
   } catch {
     return null;
   }
-  const params = new URLSearchParams(match[3]);
-  return {bucket: match[1], path, token: params.get("token")};
+  const params = new URLSearchParams(match[4]);
+  return {bucket: match[2], path, token: params.get("token")};
 };
 
 /**
@@ -121,15 +160,17 @@ export const parseDownloadUrl = (
  * @param {unknown} value A stored value.
  * @param {string} bucket The household files' bucket.
  * @param {Map<string, string>} current Object path to current token.
+ * @param {string[]} origins Trusted origins.
  * @return {object} The value and whether it changed.
  */
 export const pointAtCurrentTokens = (
   value: unknown,
   bucket: string,
   current: ReadonlyMap<string, string>,
+  origins: readonly string[] = downloadOrigins(),
 ): {value: unknown; changed: boolean} => {
   if (typeof value === "string") {
-    const url = parseDownloadUrl(value);
+    const url = parseDownloadUrl(value, origins);
     if (!url || url.bucket !== bucket || url.token === null) {
       return {value, changed: false};
     }
@@ -142,7 +183,7 @@ export const pointAtCurrentTokens = (
   if (Array.isArray(value)) {
     let changed = false;
     const next = value.map((item) => {
-      const result = pointAtCurrentTokens(item, bucket, current);
+      const result = pointAtCurrentTokens(item, bucket, current, origins);
       changed = changed || result.changed;
       return result.value;
     });
@@ -153,7 +194,7 @@ export const pointAtCurrentTokens = (
     let changed = false;
     const next: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value)) {
-      const result = pointAtCurrentTokens(item, bucket, current);
+      const result = pointAtCurrentTokens(item, bucket, current, origins);
       changed = changed || result.changed;
       next[key] = result.value;
     }
@@ -173,12 +214,14 @@ const tokenList = (raw: unknown): string[] =>
  * @param {DocumentReference} ref The document.
  * @param {string} bucket The bucket name.
  * @param {Map<string, string>} current Object path to current token.
+ * @param {string[]} origins Trusted origins.
  * @return {Promise<number>} How many documents were rewritten.
  */
 const rewriteTree = async (
   ref: DocumentReference,
   bucket: string,
   current: ReadonlyMap<string, string>,
+  origins: readonly string[],
 ): Promise<number> => {
   let rewritten = 0;
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -186,7 +229,7 @@ const rewriteTree = async (
     if (!snap.exists) break;
     const patch: Record<string, unknown> = {};
     for (const [field, value] of Object.entries(snap.data() ?? {})) {
-      const result = pointAtCurrentTokens(value, bucket, current);
+      const result = pointAtCurrentTokens(value, bucket, current, origins);
       if (result.changed) patch[field] = result.value;
     }
     if (Object.keys(patch).length === 0) break;
@@ -203,17 +246,71 @@ const rewriteTree = async (
     const docs = await sub.listDocuments();
     for (let start = 0; start < docs.length; start += 20) {
       const counts = await Promise.all(docs.slice(start, start + 20)
-        .map((doc) => rewriteTree(doc, bucket, current)));
-      rewritten += counts.reduce((sum, count) => sum + count, 0);
+        .map((doc) => rewriteTree(doc, bucket, current, origins)));
+      rewritten += counts.reduce((sum, n) => sum + n, 0);
     }
   }
   return rewritten;
+};
+
+/**
+ * Every household file that has a download token, with its custom metadata.
+ * @param {RotationBucket} bucket The household files' bucket.
+ * @param {string} householdId The household.
+ * @return {Promise<Array>} The files and their custom metadata.
+ */
+const householdFiles = async (
+  bucket: RotationBucket,
+  householdId: string,
+): Promise<Array<{file: RotationFile; custom: Record<string, unknown>}>> => {
+  const out: Array<{file: RotationFile; custom: Record<string, unknown>}> = [];
+  for (const folder of ROTATED_FOLDERS) {
+    const [files] = await bucket.getFiles({
+      prefix: "households/" + householdId + "/" + folder,
+    });
+    for (const file of files) {
+      const [meta] = await file.getMetadata();
+      const custom = meta.metadata ?? {};
+      if (tokenList(custom[TOKENS]).length > 0) out.push({file, custom});
+    }
+  }
+  return out;
+};
+
+/**
+ * Points every stored URL of a household file at that file's current token
+ * (its newest one). Repairs a URL a save wrote with a token a rotation had
+ * already dropped (an upload in flight during the rotation). Changes no
+ * token.
+ * @param {Firestore} db Firestore (Admin SDK).
+ * @param {RotationBucket} bucket The household files' bucket.
+ * @param {string} householdId The household.
+ * @param {string[]} origins Trusted origins.
+ * @return {Promise<number>} How many documents were rewritten.
+ */
+export const repairHouseholdLinks = async (
+  db: Firestore,
+  bucket: RotationBucket,
+  householdId: string,
+  origins: readonly string[] = downloadOrigins(),
+): Promise<number> => {
+  const current = new Map<string, string>();
+  for (const {file, custom} of await householdFiles(bucket, householdId)) {
+    const tokens = tokenList(custom[TOKENS]);
+    current.set(file.name, tokens[tokens.length - 1]);
+  }
+  if (current.size === 0) return 0;
+  return rewriteTree(db.collection("households").doc(householdId),
+    bucket.name, current, origins);
 };
 
 /** What a rotation run did. */
 export type LinkRotationOutcome =
   | {status: "idle" | "busy"}
   | {status: "done"; files: number; documents: number};
+
+/** How long after a rotation stored URLs are still repaired. */
+export const LINK_REPAIR_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Runs a requested rotation for one household, or returns `idle` (nothing
@@ -224,6 +321,8 @@ export type LinkRotationOutcome =
  * @param {string} householdId The household.
  * @param {Date} now Current instant.
  * @param {TimestampFactory} Timestamp Timestamp from the same SDK as `db`.
+ * @param {object} options `settleMs`: pause before the final repair pass;
+ *     `origins`: trusted download origins.
  * @return {Promise<LinkRotationOutcome>} What happened.
  */
 export const rotateHouseholdLinks = async (
@@ -232,7 +331,9 @@ export const rotateHouseholdLinks = async (
   householdId: string,
   now: Date,
   Timestamp: TimestampFactory,
+  options: {settleMs?: number; origins?: readonly string[]} = {},
 ): Promise<LinkRotationOutcome> => {
+  const origins = options.origins ?? downloadOrigins();
   const house = db.collection("households").doc(householdId);
   const jobRef = house.collection(LINK_ROTATION_PATH[0])
     .doc(LINK_ROTATION_PATH[1]);
@@ -242,12 +343,14 @@ export const rotateHouseholdLinks = async (
     if (!job.exists || !linkRotationDue(job.data())) return null;
     const lease = millis(job.get("leaseUntil"));
     if (lease !== null && lease > now.getTime()) return "busy" as const;
-    const target = millis(job.get("requestedAt"))!;
     tx.set(jobRef, {
       runId,
       leaseUntil: Timestamp.fromMillis(now.getTime() + LINK_ROTATION_LEASE_MS),
     }, {merge: true});
-    return {target, deleting: Boolean(home.get("deletingAt"))};
+    return {
+      target: count(job.get("requests")),
+      deleting: Boolean(home.get("deletingAt")),
+    };
   });
   if (claim === null) return {status: "idle"};
   if (claim === "busy") return {status: "busy"};
@@ -256,42 +359,42 @@ export const rotateHouseholdLinks = async (
   const rotated: RotationFile[] = [];
   if (!claim.deleting) {
     const marker = String(claim.target);
-    for (const folder of ROTATED_FOLDERS) {
-      const [files] = await bucket.getFiles({
-        prefix: "households/" + householdId + "/" + folder,
-      });
-      for (const file of files) {
-        const [meta] = await file.getMetadata();
-        const custom = meta.metadata ?? {};
-        const tokens = tokenList(custom[TOKENS]);
-        if (tokens.length === 0) continue;
-        // Added by an earlier attempt of this same rotation: reuse it.
-        let token = tokens[tokens.length - 1];
-        if (custom[MARKER] !== marker) {
-          token = randomUUID();
-          await file.setMetadata({metadata: {
-            [TOKENS]: [...tokens, token].join(","), [MARKER]: marker,
-          }});
-        }
-        current.set(file.name, token);
-        rotated.push(file);
+    for (const {file, custom} of await householdFiles(bucket, householdId)) {
+      const tokens = tokenList(custom[TOKENS]);
+      // Added by an earlier attempt of this same rotation: reuse it.
+      let token = tokens[tokens.length - 1];
+      if (custom[MARKER] !== marker) {
+        token = randomUUID();
+        await file.setMetadata({metadata: {
+          [TOKENS]: [...tokens, token].join(","), [MARKER]: marker,
+        }});
       }
+      current.set(file.name, token);
+      rotated.push(file);
     }
   }
-  const documents = current.size > 0 ?
-    await rewriteTree(house, bucket.name, current) : 0;
+  let documents = current.size > 0 ?
+    await rewriteTree(house, bucket.name, current, origins) : 0;
   // Only now do the old links stop working.
   for (const file of rotated) {
     await file.setMetadata({metadata: {
       [TOKENS]: current.get(file.name)!, [MARKER]: null,
     }});
   }
+  if (rotated.length > 0) {
+    // A save in flight may have written an old token meanwhile: repair it now,
+    // and hourly upkeep repairs any later one for a day (`linkRepairDue`).
+    await new Promise((resolve) => setTimeout(resolve, options.settleMs ?? 0));
+    documents += await repairHouseholdLinks(db, bucket, householdId, origins);
+  }
   await db.runTransaction(async (tx) => {
     const job = await tx.get(jobRef);
     if (job.get("runId") !== runId) return;
     tx.set(jobRef, {
-      completedFor: Timestamp.fromMillis(claim.target),
+      completedThrough: claim.target,
       completedAt: Timestamp.fromMillis(now.getTime()),
+      repairUntil: rotated.length > 0 ?
+        Timestamp.fromMillis(now.getTime() + LINK_REPAIR_WINDOW_MS) : null,
       files: rotated.length,
       documents,
       leaseUntil: null,
