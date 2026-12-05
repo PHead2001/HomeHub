@@ -4,7 +4,7 @@ import { FieldValue, Timestamp, type DocumentReference } from 'firebase-admin/fi
 import { adminDb, adminStorageBucket } from '../../src/lib/server/firebase-admin';
 import { leaveHousehold, removeMember } from '../../src/lib/server/household-membership';
 import { sweepEndedGuestPasses } from '../../functions/src/guest-pass-sweep';
-import { LINK_ROTATION_PATH, linkRepairDue, linkRotationDue, repairHouseholdLinks, rotateHouseholdLinks, type RotationBucket } from '../../functions/src/shared/link-rotation';
+import { LINK_ROTATION_PATH, firebaseTokenRemover, linkRepairDue, linkRotationDue, repairHouseholdLinks, rotateHouseholdLinks as rotate, type RotationBucket } from '../../functions/src/shared/link-rotation';
 import { seedHousehold, type Person } from './device-test-helpers';
 import { house } from './device-actor-helpers';
 
@@ -19,6 +19,9 @@ const member: Person = { uid: 'lr-member', email: 'lr.member@example.test', disp
 const leaver: Person = { uid: 'lr-leaver', email: 'lr.leaver@example.test', displayName: 'Lee', role: 'member' };
 
 const bucket = () => adminStorageBucket()!;
+// The emulator's token API, with its admin credential.
+const removeToken = firebaseTokenRemover(`http://${process.env.FIREBASE_STORAGE_EMULATOR_HOST}`, async () => 'owner');
+const rotateHouseholdLinks = (...args: [Parameters<typeof rotate>[0], RotationBucket, string, Date, Parameters<typeof rotate>[4]]) => rotate(...args, { removeToken });
 const rotationBucket = () => bucket() as unknown as RotationBucket;
 const job = () => house(H).collection(LINK_ROTATION_PATH[0]).doc(LINK_ROTATION_PATH[1]);
 const urlOf = (path: string, token: string) =>
@@ -171,37 +174,24 @@ describe('download link rotation (HH-11)', () => {
     assert.equal(linkRotationDue((await job().get()).data()), false);
   });
 
-  test('a run that stopped between clearing a file\'s tokens and setting its new one is completed by the next', async () => {
+  test('a run that stops while removing old tokens never leaves a file without a token, and the next run finishes', async () => {
     await removeMember(owner, H, leaver.uid);
-    // The second write of the final step fails once for the pet photo.
-    let failed = false;
-    const flaky: RotationBucket = {
-      name: bucket().name,
-      getFiles: async (query) => {
-        const [files] = await rotationBucket().getFiles(query);
-        return [files.map((file) => file.name !== FILES.pet ? file : Object.assign(Object.create(Object.getPrototypeOf(file)), file, {
-          setMetadata: async (metadata: { metadata: Record<string, string | null> }) => {
-            const value = metadata.metadata.firebaseStorageDownloadTokens;
-            if (!failed && typeof value === 'string' && !value.includes(',')) {
-              failed = true;
-              throw new Error('stopped');
-            }
-            return file.setMetadata(metadata);
-          },
-        }))];
-      },
+    let calls = 0;
+    const failing = async (b: string, path: string, token: string) => {
+      calls += 1;
+      if (calls === 2) throw new Error('stopped');
+      return removeToken(b, path, token);
     };
-    await assert.rejects(rotateHouseholdLinks(adminDb, flaky, H, new Date(), Timestamp), /stopped/);
-    assert.equal(await tokensOf(FILES.pet), '', 'left without a token');
-    // The lease passes; the next run restores the token the stored URL names, then rotates.
+    await assert.rejects(rotate(adminDb, rotationBucket(), H, new Date(), Timestamp, { removeToken: failing }), /stopped/);
+    for (const path of Object.values(FILES)) assert.ok(await tokensOf(path), `${path} keeps a token`);
+    assert.equal(await opens(urlOf(FILES.pet, (await tokensOf(FILES.pet)).split(',').pop()!)), true, 'the stored link keeps working');
     await job().set({ leaseUntil: Timestamp.fromMillis(Date.now() - 1) }, { merge: true });
-    const outcome = await rotateHouseholdLinks(adminDb, rotationBucket(), H, new Date(), Timestamp);
-    assert.equal(outcome.status, 'done');
-    const token = await tokensOf(FILES.pet);
-    assert.ok(token && !token.includes(','), token);
-    assert.equal((await house(H).collection('pets').doc('rex').get()).get('photoUrl'), urlOf(FILES.pet, token));
-    assert.equal(await opens(urlOf(FILES.pet, token)), true);
-    assert.equal((await job().get()).get('pendingTokens'), null);
+    assert.equal((await rotateHouseholdLinks(adminDb, rotationBucket(), H, new Date(), Timestamp)).status, 'done');
+    for (const path of Object.values(FILES)) {
+      const tokens = await tokensOf(path);
+      assert.ok(tokens && !tokens.includes(','), `${path}: one token (${tokens})`);
+      assert.equal(await opens(urlOf(path, OLD)), false);
+    }
   });
 
   test('a link written with a dropped token after a rotation (a save in flight) is repaired', async () => {

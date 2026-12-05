@@ -2,7 +2,7 @@ import {
   onDocumentCreated, onDocumentUpdated, onDocumentWritten,
 } from "firebase-functions/v2/firestore";
 import {onSchedule} from "firebase-functions/v2/scheduler";
-import {getApp, initializeApp} from "firebase-admin/app";
+import {applicationDefault, getApp, initializeApp} from "firebase-admin/app";
 import {
   FieldPath,
   FieldValue,
@@ -28,8 +28,8 @@ import {
 } from "./shared/maintenance-delete";
 import {withContactEmails} from "./shared/member-contact";
 import {
-  linkRepairDue, linkRotationDue, repairHouseholdLinks, rotateHouseholdLinks,
-  type RotationBucket,
+  downloadOrigins, firebaseTokenRemover, linkRepairDue, linkRotationDue,
+  repairHouseholdLinks, rotateHouseholdLinks, type RotationBucket,
 } from "./shared/link-rotation";
 import {
   clampText,
@@ -333,8 +333,16 @@ export const rotateLinksOnRequest = onDocumentWritten(
     const bucket = getStorage().bucket() as unknown as RotationBucket;
     const now = new Date();
     if (linkRotationDue(after)) {
+      // Production: Firebase Storage with the functions' own credentials;
+      // the emulator (local runs) accepts "owner".
+      const origins = downloadOrigins();
+      const emulated = Boolean(process.env.FIREBASE_STORAGE_EMULATOR_HOST);
+      const removeToken = firebaseTokenRemover(origins[origins.length - 1],
+        async () => emulated ? "owner" :
+          (await applicationDefault().getAccessToken()).access_token);
       const outcome = await rotateHouseholdLinks(db, bucket,
-        event.params.householdId, now, Timestamp, {settleMs: 30_000});
+        event.params.householdId, now, Timestamp,
+        {removeToken, settleMs: 30_000});
       logger.info("Download link rotation.", {
         householdId: event.params.householdId, ...outcome,
       });

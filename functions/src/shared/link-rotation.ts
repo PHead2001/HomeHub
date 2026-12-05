@@ -345,6 +345,35 @@ export const repairHouseholdLinks = async (
     bucket.name, current, origins);
 };
 
+/** Removes one download token from a file (Firebase Storage's token API). */
+export type TokenRemover = (
+  bucket: string, path: string, token: string,
+) => Promise<void>;
+
+/**
+ * A `TokenRemover` over Firebase Storage's `delete_token` endpoint, the one
+ * way both production and the emulator drop a token (writing the metadata
+ * list only adds to it in the emulator).
+ * @param {string} origin `downloadOrigins()`'s origin to call.
+ * @param {function} accessToken An OAuth access token for the server
+ *     (the emulator accepts "owner").
+ * @return {TokenRemover} The remover.
+ */
+export const firebaseTokenRemover = (
+  origin: string,
+  accessToken: () => Promise<string>,
+): TokenRemover => async (bucket, path, token) => {
+  const response = await fetch(origin + "/v0/b/" + bucket + "/o/" +
+    encodeURIComponent(path) + "?delete_token=" + encodeURIComponent(token), {
+    method: "POST",
+    headers: {Authorization: "Bearer " + await accessToken()},
+  });
+  if (!response.ok) {
+    throw new Error("A download token could not be removed (" +
+      response.status + ").");
+  }
+};
+
 /** What a rotation run did. */
 export type LinkRotationOutcome =
   | {status: "idle" | "busy"}
@@ -362,8 +391,9 @@ export const LINK_REPAIR_WINDOW_MS = 24 * 60 * 60 * 1000;
  * @param {string} householdId The household.
  * @param {Date} now Current instant.
  * @param {TimestampFactory} Timestamp Timestamp from the same SDK as `db`.
- * @param {object} options `settleMs`: pause before the final repair pass;
- *     `origins`: trusted download origins.
+ * @param {object} options `removeToken`: drops an old token;
+ *     `settleMs`: pause before the final repair pass; `origins`: trusted
+ *     download origins.
  * @return {Promise<LinkRotationOutcome>} What happened.
  */
 export const rotateHouseholdLinks = async (
@@ -372,7 +402,11 @@ export const rotateHouseholdLinks = async (
   householdId: string,
   now: Date,
   Timestamp: TimestampFactory,
-  options: {settleMs?: number; origins?: readonly string[]} = {},
+  options: {
+    removeToken: TokenRemover;
+    settleMs?: number;
+    origins?: readonly string[];
+  },
 ): Promise<LinkRotationOutcome> => {
   const origins = options.origins ?? downloadOrigins();
   const house = db.collection("households").doc(householdId);
@@ -388,17 +422,9 @@ export const rotateHouseholdLinks = async (
       runId,
       leaseUntil: Timestamp.fromMillis(now.getTime() + LINK_ROTATION_LEASE_MS),
     }, {merge: true});
-    const pending = job.get("pendingTokens");
     return {
       target: count(job.get("requests")),
       deleting: Boolean(home.get("deletingAt")),
-      // An earlier run's new tokens (see below), in case it stopped between
-      // clearing a file's tokens and setting its new one.
-      pending: new Map<string, string>(Array.isArray(pending) ?
-        pending.filter((entry) => typeof entry?.path === "string" &&
-          typeof entry?.token === "string")
-          .map((entry) => [entry.path, entry.token] as [string, string]) :
-        []),
     };
   });
   if (claim === null) return {status: "idle"};
@@ -408,14 +434,7 @@ export const rotateHouseholdLinks = async (
   const rotated: RotationFile[] = [];
   if (!claim.deleting) {
     for (const {file, custom} of await householdFiles(bucket, householdId)) {
-      let tokens = tokenList(custom[TOKENS]);
-      const earlier = claim.pending.get(file.name);
-      if (tokens.length === 0 && earlier) {
-        // An earlier run cleared this file's tokens and stopped before
-        // setting its new one, which stored URLs may already name: restore it.
-        await file.setMetadata({metadata: {[TOKENS]: earlier}});
-        tokens = [earlier];
-      }
+      const tokens = tokenList(custom[TOKENS]);
       if (tokens.length === 0) continue;
       // Always a fresh token, never one already on the file (a token left by
       // an interrupted attempt, or anything a client put in the metadata):
@@ -427,21 +446,19 @@ export const rotateHouseholdLinks = async (
       current.set(file.name, token);
       rotated.push(file);
     }
-    // Recorded before any token is cleared, so a run that stops halfway
-    // through the final step can be completed by the next one.
-    await jobRef.set({
-      pendingTokens: [...current].map(([path, token]) => ({path, token})),
-    }, {merge: true});
   }
   let documents = current.size > 0 ?
     await rewriteStoredUrls(house, bucket.name, current, origins) : 0;
   // Only now do the old links stop working.
   for (const file of rotated) {
-    // Clearing first, then setting: writing the token list alone may add to
-    // the tokens already there (the Storage emulator does) instead of
-    // replacing them. The gap between the two calls is one request.
-    await file.setMetadata({metadata: {[TOKENS]: null}});
-    await file.setMetadata({metadata: {[TOKENS]: current.get(file.name)!}});
+    // Every other token goes, one by one; the new one is never removed, so a
+    // file is never left without a token, wherever a run stops.
+    const [meta] = await file.getMetadata();
+    const keep = current.get(file.name)!;
+    for (const token of tokenList(meta.metadata?.[TOKENS])) {
+      if (token === keep) continue;
+      await options.removeToken(bucket.name, file.name, token);
+    }
   }
   if (rotated.length > 0) {
     // A save in flight may have written an old token meanwhile: repair it now,
@@ -461,7 +478,6 @@ export const rotateHouseholdLinks = async (
       documents,
       leaseUntil: null,
       runId: null,
-      pendingTokens: null,
     }, {merge: true});
   });
   return {status: "done", files: rotated.length, documents};
