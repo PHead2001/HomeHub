@@ -349,7 +349,7 @@ describe('QA-9: what quick-add Undo may take back', () => {
     assert.equal(itemUndoPlan({ ...merged, quantity: 2 }, { itemId: 'i', merged: true, quantity: 2 }, 'sam', now).action, 'keep');
   });
   it('removes only a fresh, open, quick one-time chore the member added', () => {
-    const chore = { exists: true, createdByUid: 'sam', sourceType: 'temporary', isCompleted: false, createdMs: fresh, updatedMs: fresh };
+    const chore = { exists: true, createdByUid: 'sam', sourceType: 'temporary', isCompleted: false, createdMs: fresh, unchangedSinceCreated: true };
     assert.deepEqual(choreUndoPlan(chore, 'sam', now), { action: 'delete' });
     assert.equal(choreUndoPlan({ ...chore, isCompleted: true }, 'sam', now).action, 'keep');
     assert.equal(choreUndoPlan({ ...chore, createdByUid: 'alex' }, 'sam', now).action, 'keep');
@@ -357,9 +357,11 @@ describe('QA-9: what quick-add Undo may take back', () => {
     assert.equal(choreUndoPlan({ ...chore, createdMs: now - QUICK_ADD_UNDO_GRACE_MS - 1 }, 'sam', now).action, 'keep');
   });
   it('keeps a chore someone reassigned, rescheduled or otherwise changed since it was created', () => {
-    const chore = { exists: true, createdByUid: 'sam', sourceType: 'temporary', isCompleted: false, createdMs: fresh, updatedMs: fresh + 2_000 };
+    const chore = { exists: true, createdByUid: 'sam', sourceType: 'temporary', isCompleted: false, createdMs: fresh, unchangedSinceCreated: false };
     assert.deepEqual(choreUndoPlan(chore, 'sam', now), { action: 'keep', reason: 'changed' });
-    assert.deepEqual(choreUndoPlan({ ...chore, updatedMs: null }, 'sam', now), { action: 'keep', reason: 'changed' });
+    assert.deepEqual(choreUndoPlan({ ...chore, unchangedSinceCreated: null }, 'sam', now), { action: 'keep', reason: 'changed' });
+    // Changed in the same millisecond it was created: still a change.
+    assert.deepEqual(choreUndoPlan({ ...chore, createdMs: fresh, unchangedSinceCreated: false }, 'sam', now), { action: 'keep', reason: 'changed' });
   });
   it('keeps an item someone edited or ticked since, but not one only the AI sorted', () => {
     const item = { exists: true, addedByUid: 'sam', status: 'needed', quantity: 1, createdMs: fresh };
