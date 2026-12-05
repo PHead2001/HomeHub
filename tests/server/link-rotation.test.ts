@@ -198,7 +198,7 @@ describe('download link rotation (HH-11)', () => {
     assert.equal(await repairHouseholdLinks(adminDb, rotationBucket(), H), 0, 'nothing left to repair');
   });
 
-  test('an applicant\'s own record never receives a fresh token', async () => {
+  test('an applicant\'s or an ended guest pass\'s own record never receives a fresh token', async () => {
     // A removed person rejoins as an applicant and puts an old household link in their record.
     await house(H).collection('members').doc('lr-applicant').set({ uid: 'lr-applicant', role: 'newuser', status: 'active', displayName: 'Ann', avatarUrl: urlOf(FILES.pet, OLD) });
     await removeMember(owner, H, leaver.uid);
@@ -206,6 +206,11 @@ describe('download link rotation (HH-11)', () => {
     assert.equal((await house(H).collection('members').doc('lr-applicant').get()).get('avatarUrl'), urlOf(FILES.pet, OLD));
     assert.equal(await repairHouseholdLinks(adminDb, rotationBucket(), H), 0);
     assert.equal((await house(H).collection('members').doc('lr-applicant').get()).get('avatarUrl'), urlOf(FILES.pet, OLD));
+    // A guest pass that has ended but is not swept yet: also left alone.
+    await house(H).collection('members').doc('lr-ended').set({ uid: 'lr-ended', role: 'guest', status: 'active', accessUntil: Timestamp.fromMillis(Date.now() - 60_000), avatarUrl: urlOf(FILES.pet, await tokensOf(FILES.pet) + 'x') });
+    const endedBefore = (await house(H).collection('members').doc('lr-ended').get()).get('avatarUrl');
+    await repairHouseholdLinks(adminDb, rotationBucket(), H);
+    assert.equal((await house(H).collection('members').doc('lr-ended').get()).get('avatarUrl'), endedBefore);
     // An approved kid record is rewritten as usual.
     assert.equal((await house(H).collection('members').doc('kid_aaaaaaaaaaaaaaaaaaaa').get()).get('avatarUrl'), urlOf(FILES.kid, await tokensOf(FILES.kid)));
   });

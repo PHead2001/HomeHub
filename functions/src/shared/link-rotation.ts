@@ -211,13 +211,21 @@ const tokenList = (raw: unknown): string[] =>
 const APPROVED_ROLES = ["owner", "admin", "member", "child", "guest"];
 
 /**
- * Whether a membership record is approved and active (it may read files).
+ * Whether a membership record may read household files now: an approved
+ * role, active, and for a guest pass an `accessUntil` still ahead (as
+ * storage.rules; a malformed value fails closed).
  * @param {DocumentSnapshot} snap The record.
- * @return {boolean} True for an approved, active record.
+ * @param {number} nowMs Current instant.
+ * @return {boolean} True for a record with file access.
  */
-const approvedRecord = (snap: DocumentSnapshot): boolean =>
-  APPROVED_ROLES.includes(String(snap.get("role"))) &&
-  (snap.get("status") ?? "active") === "active";
+const approvedRecord = (snap: DocumentSnapshot, nowMs: number): boolean => {
+  if (!APPROVED_ROLES.includes(String(snap.get("role")))) return false;
+  if ((snap.get("status") ?? "active") !== "active") return false;
+  const until = snap.get("accessUntil");
+  if (until === undefined || until === null) return true;
+  const ms = millis(until);
+  return ms !== null && ms > nowMs;
+};
 
 /**
  * Points every stored download URL in one document (and, recursively, its
@@ -240,9 +248,12 @@ const rewriteTree = async (
     const snap: DocumentSnapshot = await ref.get();
     if (!snap.exists) break;
     // A membership record its own person may read while they can't read the
-    // household's files (an applicant, an inactive or departing record) is
-    // never given a fresh token: it could hand one to someone without access.
-    if (ref.parent.id === "members" && !approvedRecord(snap)) break;
+    // household's files (an applicant, an inactive or departing record, a
+    // guest pass that has ended) is never given a fresh token: it could hand
+    // one to someone without access.
+    if (ref.parent.id === "members" && !approvedRecord(snap, Date.now())) {
+      break;
+    }
     const patch: Record<string, unknown> = {};
     for (const [field, value] of Object.entries(snap.data() ?? {})) {
       const result = pointAtCurrentTokens(value, bucket, current, origins);
