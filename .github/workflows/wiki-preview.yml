@@ -1,0 +1,64 @@
+name: Wiki preview
+
+# Builds and checks the wiki from docs/wiki and docs/modules (docs/wiki/README.md) and compares
+# it with the live wiki. Read-only: it never publishes. The built pages are uploaded as an
+# artifact so reviewers can read exactly what would be published.
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "docs/**"
+      - "scripts/wiki/**"
+      - ".firebaserc"
+      - ".github/workflows/wiki-preview.yml"
+  schedule:
+    # Weekly, so capability markers whose evidence went stale are reported even without a change.
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wiki-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    name: Build, check and compare the wiki
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build the wiki
+        env:
+          REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: npm run wiki:build -- --out out/wiki --revision "$REVISION"
+
+      - name: Check the wiki
+        run: npm run wiki:check
+
+      - name: Compare with the live wiki
+        run: node scripts/wiki/wiki.mjs diff --built out/wiki --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the built wiki
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: wiki-preview-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out/wiki/
+          retention-days: 14

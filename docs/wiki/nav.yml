@@ -1,0 +1,219 @@
+# The wiki's navigation and publication allowlist (docs/wiki/README.md).
+# Only the pages, files and sections named here are published. A page marked pending is
+# not written yet: it is not built and not linked.
+#
+# moduleSections: the sections of a module README that its generated reference page keeps.
+# Everything else (Authentication, Roles, and Security; Validation; When This Document Must
+# Be Updated; the preamble; any section added later) is left out until allowlisted here.
+moduleSections:
+  - Purpose and Scope
+  - User-Facing Capabilities
+  - Entry Points
+  - Architecture and Data Flow
+  - Data Model and Persistence
+  - Integrations and Background Processing
+  - Cross-Module Dependencies
+  - Invariants and Failure Behavior
+
+sections:
+  - title: Welcome
+    kind: general
+    pages:
+      - page: Home
+        title: Welcome to HomeHub
+        source: docs/wiki/pages/Home.md
+        pending: true
+      - page: The-HomeHub-Philosophy
+        title: The HomeHub philosophy
+        source: docs/wiki/pages/The-HomeHub-Philosophy.md
+        pending: true
+      - page: Feature-Showcase
+        title: Feature showcase
+        source: docs/wiki/pages/Feature-Showcase.md
+        pending: true
+      - page: Getting-Started
+        title: Getting started
+        source: docs/wiki/pages/Getting-Started.md
+        pending: true
+      - page: Project-History
+        title: Project history
+        source: docs/wiki/pages/Project-History.md
+        pending: true
+
+  - title: User guides
+    kind: guide
+    pages:
+      - page: Guide-Dashboard
+        title: Dashboard
+        source: docs/wiki/pages/Guide-Dashboard.md
+        pending: true
+      - page: Guide-Chores-and-Calendar
+        title: Chores and the household calendar
+        source: docs/wiki/pages/Guide-Chores-and-Calendar.md
+        pending: true
+      - page: Guide-Shopping-and-Pantry
+        title: Shopping and pantry
+        source: docs/wiki/pages/Guide-Shopping-and-Pantry.md
+        pending: true
+      - page: Guide-Barcode-Library
+        title: Barcode library
+        source: docs/wiki/pages/Guide-Barcode-Library.md
+        pending: true
+      - page: Guide-Pets
+        title: Pets
+        source: docs/wiki/pages/Guide-Pets.md
+        pending: true
+      - page: Guide-Maintenance
+        title: Maintenance
+        source: docs/wiki/pages/Guide-Maintenance.md
+        pending: true
+      - page: Guide-Household-and-Members
+        title: Household and members
+        source: docs/wiki/pages/Guide-Household-and-Members.md
+        pending: true
+      - page: Guide-Home-Automation
+        title: Home automation
+        source: docs/wiki/pages/Guide-Home-Automation.md
+        pending: true
+      - page: Guide-Notifications
+        title: Notifications
+        source: docs/wiki/pages/Guide-Notifications.md
+        pending: true
+      - page: Guide-Wall-Tablets
+        title: Wall tablets
+        source: docs/wiki/pages/Guide-Wall-Tablets.md
+        pending: true
+      - page: Guide-Profile-and-Appearance
+        title: Profile and appearance
+        source: docs/wiki/pages/Guide-Profile-and-Appearance.md
+        pending: true
+
+  - title: How it works
+    kind: general
+    pages:
+      - page: Architecture-Overview
+        title: Architecture overview
+        source: docs/wiki/pages/Architecture-Overview.md
+        pending: true
+      - page: Permissions-Model
+        title: Permissions model
+        source: docs/wiki/pages/Permissions-Model.md
+        pending: true
+      - page: Data-and-Sync
+        title: Data and sync
+        source: docs/wiki/pages/Data-and-Sync.md
+        pending: true
+      - page: AI-Features
+        title: AI features
+        source: docs/wiki/pages/AI-Features.md
+        pending: true
+      - page: Security-Architecture
+        title: Security architecture
+        source: docs/wiki/pages/Security-Architecture.md
+        pending: true
+      - page: Deployment-Pipeline
+        title: Deployment pipeline
+        source: docs/wiki/pages/Deployment-Pipeline.md
+        pending: true
+
+  - title: Module reference
+    kind: reference
+    pages:
+      - page: Module-Reference
+        title: Module reference
+        registry: true
+      - page: Reference-Application-Shell
+        module: application-shell
+      - page: Reference-Identity-and-Profile
+        module: identity-profile
+      - page: Reference-Household
+        module: household-governance
+      - page: Reference-Chores
+        module: chores
+      - page: Reference-Shopping-Lists
+        module: shopping
+      - page: Reference-Pantry-and-Recipes
+        module: pantry-recipes
+      - page: Reference-Barcode-Library
+        module: barcode-library
+      - page: Reference-Pets
+        module: pets
+      - page: Reference-Maintenance
+        module: maintenance-center
+      - page: Reference-Home-Automation
+        module: home-automation
+      - page: Reference-Notifications
+        module: notifications
+      - page: Reference-AI
+        module: ai-genkit
+      - page: Reference-Wall-Tablets
+        module: devices
+        # PIN storage and verification, the action gate and the sign-in switch are security
+        # detail (owner decision 1); the public Security architecture page covers the design.
+        omitSubsections:
+          - PINs
+          - The device action gate
+          - Principal switch
+      - page: Reference-Platform
+        module: firebase-platform
+        # These paragraphs name the production project, web app and project number.
+        omitParagraphs:
+          - "App Check starts in"
+          - "**App Check enforcement"
+      - page: Reference-Testing
+        title: Testing and development
+        doc: docs/testing/firebase-emulator-e2e.md
+        sections:
+          - Purpose
+          - Safety Model
+          - Install
+          - One-Command Run
+          - Split-Terminal Run
+          - Scripts
+          - Covered Routes
+          - Failure Behavior
+          - GitHub Actions Smoke CI
+
+  - title: The future of HomeHub
+    kind: vision
+    pages:
+      - page: The-Household-Operating-System
+        title: The Household Operating System
+        source: docs/wiki/pages/The-Household-Operating-System.md
+        pending: true
+      - page: Household-Intelligence
+        title: Household intelligence
+        source: docs/wiki/pages/Household-Intelligence.md
+        pending: true
+      - page: Spatial-Computing
+        title: Spatial computing
+        source: docs/wiki/pages/Spatial-Computing.md
+        pending: true
+      - page: Interactive-Environments
+        title: Interactive environments
+        source: docs/wiki/pages/Interactive-Environments.md
+        pending: true
+      - page: Connected-Devices
+        title: Connected devices
+        source: docs/wiki/pages/Connected-Devices.md
+        pending: true
+      - page: Vision-and-Perception
+        title: Vision and perception
+        source: docs/wiki/pages/Vision-and-Perception.md
+        pending: true
+      - page: The-Application-Ecosystem
+        title: The application ecosystem
+        source: docs/wiki/pages/The-Application-Ecosystem.md
+        pending: true
+      - page: HomeHub-Edge
+        title: HomeHub Edge
+        source: docs/wiki/pages/HomeHub-Edge.md
+        pending: true
+      - page: Privacy-and-Digital-Sovereignty
+        title: Privacy and digital sovereignty
+        source: docs/wiki/pages/Privacy-and-Digital-Sovereignty.md
+        pending: true
+      - page: The-Future-of-HomeHub
+        title: The future of HomeHub
+        source: docs/wiki/pages/The-Future-of-HomeHub.md
+        pending: true

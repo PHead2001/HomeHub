@@ -186,6 +186,13 @@ Validate the module documentation registry, links, and required headings:
 npm run docs:check
 ```
 
+Build and check the GitHub wiki from `docs/wiki` and `docs/modules` (nothing is published; see [docs/wiki/README.md](docs/wiki/README.md)):
+
+```bash
+npm run wiki:build
+npm run wiki:check
+```
+
 ## Firebase
 
 Deploy the app with Firebase App Hosting from this repo. The Firebase config also points at:
