@@ -10,6 +10,7 @@ Nothing is published yet. Publishing is a later change and needs its own approva
 |---|---|---|
 | Written pages (welcome, user guides, how-it-works, vision) | `docs/wiki/pages/<Page-Name>.md` | Authors, through pull requests |
 | Navigation and the publication allowlist | `docs/wiki/nav.yml` | Pull requests |
+| Reviewed rewording of internal references in generated pages | `docs/wiki/rewrites.yml` | Pull requests |
 | Module reference pages | Generated from `docs/modules/<slug>/README.md` | The module documentation contract (`AGENTS.md`) |
 | Module index | Generated from `docs/modules/README.md` | Same |
 | Testing and development | Generated from `docs/testing/firebase-emulator-e2e.md` | Same |
@@ -30,7 +31,7 @@ Only what `nav.yml` names is published:
 These are owner decisions from 2026-12-04:
 
 1. **Security detail.** Generated pages leave out "Authentication, Roles, and Security", "Validation" and "When This Document Must Be Updated". Wall-tablet PIN storage, the device action gate and the sign-in switch are left out too. A written, public-safe *Security architecture* page covers the design instead.
-2. **Internal tracker and audit IDs** are removed from published headings, and from prose where they're a bare reference (`(WT-6a; design 9)`, `(EH-15: ...)`, `, CA-16.`). They stay in the repository's own documentation. IDs woven into a sentence are kept and listed as warnings, so a reviewer can rewrite the source if needed.
+2. **Internal tracker and audit IDs** are left out of published pages and stay in the repository's own documentation (see **Internal references**).
 3. **Identifiers and secrets fail the build.** Nothing is redacted automatically. The check fails if any page contains:
    - the Firebase project ID (read from `.firebaserc`), a Google Cloud project number, a Firebase web app ID or a service account address;
    - a private key or an API key or token (Google, GitHub, OpenAI, Slack, JWT);
@@ -40,6 +41,17 @@ These are owner decisions from 2026-12-04:
    Fix the source, or leave that paragraph out in `nav.yml`.
 4. **The repository is public.** Leaving something out of the wiki doesn't make it private; it only keeps the wiki from amplifying it.
 5. **The product, not a household.** Pages describe HomeHub as a product. They contain nothing about a particular household's configuration, devices, infrastructure, people or data.
+
+## Internal references
+
+The module documentation is written for maintainers and is full of internal references: tracker IDs (`CH-2`, `D-P5`), project phases and reviews (`M8a`, `F4b-1`, `review N1`), release names (`member privacy release C`) and plan section numbers. Readers of the wiki can't use them. They are removed in two steps, and `docs/modules` is never edited for the wiki:
+
+1. **Automatically**, where the reference stands alone: in headings, in a parenthesis that holds only references (`(WT-6a; design 9)`), as a lead-in (`(EH-15: ...`) or at the end of a sentence (`, CA-16.`).
+2. **By reviewed rewording** in `docs/wiki/rewrites.yml`, where the reference is part of a sentence. Each entry replaces exact text in the built page with wording that keeps the meaning ("the CH-20 limits" becomes "daily limits"; "since release C writers store the uid only" becomes "current writers store the uid only"). `all: true` replaces every occurrence. Only generated pages can be reworded; a written page is edited directly.
+
+`keep` lists the few labels that mean something to readers (a key name such as F8, a named test case).
+
+When a module README changes, an entry may stop matching, or a new reference may appear. In a pull request both are warnings, listed by `npm run wiki:check`. For a release (`--release`) both are errors, so nothing is published until they are reviewed.
 
 ## Capability status
 
@@ -72,6 +84,7 @@ Further rules:
 ```bash
 npm run wiki:build -- --out out/wiki --revision <full commit sha>   # writes the pages (out/ is git-ignored)
 npm run wiki:check                                                 # every rule above; runs in pull-request CI
+node scripts/wiki/wiki.mjs check --release --revision <full sha>  # also fails on internal references and stale rewrites
 node scripts/wiki/wiki.mjs diff --built out/wiki                   # compares with the live wiki, read-only
 ```
 
@@ -81,7 +94,8 @@ The build is deterministic: the same sources and revision give byte-identical pa
 
 - **Pull-request CI:** the "Validate" job in `.github/workflows/e2e-smoke.yml` runs `npm run wiki:check`, and `npm run test:unit` runs `tests/unit/wiki.test.ts`.
 - **Preview:** `.github/workflows/wiki-preview.yml` runs on pull requests that touch `docs/`, `scripts/wiki/` or `.firebaserc`, weekly, and on dispatch.
-  - It builds and checks the wiki, writes a page-by-page comparison with the live wiki (a wiki that doesn't exist yet is reported as having no pages; GitHub asks an anonymous reader to sign in for it, which for this public repository means "not created"; any other read failure fails the job) (new, changed, unchanged, and pages it would never delete) to the job summary, and uploads the built pages as the `wiki-preview-*` artifact.
+  - It builds and checks the wiki, writes a page-by-page comparison with the live wiki to the job summary (new, changed, unchanged, and pages it would never delete), and uploads the built pages as the `wiki-preview-*` artifact.
+  - A wiki that doesn't exist yet is reported as having no pages. GitHub asks an anonymous reader to sign in for it, which for this public repository means "not created". Any other read failure fails the job.
   - It has `contents: read`, reads no secrets and publishes nothing.
 
 ## Publishing (not set up yet)

@@ -254,6 +254,41 @@ describe('wiki (docs/wiki)', () => {
     assert.equal(parseMarkers(BASE['docs/wiki/pages/Guide-Widgets.md']).length, 1);
   });
 
+  test('reviewed rewrites reword generated pages; stale ones and leftover labels block a release', () => {
+    const rewrites = (entries: string) => ({ 'docs/wiki/rewrites.yml': 'keep:\n  - F8\npages:\n  Reference-Widgets:\n' + entries });
+    const kept = '    - find: "Kept in Firestore."\n      replace: "Stored in Firestore."\n';
+    const page = build({ root: repo(rewrites(kept)) }).files.get('Reference-Widgets.md') ?? '';
+    assert.match(page, /Stored in Firestore\./);
+    assert.doesNotMatch(page, /Kept in Firestore/);
+    assert.ok(page.includes('/blob/main/docs/modules/widgets/README.md'), 'the source file itself is untouched');
+
+    const release = { release: true, revision: 'b'.repeat(40) };
+    const stale = repo(rewrites(kept + '    - find: "Not in the page"\n      replace: "x"\n'));
+    assert.deepEqual(errorsOf(stale), []);
+    assert.ok(check({ root: stale, today: '2026-12-04' }).warnings.some(w => /"Not in the page" no longer matches/.test(w)));
+    assert.ok(errorsOf(stale, release).some(e => /"Not in the page" no longer matches/.test(e)));
+
+    const twice = repo(rewrites('    - find: "Widgets"\n      replace: "Gizmos"\n'));
+    assert.ok(errorsOf(twice, release).some(e => /"Widgets" matches \d+ times \(add all: true/.test(e)));
+    assert.match(build({ root: repo(rewrites('    - find: "Widgets"\n      replace: "Gizmos"\n      all: true\n')) }).files.get('Reference-Widgets.md') ?? '', /^# Gizmos$/m);
+
+    const labelled = repo({ ...rewrites(kept), 'docs/modules/gadgets/README.md': BASE['docs/modules/gadgets/README.md'] + '\nShipped in member privacy release C, after review N1 and M8a. Press F8.\n' });
+    assert.deepEqual(errorsOf(labelled), []);
+    const labels = errorsOf(labelled, release).join('\n');
+    assert.match(labels, /Reference-Gadgets\.md: internal references left.*M8a.*member privacy release C.*review N1/);
+    assert.doesNotMatch(labels, /F8/, 'keep lists labels that mean something to readers');
+
+    const written = repo({ 'docs/wiki/rewrites.yml': 'pages:\n  Home:\n    - find: "a"\n      replace: "b"\n' });
+    assert.ok(errorsOf(written).some(e => /rewrites\.yml: Home is not a generated page/.test(e)));
+    assert.ok(errorsOf(repo({ 'docs/wiki/rewrites.yml': 'pages:\n  Reference-Widgets:\n    - find: ""\n      replace: "b"\n' })).some(e => /needs a non-empty find/.test(e)));
+  });
+
+  test('a parenthesis left empty or leading with a separator by an inline audit reference is tidied', () => {
+    assert.equal(strip('**Control budgets (audit 3 HH-09).** Every switch.'), '**Control budgets.** Every switch.');
+    assert.equal(strip('Never stored in plain text (audit 3 HH-01, see "Token encryption").'), 'Never stored in plain text (see "Token encryption").');
+    assert.equal(strip('Calls `foo()` and `bar(, x)`.'), 'Calls `foo()` and `bar(, x)`.');
+  });
+
   test('a release build needs the full revision and a Home page', () => {
     assert.ok(errorsOf(repo(), { release: true }).some(e => /--revision must be the full commit SHA/.test(e)));
     assert.deepEqual(errorsOf(repo(), { release: true, revision: 'b'.repeat(40) }), []);

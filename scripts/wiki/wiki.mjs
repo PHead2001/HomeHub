@@ -78,6 +78,49 @@ export function loadNav(root = defaultRoot) {
 /** Every page in nav order, with its section. */
 export const navPages = nav => nav.sections.flatMap(section => section.pages.map(page => ({ ...page, section })));
 
+/**
+ * Reads docs/wiki/rewrites.yml: reviewed wording changes applied to generated pages, so a reader
+ * isn't shown internal references while docs/modules keeps them. Returns { rewrites, keep, problems }.
+ */
+export function loadRewrites(root = defaultRoot) {
+  const path = 'docs/wiki/rewrites.yml';
+  if (!existsSync(join(root, path))) return { rewrites: {}, keep: [], problems: [] };
+  let data;
+  try {
+    data = parseYaml(read(root, path)) ?? {};
+  } catch (error) {
+    return { rewrites: {}, keep: [], problems: [path + ': ' + error.message.split('\n')[0]] };
+  }
+  const problems = [];
+  const keep = Array.isArray(data.keep) && data.keep.every(value => typeof value === 'string') ? data.keep : [];
+  if (data.keep !== undefined && keep !== data.keep) problems.push(path + ': keep must be a list of strings');
+  const rewrites = {};
+  for (const [page, list] of Object.entries(data.pages ?? {})) {
+    if (!Array.isArray(list)) {
+      problems.push(path + ': ' + page + ' needs a list of rewrites');
+      continue;
+    }
+    rewrites[page] = [];
+    for (const entry of list) {
+      const valid = typeof entry?.find === 'string' && entry.find !== '' && typeof entry.replace === 'string' && (entry.all === undefined || typeof entry.all === 'boolean');
+      if (valid) rewrites[page].push(entry);
+      else problems.push(path + ': every ' + page + ' entry needs a non-empty find, a replace string and, optionally, all: true');
+    }
+  }
+  return { rewrites, keep, problems };
+}
+
+/** Applies rewrites to a page. Returns { text, stale }: stale lists each find that matched nothing, or several times without all. */
+export function applyRewrites(text, list = []) {
+  const stale = [];
+  for (const { find, replace, all } of list) {
+    const count = text.split(find).length - 1;
+    if (count === 0 || (count > 1 && !all)) stale.push({ find, count });
+    else text = text.split(find).join(replace);
+  }
+  return { text, stale };
+}
+
 // ---------------------------------------------------------------------------------------------
 // Markdown helpers
 
@@ -137,6 +180,10 @@ export function stripTrackerIds(line, { heading = false } = {}) {
   let text = line.replace(/\x60[^\x60]*\x60/g, keep).replace(/\]\([^)]*\)/g, keep);
   // "..., audit 3 HH-07;" written inline.
   text = text.replace(/,?\s*\baudit(?: \d+)? [A-Z]{1,4}-[A-Z]?\d+[a-z]*(?:(?:,| and) [A-Z]{1,4}-[A-Z]?\d+[a-z]*)*/g, '');
+  // A parenthesis that held only that reference ("Control budgets (audit 3 HH-09).") goes with it.
+  text = text.replace(/ ?\(\s*\)/g, '');
+  // ...and one that began with it keeps the rest: "(audit 3 HH-03: rest)" reads "(rest)".
+  text = text.replace(/\(\s*[,;:]\s*/g, '(');
   text = text.replace(/ ?\(([^()\n]*)\)/g, (whole, inner) => {
     if (!heading && !namesTracker(restore(inner))) return whole;
     const parts = splitParts(restore(inner));
@@ -158,13 +205,23 @@ export function stripTrackerIds(line, { heading = false } = {}) {
 
 const withoutCode = text => text.replace(/\x60{3}[\s\S]*?\x60{3}/g, '').replace(/\x60[^\x60\n]*\x60/g, '');
 
-/** Tracker-looking IDs still present after stripping (reported for review, not fatal). */
-export function remainingIds(text) {
+// Internal labels other than tracker IDs: project phases and reviews ("M8a", "F4b-1", "review N1"),
+// release letters ("member privacy release C") and plan section numbers ("section 13").
+const INTERNAL_LABEL = /(?<![\w./#-])(?:(?:member privacy )?release [A-Z]|(?:security )?review [A-Z]\d+|(?:section|policy|wave|part) \d+(?:\.\d+)*|guardrail G\d+|[A-Z]\d+[a-z]?(?:-\d+)?)(?![\w-])/g;
+
+/**
+ * Tracker IDs and internal labels still present after stripping and rewrites. They are warnings
+ * in pull requests and errors for a release; `keep` (docs/wiki/rewrites.yml) lists labels that
+ * mean something to readers, such as a key name.
+ */
+export function remainingIds(text, keep = []) {
   const found = new Set();
-  for (const match of withoutCode(text).matchAll(/\b[A-Z]{1,4}-[A-Z]?\d+[a-z]*\b/g)) {
+  const prose = withoutCode(text);
+  for (const match of prose.matchAll(/\b[A-Z]{1,4}-[A-Z]?\d+[a-z]*\b/g)) {
     if (!NOT_TRACKER_IDS.test(match[0])) found.add(match[0]);
   }
-  return [...found].sort();
+  for (const match of prose.matchAll(INTERNAL_LABEL)) found.add(match[0]);
+  return [...found].filter(value => !keep.includes(value)).sort();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -308,7 +365,10 @@ export function buildWiki({ root = defaultRoot, revision = null } = {}) {
   const files = new Map();
   const leftOut = {};
   const pending = [];
-  if (!nav) return { files, leftOut, pending, problems };
+  const stale = {};
+  if (!nav) return { files, leftOut, pending, stale, problems };
+  const { rewrites, problems: rewriteProblems } = loadRewrites(root);
+  problems.push(...rewriteProblems);
   const pages = navPages(nav);
   const live = pages.filter(page => !page.pending);
   pending.push(...pages.filter(page => page.pending).map(page => page.page));
@@ -329,7 +389,9 @@ export function buildWiki({ root = defaultRoot, revision = null } = {}) {
     else if (page.registry) files.set(page.page + '.md', generateRegistryPage(root, page, nav));
     else {
       const generated = page.doc ? generateDocPage(root, page, pageForSource) : generateModulePage(root, page, nav, pageForSource);
-      files.set(page.page + '.md', generated.body);
+      const rewritten = applyRewrites(generated.body, rewrites[page.page]);
+      files.set(page.page + '.md', rewritten.text);
+      if (rewritten.stale.length) stale[page.page] = rewritten.stale;
       leftOut[page.page] = generated.leftOut;
     }
   }
@@ -345,7 +407,11 @@ export function buildWiki({ root = defaultRoot, revision = null } = {}) {
   const built = revision ? 'Built from [' + revision.slice(0, 12) + '](' + COMMIT + revision + ') on main.' : 'Local build (no revision).';
   files.set('_Footer.md', built + ' Sources: [docs/wiki](' + BLOB + 'docs/wiki) and [docs/modules](' + BLOB + 'docs/modules). Changes go through pull requests; this wiki is not edited directly.\n');
   const sorted = new Map([...files.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
-  return { files: sorted, leftOut, pending, problems };
+  const generatedPages = new Set(live.filter(page => page.module || page.doc).map(page => page.page));
+  for (const page of Object.keys(rewrites)) {
+    if (!generatedPages.has(page)) problems.push('docs/wiki/rewrites.yml: ' + page + ' is not a generated page in docs/wiki/nav.yml (edit a written page directly)');
+  }
+  return { files: sorted, leftOut, pending, stale, problems };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -393,6 +459,9 @@ export function checkWiki({ root = defaultRoot, release = false, revision = null
   const warnings = [];
   const build = buildWiki({ root, revision });
   errors.push(...build.problems);
+  const { keep } = loadRewrites(root);
+  // Internal references and stale rewrites are for review in a pull request, and block a release.
+  const review = release ? errors : warnings;
   const { nav } = loadNav(root);
   if (!nav) return { errors, warnings, build };
   const pages = navPages(nav);
@@ -442,8 +511,13 @@ export function checkWiki({ root = defaultRoot, release = false, revision = null
         errors.push('wiki/' + name + ': links to page ' + target + ', which is not published');
       }
     }
-    const ids = remainingIds(content);
-    if (ids.length && !name.startsWith('_')) warnings.push('wiki/' + name + ': tracker-like references kept for review: ' + ids.join(', '));
+    const ids = remainingIds(content, keep);
+    if (ids.length && !name.startsWith('_')) review.push('wiki/' + name + ': internal references left (reword them in docs/wiki/rewrites.yml, or list a meaningful one under keep): ' + ids.join(', '));
+  }
+  for (const [page, entries] of Object.entries(build.stale ?? {})) {
+    for (const { find, count } of entries) {
+      review.push('docs/wiki/rewrites.yml: ' + page + ': ' + JSON.stringify(find) + (count ? ' matches ' + count + ' times (add all: true, or a longer find)' : ' no longer matches (the source changed; update or remove the entry)'));
+    }
   }
   for (const [page, sections] of Object.entries(build.leftOut)) {
     if (sections.length) warnings.push('wiki/' + page + '.md: sections left out (not allowlisted): ' + sections.join('; '));
