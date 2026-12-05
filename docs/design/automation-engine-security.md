@@ -82,7 +82,7 @@ Events live in `households/{h}/automationEvents/{eventId}`. Firestore rules deny
 |---|---|
 | `revision` | Increases on every change. A run records the revision it used. |
 | `ownerUid` | The person whose authority the rule runs with. Set by the server from the creator's verified token, never from client input. |
-| `status` | `draft`, `enabled`, `disabled`, or `needs_review` (owner lost access, a target was deleted, a scene left the approved scope). |
+| `status` | `draft`, `awaiting_owner` (a revision the owner hasn't accepted), `enabled`, `disabled`, or `needs_review` (owner lost access, a target was deleted, a scene left the approved scope). |
 | `mode` | `suggest`, `automatic` or `silent`. Limited per action (below). |
 | `trigger`, `conditions` | An event type and typed conditions (who, room, time window in the household's time zone, quiet hours). No expressions or code. |
 | `actions` | An ordered list of catalogue entries with typed parameters. |
@@ -119,9 +119,11 @@ One Cloud Function triggered by an event's creation, with retries enabled, becau
    - A payload valid for its schema, and causation within limits.
    - Anything else is refused and logged as `invalid_event`. No rule runs. (T1, T12)
 2. **Claim the run.**
-   - `tx.create(households/{h}/automationRuns/{eventId}__{ruleId})`, with the rule's revision.
-   - An existing claim means another delivery or another instance has it: stop (T2).
-   - A claim left `running` past a lease is resumed by the next delivery from its per-action ledger, never restarted blind.
+   - Read `households/{h}/automationRuns/{eventId}__{ruleId}` in a transaction. If it doesn't exist, create it as `running` with the rule's revision and a lease (an expiry time).
+   - **A finished claim** (`ran`, `skipped`, `failed`, `partial`) is a duplicate delivery: stop and acknowledge (T2).
+   - **An unfinished claim whose lease is still live** means another instance may be working on it. This delivery must not acknowledge the event as done: it fails so the trigger's retry comes back later.
+   - **An unfinished claim whose lease has expired** is taken over with a new lease. The run resumes from its per-action ledger, never restarted blind: an action already `succeeded` or `uncertain` is not repeated.
+   - **Durable recovery:** retries are bounded, so hourly upkeep also resumes runs left `running` past their lease. A crash can't strand a run once the trigger stops retrying.
 3. **Check, in this order, and record the first reason that stops the run** (each reason is shown in the history):
    - household paused (`paused`);
    - rule not enabled, or its revision changed since the claim (`rule_changed`);
@@ -130,7 +132,7 @@ One Cloud Function triggered by an event's creation, with retries enabled, becau
    - execution budget spent (`budget_exhausted`);
    - conditions false (`conditions_not_met`);
    - the owner no longer authorized (`owner_not_authorized`, with the rule set to `needs_review`);
-   - the current state no longer calls for the action (`no_longer_needed`, for example the item was restocked meanwhile).
+   - the current state no longer calls for the action (`no_longer_needed`, for example the item was restocked meanwhile). This early check saves work; the authoritative one is inside the action's transaction (step 5).
 4. **Suggest mode** creates one suggestion notice (deterministic id) for authorized recipients and stops. Accepting it later runs the action as the accepting person, through the normal button path.
 5. **Automatic modes** run each action in order, each with effect id `{runId}:{index}`:
    - **Internal action:** one transaction that first re-reads three things:
@@ -138,7 +140,9 @@ One Cloud Function triggered by an event's creation, with retries enabled, becau
      - the rule, which must still be `enabled` at the revision the run claimed;
      - the owner's membership record, through an automation-owner `TxAuthorityCheck` like `authorizeMember(...).recheck` in `src/lib/server/auth.ts`.
 
-     It then checks the effect id, writes the effect and records the action's outcome on the run. A pause, an edit, a disable or a revocation that commits first is always seen, including between the actions of one run.
+     It then re-reads and validates the action's **source-state precondition** (for "add dog food", the pantry item's current stock and the list's open items). Each catalogue action declares its precondition as reads plus a check, like `createNoticeAs`'s `source`. The authoritative operation it calls (for example `addShoppingItemsAs`) reads only its own documents, so the engine adds these reads to the same transaction. Finally it checks the effect id, writes the effect and records the action's outcome on the run.
+
+     A pause, an edit, a disable, a revocation or a source change (a restock) that commits first is always seen, including between the actions of one run. The action is then skipped with its reason.
    - **External action:** the same three are re-read immediately before the command, and the ledger rule in section 4 applies.
    - A multi-action rule records each action's outcome. A retry repeats only actions whose outcome is `failed` and whose policy allows it.
 6. **Record the run's outcome:** `ran`, `skipped` with a reason, `failed` with a reason, or `partial`, plus the per-action outcomes.
@@ -168,7 +172,9 @@ One Cloud Function triggered by an event's creation, with retries enabled, becau
 ## 7. Ownership, targets and scope changes
 
 - **An owner who loses a permission, or leaves, is never silently replaced.** The run is skipped (`owner_not_authorized`) and the rule becomes `needs_review`.
-- **Reassignment** is a new revision by someone with `automation.manage`. The new owner must hold every permission the actions need.
+- **A rule never borrows someone else's authority.** Whoever enables or edits a revision must hold every permission its actions need, as well as `automation.manage`.
+  - **Making someone else the owner** (reassignment) creates a revision in `awaiting_owner`. It runs only after the new owner explicitly accepts that exact revision, and the new owner must hold every permission its actions need.
+  - **When a manager other than the owner edits a rule,** the edit is a new revision that also waits in `awaiting_owner` until the owner accepts it. Otherwise one manager without `automation.control` could hand a scene rule to someone with it.
 - **A deleted target** (a shopping list, an asset) also puts the rule in `needs_review` (`target_missing`).
 - **A scene that leaves the approved scope** stops: `confirmSceneSafeNow` refuses it (`scene_out_of_scope`) and the rule goes to `needs_review`.
 
@@ -194,7 +200,7 @@ State lives in `households/{h}/automationSettings/state`: `paused`, `pausedAt`, 
 
 ## 10. Acceptance tests (HH-A01)
 
-The owner's HH-A01 note lists ten hostile and concurrent cases, and adds one rule for cloud and local runners: eleven required tests (A1 to A11). The outside report's list maps onto them, and the concurrency cases (C1 to C4) are added. All must pass before any automatic mode can be enabled.
+The owner's HH-A01 note lists ten hostile and concurrent cases, and adds one rule for cloud and local runners: eleven required tests (A1 to A11). The outside report's list maps onto them, and the concurrency and delegation cases (C1 to C7) are added. All must pass before any automatic mode can be enabled.
 
 | # | Case | Expected | Suite |
 |---|---|---|---|
@@ -211,6 +217,9 @@ The owner's HH-A01 note lists ten hostile and concurrent cases, and adds one rul
 | A11 | Two runners (cloud and a simulated local one) receive the same event | Exactly one claims it; the other acts on nothing | server |
 | C1 | Membership revoked concurrently with an internal action's transaction | Whichever commits first wins; the action never commits after the revocation | server |
 | C4 | A producer emits an event whose id already exists | The data change still commits; no second event; no transaction failure | server |
+| C5 | A restock commits between the runner's early check and the shopping action's transaction | The action's transaction sees the restock and skips (`no_longer_needed`); nothing is added | server |
+| C6 | A runner crashes after claiming; its retry arrives while the lease is live, then after it expires | The live-lease retry fails without acknowledging; after expiry the run resumes from its ledger with no repeated effect; upkeep resumes it if retries ran out | server |
+| C7 | A manager without `automation.control` creates a scene rule and assigns it to the owner, or edits the owner's scene rule | The revision waits in `awaiting_owner` and runs nothing until the owner accepts it | server |
 | C2 | Rule edited (new revision) or disabled while its run is claimed, including between two actions of one run | `rule_changed`; no effect from the old revision commits after the edit, and later actions don't run | server |
 | C3 | Execution storm: 100 events for one rule | The durable budget caps runs; the excess is recorded `budget_exhausted` | server |
 
@@ -244,6 +253,6 @@ These are recommendations; changing them needs a written reason, not a change to
 ## 13. Build sequence (step 7a, after its gates)
 
 1. Event contract, emission from the first producers, and the rules test that denies clients.
-2. Runner with claim, checks, history, dry run and emergency stop; the A1 to A11 and C1 to C4 tests.
+2. Runner with claim, checks, history, dry run and emergency stop; the A1 to A11 and C1 to C7 tests.
 3. The first three rules (dog food, filter, leak) in Suggest mode.
 4. Automatic modes behind a per-household switch, enabled only after section 10 passes and the owner approves.
