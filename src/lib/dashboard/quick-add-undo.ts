@@ -92,12 +92,13 @@ export type ChoreUndoPlan = { action: 'delete' } | { action: 'keep'; reason: 'go
 
 /**
  * A one-time chore the member just added comes back out while nobody has touched
- * it: its last update is its creation (`updatedMs === createdMs`, as Maintenance's
- * log Undo decides), so a reassignment, a new due date, a ticked step or a
- * completion all keep it.
+ * it: its last update is its creation (`unchangedSinceCreated`: the document's update time
+ * equals its create time exactly, at Firestore's microsecond precision, as Maintenance's log
+ * Undo decides; whole milliseconds could hide an edit made in the same millisecond), so a
+ * reassignment, a new due date, a ticked step or a completion all keep it.
  */
 export function choreUndoPlan(
-  current: { exists: boolean; createdByUid?: unknown; sourceType?: unknown; isCompleted?: unknown; createdMs?: number | null; updatedMs?: number | null },
+  current: { exists: boolean; createdByUid?: unknown; sourceType?: unknown; isCompleted?: unknown; createdMs?: number | null; unchangedSinceCreated?: boolean | null },
   uid: string,
   nowMs: number,
 ): ChoreUndoPlan {
@@ -106,7 +107,7 @@ export function choreUndoPlan(
   if (current.createdByUid !== uid) return { action: 'keep', reason: 'not-yours' };
   if (current.isCompleted === true) return { action: 'keep', reason: 'done' };
   if (typeof current.createdMs !== 'number' || nowMs - current.createdMs > QUICK_ADD_UNDO_GRACE_MS) return { action: 'keep', reason: 'too-late' };
-  if (current.updatedMs !== current.createdMs) return { action: 'keep', reason: 'changed' };
+  if (current.unchangedSinceCreated !== true) return { action: 'keep', reason: 'changed' };
   return { action: 'delete' };
 }
 

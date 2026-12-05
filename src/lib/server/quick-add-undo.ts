@@ -69,7 +69,8 @@ export async function undoQuickAddChoreOnServer(
       sourceType: data.sourceType,
       isCompleted: data.isCompleted,
       createdMs: snapshot.createTime?.toMillis() ?? null,
-      updatedMs: snapshot.updateTime?.toMillis() ?? null,
+      // Exact Timestamps, not milliseconds: an edit in the same millisecond still counts.
+      unchangedSinceCreated: Boolean(snapshot.createTime && snapshot.updateTime?.isEqual(snapshot.createTime)),
     }, input.uid, input.nowMs ?? Date.now());
     if (plan.action !== 'delete') return false;
     // The assignment notice the server writes (HH-06), read by its id inside this transaction:
