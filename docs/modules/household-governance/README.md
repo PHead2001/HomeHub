@@ -182,7 +182,7 @@ Household files (pet photos, Barcode Library images, kid profile photos, mainten
   4. A repair pass runs about 30 seconds later, and hourly upkeep repeats it for a day (`repairUntil`). It points any URL a save wrote with a dropped token (an upload in flight during the rotation) at the current one.
   Only URLs on Firebase Storage's own origin (or the emulator's, in tests) are rewritten. A link planted on another host that names a household file never receives the new token. Each run adds a fresh token and keeps only that one, never a token already on the file.
   A file nobody made a link for gets none.
-- **Re-runnable:** a run that stops at any step can run again. It adds a fresh token, sets URLs to the current token and drops every other token, including one an interrupted attempt added. A household being deleted is skipped.
+- **Re-runnable:** a run that stops at any step can run again. It adds a fresh token, sets URLs to the current token and drops every other token, including one an interrupted attempt added. The new tokens are recorded on the job (`pendingTokens`) before any token is cleared, so a file a stopped run left with no token gets back the token its stored URLs name. A household being deleted is skipped.
 - **Not covered:**
   - Profile photos under `users/{uid}/avatars/` are personal files that any signed-in account may read, so rotating them would end nothing (an owner decision).
   - A removed wall tablet, and a person who keeps their membership but loses a permission, keep links they already had.

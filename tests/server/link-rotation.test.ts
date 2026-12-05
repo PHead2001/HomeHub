@@ -171,6 +171,39 @@ describe('download link rotation (HH-11)', () => {
     assert.equal(linkRotationDue((await job().get()).data()), false);
   });
 
+  test('a run that stopped between clearing a file\'s tokens and setting its new one is completed by the next', async () => {
+    await removeMember(owner, H, leaver.uid);
+    // The second write of the final step fails once for the pet photo.
+    let failed = false;
+    const flaky: RotationBucket = {
+      name: bucket().name,
+      getFiles: async (query) => {
+        const [files] = await rotationBucket().getFiles(query);
+        return [files.map((file) => file.name !== FILES.pet ? file : Object.assign(Object.create(Object.getPrototypeOf(file)), file, {
+          setMetadata: async (metadata: { metadata: Record<string, string | null> }) => {
+            const value = metadata.metadata.firebaseStorageDownloadTokens;
+            if (!failed && typeof value === 'string' && !value.includes(',')) {
+              failed = true;
+              throw new Error('stopped');
+            }
+            return file.setMetadata(metadata);
+          },
+        }))];
+      },
+    };
+    await assert.rejects(rotateHouseholdLinks(adminDb, flaky, H, new Date(), Timestamp), /stopped/);
+    assert.equal(await tokensOf(FILES.pet), '', 'left without a token');
+    // The lease passes; the next run restores the token the stored URL names, then rotates.
+    await job().set({ leaseUntil: Timestamp.fromMillis(Date.now() - 1) }, { merge: true });
+    const outcome = await rotateHouseholdLinks(adminDb, rotationBucket(), H, new Date(), Timestamp);
+    assert.equal(outcome.status, 'done');
+    const token = await tokensOf(FILES.pet);
+    assert.ok(token && !token.includes(','), token);
+    assert.equal((await house(H).collection('pets').doc('rex').get()).get('photoUrl'), urlOf(FILES.pet, token));
+    assert.equal(await opens(urlOf(FILES.pet, token)), true);
+    assert.equal((await job().get()).get('pendingTokens'), null);
+  });
+
   test('a link written with a dropped token after a rotation (a save in flight) is repaired', async () => {
     await removeMember(owner, H, leaver.uid);
     await rotateHouseholdLinks(adminDb, rotationBucket(), H, new Date(), Timestamp);

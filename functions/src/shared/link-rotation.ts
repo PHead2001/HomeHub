@@ -296,7 +296,7 @@ const rewriteStoredUrls = async (
 };
 
 /**
- * Every household file that has a download token, with its custom metadata.
+ * Every household file under the rotated folders, with its custom metadata.
  * @param {RotationBucket} bucket The household files' bucket.
  * @param {string} householdId The household.
  * @return {Promise<Array>} The files and their custom metadata.
@@ -312,8 +312,7 @@ const householdFiles = async (
     });
     for (const file of files) {
       const [meta] = await file.getMetadata();
-      const custom = meta.metadata ?? {};
-      if (tokenList(custom[TOKENS]).length > 0) out.push({file, custom});
+      out.push({file, custom: meta.metadata ?? {}});
     }
   }
   return out;
@@ -339,7 +338,7 @@ export const repairHouseholdLinks = async (
   const current = new Map<string, string>();
   for (const {file, custom} of await householdFiles(bucket, householdId)) {
     const tokens = tokenList(custom[TOKENS]);
-    current.set(file.name, tokens[tokens.length - 1]);
+    if (tokens.length > 0) current.set(file.name, tokens[tokens.length - 1]);
   }
   if (current.size === 0) return 0;
   return rewriteStoredUrls(db.collection("households").doc(householdId),
@@ -389,9 +388,17 @@ export const rotateHouseholdLinks = async (
       runId,
       leaseUntil: Timestamp.fromMillis(now.getTime() + LINK_ROTATION_LEASE_MS),
     }, {merge: true});
+    const pending = job.get("pendingTokens");
     return {
       target: count(job.get("requests")),
       deleting: Boolean(home.get("deletingAt")),
+      // An earlier run's new tokens (see below), in case it stopped between
+      // clearing a file's tokens and setting its new one.
+      pending: new Map<string, string>(Array.isArray(pending) ?
+        pending.filter((entry) => typeof entry?.path === "string" &&
+          typeof entry?.token === "string")
+          .map((entry) => [entry.path, entry.token] as [string, string]) :
+        []),
     };
   });
   if (claim === null) return {status: "idle"};
@@ -401,16 +408,30 @@ export const rotateHouseholdLinks = async (
   const rotated: RotationFile[] = [];
   if (!claim.deleting) {
     for (const {file, custom} of await householdFiles(bucket, householdId)) {
+      let tokens = tokenList(custom[TOKENS]);
+      const earlier = claim.pending.get(file.name);
+      if (tokens.length === 0 && earlier) {
+        // An earlier run cleared this file's tokens and stopped before
+        // setting its new one, which stored URLs may already name: restore it.
+        await file.setMetadata({metadata: {[TOKENS]: earlier}});
+        tokens = [earlier];
+      }
+      if (tokens.length === 0) continue;
       // Always a fresh token, never one already on the file (a token left by
       // an interrupted attempt, or anything a client put in the metadata):
       // the final step keeps only this one.
       const token = randomUUID();
       await file.setMetadata({metadata: {
-        [TOKENS]: [...tokenList(custom[TOKENS]), token].join(","),
+        [TOKENS]: [...tokens, token].join(","),
       }});
       current.set(file.name, token);
       rotated.push(file);
     }
+    // Recorded before any token is cleared, so a run that stops halfway
+    // through the final step can be completed by the next one.
+    await jobRef.set({
+      pendingTokens: [...current].map(([path, token]) => ({path, token})),
+    }, {merge: true});
   }
   let documents = current.size > 0 ?
     await rewriteStoredUrls(house, bucket.name, current, origins) : 0;
@@ -440,6 +461,7 @@ export const rotateHouseholdLinks = async (
       documents,
       leaseUntil: null,
       runId: null,
+      pendingTokens: null,
     }, {merge: true});
   });
   return {status: "done", files: rotated.length, documents};
