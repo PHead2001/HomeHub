@@ -122,7 +122,8 @@ One Cloud Function triggered by an event's creation, with retries enabled, becau
    - Read `households/{h}/automationRuns/{eventId}__{ruleId}` in a transaction. If it doesn't exist, create it as `running` with the rule's revision and a lease (an expiry time).
    - **A finished claim** (`ran`, `skipped`, `failed`, `partial`) is a duplicate delivery: stop and acknowledge (T2).
    - **An unfinished claim whose lease is still live** means another instance may be working on it. This delivery must not acknowledge the event as done: it fails so the trigger's retry comes back later.
-   - **An unfinished claim whose lease has expired** is taken over with a new lease. The run resumes from its per-action ledger, never restarted blind:
+   - **Leases are fenced.** The claim holds a `leaseToken` that increases on every takeover, and each worker carries the token it claimed with. Every action transaction (step 5) also checks that the run's `leaseToken` still equals the worker's and that its lease hasn't expired. A worker that stalled and lost its lease therefore writes nothing.
+   - **An unfinished claim whose lease has expired** is taken over with a new lease and a higher `leaseToken`. The run resumes from its per-action ledger, never restarted blind:
      - an action already `succeeded` or `uncertain` is not repeated;
      - an external action left `pending` is treated as possibly applied, since the worker may have crashed after Home Assistant acted but before the outcome was saved. It is reconciled by read-back (scenes, which have no readable result, are not re-run) and recorded `succeeded`, `failed` or `uncertain`. It is never re-sent blind.
    - **Durable recovery:** retries are bounded, so hourly upkeep also resumes runs left `running` past their lease. A crash can't strand a run once the trigger stops retrying.
@@ -145,7 +146,12 @@ One Cloud Function triggered by an event's creation, with retries enabled, becau
      It then re-reads and validates the action's **source-state precondition** (for "add dog food", the pantry item's current stock and the list's open items). Each catalogue action declares its precondition as reads plus a check, like `createNoticeAs`'s `source`. The authoritative operation it calls (for example `addShoppingItemsAs`) reads only its own documents, so the engine adds these reads to the same transaction. Finally it checks the effect id, writes the effect and records the action's outcome on the run.
 
      A pause, an edit, a disable, a revocation or a source change (a restock) that commits first is always seen, including between the actions of one run. The action is then skipped with its reason.
-   - **External action:** the same three are re-read immediately before the command, and the ledger rule in section 4 applies.
+   - **External action:** an atomic per-action **reservation** before the command. One transaction:
+     - re-reads the same three (pause, rule, owner) and the lease token;
+     - creates the action's ledger entry as `pending` only if no entry exists;
+     - records the worker's token and a **send deadline** well inside the lease.
+
+     The worker sends only if that reservation committed and its own clock is still before the send deadline. The request timeout is shorter than what is left of the lease, so a takeover (which waits for lease expiry) can never overlap a send that started in time. A stalled worker that wakes after its deadline abandons the action, and the takeover reconciles the `pending` entry instead. As with the scene check (HH-02), the remaining gap between the last check and the command is one bounded request, never an unbounded one. Then the ledger rule in section 4 applies.
    - A multi-action rule records each action's outcome. A retry repeats only actions whose outcome is `failed` and whose policy allows it.
 6. **Record the run's outcome:** `ran`, `skipped` with a reason, `failed` with a reason, or `partial`, plus the per-action outcomes.
 
@@ -202,7 +208,7 @@ State lives in `households/{h}/automationSettings/state`: `paused`, `pausedAt`, 
 
 ## 10. Acceptance tests (HH-A01)
 
-The owner's HH-A01 note lists ten hostile and concurrent cases, and adds one rule for cloud and local runners: eleven required tests (A1 to A11). The outside report's list maps onto them, and the concurrency, recovery and delegation cases (C1 to C8) are added. All must pass before any automatic mode can be enabled.
+The owner's HH-A01 note lists ten hostile and concurrent cases, and adds one rule for cloud and local runners: eleven required tests (A1 to A11). The outside report's list maps onto them, and the concurrency, recovery and delegation cases (C1 to C9) are added. All must pass before any automatic mode can be enabled.
 
 | # | Case | Expected | Suite |
 |---|---|---|---|
@@ -223,6 +229,7 @@ The owner's HH-A01 note lists ten hostile and concurrent cases, and adds one rul
 | C6 | A runner crashes after claiming; its retry arrives while the lease is live, then after it expires | The live-lease retry fails without acknowledging; after expiry the run resumes from its ledger with no repeated effect; upkeep resumes it if retries ran out | server |
 | C7 | A manager without `automation.control` creates a scene rule and assigns it to the owner, or edits the owner's scene rule | The revision waits in `awaiting_owner` and runs nothing until the owner accepts it | server |
 | C8 | A worker crashes after a Home Assistant command took effect but before its outcome is saved (ledger left `pending`) | Takeover reconciles by read-back, records the result or `uncertain`, and never re-sends the command | server, with a fake Home Assistant |
+| C9 | A worker stalls (doesn't crash) past its lease; another worker takes over; the first wakes up, before or after reserving an external action | The stale worker's transactions fail the lease-token check; a reservation it already holds is past its send deadline, so it doesn't send; exactly one command at most | server, with a fake Home Assistant |
 | C2 | Rule edited (new revision) or disabled while its run is claimed, including between two actions of one run | `rule_changed`; no effect from the old revision commits after the edit, and later actions don't run | server |
 | C3 | Execution storm: 100 events for one rule | The durable budget caps runs; the excess is recorded `budget_exhausted` | server |
 
@@ -256,6 +263,6 @@ These are recommendations; changing them needs a written reason, not a change to
 ## 13. Build sequence (step 7a, after its gates)
 
 1. Event contract, emission from the first producers, and the rules test that denies clients.
-2. Runner with claim, checks, history, dry run and emergency stop; the A1 to A11 and C1 to C8 tests.
+2. Runner with claim, checks, history, dry run and emergency stop; the A1 to A11 and C1 to C9 tests.
 3. The first three rules (dog food, filter, leak) in Suggest mode.
 4. Automatic modes behind a per-household switch, enabled only after section 10 passes and the owner approves.
