@@ -82,6 +82,9 @@ jobs:
       - name: Validate module documentation
         run: npm run docs:check
 
+      - name: Validate wiki sources (docs/wiki/README.md)
+        run: npm run wiki:check
+
       - name: Server authorization and AI unit tests
         run: npm run test:ai
 
