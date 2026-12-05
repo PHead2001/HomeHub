@@ -37,22 +37,6 @@ const OLD = 'old-token';
 /** A link planted on another host that names a household file. */
 const planted = () => `https://attacker.example/v0/b/${bucket().name}/o/${encodeURIComponent(FILES.pet)}?alt=media&token=${OLD}`;
 
-/** Every string in every document under the household, at any depth. */
-async function allStrings(ref: DocumentReference): Promise<string[]> {
-  const out: string[] = [];
-  const walk = (value: unknown) => {
-    if (typeof value === 'string') out.push(value);
-    else if (Array.isArray(value)) value.forEach(walk);
-    else if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) Object.values(value).forEach(walk);
-  };
-  const snap = await ref.get();
-  if (snap.exists) walk(snap.data());
-  for (const sub of await ref.listCollections()) {
-    for (const doc of await sub.listDocuments()) out.push(...await allStrings(doc));
-  }
-  return out;
-}
-
 async function seedFiles() {
   for (const path of Object.values(FILES)) {
     await bucket().file(path).save(Buffer.from('file'), { contentType: path.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg', metadata: { metadata: { firebaseStorageDownloadTokens: OLD } } });
@@ -65,17 +49,15 @@ async function seedFiles() {
   // A copy of the product image on a shopping item, and on a notice.
   await h.collection('shopping-lists').doc('weekly').set({ name: 'Weekly' });
   await h.collection('shopping-lists').doc('weekly').collection('items').doc('i1').set({ name: 'Paper towels', imageUrl: urlOf(FILES.product, OLD) });
-  await h.collection('notifications').doc('n1').set({ title: 'Added', imageUrl: urlOf(FILES.product, OLD), createdAt: Timestamp.now() });
   await h.collection('members').doc('kid_aaaaaaaaaaaaaaaaaaaa').set({ uid: 'kid_aaaaaaaaaaaaaaaaaaaa', kind: 'identity', role: 'child', status: 'active', displayName: 'Mia', avatarUrl: urlOf(FILES.kid, OLD) });
-  await h.collection('maintenance').doc('boiler').set({
-    name: 'Boiler',
-    attachments: [{ name: 'Receipt', downloadUrl: urlOf(FILES.receipt, OLD), thumbnailUrl: urlOf(FILES.thumb, OLD), uploadedAt: Timestamp.now() }],
-    // Not household files: left alone.
-    manualUrl: 'https://example.com/manual.pdf?token=abc',
-    // A link planted on another host that names a household file: never given the new token.
-    planted: planted(),
-    profilePhoto: urlOf('users/lr-owner/avatars/me.jpg', OLD),
-  });
+  await h.collection('maintenance-attachments').doc('a1').set({ fileName: 'receipt.pdf', filePath: FILES.receipt, downloadUrl: urlOf(FILES.receipt, OLD), thumbnailUrl: urlOf(FILES.thumb, OLD), createdAt: Timestamp.now() });
+  await h.collection('maintenance').doc('log1').set({ title: 'Service', date: '2026-11-01', receiptUrl: urlOf(FILES.receipt, OLD) });
+  // Fields that must never receive a token: a planted host, a file outside the field's own folder,
+  // a member's own avatar (any account may write theirs), a profile photo (not a household file).
+  await h.collection('maintenance-attachments').doc('a2').set({ fileName: 'x', filePath: 'x', downloadUrl: planted(), createdAt: Timestamp.now() });
+  await h.collection('shopping-lists').doc('weekly').collection('items').doc('i2').set({ name: 'Not a product', imageUrl: urlOf(FILES.receipt, OLD) });
+  await h.collection('members').doc(member.uid).set({ avatarUrl: urlOf(FILES.pet, OLD) }, { merge: true });
+  await h.collection('pets').doc('maple').set({ name: 'Maple', photoUrl: urlOf('users/lr-owner/avatars/me.jpg', OLD) });
 }
 
 beforeEach(async () => {
@@ -113,21 +95,22 @@ describe('download link rotation (HH-11)', () => {
       assert.equal(await opens(urlOf(path, OLD)), false, `${path}: the old link is dead`);
       assert.equal(await opens(urlOf(path, tokens)), true, `${path}: the new link opens`);
     }
-    // Every stored copy points at the new token; no stored string still carries the old one
-    // for a household file.
-    const strings = await allStrings(house(H));
-    const stale = strings.filter((value) => value.includes(`token=${OLD}`) && value.includes(encodeURIComponent(`households/${H}/`)) && value !== planted());
-    assert.deepEqual(stale, []);
-    const pet = (await house(H).collection('pets').doc('rex').get()).data()!;
-    assert.equal(pet.photoUrl, urlOf(FILES.pet, await tokensOf(FILES.pet)));
-    const item = (await house(H).collection('shopping-lists').doc('weekly').collection('items').doc('i1').get()).data()!;
-    assert.equal(item.imageUrl, urlOf(FILES.product, await tokensOf(FILES.product)));
-    const boiler = (await house(H).collection('maintenance').doc('boiler').get()).data()!;
-    assert.equal(boiler.attachments[0].downloadUrl, urlOf(FILES.receipt, await tokensOf(FILES.receipt)));
-    assert.ok(boiler.attachments[0].uploadedAt instanceof Timestamp, 'other values keep their type');
-    assert.equal(boiler.manualUrl, 'https://example.com/manual.pdf?token=abc');
-    assert.equal(boiler.planted, planted(), 'a foreign host never receives the new token');
-    assert.equal(boiler.profilePhoto, urlOf('users/lr-owner/avatars/me.jpg', OLD), 'profile photos are not household files');
+    // Every stored URL field points at the new token.
+    const h = house(H);
+    const field = async (ref: DocumentReference, name: string) => (await ref.get()).get(name);
+    assert.equal(await field(h.collection('pets').doc('rex'), 'photoUrl'), urlOf(FILES.pet, await tokensOf(FILES.pet)));
+    assert.equal(await field(h.collection('barcode-library').doc('0012345678905'), 'imageUrl'), urlOf(FILES.product, await tokensOf(FILES.product)));
+    assert.equal(await field(h.collection('shopping-lists').doc('weekly').collection('items').doc('i1'), 'imageUrl'), urlOf(FILES.product, await tokensOf(FILES.product)));
+    assert.equal(await field(h.collection('maintenance-attachments').doc('a1'), 'downloadUrl'), urlOf(FILES.receipt, await tokensOf(FILES.receipt)));
+    assert.equal(await field(h.collection('maintenance-attachments').doc('a1'), 'thumbnailUrl'), urlOf(FILES.thumb, await tokensOf(FILES.thumb)));
+    assert.equal(await field(h.collection('maintenance').doc('log1'), 'receiptUrl'), urlOf(FILES.receipt, await tokensOf(FILES.receipt)));
+    assert.equal(await field(h.collection('members').doc('kid_aaaaaaaaaaaaaaaaaaaa'), 'avatarUrl'), urlOf(FILES.kid, await tokensOf(FILES.kid)));
+    // Never given a token: nobody can obtain a file's token by writing its path somewhere they can read.
+    assert.equal(await field(h.collection('maintenance-attachments').doc('a2'), 'downloadUrl'), planted(), 'a planted host');
+    assert.equal(await field(h.collection('shopping-lists').doc('weekly').collection('items').doc('i2'), 'imageUrl'), urlOf(FILES.receipt, OLD), 'a maintenance file in a shopping item');
+    assert.equal(await field(h.collection('members').doc(member.uid), 'avatarUrl'), urlOf(FILES.pet, OLD), 'a member\'s own avatar');
+    assert.equal(await field(h.collection('pets').doc('maple'), 'photoUrl'), urlOf('users/lr-owner/avatars/me.jpg', OLD), 'a profile photo');
+
     assert.equal(await tokensOf(`households/${H}/pets/rex/no-link.jpg`), '', 'a file without a link gets none');
 
     const done = (await job().get()).data();

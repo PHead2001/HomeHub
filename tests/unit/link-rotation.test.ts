@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { linkRotationDue, parseDownloadUrl, pointAtCurrentTokens } from '../../functions/src/shared/link-rotation';
+import { currentTokenUrl, linkRotationDue, parseDownloadUrl } from '../../functions/src/shared/link-rotation';
 
 // Audit 3 HH-11: the pure parts of the download link rotation (functions/src/shared/link-rotation.ts).
 const ORIGINS = ['https://firebasestorage.googleapis.com', 'http://127.0.0.1:9199'];
@@ -24,25 +24,15 @@ describe('link rotation helpers', () => {
     assert.equal(parseDownloadUrl('not a url', ORIGINS), null);
   });
 
-  test('stored URLs at any depth point at the current token; other values are untouched', () => {
+  test('a stored URL gets the current token only for a rotated file in its own folder, on a trusted origin', () => {
     const current = new Map([['households/h/pets/rex.jpg', 'new']]);
-    const stamp = new Date(0);
-    const input = {
-      photoUrl: url(PROD, 'households/h/pets/rex.jpg', 'old'),
-      attachments: [{ downloadUrl: url(PROD, 'households/h/pets/rex.jpg', 'old'), at: stamp }],
-      other: url(PROD, 'households/h/pets/other.jpg', 'old'),
-      elsewhere: url(PROD.replace('googleapis', 'example'), 'households/h/pets/rex.jpg', 'old').replace('/b/b1/', '/b/b2/'),
-      n: 3,
-    };
-    const { value, changed } = pointAtCurrentTokens(input, 'b1', current, ORIGINS) as { value: typeof input; changed: boolean };
-    assert.equal(changed, true);
-    assert.equal(value.photoUrl, url(PROD, 'households/h/pets/rex.jpg', 'new'));
-    assert.equal(value.attachments[0].downloadUrl, url(PROD, 'households/h/pets/rex.jpg', 'new'));
-    assert.equal(value.attachments[0].at, stamp);
-    assert.equal(value.other, input.other, 'a file not rotated');
-    assert.equal(value.elsewhere, input.elsewhere, 'another bucket');
-    assert.equal(value.n, 3);
-    // Already current: nothing to write.
-    assert.equal(pointAtCurrentTokens(value, 'b1', current, ORIGINS).changed, false);
+    const pet = url(PROD, 'households/h/pets/rex.jpg', 'old');
+    assert.equal(currentTokenUrl(pet, 'b1', current, 'households/h/pets/', ORIGINS), url(PROD, 'households/h/pets/rex.jpg', 'new'));
+    assert.equal(currentTokenUrl(url(PROD, 'households/h/pets/rex.jpg', 'new'), 'b1', current, 'households/h/pets/', ORIGINS), null, 'already current');
+    assert.equal(currentTokenUrl(pet, 'b1', current, 'households/h/barcode-library/', ORIGINS), null, 'a file outside the field\'s folder');
+    assert.equal(currentTokenUrl(pet, 'b2', current, 'households/h/pets/', ORIGINS), null, 'another bucket');
+    assert.equal(currentTokenUrl(url('https://attacker.example', 'households/h/pets/rex.jpg', 'old'), 'b1', current, 'households/h/pets/', ORIGINS), null, 'a planted host');
+    assert.equal(currentTokenUrl(url(PROD, 'households/h/pets/other.jpg', 'old'), 'b1', current, 'households/h/pets/', ORIGINS), null, 'not rotated');
+    assert.equal(currentTokenUrl(3, 'b1', current, 'households/h/pets/', ORIGINS), null);
   });
 });

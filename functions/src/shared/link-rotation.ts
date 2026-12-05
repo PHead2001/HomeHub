@@ -9,8 +9,8 @@
 // A departure (leaving, removal, an ended account guest pass) requests a
 // rotation in its own transaction (`requestLinkRotation`); a Cloud Function
 // runs it (`rotateHouseholdLinks`), and hourly upkeep nudges one that
-// stopped. Per file: a new token is added beside the old one, every stored
-// URL in the household is pointed at the new token, then the old token is
+// stopped. Per file: a new token is added beside the old one, the stored
+// URLs (`URL_FIELDS`) are pointed at the new token, then the old token is
 // dropped, so remaining members never see a broken image. Re-runnable:
 // stored URLs are set to each object's current token, not swapped old for
 // new, and a rerun adds a fresh token again. Profile photos under users/
@@ -155,126 +155,141 @@ export const parseDownloadUrl = (
 };
 
 /**
- * A copy of `value` whose download URLs for the rotated objects carry each
- * object's current token, and whether anything changed. Strings, arrays and
- * maps at any depth; other values (Timestamps, references) are kept as is.
+ * A stored download URL pointed at its object's current token, or null to
+ * leave it as it is: not a trusted Firebase Storage URL of this bucket, not
+ * a file under `allowedPrefix` (the files the record's readers may read
+ * anyway), not rotated, or already current. A URL naming any other file is
+ * never given a token, so nobody can obtain a file's token by writing its
+ * path into a field they can read.
  * @param {unknown} value A stored value.
  * @param {string} bucket The household files' bucket.
  * @param {Map<string, string>} current Object path to current token.
+ * @param {string} allowedPrefix The object path prefix this field may name.
  * @param {string[]} origins Trusted origins.
- * @return {object} The value and whether it changed.
+ * @return {string | null} The rewritten URL, or null.
  */
-export const pointAtCurrentTokens = (
+export const currentTokenUrl = (
   value: unknown,
   bucket: string,
   current: ReadonlyMap<string, string>,
+  allowedPrefix: string,
   origins: readonly string[] = downloadOrigins(),
-): {value: unknown; changed: boolean} => {
-  if (typeof value === "string") {
-    const url = parseDownloadUrl(value, origins);
-    if (!url || url.bucket !== bucket || url.token === null) {
-      return {value, changed: false};
-    }
-    const token = current.get(url.path);
-    if (!token || token === url.token) return {value, changed: false};
-    const next = value.replace("token=" + url.token,
-      "token=" + encodeURIComponent(token));
-    return {value: next, changed: next !== value};
-  }
-  if (Array.isArray(value)) {
-    let changed = false;
-    const next = value.map((item) => {
-      const result = pointAtCurrentTokens(item, bucket, current, origins);
-      changed = changed || result.changed;
-      return result.value;
-    });
-    return {value: changed ? next : value, changed};
-  }
-  if (value && typeof value === "object" &&
-      Object.getPrototypeOf(value) === Object.prototype) {
-    let changed = false;
-    const next: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value)) {
-      const result = pointAtCurrentTokens(item, bucket, current, origins);
-      changed = changed || result.changed;
-      next[key] = result.value;
-    }
-    return {value: changed ? next : value, changed};
-  }
-  return {value, changed: false};
+): string | null => {
+  if (typeof value !== "string") return null;
+  const url = parseDownloadUrl(value, origins);
+  if (!url || url.bucket !== bucket || url.token === null) return null;
+  if (!url.path.startsWith(allowedPrefix)) return null;
+  const token = current.get(url.path);
+  if (!token || token === url.token) return null;
+  return value.replace("token=" + url.token,
+    "token=" + encodeURIComponent(token));
 };
+
+/** Where stored URLs of household files live, and which files each may name. */
+type UrlField = {
+  /** Collection path under the household; "*" matches any document id. */
+  path: readonly string[];
+  fields: readonly string[];
+  /** The household-relative prefix the field may name, or null: skip. */
+  prefix: (doc: DocumentSnapshot) => string | null;
+};
+
+/**
+ * Every field that stores a household file's download URL. Each may only
+ * name files that everyone who can read the record may also read (the same
+ * permission guards both), so a rewrite never gives a token to someone who
+ * can't open the file. Any other copy of a URL is left alone (it stops
+ * working, and the next save replaces it).
+ */
+export const URL_FIELDS: readonly UrlField[] = [
+  {path: ["pets"], fields: ["photoUrl"], prefix: () => "pets/"},
+  {path: ["barcode-library"], fields: ["imageUrl"],
+    prefix: () => "barcode-library/"},
+  {path: ["shopping-lists", "*", "items"], fields: ["imageUrl"],
+    prefix: () => "barcode-library/"},
+  {path: ["maintenance-attachments"],
+    fields: ["downloadUrl", "displayUrl", "thumbnailUrl"],
+    prefix: () => "maintenance/"},
+  {path: ["maintenance"], fields: ["receiptUrl"],
+    prefix: () => "maintenance/"},
+  // Kid profile photos: written only by the server, each in its own folder.
+  {path: ["members"], fields: ["avatarUrl"],
+    prefix: (doc) => /^kid_[A-Za-z0-9]{20}$/.test(doc.id) &&
+      doc.get("kind") === "identity" ? "members/" + doc.id + "/avatar/" :
+      null},
+];
 
 const tokenList = (raw: unknown): string[] =>
   typeof raw === "string" ?
     raw.split(",").map((token) => token.trim()).filter(Boolean) : [];
 
-const APPROVED_ROLES = ["owner", "admin", "member", "child", "guest"];
-
 /**
- * Whether a membership record may read household files now: an approved
- * role, active, and for a guest pass an `accessUntil` still ahead (as
- * storage.rules; a malformed value fails closed).
- * @param {DocumentSnapshot} snap The record.
- * @param {number} nowMs Current instant.
- * @return {boolean} True for a record with file access.
+ * The collections a `URL_FIELDS` path names, expanding "*" segments.
+ * @param {DocumentReference} house The household document.
+ * @param {string[]} path The path under the household.
+ * @return {Promise<Array>} The collection references.
  */
-const approvedRecord = (snap: DocumentSnapshot, nowMs: number): boolean => {
-  if (!APPROVED_ROLES.includes(String(snap.get("role")))) return false;
-  if ((snap.get("status") ?? "active") !== "active") return false;
-  const until = snap.get("accessUntil");
-  if (until === undefined || until === null) return true;
-  const ms = millis(until);
-  return ms !== null && ms > nowMs;
+const collectionsAt = async (
+  house: DocumentReference,
+  path: readonly string[],
+): Promise<FirebaseFirestore.CollectionReference[]> => {
+  let collections = [house.collection(path[0])];
+  for (let index = 1; index < path.length; index += 2) {
+    const next: FirebaseFirestore.CollectionReference[] = [];
+    for (const collection of collections) {
+      const docs = path[index] === "*" ?
+        await collection.listDocuments() : [collection.doc(path[index])];
+      docs.forEach((doc) => next.push(doc.collection(path[index + 1])));
+    }
+    collections = next;
+  }
+  return collections;
 };
 
 /**
- * Points every stored download URL in one document (and, recursively, its
- * subcollections) at the current tokens. A document changed meanwhile is
- * read again (the update is conditional on its update time).
- * @param {DocumentReference} ref The document.
+ * Points the stored URLs in `URL_FIELDS` at the current tokens. A document
+ * changed meanwhile is read again (the update is conditional on its update
+ * time).
+ * @param {DocumentReference} house The household document.
  * @param {string} bucket The bucket name.
  * @param {Map<string, string>} current Object path to current token.
  * @param {string[]} origins Trusted origins.
  * @return {Promise<number>} How many documents were rewritten.
  */
-const rewriteTree = async (
-  ref: DocumentReference,
+const rewriteStoredUrls = async (
+  house: DocumentReference,
   bucket: string,
   current: ReadonlyMap<string, string>,
   origins: readonly string[],
 ): Promise<number> => {
+  const base = "households/" + house.id + "/";
   let rewritten = 0;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const snap: DocumentSnapshot = await ref.get();
-    if (!snap.exists) break;
-    // A membership record its own person may read while they can't read the
-    // household's files (an applicant, an inactive or departing record, a
-    // guest pass that has ended) is never given a fresh token: it could hand
-    // one to someone without access.
-    if (ref.parent.id === "members" && !approvedRecord(snap, Date.now())) {
-      break;
-    }
-    const patch: Record<string, unknown> = {};
-    for (const [field, value] of Object.entries(snap.data() ?? {})) {
-      const result = pointAtCurrentTokens(value, bucket, current, origins);
-      if (result.changed) patch[field] = result.value;
-    }
-    if (Object.keys(patch).length === 0) break;
-    try {
-      await ref.update(patch, {lastUpdateTime: snap.updateTime!});
-      rewritten++;
-      break;
-    } catch (error) {
-      // FAILED_PRECONDITION: changed since it was read; read it again.
-      if ((error as {code?: number}).code !== 9 || attempt === 4) throw error;
-    }
-  }
-  for (const sub of await ref.listCollections()) {
-    const docs = await sub.listDocuments();
-    for (let start = 0; start < docs.length; start += 20) {
-      const counts = await Promise.all(docs.slice(start, start + 20)
-        .map((doc) => rewriteTree(doc, bucket, current, origins)));
-      rewritten += counts.reduce((sum, n) => sum + n, 0);
+  for (const target of URL_FIELDS) {
+    for (const collection of await collectionsAt(house, target.path)) {
+      for (const ref of await collection.listDocuments()) {
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const snap = await ref.get();
+          if (!snap.exists) break;
+          const prefix = target.prefix(snap);
+          if (prefix === null) break;
+          const patch: Record<string, string> = {};
+          for (const field of target.fields) {
+            const next = currentTokenUrl(snap.get(field), bucket, current,
+              base + prefix, origins);
+            if (next !== null) patch[field] = next;
+          }
+          if (Object.keys(patch).length === 0) break;
+          try {
+            await ref.update(patch, {lastUpdateTime: snap.updateTime!});
+            rewritten++;
+            break;
+          } catch (error) {
+            // FAILED_PRECONDITION: changed since it was read; read it again.
+            const conflict = (error as {code?: number}).code === 9;
+            if (!conflict || attempt === 4) throw error;
+          }
+        }
+      }
     }
   }
   return rewritten;
@@ -327,7 +342,7 @@ export const repairHouseholdLinks = async (
     current.set(file.name, tokens[tokens.length - 1]);
   }
   if (current.size === 0) return 0;
-  return rewriteTree(db.collection("households").doc(householdId),
+  return rewriteStoredUrls(db.collection("households").doc(householdId),
     bucket.name, current, origins);
 };
 
@@ -398,7 +413,7 @@ export const rotateHouseholdLinks = async (
     }
   }
   let documents = current.size > 0 ?
-    await rewriteTree(house, bucket.name, current, origins) : 0;
+    await rewriteStoredUrls(house, bucket.name, current, origins) : 0;
   // Only now do the old links stop working.
   for (const file of rotated) {
     await file.setMetadata({metadata: {[TOKENS]: current.get(file.name)!}});

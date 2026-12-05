@@ -171,10 +171,16 @@ Household files (pet photos, Barcode Library images, kid profile photos, mainten
 - **Run by** the `rotateLinksOnRequest` Cloud Function, usually within a minute or two. Hourly upkeep only nudges that function: it resumes a run that stopped once its 9-minute lease has passed, and asks for the repair pass during the repair window. The departure itself returns at once, so for that short time the old links still open.
 - **Per file under `pets/`, `barcode-library/`, `maintenance/` and `members/`:**
   1. A new token is added beside the old one.
-  2. Every stored URL anywhere in the household that names one of these files is pointed at the file's current token: the records themselves and every copy (shopping items, notices, maintenance attachments, kid records). Each document is updated only if unchanged since it was read.
+  2. The stored URLs that name these files are pointed at the file's current token. Only an allowlist of fields is rewritten (`URL_FIELDS`), each limited to the folder its record's readers may already read:
+     - a pet's `photoUrl` (pet photos);
+     - a Barcode Library product's and a shopping item's `imageUrl` (product images);
+     - a maintenance attachment's `downloadUrl`, `displayUrl` and `thumbnailUrl`, and a log's `receiptUrl` (maintenance files);
+     - a kid profile's `avatarUrl` (that kid's own photo folder; server-written).
+
+     Each document is updated only if unchanged since it was read. A URL anywhere else, or one naming a file outside its field's folder, is never given a token, so nobody can obtain a file's token by writing its path into a field they can read (their own avatar, a shopping item). Such a copy simply stops working.
   3. The old token is removed. From then on the old links fail, while everyone still in the household sees the new URLs through their listeners.
   4. A repair pass runs about 30 seconds later, and hourly upkeep repeats it for a day (`repairUntil`). It points any URL a save wrote with a dropped token (an upload in flight during the rotation) at the current one.
-  Only URLs on Firebase Storage's own origin (or the emulator's, in tests) are rewritten. A link planted on another host that names a household file never receives the new token. A membership record that its own person may read without having file access (an applicant, an inactive record, a guest pass that has ended but isn't swept yet) is never rewritten, so an applicant can't obtain a working link through their own record. Each run adds a fresh token and keeps only that one, never a token already on the file.
+  Only URLs on Firebase Storage's own origin (or the emulator's, in tests) are rewritten. A link planted on another host that names a household file never receives the new token. Each run adds a fresh token and keeps only that one, never a token already on the file.
   A file nobody made a link for gets none.
 - **Re-runnable:** a run that stops at any step can run again. It adds a fresh token, sets URLs to the current token and drops every other token, including one an interrupted attempt added. A household being deleted is skipped.
 - **Not covered:**
