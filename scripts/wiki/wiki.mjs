@@ -497,15 +497,25 @@ export function checkWiki({ root = defaultRoot, release = false, revision = null
 // Compare with the live wiki (read-only)
 
 /**
+ * Whether a failed read means the wiki does not exist yet. Until its first page is saved, GitHub
+ * answers "Repository not found" to a signed-in reader and asks an anonymous one to sign in. The
+ * wiki of a public repository is readable without signing in once it exists, so for this public
+ * repository a sign-in request means "not created yet". Anything else (DNS, network, server errors)
+ * is a real failure.
+ */
+export const wikiIsAbsent = stderr =>
+  /Repository not found|could not read Username|terminal prompts disabled|Authentication failed/i.test(stderr ?? '');
+
+/**
  * Clones the wiki read-only into a temporary directory. Returns null only when the wiki has no pages
- * yet (GitHub answers "Repository not found" until the first page is saved, or the repository is
- * empty). Any other failure throws, so a preview never reports a wiki it could not read as empty.
+ * yet (absent, as above, or an empty repository). Any other failure throws, so a preview never
+ * reports a wiki it could not read as empty.
  */
 export function cloneLiveWiki(remote = WIKI_REMOTE) {
   const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
   const probe = spawnSync('git', ['ls-remote', remote], { encoding: 'utf8', env });
   if (probe.status !== 0) {
-    if (/Repository not found/i.test(probe.stderr ?? '')) return null;
+    if (wikiIsAbsent(probe.stderr)) return null;
     throw new Error('Could not read the live wiki: ' + ((probe.stderr || probe.error?.message || 'git ls-remote failed').trim().split('\n')[0]));
   }
   if (!probe.stdout.trim()) return null;

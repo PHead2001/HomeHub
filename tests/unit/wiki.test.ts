@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, test } from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { BLOB, buildWiki, checkWiki, cloneLiveWiki, diffWiki, parseMarkers, stripTrackerIds } from '../../scripts/wiki/wiki.mjs';
+import { BLOB, buildWiki, checkWiki, cloneLiveWiki, diffWiki, parseMarkers, stripTrackerIds, wikiIsAbsent } from '../../scripts/wiki/wiki.mjs';
 
 // The wiki is generated from docs/wiki and docs/modules (docs/wiki/README.md). These tests run the
 // real repository through the checker and prove each rule fails when broken, using small fixture
@@ -277,6 +277,11 @@ describe('wiki (docs/wiki)', () => {
     const dir = clone(source);
     assert.ok(dir && readdirSync(dir).includes('Home.md'));
     assert.throws(() => clone(join(tmpdir(), 'no-such-wiki-' + Date.now())), /Could not read the live wiki/);
+    const absent = wikiIsAbsent as (stderr: string) => boolean;
+    assert.equal(absent("remote: Repository not found.\nfatal: repository 'https://github.com/o/r.wiki.git/' not found"), true);
+    assert.equal(absent("fatal: could not read Username for 'https://github.com': terminal prompts disabled"), true);
+    assert.equal(absent('fatal: unable to access: Could not resolve host: github.com'), false);
+    assert.equal(absent('fatal: unable to access: The requested URL returned error: 500'), false);
   });
 
   test('the preview compares with the live wiki and never plans deletions', () => {

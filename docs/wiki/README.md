@@ -81,7 +81,7 @@ The build is deterministic: the same sources and revision give byte-identical pa
 
 - **Pull-request CI:** the "Validate" job in `.github/workflows/e2e-smoke.yml` runs `npm run wiki:check`, and `npm run test:unit` runs `tests/unit/wiki.test.ts`.
 - **Preview:** `.github/workflows/wiki-preview.yml` runs on pull requests that touch `docs/`, `scripts/wiki/` or `.firebaserc`, weekly, and on dispatch.
-  - It builds and checks the wiki, writes a page-by-page comparison with the live wiki (new, changed, unchanged, and pages it would never delete) to the job summary, and uploads the built pages as the `wiki-preview-*` artifact.
+  - It builds and checks the wiki, writes a page-by-page comparison with the live wiki (a wiki that doesn't exist yet is reported as having no pages; GitHub asks an anonymous reader to sign in for it, which for this public repository means "not created"; any other read failure fails the job) (new, changed, unchanged, and pages it would never delete) to the job summary, and uploads the built pages as the `wiki-preview-*` artifact.
   - It has `contents: read`, reads no secrets and publishes nothing.
 
 ## Publishing (not set up yet)
