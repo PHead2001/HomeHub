@@ -416,6 +416,10 @@ export const rotateHouseholdLinks = async (
     await rewriteStoredUrls(house, bucket.name, current, origins) : 0;
   // Only now do the old links stop working.
   for (const file of rotated) {
+    // Clearing first, then setting: writing the token list alone may add to
+    // the tokens already there (the Storage emulator does) instead of
+    // replacing them. The gap between the two calls is one request.
+    await file.setMetadata({metadata: {[TOKENS]: null}});
     await file.setMetadata({metadata: {[TOKENS]: current.get(file.name)!}});
   }
   if (rotated.length > 0) {
