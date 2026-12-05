@@ -34,6 +34,8 @@ const FILES = {
   thumb: `households/${H}/maintenance/home_asset/boiler/receipt-thumb.jpg`,
 } as const;
 const OLD = 'old-token';
+/** A link planted on another host that names a household file. */
+const planted = () => `https://attacker.example/v0/b/${bucket().name}/o/${encodeURIComponent(FILES.pet)}?alt=media&token=${OLD}`;
 
 /** Every string in every document under the household, at any depth. */
 async function allStrings(ref: DocumentReference): Promise<string[]> {
@@ -71,7 +73,7 @@ async function seedFiles() {
     // Not household files: left alone.
     manualUrl: 'https://example.com/manual.pdf?token=abc',
     // A link planted on another host that names a household file: never given the new token.
-    planted: `https://attacker.example/v0/b/${bucket().name}/o/${encodeURIComponent(FILES.pet)}?alt=media&token=${OLD}`,
+    planted: planted(),
     profilePhoto: urlOf('users/lr-owner/avatars/me.jpg', OLD),
   });
 }
@@ -114,7 +116,7 @@ describe('download link rotation (HH-11)', () => {
     // Every stored copy points at the new token; no stored string still carries the old one
     // for a household file.
     const strings = await allStrings(house(H));
-    const stale = strings.filter((value) => value.includes(`token=${OLD}`) && value.includes(encodeURIComponent(`households/${H}/`)) && !value.startsWith('https://attacker.example'));
+    const stale = strings.filter((value) => value.includes(`token=${OLD}`) && value.includes(encodeURIComponent(`households/${H}/`)) && value !== planted());
     assert.deepEqual(stale, []);
     const pet = (await house(H).collection('pets').doc('rex').get()).data()!;
     assert.equal(pet.photoUrl, urlOf(FILES.pet, await tokensOf(FILES.pet)));
@@ -124,7 +126,7 @@ describe('download link rotation (HH-11)', () => {
     assert.equal(boiler.attachments[0].downloadUrl, urlOf(FILES.receipt, await tokensOf(FILES.receipt)));
     assert.ok(boiler.attachments[0].uploadedAt instanceof Timestamp, 'other values keep their type');
     assert.equal(boiler.manualUrl, 'https://example.com/manual.pdf?token=abc');
-    assert.ok(!String(boiler.planted).includes(await tokensOf(FILES.pet)), 'a foreign host never receives the new token');
+    assert.equal(boiler.planted, planted(), 'a foreign host never receives the new token');
     assert.equal(boiler.profilePhoto, urlOf('users/lr-owner/avatars/me.jpg', OLD), 'profile photos are not household files');
     assert.equal(await tokensOf(`households/${H}/pets/rex/no-link.jpg`), '', 'a file without a link gets none');
 
