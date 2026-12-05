@@ -61,10 +61,13 @@ Events live in `households/{h}/automationEvents/{eventId}`. Firestore rules deny
 | `causation` | `{ depth, ruleIds[] }`: `depth` is 0 for events from people or schedules. An event an automation's action produced carries its run's chain plus that rule. |
 | `payload` | Typed, versioned fields for the type. No free text that the runner interprets. |
 
-**Deterministic ids.** `eventId` is a hash of type, household, resource and `transitionKey` (or the producing operation's id), as notifications already use deterministic ids (`src/lib/automation/alerts.ts`). Writing the same event twice is a `create` on an existing id: nothing happens.
+**Deterministic ids.** `eventId` is a hash of type, household, resource and `transitionKey` (or the producing operation's id), as notifications already use deterministic ids (`src/lib/automation/alerts.ts`).
 
-**Transactional emission (the outbox).** `emitEventInTransaction(tx, event)` runs inside the operation's own transaction, after its reads (Firestore needs reads before writes), and uses `tx.create`.
-- The change and its event commit together or not at all. A data change can't succeed while its event is silently lost.
+**Transactional emission (the outbox).** Emission runs inside the operation's own transaction, in two parts, because Firestore needs every read before any write:
+- `prepareEvent(tx, event)` reads the event's id during the read phase.
+- `writeEvent(tx, prepared)` creates the event only if that id didn't exist; an existing id writes nothing.
+- The duplicate check is an explicit read, as in `createNoticeAs` (`src/lib/server/notices.ts`). A bare `tx.create` on an existing id would fail the whole transaction and roll back the data change with it.
+- The change and its event commit together or not at all. A data change can't succeed while its event is silently lost, and a repeated event never blocks the change.
 - Scheduled detection (upkeep, Home Assistant polling) emits in the same transaction that records the detected state, so the state and its event can't disagree.
 
 **What an event claims.** An event says what was recorded, not what is true in the house. `pet.mealMissed` means no feeding was recorded, never that the pet wasn't fed (owner rule). The runner re-checks current state before acting (section 6).
@@ -130,8 +133,13 @@ One Cloud Function triggered by an event's creation, with retries enabled, becau
    - the current state no longer calls for the action (`no_longer_needed`, for example the item was restocked meanwhile).
 4. **Suggest mode** creates one suggestion notice (deterministic id) for authorized recipients and stops. Accepting it later runs the action as the accepting person, through the normal button path.
 5. **Automatic modes** run each action in order, each with effect id `{runId}:{index}`:
-   - **Internal action:** one transaction that re-reads the pause state and the owner's membership record (an automation-owner `TxAuthorityCheck`, like `authorizeMember(...).recheck` in `src/lib/server/auth.ts`), checks the effect id, writes the effect and records the action's outcome on the run. A pause or revocation that commits first is always seen.
-   - **External action:** the pause state and owner authority are re-read immediately before the command, and the ledger rule in section 4 applies.
+   - **Internal action:** one transaction that first re-reads three things:
+     - the pause state;
+     - the rule, which must still be `enabled` at the revision the run claimed;
+     - the owner's membership record, through an automation-owner `TxAuthorityCheck` like `authorizeMember(...).recheck` in `src/lib/server/auth.ts`.
+
+     It then checks the effect id, writes the effect and records the action's outcome on the run. A pause, an edit, a disable or a revocation that commits first is always seen, including between the actions of one run.
+   - **External action:** the same three are re-read immediately before the command, and the ledger rule in section 4 applies.
    - A multi-action rule records each action's outcome. A retry repeats only actions whose outcome is `failed` and whose policy allows it.
 6. **Record the run's outcome:** `ran`, `skipped` with a reason, `failed` with a reason, or `partial`, plus the per-action outcomes.
 
@@ -168,13 +176,15 @@ One Cloud Function triggered by an event's creation, with retries enabled, becau
 
 State lives in `households/{h}/automationSettings/state`: `paused`, `pausedAt`, `pausedBy` (a person, or a device and its actor), `resumedAt` and `revision`.
 
+**Eligibility is durable, not just the current switch.** An event is eligible only when it was recorded while the household was running: not paused at the time, and after the most recent `resumedAt`. So an event recorded during a pause, or before it, whose delivery is delayed until after resuming is skipped as `paused`. Producers don't read the settings; the runner compares the event's `recordedAt` with the stored state, and `resumedAt` only moves forward.
+
 - **Who:** pausing is one tap for any member with `automation.view` on a personal device, and from registered tablets. Resuming needs `automation.manage` through a personal account or a PIN.
   - Recommended defaults, open for decision (section 12): face level for pausing on a tablet, PIN level for resuming.
 - **What it stops:** new runs (step 3), and any internal action whose transaction commits after the pause (step 5).
   - An external command already sent can't be recalled: the run records it as `in_flight_at_pause` with its reconciled outcome.
 - **What it doesn't do:**
   - It never disables Home Assistant's own automations.
-  - Resuming never replays the backlog. Events recorded while paused are `skipped: paused`, and the first evaluation after resuming reads current state.
+  - Resuming never replays the backlog. Events recorded before the latest resume are `skipped: paused`, even when they are delivered later, and the first evaluation after resuming reads current state.
 
 ## 9. AI boundary
 
@@ -184,7 +194,7 @@ State lives in `households/{h}/automationSettings/state`: `paused`, `pausedAt`, 
 
 ## 10. Acceptance tests (HH-A01)
 
-The owner's HH-A01 note lists ten hostile and concurrent cases, and adds one rule for cloud and local runners: eleven required tests (A1 to A11). The outside report's list maps onto them, and the concurrency cases (C1 to C3) are added. All must pass before any automatic mode can be enabled.
+The owner's HH-A01 note lists ten hostile and concurrent cases, and adds one rule for cloud and local runners: eleven required tests (A1 to A11). The outside report's list maps onto them, and the concurrency cases (C1 to C4) are added. All must pass before any automatic mode can be enabled.
 
 | # | Case | Expected | Suite |
 |---|---|---|---|
@@ -196,11 +206,12 @@ The owner's HH-A01 note lists ten hostile and concurrent cases, and adds one rul
 | A6 | A Home Assistant command times out after it took effect | Recorded `uncertain`, reconciled by read-back, never re-sent blind | server, with a fake Home Assistant |
 | A7 | An old offline event arrives after someone restocked | `stale_event` or `no_longer_needed`; nothing added | server |
 | A8 | A scene edited to include a lock after the rule was enabled | `scene_out_of_scope`, no command, rule `needs_review` | server, with a fake Home Assistant |
-| A9 | Pause committed during a run | No new internal effect after the pause; external in-flight reported as `in_flight_at_pause`; resume replays nothing | server |
+| A9 | Pause committed during a run; and an event recorded while paused whose delivery is delayed until after resume | No new internal effect after the pause; external in-flight reported as `in_flight_at_pause`; the delayed event is skipped as `paused`; resume replays nothing | server |
 | A10 | An AI-drafted rule with an unauthorized or out-of-catalogue action | It can't be enabled, and the runner refuses such an action even if stored | server, AI |
 | A11 | Two runners (cloud and a simulated local one) receive the same event | Exactly one claims it; the other acts on nothing | server |
 | C1 | Membership revoked concurrently with an internal action's transaction | Whichever commits first wins; the action never commits after the revocation | server |
-| C2 | Rule edited (new revision) while its run is claimed | `rule_changed`, no effect from the old revision after the edit | server |
+| C4 | A producer emits an event whose id already exists | The data change still commits; no second event; no transaction failure | server |
+| C2 | Rule edited (new revision) or disabled while its run is claimed, including between two actions of one run | `rule_changed`; no effect from the old revision commits after the edit, and later actions don't run | server |
 | C3 | Execution storm: 100 events for one rule | The durable budget caps runs; the excess is recorded `budget_exhausted` | server |
 
 Mapping of the report's list:
@@ -233,6 +244,6 @@ These are recommendations; changing them needs a written reason, not a change to
 ## 13. Build sequence (step 7a, after its gates)
 
 1. Event contract, emission from the first producers, and the rules test that denies clients.
-2. Runner with claim, checks, history, dry run and emergency stop; the A1 to A11 and C1 to C3 tests.
+2. Runner with claim, checks, history, dry run and emergency stop; the A1 to A11 and C1 to C4 tests.
 3. The first three rules (dog food, filter, leak) in Suggest mode.
 4. Automatic modes behind a per-household switch, enabled only after section 10 passes and the owner approves.
