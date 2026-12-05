@@ -158,9 +158,21 @@ test.describe('dashboard, shell and notifications', () => {
     const palette = page.getByRole('dialog', { name: 'Search or quick add' });
     const input = palette.getByRole('combobox', { name: 'Search or quick add' });
     const options = palette.getByRole('option');
-    // The options render after the palette chunk and its index load; wait for them.
-    await expect.poll(() => options.count()).toBeGreaterThan(3);
+    // The options render after the palette chunk and its index load, and more arrive when the
+    // index finishes loading (suggestions): wait until it has loaded and the list has settled,
+    // or the last option measured here is no longer the last one when the key is pressed.
+    await expect(palette.getByTestId('palette-announcement')).not.toHaveText('Loading…');
+    let settled = -1;
+    await expect.poll(async () => {
+      const now = await options.count();
+      const same = now === settled;
+      settled = now;
+      return same && now > 3;
+    }, { intervals: [250] }).toBe(true);
     const count = await options.count();
+    // Keep the pointer off the list: Chromium re-sends a pointer move after scrolling, and
+    // an option under the pointer would take the active row.
+    await page.mouse.move(0, 0);
     // Up from the first option wraps to the last one, below the list's fold.
     await input.press('ArrowUp');
     const last = options.nth(count - 1);
