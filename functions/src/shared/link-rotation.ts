@@ -570,6 +570,7 @@ export const rotateHouseholdLinks = async (
   if (claim === "busy") return {status: "busy"};
 
   const current = new Map<string, string>();
+  const found = new Map<string, string[]>();
   const rotated: RotationFile[] = [];
   const owners = claim.deleting ? [] : await photoOwners(house);
   if (!claim.deleting) {
@@ -581,12 +582,13 @@ export const rotateHouseholdLinks = async (
       if (tokens.length === 0) continue;
       // Always a fresh token, never one already on the file (a token left by
       // an interrupted attempt, or anything a client put in the metadata):
-      // the final step keeps only this one.
+      // the final step drops every token listed here.
       const token = randomUUID();
       await file.setMetadata({metadata: {
         [TOKENS]: [...tokens, token].join(","),
       }});
       current.set(file.name, token);
+      found.set(file.name, tokens);
       rotated.push(file);
     }
   }
@@ -596,12 +598,16 @@ export const rotateHouseholdLinks = async (
       origins) : 0;
   // Only now do the old links stop working.
   for (const file of rotated) {
-    // Every other token goes, one by one; the new one is never removed, so a
-    // file is never left without a token, wherever a run stops.
-    const [meta] = await file.getMetadata();
-    const keep = current.get(file.name)!;
-    for (const token of tokenList(meta.metadata?.[TOKENS])) {
-      if (token === keep) continue;
+    // The tokens the file had before this run added its own go, one by one.
+    // A token added after that listing is never removed here: neither this
+    // run's own nor one added by an overlapping run (a profile photo is
+    // shared by every household its owner belongs to, and each household's
+    // run has its own lease). So the token of whichever run listed last
+    // always survives, and a file is never left without a token, wherever
+    // a run stops. A token an overlapping run added is dropped by the next
+    // rotation, which lists it.
+    for (const token of found.get(file.name)!) {
+      if (token === current.get(file.name)) continue;
       await options.removeToken(bucket.name, file.name, token);
     }
   }

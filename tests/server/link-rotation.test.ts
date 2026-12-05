@@ -262,6 +262,25 @@ describe('download link rotation (HH-11)', () => {
     assert.equal((await house(H).collection('members').doc('kid_aaaaaaaaaaaaaaaaaaaa').get()).get('avatarUrl'), urlOf(FILES.kid, await tokensOf(FILES.kid)));
   });
 
+  test('two households rotating the same profile photo at once never leave it without a working link', async () => {
+    await removeMember(owner, H, leaver.uid);
+    await house(G).collection(LINK_ROTATION_PATH[0]).doc(LINK_ROTATION_PATH[1]).set({ requests: 1 });
+    const [a, b] = await Promise.all([
+      rotateHouseholdLinks(adminDb, rotationBucket(), H, new Date(), Timestamp),
+      rotateHouseholdLinks(adminDb, rotationBucket(), G, new Date(), Timestamp),
+    ]);
+    assert.equal(a.status, 'done');
+    assert.equal(b.status, 'done');
+    const tokens = (await tokensOf(PROFILE)).split(',').filter(Boolean);
+    assert.ok(tokens.length > 0, 'the photo keeps a token');
+    assert.ok(!tokens.includes(OLD), 'the old link is gone');
+    await repairHouseholdLinks(adminDb, rotationBucket(), H);
+    await repairHouseholdLinks(adminDb, rotationBucket(), G);
+    for (const ref of [adminDb.collection('users').doc(owner.email), house(H).collection('members').doc(owner.uid), house(G).collection('members').doc(owner.uid)]) {
+      assert.equal(await opens((await ref.get()).get('avatarUrl')), true, `${ref.path} opens`);
+    }
+  });
+
   test('a household being deleted is not rotated (its files are being removed)', async () => {
     await removeMember(owner, H, leaver.uid);
     await house(H).update({ deletingAt: Timestamp.now() });
