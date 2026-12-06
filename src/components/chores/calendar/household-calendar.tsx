@@ -41,7 +41,7 @@ import {
 import { computeChoreStats } from '@/lib/chores/stats';
 import { readWeekStartsOn, weekdayLabels } from '@/lib/chores/week-start';
 import {
-  ALL_KINDS, awayEvents, careEvents, choreEvents, courseDueEvents, filterEvents, foldedOverdueRail, groupByDay, isSameMonth, laneRows,
+  ALL_KINDS, awayEvents, careEvents, choreEvents, courseDueEvents, dailyTemplateIds, filterEvents, hiddenAsRoutine, foldedOverdueRail, groupByDay, isSameMonth, laneRows,
   maintenanceCalendarItems, maintenanceEvents, medicationDueEvents, medicationEvents, monthGrid, monthSelection, pantryExpiryEvents, pantryExpiryInputs,
   plannedRecurringEvents, projectedMaintenanceEvents, rescheduleFields, shiftMonth, skipPlan, weekDays, withUniqueIds,
   type CalendarEvent, type CalendarEventKind, type CalendarMember, type CareEntry, type CourseEntry, type MedicationEntry, type RecurringTemplate,
@@ -276,6 +276,9 @@ export function HouseholdCalendar() {
   }
   const [kinds, setKinds] = useState<ReadonlySet<CalendarEventKind>>(() => new Set(ALL_KINDS));
   const [onlyMember, setOnlyMember] = useState<string | null>(null);
+  // CA3-2: the grids show a repeating chore on every day it occurs; this hides routine
+  // daily chores (never an overdue day, and the note below says how many are hidden).
+  const [hideDaily, setHideDaily] = useState(false);
   const dragging = useRef<CalendarEvent | null>(null);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   const openPanels = useRef(0);
@@ -333,11 +336,15 @@ export function HouseholdCalendar() {
   const courseItems = useMemo(() => courseDueEvents(courses, new Date(), timeZone, rangeEnd > householdToday ? rangeEnd : householdToday, rangeStart), [courses, timeZone, rangeEnd, householdToday, rangeStart]);
   const careItems = useMemo(() => careEvents(care, timeZone), [care, timeZone]);
   const pantryItems = useMemo(() => pantryExpiryEvents(pantry, today), [pantry, today]);
-  const filter = useMemo(() => ({ kinds, memberUid: onlyMember }), [kinds, onlyMember]);
+  const dailyIds = useMemo(() => dailyTemplateIds(templates, today), [templates, today]);
+  const filter = useMemo(() => ({ kinds, memberUid: onlyMember, ...(hideDaily ? { hideTemplateIds: dailyIds } : {}) }), [kinds, onlyMember, hideDaily, dailyIds]);
   const allEvents = useMemo(() => withUniqueIds([
     ...choreItems, ...plannedItems, ...maintenanceItems, ...projectedItems, ...givenItems, ...dueItems, ...courseItems, ...careItems, ...pantryItems,
   ]), [choreItems, plannedItems, maintenanceItems, projectedItems, givenItems, dueItems, courseItems, careItems, pantryItems]);
   const events = useMemo(() => filterEvents(allEvents, filter), [allEvents, filter]);
+  const hiddenDaily = useMemo(() => (hideDaily
+    ? filterEvents(allEvents, { kinds, memberUid: onlyMember }).filter(e => e.day >= rangeStart && e.day <= rangeEnd && hiddenAsRoutine(e, dailyIds)).length
+    : 0), [hideDaily, allEvents, kinds, onlyMember, rangeStart, rangeEnd, dailyIds]);
   // Only the visible range is grouped and sorted (CA-20).
   const byDay = useMemo(() => groupByDay(events.filter(e => e.day >= rangeStart && e.day <= rangeEnd)), [events, rangeStart, rangeEnd]);
   const rail = useMemo(() => foldedOverdueRail(events.filter(e => e.overdue), chores, templates, members, today), [events, chores, templates, members, today]);
@@ -777,6 +784,19 @@ export function HouseholdCalendar() {
                   <li className="flex items-center gap-2"><span aria-hidden className="h-4 w-4 rounded-sm border-2 border-dashed border-muted-foreground" /> Dashed: planned</li>
                   <li className="flex items-center gap-2"><span aria-hidden className="h-4 w-1 rounded-sm bg-destructive" /> Red edge: overdue</li>
                 </ul>
+                {canViewChores && dailyIds.size > 0 && (
+                  <div className="mt-2 space-y-1">
+                    <button type="button" aria-pressed={hideDaily} onClick={() => setHideDaily(current => !current)} data-testid="calendar-hide-daily"
+                      className={cn('min-h-[var(--target-min)] rounded-full border px-3 text-sm', hideDaily ? 'border-primary bg-primary/10 text-foreground' : 'text-muted-foreground')}>
+                      Hide daily chores
+                    </button>
+                    {hideDaily && (
+                      <p className="text-xs text-muted-foreground" role="status" data-testid="calendar-hidden-daily">
+                        {hiddenDaily === 0 ? 'No daily chores hidden here.' : `${hiddenDaily} daily ${hiddenDaily === 1 ? 'chore' : 'chores'} hidden.`} Overdue ones still show.
+                      </p>
+                    )}
+                  </div>
+                )}
                 {kindOptions.length > 1 && (
                   <div className="mt-2 flex flex-wrap gap-1" role="group" aria-label="Show">
                     {kindOptions.map(kind => (

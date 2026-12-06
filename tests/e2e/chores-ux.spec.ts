@@ -265,6 +265,34 @@ test.describe('chores wave 2', () => {
     }
   });
 
+  test('the week grid shows a daily chore every day, Hide daily chores takes it out and says so; fair share has four measures (CA3-2, CA3-3)', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await open(page, '/calendar', 'Calendar');
+    const week = page.getByRole('region', { name: /^Week of / });
+    const daily = week.getByRole('button', { name: /Chore: Reset the kitchen/ });
+    await expect(daily.first()).toBeVisible();
+    const before = await daily.count();
+    expect(before, 'the seeded daily chore is in more than one cell').toBeGreaterThan(1);
+
+    const hide = page.getByTestId('calendar-hide-daily');
+    await hide.click();
+    await expect(hide).toHaveAttribute('aria-pressed', 'true');
+    // The seed's legacy "Reset the kitchen" (`chore-kitchen`, no generated identity) is not a
+    // series day, so it stays; every generated and planned day goes.
+    await expect.poll(() => daily.count()).toBeLessThanOrEqual(1);
+    expect(before).toBeGreaterThan(1);
+    await expect(page.getByTestId('calendar-hidden-daily')).toContainText(/\d+ daily chores? hidden\. Overdue ones still show\./);
+    await hide.click();
+    await expect(daily).toHaveCount(before);
+
+    const fair = page.getByTestId('calendar-fair-share');
+    await expect(fair).toBeVisible();
+    for (const measure of ['Done of theirs', 'Share of what got done', 'Share of the workload']) {
+      await expect(fair.getByText(measure, { exact: true }).first()).toBeVisible();
+    }
+    await expect(fair.getByText(/^(Points|Stickers)$/).first()).toBeVisible();
+  });
+
   test('the calendar day agenda changes days by keyboard and shows upcoming medication', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
     const id = 'chores-ux-agenda';
