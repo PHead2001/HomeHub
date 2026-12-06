@@ -4,6 +4,7 @@ import { Timestamp } from 'firebase-admin/firestore';
 import { adminDb, adminStorageBucket } from '../../src/lib/server/firebase-admin';
 import { completeChoresAs, completionProofPhotos } from '../../src/lib/server/chore-completion';
 import sharp from 'sharp';
+import { takeRateBudgets } from '../../src/lib/server/rate-budget';
 import { PROOF_UPLOAD_BUDGETS, beginChoreProofUploadAs, proofTokens, reviewChoreProofAs, submitChoreProofAs, viewChoreProofAs, type ProofBucket } from '../../src/lib/server/chore-proof';
 import { PROOF_UPLOAD_FOLDER, proofPath, proofTicketId } from '../../src/lib/chores/proof';
 import { sweepExpiredProofUploads, sweepOrphanProofPhotos, type ProofSweepBucket } from '../../functions/src/chore-proof-sweep';
@@ -40,6 +41,8 @@ const bucket: ProofBucket = {
       // As Cloud Storage: a null value removes the key.
       const next: Record<string, string> = { ...stored.metadata };
       for (const [key, value] of Object.entries(metadata)) {
+        // As the Storage emulator: a null token field is ignored.
+        if (value === null && key === 'firebaseStorageDownloadTokens' && tokensStick) continue;
         if (value === null) delete next[key];
         else next[key] = value;
       }
@@ -78,6 +81,7 @@ completionProofPhotos.bucket = () => bucket;
 // Tokens on the double are removed one by one, as Firebase Storage's token API does.
 const realRemover = proofTokens.remover;
 let removerFails = false;
+let tokensStick = false;
 const fakeRemover = () => async (_bucket: string, path: string, token: string) => {
   if (removerFails) throw new Error('token API unavailable');
   const stored = files.get(path);
@@ -334,14 +338,28 @@ describe('photo proof for kids (CH-30)', () => {
     await assert.rejects(viewChoreProofAs(adminDb, bucket, HOUSE, parent, { choreId: 'dishes-day' }), /invalid/);
   });
 
-  test('HH-11 (phase 6): a photo whose token cannot be removed is not sent, nothing is deleted, and a retry sends it', async () => {
+  test('HH-11 (phase 6): when the token API fails, clearing the field still removes the tokens (production)', async () => {
     const path = await upload('dishes-day');
     files.get(path)!.metadata.firebaseStorageDownloadTokens = 'tok-1,tok-2';
     removerFails = true;
     try {
+      assert.equal((await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: path }, SENT)).status, 'pending');
+    } finally {
+      removerFails = false;
+    }
+    assert.equal('firebaseStorageDownloadTokens' in files.get(path)!.metadata, false);
+  });
+
+  test('HH-11 (phase 6): a photo whose token cannot be removed either way is not sent, nothing is deleted, and a retry sends it', async () => {
+    const path = await upload('dishes-day');
+    files.get(path)!.metadata.firebaseStorageDownloadTokens = 'tok-1,tok-2';
+    removerFails = true;
+    tokensStick = true;
+    try {
       assert.deepEqual(await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: path }, SENT), { choreId: 'dishes-day', status: 'refused', refused: 'photo-missing' });
     } finally {
       removerFails = false;
+      tokensStick = false;
     }
     // An overlapping send of the same ticket may hold it: nothing is deleted here.
     assert.equal(files.has(path), true);
@@ -387,6 +405,17 @@ describe('photo proof for kids (CH-30)', () => {
     const animated = await sharp([await frame('#f00'), await frame('#00f')], { join: { animated: true } }).webp().toBuffer();
     assert.deepEqual(await validateProofImage(animated, 'image/webp'), { ok: false, reason: 'animated' });
     assert.deepEqual(await validateProofImage(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>'), 'image/png'), { ok: false, reason: 'undecodable' });
+  });
+
+  test('HH-12 (phase 6): tickets are budgeted per household too, across kids', async () => {
+    // The household budget is full (other kids' tickets this hour): a fresh kid is refused too.
+    const householdBudget = { key: `proof-upload:household:${HOUSE}`, limit: PROOF_UPLOAD_BUDGETS.perHousehold, windowMs: PROOF_UPLOAD_BUDGETS.windowMs };
+    for (let i = 0; i < PROOF_UPLOAD_BUDGETS.perHousehold; i += 1) {
+      // The same clock the ticket uses (the server's, not SENT).
+      assert.equal(await takeRateBudgets(adminDb, [householdBudget], Date.now() - 1000 + i), true);
+    }
+    assert.deepEqual(await beginChoreProofUploadAs(adminDb, HOUSE, kid, { choreId: 'dishes-day', contentType: 'image/png' }, SENT), { choreId: 'dishes-day', status: 'refused', refused: 'rate-limited' });
+    assert.equal((await tickets().get()).size, 0);
   });
 
   test('HH-12: tickets are budgeted per kid', async () => {
