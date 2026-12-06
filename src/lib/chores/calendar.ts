@@ -24,6 +24,7 @@ import { addDaysToKey, choreDueKey, dayFromKey, dayKey, isDayKey, weekStartKey, 
 import { DEFAULT_WEEK_STARTS_ON, type WeekStartsOn } from './week-start';
 import { collapseMissedRecurring } from './list';
 import { isGeneratedInstance } from './recurrence-edits';
+import { cadencesByTemplate } from './series';
 import { readPantryBatch } from '../shopping/pantry-batches';
 import { nextDueDay, type IntervalUnit } from '../../../functions/src/shared/maintenance-schedule';
 
@@ -505,8 +506,22 @@ export function withUniqueIds(events: readonly CalendarEvent[]): CalendarEvent[]
   });
 }
 
-/** What the calendar shows (CA-24): kinds that are on, and optionally one member's things only. */
-export type CalendarFilter = { kinds: ReadonlySet<CalendarEventKind>; memberUid: string | null };
+/**
+ * What the calendar shows (CA-24): kinds that are on, and optionally one member's things only.
+ * `hideTemplateIds` (CA3-2, "Hide daily chores"): repeating chores of these templates are left
+ * out, except an overdue day, which always shows.
+ */
+export type CalendarFilter = { kinds: ReadonlySet<CalendarEventKind>; memberUid: string | null; hideTemplateIds?: ReadonlySet<string> };
+
+/** A chore event the "Hide daily chores" filter leaves out (never an overdue one). */
+export function hiddenAsRoutine(event: CalendarEvent, hideTemplateIds: ReadonlySet<string> | undefined): boolean {
+  return Boolean(hideTemplateIds && event.kind === 'chore' && !event.overdue && event.templateId && hideTemplateIds.has(event.templateId));
+}
+
+/** Templates whose schedule is daily or every weekday: the routine the calendar can hide (CA3-2). */
+export function dailyTemplateIds(templates: ReadonlyArray<{ id: string; recurrence?: unknown }>, today: string): Set<string> {
+  return new Set([...cadencesByTemplate(templates, today)].filter(([, cadence]) => cadence === 'daily' || cadence === 'weekdays').map(([id]) => id));
+}
 
 export const ALL_KINDS: readonly CalendarEventKind[] = ['chore', 'maintenance', 'medication', 'care', 'pantry'];
 
@@ -517,7 +532,8 @@ export const ALL_KINDS: readonly CalendarEventKind[] = ['chore', 'maintenance', 
  */
 export function filterEvents(events: readonly CalendarEvent[], filter: CalendarFilter): CalendarEvent[] {
   return events.filter(event => filter.kinds.has(event.kind) &&
-    (!filter.memberUid || event.kind !== 'chore' || event.memberUid === filter.memberUid));
+    (!filter.memberUid || event.kind !== 'chore' || event.memberUid === filter.memberUid) &&
+    !hiddenAsRoutine(event, filter.hideTemplateIds));
 }
 
 export type CalendarLane = { key: string; label: string; memberUid: string | null; byDay: Map<string, CalendarEvent[]> };

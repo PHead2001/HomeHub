@@ -67,6 +67,14 @@ export type MemberChoreStats = {
   weekAssignedDone: number;
   /** This member's share of the chores current members completed this week (0-1). */
   contributionShare: number;
+  /**
+   * Estimated effort of this member's assigned chores due this week, done or not (CA3-3):
+   * the points a chore is worth before the on-time bonus (base plus one per step), so a
+   * chore with more steps weighs more than a quick one.
+   */
+  weekEffort: number;
+  /** This member's share of the household's estimated effort this week (0-1). */
+  workloadShare: number;
 };
 
 export type ChoreStats = {
@@ -185,7 +193,7 @@ export function computeChoreStats(chores: readonly ChoreRecord[], members: reado
   const streakFrom = missedHorizon(options.missed, addDaysToKey(today, -STREAK_LOOKBACK_DAYS));
 
   const ledger = pointsLedger(chores, members, dayOf, today);
-  const assigned = new Map(members.map(member => [member.uid, { weekAssigned: 0, weekAssignedDone: 0, dueDays: new Map<string, DueDay>() }]));
+  const assigned = new Map(members.map(member => [member.uid, { weekAssigned: 0, weekAssignedDone: 0, weekEffort: 0, dueDays: new Map<string, DueDay>() }]));
   for (const chore of chores) {
     const due = pointsDueDay(chore, dayOf);
     if (!due) continue;
@@ -195,6 +203,7 @@ export function computeChoreStats(chores: readonly ChoreRecord[], members: reado
     const completed = completionInstant(chore);
     // CH3-4: this week's days due so far (and any later day already done), never the
     // week's future generated days ("2 of 7" on a Tuesday for one daily chore).
+    if (inWeek(due)) entry.weekEffort += POINTS.base + (Array.isArray(chore.subTasks) ? chore.subTasks.length : 0) * POINTS.perSubTask;
     if (inWeek(due) && (due <= today || completed)) {
       entry.weekAssigned += 1;
       if (completed) entry.weekAssignedDone += 1;
@@ -245,11 +254,17 @@ export function computeChoreStats(chores: readonly ChoreRecord[], members: reado
       weekAssigned: own.weekAssigned,
       weekAssignedDone: own.weekAssignedDone,
       contributionShare: 0,
+      weekEffort: own.weekEffort,
+      workloadShare: 0,
     };
   });
   const weekTotal = result.reduce((sum, member) => sum + member.weekAssigned, 0);
   const weekCompletedTotal = result.reduce((sum, member) => sum + member.weekCompleted, 0);
-  for (const member of result) member.contributionShare = weekCompletedTotal > 0 ? member.weekCompleted / weekCompletedTotal : 0;
+  const weekEffortTotal = result.reduce((sum, member) => sum + member.weekEffort, 0);
+  for (const member of result) {
+    member.contributionShare = weekCompletedTotal > 0 ? member.weekCompleted / weekCompletedTotal : 0;
+    member.workloadShare = weekEffortTotal > 0 ? member.weekEffort / weekEffortTotal : 0;
+  }
 
   return { weekStart, weekEnd, weekTotal, weekCompletedTotal, members: result.sort(byStanding) };
 }
