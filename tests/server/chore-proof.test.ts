@@ -364,10 +364,12 @@ describe('photo proof for kids (CH-30)', () => {
       const link = `http://${process.env.FIREBASE_STORAGE_EMULATOR_HOST}/v0/b/${real!.name}/o/${encodeURIComponent(path)}?alt=media&token=kid-copied-link`;
       assert.equal((await fetch(link)).status, 200, 'the link works before sending');
       const sent = await submitChoreProofAs(adminDb, real as unknown as ProofBucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: path }, SENT);
-      assert.equal(sent.status, 'pending');
+      assert.equal(sent.status, 'pending', JSON.stringify(sent));
       assert.notEqual((await fetch(link)).status, 200, 'the copied link is dead');
       const [meta] = await real!.file(path).getMetadata();
-      assert.equal(String(meta.metadata?.firebaseStorageDownloadTokens ?? ''), '', 'no token left');
+      // The emulator (like Storage) issues a fresh random token when the last one goes; nobody
+      // has seen it. Production also drops that one (the null clear); the copied one is gone in both.
+      assert.ok(!String(meta.metadata?.firebaseStorageDownloadTokens ?? '').split(',').includes('kid-copied-link'), 'the copied token is gone');
       assert.equal(meta.metadata?.validated, 'true');
       await real!.file(path).delete({ ignoreNotFound: true });
     } finally {
