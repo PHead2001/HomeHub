@@ -387,6 +387,9 @@ export function computeChoreFacts(
   // HP3-2: a repeating chore is one series, listed once at its next relevant day; its
   // other generated future days are neither listed nor counted as coming up.
   const later = laterOccurrenceIds(records, today);
+  // The reader's own list collapses their own days only: in a rotation another member's
+  // day must not hide the reader's next turn (it is kept for `mineNext` alone).
+  const laterMine = laterOccurrenceIds(records.filter((chore) => isAssignedTo(chore, viewer)), today);
   const assigneeOf = (chore: ChoreRecord): { key: string; name: string | null } => {
     const record = chore as unknown as Record<string, unknown>;
     const uid = resolveAssigneeUid(record, people);
@@ -420,11 +423,14 @@ export function computeChoreFacts(
   let todayTotal = 0;
   let todayDone = 0;
   let overdueTotal = 0;
-  const openWithDays: Array<{ entry: ChoreEntry; days: number }> = [];
+  const openWithDays: Array<{ entry: ChoreEntry; days: number; mineOnly?: boolean }> = [];
   const roomOrder = new Map<string, Array<{ chore: RoomState['chores'][number]; days: number }>>();
 
   for (const chore of records) {
-    if (folded.has(chore.id) || later.has(chore.id)) continue;
+    if (folded.has(chore.id)) continue;
+    // Hidden for the household but the reader's own next turn: only `mineNext` lists it.
+    const mineOnly = later.has(chore.id);
+    if (mineOnly && (!isAssignedTo(chore, viewer) || laterMine.has(chore.id))) continue;
     const key = choreDueKey(chore);
     const days = key ? diffDayKeys(today, key) : null;
     const completed = chore.isCompleted === true;
@@ -453,7 +459,7 @@ export function computeChoreFacts(
     const dueLabel = `${cadence ? `${cadence}, ` : ''}${days === null ? 'no date' : `due ${relativeDays(days)}`}`;
     // The same assignment identity in a room's list as in today's work (a tablet's Take needs it).
     const assignee = assigneeOf(chore);
-    for (const roomId of roomIds) {
+    for (const roomId of mineOnly ? [] : roomIds) {
       const room = roomMap.get(roomId)
         ?? (roomId === GENERAL_ROOM_ID ? ensureRoom(GENERAL_ROOM_ID, 'Around the house') : ensureRoom(UNKNOWN_ROOM_ID, UNKNOWN_ROOM_NAME));
       if (completed) {
@@ -495,6 +501,7 @@ export function computeChoreFacts(
         missed: missedBy.get(chore.id) ?? 0,
       },
       days: days ?? Number.MAX_SAFE_INTEGER,
+      mineOnly,
     });
   }
 
@@ -515,7 +522,9 @@ export function computeChoreFacts(
   }
 
   const sorted = openWithDays.sort((a, b) => a.days - b.days || Number(b.entry.mine) - Number(a.entry.mine));
-  const todayWork = sorted.filter((item) => item.days <= 0);
+  // The household's lists leave out the reader's own turns kept only for `mineNext`.
+  const household = sorted.filter((item) => !item.mineOnly);
+  const todayWork = household.filter((item) => item.days <= 0);
   return {
     mineOpen,
     mineOverdue,
@@ -524,13 +533,13 @@ export function computeChoreFacts(
     todayDone,
     overdueTotal,
     rooms: [...roomMap.values()],
-    nextUp: sorted.slice(0, limits.nextUp).map((item) => item.entry),
+    nextUp: household.slice(0, limits.nextUp).map((item) => item.entry),
     mineNext: sorted
       .filter((item) => item.entry.mine && item.days <= UPCOMING_DAYS)
       .slice(0, limits.mineNext)
       .map((item) => item.entry),
     todayWork: todayWork.slice(0, limits.todayWork).map((item) => item.entry),
-    upcoming: sorted.filter((item) => item.days <= UPCOMING_DAYS).slice(0, limits.upcoming).map((item) => item.entry),
+    upcoming: household.filter((item) => item.days <= UPCOMING_DAYS).slice(0, limits.upcoming).map((item) => item.entry),
     todayWorkTotal: todayWork.length,
     missed: folded.size,
   };

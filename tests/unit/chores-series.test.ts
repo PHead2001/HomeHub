@@ -125,6 +125,17 @@ describe('dashboard rooms list a series once (HP3-2)', () => {
     assert.deepEqual(kitchen.chores.map((chore) => chore.id), [`weekly-kitchen-${addDaysToKey(TODAY, 2)}`]);
   });
 
+  it('a rotation: the room lists today once, and each reader still sees their own next turn (mineNext)', () => {
+    const rota = month('rota', TODAY, 6).map((chore, index) => ({ ...chore, assignedToUid: index % 2 ? 'sam' : 'alex' }));
+    const people = [...members, { id: 'sam', uid: 'sam', displayName: 'Sam', role: 'member' }];
+    const forSam = computeChoreFacts(rota as never, rooms, { uid: 'sam', email: 'sam@example.test' }, now, new Set(['rota']), null, people);
+    assert.deepEqual(forSam.rooms.find((room) => room.id === 'kitchen')!.chores.map((chore) => chore.id), [`rota-kitchen-${TODAY}`]);
+    assert.deepEqual(forSam.mineNext.map((chore) => chore.id), [`rota-kitchen-${addDaysToKey(TODAY, 1)}`]);
+    assert.ok(!forSam.nextUp.some((chore) => chore.id === `rota-kitchen-${addDaysToKey(TODAY, 1)}`), 'the household list stays one line');
+    const forAlex = computeChoreFacts(rota as never, rooms, viewer, now, new Set(['rota']), null, people);
+    assert.deepEqual(forAlex.mineNext.map((chore) => chore.id), [`rota-kitchen-${TODAY}`]);
+  });
+
   it('missed days stay visible: yesterday is folded into today as missed, never dropped', () => {
     const chores = [generated('daily', addDaysToKey(TODAY, -1)), ...month('daily', TODAY, 5)];
     const facts = computeChoreFacts(chores as never, rooms, viewer, now, new Set(['daily']), null, members);
