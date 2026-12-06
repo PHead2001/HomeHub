@@ -259,10 +259,11 @@ export async function submitChoreProofAs(
   }
   // Audit 3 HH-11: its download tokens are removed first (through the token API), so no link
   // to it exists that would outlive a member's access; reviewers see it through
-  // `viewChoreProofAs`. If that fails the photo is not sent: it is deleted with its ticket.
+  // `viewChoreProofAs`. If that fails the photo is not sent, and nothing is deleted: an
+  // overlapping send of the same ticket may already hold it as the pending proof. A retry
+  // tries again; an upload nothing points at is removed by the hourly sweep (with its
+  // ticket once that expires).
   if (!(await removeDownloadTokens(bucket, photoPath))) {
-    await deleteProofPhotos(bucket, [photoPath]);
-    await ticket.delete().catch(() => undefined);
     return { choreId, status: 'refused', refused: 'photo-missing' };
   }
   // Only a decoded photo may be shown to a reviewer (storage.rules reads `validated`).

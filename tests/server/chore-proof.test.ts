@@ -334,7 +334,7 @@ describe('photo proof for kids (CH-30)', () => {
     await assert.rejects(viewChoreProofAs(adminDb, bucket, HOUSE, parent, { choreId: 'dishes-day' }), /invalid/);
   });
 
-  test('HH-11 (phase 6): a photo whose token cannot be removed is not sent; it goes with its ticket', async () => {
+  test('HH-11 (phase 6): a photo whose token cannot be removed is not sent, nothing is deleted, and a retry sends it', async () => {
     const path = await upload('dishes-day');
     files.get(path)!.metadata.firebaseStorageDownloadTokens = 'tok-1,tok-2';
     removerFails = true;
@@ -343,9 +343,13 @@ describe('photo proof for kids (CH-30)', () => {
     } finally {
       removerFails = false;
     }
-    assert.equal(files.has(path), false, 'the photo is deleted');
-    assert.equal((await tickets().get()).size, 0, 'and its ticket');
+    // An overlapping send of the same ticket may hold it: nothing is deleted here.
+    assert.equal(files.has(path), true);
+    assert.equal((await tickets().get()).size, 1);
     assert.equal((await read('dishes-day')).proof, undefined);
+    // The retry removes the tokens and sends it.
+    assert.equal((await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: path }, SENT)).status, 'pending');
+    assert.equal('firebaseStorageDownloadTokens' in files.get(path)!.metadata, false);
   });
 
   test('HH-11 (phase 6): against the Storage emulator, the upload\'s download link stops working once the photo is sent', async () => {
