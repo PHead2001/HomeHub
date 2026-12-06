@@ -52,16 +52,21 @@ const tokenList = (raw: unknown): string[] =>
 /**
  * Removes every download token the uploader could have copied from a proof photo. False when
  * one is still there (the photo must then not be sent: a link to it would outlive the reader's
- * access). Each is removed through the token API; Storage (and its emulator) may then issue a
- * fresh random token in place of the last, which nobody has seen, so it is cleared too where
- * the service allows (production does; the emulator keeps it).
+ * access). Two ways, and the re-read decides: each token through the token API (best effort:
+ * what the Storage emulator honours), then a metadata update clearing the field (what
+ * production honours; it also drops the fresh random token Storage issues in place of the
+ * last, which nobody has seen and the emulator keeps).
  */
 const removeDownloadTokens = async (bucket: ProofBucket, path: string): Promise<boolean> => {
   try {
     const [meta] = await bucket.file(path).getMetadata();
     const copied = tokenList(meta.metadata?.firebaseStorageDownloadTokens);
     const remove = proofTokens.remover();
-    for (const token of copied) await remove(bucket.name, path, token);
+    for (const token of copied) {
+      await remove(bucket.name, path, token).catch((error: unknown) => {
+        console.warn('The token API did not remove a proof photo token; clearing it instead', error instanceof Error ? error.message : String(error));
+      });
+    }
     await bucket.file(path).setMetadata({ metadata: { firebaseStorageDownloadTokens: null } });
     const [after] = await bucket.file(path).getMetadata();
     const left = new Set(tokenList(after.metadata?.firebaseStorageDownloadTokens));

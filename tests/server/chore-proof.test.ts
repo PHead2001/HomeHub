@@ -40,6 +40,8 @@ const bucket: ProofBucket = {
       // As Cloud Storage: a null value removes the key.
       const next: Record<string, string> = { ...stored.metadata };
       for (const [key, value] of Object.entries(metadata)) {
+        // As the Storage emulator: a null token field is ignored.
+        if (value === null && key === 'firebaseStorageDownloadTokens' && tokensStick) continue;
         if (value === null) delete next[key];
         else next[key] = value;
       }
@@ -78,6 +80,7 @@ completionProofPhotos.bucket = () => bucket;
 // Tokens on the double are removed one by one, as Firebase Storage's token API does.
 const realRemover = proofTokens.remover;
 let removerFails = false;
+let tokensStick = false;
 const fakeRemover = () => async (_bucket: string, path: string, token: string) => {
   if (removerFails) throw new Error('token API unavailable');
   const stored = files.get(path);
@@ -334,14 +337,28 @@ describe('photo proof for kids (CH-30)', () => {
     await assert.rejects(viewChoreProofAs(adminDb, bucket, HOUSE, parent, { choreId: 'dishes-day' }), /invalid/);
   });
 
-  test('HH-11 (phase 6): a photo whose token cannot be removed is not sent, nothing is deleted, and a retry sends it', async () => {
+  test('HH-11 (phase 6): when the token API fails, clearing the field still removes the tokens (production)', async () => {
     const path = await upload('dishes-day');
     files.get(path)!.metadata.firebaseStorageDownloadTokens = 'tok-1,tok-2';
     removerFails = true;
     try {
+      assert.equal((await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: path }, SENT)).status, 'pending');
+    } finally {
+      removerFails = false;
+    }
+    assert.equal('firebaseStorageDownloadTokens' in files.get(path)!.metadata, false);
+  });
+
+  test('HH-11 (phase 6): a photo whose token cannot be removed either way is not sent, nothing is deleted, and a retry sends it', async () => {
+    const path = await upload('dishes-day');
+    files.get(path)!.metadata.firebaseStorageDownloadTokens = 'tok-1,tok-2';
+    removerFails = true;
+    tokensStick = true;
+    try {
       assert.deepEqual(await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: path }, SENT), { choreId: 'dishes-day', status: 'refused', refused: 'photo-missing' });
     } finally {
       removerFails = false;
+      tokensStick = false;
     }
     // An overlapping send of the same ticket may hold it: nothing is deleted here.
     assert.equal(files.has(path), true);
