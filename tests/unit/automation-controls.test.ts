@@ -29,6 +29,9 @@ describe('AU-14: safe controls', () => {
     assert.equal(controlFor(entity('scene.s', 'scening', { entity_id: ['light.a', 'lock.front'] })), null, 'a scene that unlocks is never run');
     assert.equal(isSafeScene(entity('scene.s', 'x', { entity_id: ['cover.garage'] })), false);
     assert.equal(isSafeScene(entity('light.a', 'on', { entity_id: ['light.a'] })), false);
+    // Phase 6 re-audit (HH-02): more members than HomeHub reads is never "lights only".
+    assert.equal(isSafeScene(entity('scene.s', 'x', { entity_id: Array.from({ length: 201 }, (_, i) => `light.l${i}`) })), false);
+    assert.equal(isSafeScene(entity('scene.s', 'x', { entity_id: ['light.a', 7 as never] })), false);
     assert.equal(controlFor(entity('light.k', 'unavailable')), null);
     assert.equal(controlFor(entity('lock.front', 'locked')), null);
   });

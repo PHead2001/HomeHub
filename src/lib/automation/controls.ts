@@ -33,7 +33,8 @@ export function controlService(entityId: unknown, desired: unknown): { domain: C
 export function isSafeScene(entity: Pick<HomeAssistantEntitySummary, 'entity_id' | 'attributes'> | undefined): boolean {
   if (!entity || entityDomain(entity.entity_id) !== 'scene') return false;
   const members = entity.attributes.entity_id;
-  return Array.isArray(members) && members.length > 0 && members.every((id) => /^(light|fan)\.[a-z0-9_]+$/.test(id));
+  return Array.isArray(members) && members.length > 0 && members.length <= 200 &&
+    members.every((id) => typeof id === 'string' && /^(light|fan)\.[a-z0-9_]+$/.test(id));
 }
 
 /** What a control tile shows for an entity, or null when it is not controllable. */
