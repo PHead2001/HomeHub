@@ -4,6 +4,7 @@ import { Timestamp } from 'firebase-admin/firestore';
 import { adminDb, adminStorageBucket } from '../../src/lib/server/firebase-admin';
 import { completeChoresAs, completionProofPhotos } from '../../src/lib/server/chore-completion';
 import sharp from 'sharp';
+import { takeRateBudgets } from '../../src/lib/server/rate-budget';
 import { PROOF_UPLOAD_BUDGETS, beginChoreProofUploadAs, proofTokens, reviewChoreProofAs, submitChoreProofAs, viewChoreProofAs, type ProofBucket } from '../../src/lib/server/chore-proof';
 import { PROOF_UPLOAD_FOLDER, proofPath, proofTicketId } from '../../src/lib/chores/proof';
 import { sweepExpiredProofUploads, sweepOrphanProofPhotos, type ProofSweepBucket } from '../../functions/src/chore-proof-sweep';
@@ -404,6 +405,17 @@ describe('photo proof for kids (CH-30)', () => {
     const animated = await sharp([await frame('#f00'), await frame('#00f')], { join: { animated: true } }).webp().toBuffer();
     assert.deepEqual(await validateProofImage(animated, 'image/webp'), { ok: false, reason: 'animated' });
     assert.deepEqual(await validateProofImage(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>'), 'image/png'), { ok: false, reason: 'undecodable' });
+  });
+
+  test('HH-12 (phase 6): tickets are budgeted per household too, across kids', async () => {
+    // The household budget is full (other kids' tickets this hour): a fresh kid is refused too.
+    const householdBudget = { key: `proof-upload:household:${HOUSE}`, limit: PROOF_UPLOAD_BUDGETS.perHousehold, windowMs: PROOF_UPLOAD_BUDGETS.windowMs };
+    for (let i = 0; i < PROOF_UPLOAD_BUDGETS.perHousehold; i += 1) {
+      // The same clock the ticket uses (the server's, not SENT).
+      assert.equal(await takeRateBudgets(adminDb, [householdBudget], Date.now() - 1000 + i), true);
+    }
+    assert.deepEqual(await beginChoreProofUploadAs(adminDb, HOUSE, kid, { choreId: 'dishes-day', contentType: 'image/png' }, SENT), { choreId: 'dishes-day', status: 'refused', refused: 'rate-limited' });
+    assert.equal((await tickets().get()).size, 0);
   });
 
   test('HH-12: tickets are budgeted per kid', async () => {
