@@ -2233,8 +2233,11 @@ service cloud.firestore {
 
       // CH-31: swap offers between two members, written only by the swap server actions.
       // The two people in it and members who may edit chores read them.
+      // Phase 6 re-audit (HH-05): an offer names both chores, so only while the reader may
+      // view chores.
       match /chore-swaps/{offerId} {
         allow read: if isApprovedMember(householdId) &&
+          hasHouseholdPermission(householdId, 'chores.view') &&
           (request.auth.uid in [resource.data.get('fromUid', ''), resource.data.get('toUid', '')] ||
             hasHouseholdPermission(householdId, 'chores.edit'));
         allow write: if false;

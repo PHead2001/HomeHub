@@ -27,6 +27,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
     const householdId = await householdForFeedToken(adminDb, token);
     if (!householdId) return notFound();
     const body = await calendarFeedText(adminDb, householdId, new Date(), publicOrigin(request));
+    if (body === null) return notFound();
     return new Response(body, {
       status: 200,
       headers: {

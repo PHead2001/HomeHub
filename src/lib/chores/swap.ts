@@ -69,7 +69,10 @@ export function swapTargets<T extends Pick<ChoreRecord, 'id' | 'isCompleted' | '
  */
 export function maySwapAsMember(member: Record<string, unknown> | null | undefined, nowMs: number): boolean {
   if (!member || member.kind === 'identity') return false;
-  return getMemberPermissions(member as Pick<HouseholdMember, 'role' | 'status' | 'permissions'>, nowMs)['chores.complete'] === true;
+  // Phase 6 re-audit (HH-05): an offer carries both chores' names, so swapping also needs
+  // chores.view.
+  const permissions = getMemberPermissions(member as Pick<HouseholdMember, 'role' | 'status' | 'permissions'>, nowMs);
+  return permissions['chores.complete'] === true && permissions['chores.view'] === true;
 }
 
 /**

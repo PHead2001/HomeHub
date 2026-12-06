@@ -22,6 +22,7 @@ const users = {
   kid: { uid: 'csr-kid', email: 'csr.kid@example.test' },
   guest: { uid: 'csr-guest', email: 'csr.guest@example.test' },
   pastGuest: { uid: 'csr-past-guest', email: 'csr.past-guest@example.test' },
+  noView: { uid: 'csr-no-view', email: 'csr.no-view@example.test' },
 } satisfies Record<string, Identity>;
 
 const offerRef = (user: Identity, id = 'offer-1') => doc(environment.authenticatedContext(user.uid, { email: user.email }).firestore(), 'households', HOUSE, 'chore-swaps', id);
@@ -45,6 +46,9 @@ before(async () => {
       await setDoc(doc(db, 'households', HOUSE, 'members', user.uid), { uid: user.uid, role: 'guest', status: 'active', displayName: user.uid, accessUntil: Timestamp.fromMillis(until), permissions: { 'chores.complete': true } });
       await setDoc(doc(db, 'households', HOUSE, 'chore-swaps', `to-${user.uid}`), { ...offer, toUid: user.uid });
     }
+    // A member in an offer whose chores.view was turned off (phase 6 re-audit, HH-05).
+    await setDoc(doc(db, 'households', HOUSE, 'members', users.noView.uid), { uid: users.noView.uid, role: 'member', status: 'active', displayName: 'nv', permissions: { 'chores.view': false } });
+    await setDoc(doc(db, 'households', HOUSE, 'chore-swaps', `to-${users.noView.uid}`), { ...offer, toUid: users.noView.uid });
   });
 });
 
@@ -63,6 +67,11 @@ describe('chore swap offers (CH-31)', () => {
   test('a guest in the offer reads it while their pass runs, not after it ends', async () => {
     await assertSucceeds(getDoc(offerRef(users.guest, `to-${users.guest.uid}`)));
     await assertFails(getDoc(offerRef(users.pastGuest, `to-${users.pastGuest.uid}`)));
+  });
+
+  test('a person in the offer who may not view chores cannot read it (it names both chores)', async () => {
+    await assertFails(getDoc(offerRef(users.noView, `to-${users.noView.uid}`)));
+    await assertSucceeds(getDoc(offerRef(users.sam, `to-${users.noView.uid}`)));
   });
 
   test('no client writes one, not even the people in it', async () => {

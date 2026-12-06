@@ -121,4 +121,17 @@ describe('phone calendar feed', () => {
     assert.equal((await fetchFeed(token)).status, 404);
     assert.equal(await refusal(rotateCalendarFeed(adminDb, owner, HOUSE)), 'household_deleting');
   });
+  test('the feed lists only what its maker may view now; a maker who is no longer an owner or admin ends it (phase 6 re-audit, N-01)', async () => {
+    await house().collection('pantry-inventory').doc('milk').set({ name: 'Milk', unit: 'items', quantity: 1, expiryDate: `${today()}T18:00:00.000Z` });
+    const { token } = await rotateCalendarFeed(adminDb, admin, HOUSE);
+    assert.match(await (await fetchFeed(token)).text(), /Dishes/);
+    // The admin who made the link may no longer view chores: the feed drops chores, keeps the pantry.
+    await house().collection('members').doc(admin.uid).update({ permissions: { 'chores.view': false } });
+    const restricted = await (await fetchFeed(token)).text();
+    assert.doesNotMatch(restricted, /Dishes/);
+    assert.match(restricted, /Milk/);
+    // Demoted to member: the link stops working.
+    await house().collection('members').doc(admin.uid).update({ role: 'member', permissions: {} });
+    assert.equal((await fetchFeed(token)).status, 404);
+  });
 });

@@ -84,6 +84,12 @@ describe('download my data (PR-26)', () => {
     assert.ok(!JSON.stringify(data).includes('Door opened'));
   });
 
+  test('no notices at all once the caller may not see notifications (phase 6 re-audit, HH-05)', async () => {
+    await house().collection('members').doc(me.uid).update({ permissions: { 'notifications.view': false } });
+    const data = await exportMyData(me, NOW);
+    assert.deepEqual(data.notifications, []);
+  });
+
   test('someone without a household gets their profile only', async () => {
     await profile(me).update({ householdId: null });
     const data = await exportMyData(me, NOW);

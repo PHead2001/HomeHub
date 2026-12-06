@@ -12,6 +12,8 @@ import type { ChoreRecord } from '@/lib/chores/dates';
 import { pantryExpiryInputs, type CalendarMember, type CourseEntry, type MedicationEntry, type RecurringTemplate } from '@/lib/chores/calendar';
 import { safeTimeZone } from '@functions/shared/calendar';
 import type { VerifiedCaller } from '@/lib/server/household-membership';
+import { getMemberPermissions } from '@/lib/permissions';
+import type { HouseholdMember } from '@/lib/types';
 
 /**
  * The household's phone calendar feed (audit CA-25): one secret URL per household,
@@ -28,7 +30,26 @@ import type { VerifiedCaller } from '@/lib/server/household-membership';
  *   whole household calendar, which is why only owners and admins hand it out.
  * - A request with an unknown, rotated or malformed token, or for a household that is
  *   gone or being deleted, gets 404 and learns nothing else.
+ * - Phase 6 re-audit (N-01, owner decision 2026-12-06: the feed follows view permissions):
+ *   the feed lists only the modules the person who made the link may view now (chores,
+ *   maintenance, pets for medication, shopping for the pantry), read on every request. Once
+ *   they are no longer an active owner or admin, the link gets 404 until someone makes a
+ *   new one.
  */
+
+/** What the feed's maker may view now, or null when the feed must not be served. */
+export type FeedViews = { chores: boolean; maintenance: boolean; pets: boolean; shopping: boolean };
+
+export async function feedViewsOf(db: Firestore, householdId: string, now = new Date()): Promise<FeedViews | null> {
+  const house = db.collection('households').doc(householdId);
+  const maker = (await feedDoc(db, householdId).get()).get('createdByUid');
+  if (typeof maker !== 'string' || !maker) return null;
+  const member = await house.collection('members').doc(maker).get();
+  const data = member.data();
+  if (!member.exists || (data?.status ?? 'active') !== 'active' || (data?.role !== 'owner' && data?.role !== 'admin')) return null;
+  const can = getMemberPermissions(data as HouseholdMember, now.getTime());
+  return { chores: can['chores.view'] === true, maintenance: can['maintenance.view'] === true, pets: can['pets.view'] === true, shopping: can['shopping.view'] === true };
+}
 
 export type CalendarFeedRefusal = 'invalid_input' | 'not_found' | 'household_deleting' | 'not_member' | 'forbidden';
 
@@ -131,18 +152,21 @@ export async function householdForFeedToken(db: Firestore, token: unknown): Prom
   return timingSafeEqual(Buffer.from(stored), Buffer.from(hash)) ? householdId : null;
 }
 
-/** Reads what the feed lists (Admin SDK) and builds the events. */
-export async function readFeedSources(db: Firestore, householdId: string): Promise<{ name: string; sources: FeedSources }> {
+const ALL_VIEWS: FeedViews = { chores: true, maintenance: true, pets: true, shopping: true };
+
+/** Reads what the feed lists (Admin SDK) and builds the events: only the modules in `views`. */
+export async function readFeedSources(db: Firestore, householdId: string, views: FeedViews = ALL_VIEWS): Promise<{ name: string; sources: FeedSources }> {
   const house = db.collection('households').doc(householdId);
+  const none = async () => ({ docs: [] as FirebaseFirestore.QueryDocumentSnapshot[] });
   const [home, members, chores, templates, assets, vehicles, pets, pantry] = await Promise.all([
     house.get(),
     house.collection('members').get(),
-    house.collection('chores').get(),
-    house.collection('chore-templates').get(),
-    house.collection('home-assets').get(),
-    house.collection('vehicles').get(),
-    house.collection('pets').get(),
-    house.collection('pantry-inventory').get(),
+    views.chores ? house.collection('chores').get() : none(),
+    views.chores ? house.collection('chore-templates').get() : none(),
+    views.maintenance ? house.collection('home-assets').get() : none(),
+    views.maintenance ? house.collection('vehicles').get() : none(),
+    views.pets ? house.collection('pets').get() : none(),
+    views.shopping ? house.collection('pantry-inventory').get() : none(),
   ]);
   // Public member data only: names come from the membership records, never an email.
   const people: CalendarMember[] = approvedPeople(members.docs.map(d => ({ id: d.id, data: d.data() }))).map(person => ({ uid: person.uid, name: person.displayName }));
@@ -183,8 +207,10 @@ export async function readFeedSources(db: Firestore, householdId: string): Promi
   };
 }
 
-/** The feed text for a household. */
-export async function calendarFeedText(db: Firestore, householdId: string, now: Date, baseUrl?: string): Promise<string> {
-  const { name, sources } = await readFeedSources(db, householdId);
+/** The feed text for a household, or null when its maker may no longer share it (404). */
+export async function calendarFeedText(db: Firestore, householdId: string, now: Date, baseUrl?: string): Promise<string | null> {
+  const views = await feedViewsOf(db, householdId, now);
+  if (!views) return null;
+  const { name, sources } = await readFeedSources(db, householdId, views);
   return buildIcs(feedEvents(sources, now), { name, now, baseUrl });
 }

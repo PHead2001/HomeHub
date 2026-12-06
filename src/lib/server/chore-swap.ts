@@ -9,6 +9,8 @@ import type { AssigneePerson } from '@functions/shared/assignee';
 import { MAX_PENDING_SWAPS, SWAP_TTL_MS, isUpForGrabs, maySwapAsMember, openSwapOffers, readSwapOffer, swapAssignee, type AnswerOutcome, type ListedSwapOffer, type OfferOutcome } from '@/lib/chores/swap';
 import { buildNotificationDocument } from '@/lib/notifications';
 import { publicDisplayName } from '@/lib/member-directory';
+import { getMemberPermissions } from '@/lib/permissions';
+import type { HouseholdMember } from '@/lib/types';
 
 /**
  * Chore swaps (CH-31) through the Admin SDK. Offering and accepting need
@@ -173,6 +175,9 @@ export async function answerSwapAs(
 
 /** The caller's open offers (pending, not expired), sent and received, oldest first. */
 export async function listSwapOffersAs(db: Firestore, householdId: string, caller: { uid: string }, now: Date): Promise<ListedSwapOffer[]> {
+  // Phase 6 re-audit (HH-05): offers name chores, so none for someone who may not view chores.
+  const me = await houseOf(db, householdId).collection('members').doc(caller.uid).get();
+  if (!me.exists || !getMemberPermissions(me.data() as HouseholdMember, now.getTime())['chores.view']) return [];
   const offers = houseOf(db, householdId).collection('chore-swaps');
   const [sent, received] = await Promise.all([
     offers.where('fromUid', '==', caller.uid).where('status', '==', 'pending').get(),

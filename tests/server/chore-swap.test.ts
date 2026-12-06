@@ -189,5 +189,8 @@ describe('chore swaps (CH-31)', () => {
     assert.deepEqual(listed.map(offer => offer.id), [sent, received].map(offer => (offer.status === 'offered' ? offer.offerId : '')));
     assert.deepEqual(await listSwapOffersAs(adminDb, HOUSE, sam, LATER), []);
     assert.deepEqual((await listSwapOffersAs(adminDb, HOUSE, ada, NOW)).map(offer => offer.fromUid), [sam.uid]);
+    // Phase 6 re-audit (HH-05): once Ada may not view chores, her offers (which name chores) are not listed.
+    await house().collection('members').doc(ada.uid).update({ permissions: { 'chores.view': false } });
+    assert.deepEqual(await listSwapOffersAs(adminDb, HOUSE, ada, NOW), []);
   });
 });

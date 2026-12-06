@@ -211,7 +211,8 @@ describe('pending-member reminder', () => {
       assert.equal(data.createdByUid, owner.uid, 'NO-11: the owner who opened the page is not pushed about it');
       assert.equal(data.category, 'system');
       assert.equal(data.householdId, HOUSE);
-      assert.equal(data.message, 'Pat Pending still needs a household role.');
+      // Phase 6 re-audit (HH-07): no applicant name in the notice.
+      assert.equal(data.message, 'Someone still needs a household role.');
       assert.equal(data.deepLink, '/household?tab=members');
       assert.equal(data.sourceType, PENDING_REMINDER_SOURCE_TYPE);
       assert.equal(data.sourceId, pending.uid);
@@ -265,7 +266,7 @@ describe('pending-member reminder', () => {
     assert.ok(docs.length > 0);
     for (const doc of docs) {
       assert.equal(doc.data().sourceId, pending2.uid);
-      assert.equal(doc.data().message, 'A member still needs a household role.');
+      assert.equal(doc.data().message, 'Someone still needs a household role.');
       assert.ok(!doc.data().message.includes(pending2.email));
     }
   });
