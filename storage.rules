@@ -129,8 +129,10 @@ service firebase.storage {
     // (the ticket id) as metadata. Once only: nobody changes or overwrites it. No client reads
     // it (HH-11): the server shows it to members who may edit chores (the approvers) once it
     // has decoded it and marked it `validated` (photos from before tickets, which carry no
-    // `ticket`, too), and removes its download token. The server deletes it once it is reviewed
-    // (chores.delete holders may too). No device uploads (tablets have no photo proof).
+    // `ticket`, too), and removes its download token. Only the server deletes it (once it is
+    // reviewed, refused or swept): with no client delete, one ticket is one upload, since
+    // re-uploading under the same name would be an update (phase 6 re-audit, HH-12). No
+    // device uploads (tablets have no photo proof).
     // Storage rules read at most two Firestore documents: the member record and the ticket.
     function proofTicketPath(householdId, fileName) {
       return /databases/(default)/documents/households/$(householdId)/proof-uploads/$(fileName.split('[.]')[0]);
@@ -153,7 +155,8 @@ service firebase.storage {
       // read would also let getDownloadURL mint a new download token, a link that keeps
       // working after the reader leaves the household.
       allow read: if false;
-      allow create: if hasPermission(householdId, 'chores.complete') &&
+      allow create: if resource == null &&
+        hasPermission(householdId, 'chores.complete') &&
         fileName.matches(request.auth.uid + '-[A-Za-z0-9]{6,40}[.](jpg|png|webp)') &&
         request.resource.contentType in ['image/jpeg', 'image/png', 'image/webp'] &&
         request.resource.metadata != null &&
@@ -163,7 +166,7 @@ service firebase.storage {
         firestore.exists(proofTicketPath(householdId, fileName)) &&
         proofUploadMatchesTicket(householdId, choreId, fileName);
       allow update: if false;
-      allow delete: if hasPermission(householdId, 'chores.delete');
+      allow delete: if false;
     }
 
     match /households/{householdId}/barcode-library/{allPaths=**} {

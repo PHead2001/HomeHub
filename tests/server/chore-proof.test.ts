@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { after, beforeEach, describe, test } from 'node:test';
 import { Timestamp } from 'firebase-admin/firestore';
-import { adminDb } from '../../src/lib/server/firebase-admin';
+import { adminDb, adminStorageBucket } from '../../src/lib/server/firebase-admin';
 import { completeChoresAs, completionProofPhotos } from '../../src/lib/server/chore-completion';
 import sharp from 'sharp';
-import { PROOF_UPLOAD_BUDGETS, beginChoreProofUploadAs, reviewChoreProofAs, submitChoreProofAs, viewChoreProofAs, type ProofBucket } from '../../src/lib/server/chore-proof';
+import { PROOF_UPLOAD_BUDGETS, beginChoreProofUploadAs, proofTokens, reviewChoreProofAs, submitChoreProofAs, viewChoreProofAs, type ProofBucket } from '../../src/lib/server/chore-proof';
 import { PROOF_UPLOAD_FOLDER, proofPath, proofTicketId } from '../../src/lib/chores/proof';
 import { sweepExpiredProofUploads, sweepOrphanProofPhotos, type ProofSweepBucket } from '../../functions/src/chore-proof-sweep';
 import { validateProofImage } from '../../src/lib/server/proof-image';
@@ -25,6 +25,7 @@ type FakeFile = { contentType: string; size: number; metadata: Record<string, st
 const files = new Map<string, FakeFile>();
 const deleted: string[] = [];
 const bucket: ProofBucket = {
+  name: 'proof-test-bucket',
   file: (path: string) => ({
     exists: async () => [files.has(path)],
     getMetadata: async () => [files.get(path) ?? {}],
@@ -74,6 +75,18 @@ const read = async (id: string) => (await chores().doc(id).get()).data()!;
 
 // Direct completions delete a waiting photo through the same double.
 completionProofPhotos.bucket = () => bucket;
+// Tokens on the double are removed one by one, as Firebase Storage's token API does.
+const realRemover = proofTokens.remover;
+let removerFails = false;
+const fakeRemover = () => async (_bucket: string, path: string, token: string) => {
+  if (removerFails) throw new Error('token API unavailable');
+  const stored = files.get(path);
+  if (!stored) return;
+  const left = String(stored.metadata.firebaseStorageDownloadTokens ?? '').split(',').filter((t) => t && t !== token);
+  if (left.length) stored.metadata.firebaseStorageDownloadTokens = left.join(',');
+  else delete stored.metadata.firebaseStorageDownloadTokens;
+};
+proofTokens.remover = fakeRemover;
 
 beforeEach(async () => {
   if (JPEG.byteLength === 0) JPEG = await sharp({ create: { width: 64, height: 48, channels: 3, background: '#7a9' } }).jpeg().toBuffer();
@@ -319,6 +332,43 @@ describe('photo proof for kids (CH-30)', () => {
     delete files.get(path)!.metadata.validated;
     assert.deepEqual(await viewChoreProofAs(adminDb, bucket, HOUSE, parent, { choreId: 'dishes-day', photoPath: path }), { choreId: 'dishes-day', status: 'refused', refused: 'unavailable' });
     await assert.rejects(viewChoreProofAs(adminDb, bucket, HOUSE, parent, { choreId: 'dishes-day' }), /invalid/);
+  });
+
+  test('HH-11 (phase 6): a photo whose token cannot be removed is not sent; it goes with its ticket', async () => {
+    const path = await upload('dishes-day');
+    files.get(path)!.metadata.firebaseStorageDownloadTokens = 'tok-1,tok-2';
+    removerFails = true;
+    try {
+      assert.deepEqual(await submitChoreProofAs(adminDb, bucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: path }, SENT), { choreId: 'dishes-day', status: 'refused', refused: 'photo-missing' });
+    } finally {
+      removerFails = false;
+    }
+    assert.equal(files.has(path), false, 'the photo is deleted');
+    assert.equal((await tickets().get()).size, 0, 'and its ticket');
+    assert.equal((await read('dishes-day')).proof, undefined);
+  });
+
+  test('HH-11 (phase 6): against the Storage emulator, the upload\'s download link stops working once the photo is sent', async () => {
+    const real = adminStorageBucket();
+    assert.ok(real, 'the Storage emulator bucket is configured');
+    proofTokens.remover = realRemover;
+    try {
+      const begun = await beginChoreProofUploadAs(adminDb, HOUSE, kid, { choreId: 'dishes-day', contentType: 'image/jpeg' }, SENT);
+      assert.equal(begun.status, 'ready');
+      const path = begun.status === 'ready' ? begun.path : '';
+      await real!.file(path).save(Buffer.from(JPEG), { contentType: 'image/jpeg', metadata: { metadata: { uploadedByUid: kid.uid, ticket: proofTicketId(path)!, firebaseStorageDownloadTokens: 'kid-copied-link' } } });
+      const link = `http://${process.env.FIREBASE_STORAGE_EMULATOR_HOST}/v0/b/${real!.name}/o/${encodeURIComponent(path)}?alt=media&token=kid-copied-link`;
+      assert.equal((await fetch(link)).status, 200, 'the link works before sending');
+      const sent = await submitChoreProofAs(adminDb, real as unknown as ProofBucket, HOUSE, kid, { choreId: 'dishes-day', photoPath: path }, SENT);
+      assert.equal(sent.status, 'pending');
+      assert.notEqual((await fetch(link)).status, 200, 'the copied link is dead');
+      const [meta] = await real!.file(path).getMetadata();
+      assert.equal(String(meta.metadata?.firebaseStorageDownloadTokens ?? ''), '', 'no token left');
+      assert.equal(meta.metadata?.validated, 'true');
+      await real!.file(path).delete({ ignoreNotFound: true });
+    } finally {
+      proofTokens.remover = fakeRemover;
+    }
   });
 
   test('HH-12: the image check itself (format by signature, still image, pixel limits)', async () => {

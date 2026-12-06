@@ -124,11 +124,13 @@ describe('photo proof in Storage (CH-30, HH-12)', () => {
       await assertFails(getBytes(proofObject(user, 'photo-day', mine)));
       await assertFails(getDownloadURL(proofObject(user, 'photo-day', mine)));
     }
-    // Only chores.delete removes it. (storage.rules refuses overwrites with `allow update: if
-    // false`; the Storage emulator evaluates an overwrite as a create, so that refusal cannot
-    // be shown here, as in maintenance-receipts.rules.test.ts. Every ticket has a fresh name.)
+    // Phase 6 re-audit (HH-12): one ticket is one upload. No client deletes it (only the
+    // server does), and a second upload under the same ticket is refused: production treats an
+    // overwrite as an update (`allow update: if false`); the emulator evaluates it as a create,
+    // which `resource == null` refuses.
     await assertFails(deleteObject(proofObject(users.kid, 'photo-day', mine)));
-    await assertSucceeds(deleteObject(proofObject(users.owner, 'photo-day', mine)));
+    await assertFails(deleteObject(proofObject(users.owner, 'photo-day', mine)));
+    await assertFails(uploadBytes(proofObject(users.kid, 'photo-day', mine), png, asKid(users.kid.uid, mine)));
   });
 
   test('photos from before tickets are not readable from a client either (HH-11)', async () => {

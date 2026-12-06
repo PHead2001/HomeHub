@@ -5,6 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { FieldValue, Timestamp, type Firestore } from 'firebase-admin/firestore';
 import { safeTimeZone } from '@functions/shared/calendar';
 import { isDocId } from '@functions/shared/push-media';
+import { firebaseTokenRemover, type TokenRemover } from '@functions/shared/link-rotation';
+import { applicationDefault } from 'firebase-admin/app';
 import { completionEligibility, isChoreDocId, stringList } from '@/lib/chores/completion';
 import {
   MAX_PROOF_BYTES,
@@ -28,6 +30,41 @@ import type { DocumentReference, DocumentSnapshot, Transaction } from 'firebase-
 import { publicDisplayName } from '@/lib/member-directory';
 import { getMemberPermissions } from '@/lib/permissions';
 import type { HouseholdMember, HouseholdPermission } from '@/lib/types';
+
+/**
+ * Audit 3 HH-11 (phase 6): how a proof photo's download tokens are removed. Firebase Storage's
+ * own token API (`delete_token`), the one way that works in production and the Storage
+ * emulator alike (writing the token list only adds to it in the emulator). Tests replace it.
+ */
+export const proofTokens: { remover: () => TokenRemover } = {
+  remover: () => {
+    const emulator = process.env.FIREBASE_STORAGE_EMULATOR_HOST;
+    return firebaseTokenRemover(
+      emulator ? `http://${emulator}` : 'https://firebasestorage.googleapis.com',
+      async () => (emulator ? 'owner' : (await applicationDefault().getAccessToken()).access_token),
+    );
+  },
+};
+
+const tokenList = (raw: unknown): string[] =>
+  typeof raw === 'string' ? raw.split(',').map((token) => token.trim()).filter(Boolean) : [];
+
+/**
+ * Removes every download token from a proof photo. False when one could not be removed (the
+ * photo must then not be sent: a link to it would outlive the reader's access).
+ */
+const removeDownloadTokens = async (bucket: ProofBucket, path: string): Promise<boolean> => {
+  try {
+    const [meta] = await bucket.file(path).getMetadata();
+    const remove = proofTokens.remover();
+    for (const token of tokenList(meta.metadata?.firebaseStorageDownloadTokens)) await remove(bucket.name, path, token);
+    const [after] = await bucket.file(path).getMetadata();
+    return tokenList(after.metadata?.firebaseStorageDownloadTokens).length === 0;
+  } catch (error) {
+    console.error('A proof photo\'s download token could not be removed', error instanceof Error ? error.message : String(error));
+    return false;
+  }
+};
 
 /**
  * Photo proof for kids (CH-30) through the Admin SDK. Audit 3 HH-12, the upload lifecycle:
@@ -61,6 +98,7 @@ export class ChoreProofError extends Error {
 
 /** The part of a Storage bucket these operations use (the Admin SDK bucket, or a test double). */
 export type ProofBucket = {
+  name: string;
   file(path: string): {
     exists(): Promise<[boolean]>;
     getMetadata(): Promise<[{ contentType?: string; size?: number | string; metadata?: Record<string, unknown> | null }]>;
@@ -219,10 +257,16 @@ export async function submitChoreProofAs(
     await ticket.delete().catch(() => undefined);
     return { choreId, status: 'refused', refused: 'photo-invalid' };
   }
-  // Only a decoded photo may be shown to a reviewer (storage.rules reads `validated`). Audit 3
-  // HH-11: its download token is removed, so no link to it exists that would outlive a
-  // member's access; reviewers see it through `viewChoreProofAs`.
-  await bucket.file(photoPath).setMetadata({ metadata: { uploadedByUid: caller.uid, ticket: ticketId, validated: 'true', firebaseStorageDownloadTokens: null } });
+  // Audit 3 HH-11: its download tokens are removed first (through the token API), so no link
+  // to it exists that would outlive a member's access; reviewers see it through
+  // `viewChoreProofAs`. If that fails the photo is not sent: it is deleted with its ticket.
+  if (!(await removeDownloadTokens(bucket, photoPath))) {
+    await deleteProofPhotos(bucket, [photoPath]);
+    await ticket.delete().catch(() => undefined);
+    return { choreId, status: 'refused', refused: 'photo-missing' };
+  }
+  // Only a decoded photo may be shown to a reviewer (storage.rules reads `validated`).
+  await bucket.file(photoPath).setMetadata({ metadata: { uploadedByUid: caller.uid, ticket: ticketId, validated: 'true' } });
   // The photo a pending proof already points at (a retry of the same send): never deleted.
   let inUse: string | null = null;
   const outcome = await db.runTransaction(async (tx): Promise<SubmitOutcome> => {
