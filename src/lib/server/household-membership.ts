@@ -315,7 +315,6 @@ export const redeemInvite = async (caller: VerifiedCaller, rawCode: string, now 
       details: { inviteCode: code },
     });
 
-    const name = chosenName || caller.email;
     const createdAt = Timestamp.fromDate(now);
     const expires = Timestamp.fromMillis(now.getTime() + NOTIFICATION_TTL_MS);
     // One document per join event and approver: a rejoin creates new documents (so the
@@ -332,7 +331,10 @@ export const redeemInvite = async (caller: VerifiedCaller, rawCode: string, now 
         householdId,
         category: 'system',
         title: 'New member needs approval',
-        message: `${name} joined with an invite code. Choose their role to let them in.`,
+        // Phase 6 re-audit (HH-07): no applicant name. A notice outlives the recipient's
+        // permission to manage members, so it says only that someone is waiting; the name is
+        // shown in the Household Manager, which checks that permission on every read.
+        message: 'Someone joined with an invite code. Choose their role to let them in.',
         createdAt,
         expiresAt: expires,
         deepLink: '/household?tab=members',
@@ -933,16 +935,14 @@ export const remindPendingMembers = async (caller: VerifiedCaller, householdId: 
     const iso = now.toISOString();
     const stateKey = pendingReminderStateKey(now);
     for (const person of due) {
-      const data = person.data();
-      // The public name only, never the email.
-      const name = publicMemberName(data.displayName) || 'A member';
       transaction.update(person.ref, { lastNewUserReminderAt: iso });
       for (const recipient of recipients) {
         transaction.set(context.householdRef.collection('notifications').doc(pendingReminderNoticeId(person.id, recipient, stateKey)), {
           householdId: context.householdRef.id,
           category: 'system',
           title: 'Pending member approval',
-          message: `${name} still needs a household role.`,
+          // No applicant name (phase 6 re-audit, HH-07; as the join notice above).
+          message: 'Someone still needs a household role.',
           createdAt: Timestamp.fromDate(now),
           expiresAt: Timestamp.fromMillis(now.getTime() + NOTIFICATION_TTL_MS),
           deepLink: '/household?tab=members',

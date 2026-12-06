@@ -18,6 +18,8 @@ import {
   uniqueById,
 } from '@/lib/profile/account-data';
 import { canSeeCategory, memberCanView } from '@functions/shared/push-audience';
+import { getMemberPermissions } from '@/lib/permissions';
+import type { HouseholdMember } from '@/lib/types';
 
 /**
  * "Download my data" (audit PR-26). Everything is read on the server for the
@@ -97,8 +99,10 @@ export async function exportMyData(caller: VerifiedCaller, now = new Date()): Pr
         .map((d) => pick(d.id, d.data, CHORE_FIELDS));
       // Audit 3 HH-05: only notices of categories the person may view now (as the bell).
       const membership = memberSnap.data() ?? {};
+      // Phase 6 re-audit: and only while the person may see notifications at all (as the bell).
+      const seesNotices = getMemberPermissions(membership as HouseholdMember)['notifications.view'] === true;
       const visibleMine = (data: Record<string, unknown>, who: typeof person) =>
-        isMyNotification(data, who) && canSeeCategory(data.category, (permission) => memberCanView(membership, permission));
+        seesNotices && isMyNotification(data, who) && canSeeCategory(data.category, (permission) => memberCanView(membership, permission));
       notifications = selectMine(uniqueById(byAudience, byTargetUid, byTargetEmail), visibleMine, person, EXPORT_LIST_CAP)
         .map((d) => pick(d.id, d.data, NOTIFICATION_FIELDS));
     }
