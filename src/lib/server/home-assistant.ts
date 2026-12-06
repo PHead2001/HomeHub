@@ -199,7 +199,17 @@ export const pinnedFetch = (resolve: Resolver): Fetcher => (async (input: Reques
   });
 }) as Fetcher;
 
-type FetchOptions = { fetchImpl?: Fetcher; resolve?: Resolver };
+export type FetchOptions = { fetchImpl?: Fetcher; resolve?: Resolver };
+
+/**
+ * Audit 3 HH-02 (phase 6): the most scene members HomeHub reads. A longer list, or one with
+ * anything but entity ids in it, is not kept at all, so the scene counts as unconfirmed and is
+ * never offered or run (a cut-off list could hide a lock past the cut).
+ */
+export const MAX_SCENE_MEMBERS = 200;
+
+const sceneMembers = (value: unknown[]): { entity_id: string[] } | Record<string, never> =>
+  value.length <= MAX_SCENE_MEMBERS && value.every((id) => typeof id === 'string') ? { entity_id: value as string[] } : {};
 
 /** AU-5: the plain-language reason for a failed answer. */
 const answerError = (status: number) => {
@@ -237,9 +247,7 @@ const trimEntity = (item: unknown): HomeAssistantEntitySummary[] => {
       unit_of_measurement: pick('unit_of_measurement'),
       device_class: pick('device_class'),
       ...(typeof temperature === 'number' && Number.isFinite(temperature) ? { current_temperature: temperature } : {}),
-      ...(entity.entity_id.startsWith('scene.') && Array.isArray(attributes.entity_id)
-        ? { entity_id: attributes.entity_id.filter((id): id is string => typeof id === 'string').slice(0, 200) }
-        : {}),
+      ...(entity.entity_id.startsWith('scene.') && Array.isArray(attributes.entity_id) ? sceneMembers(attributes.entity_id) : {}),
     },
     ...(changed ? { last_changed: changed } : {}),
   }];

@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { adminDb } from '@/lib/server/firebase-admin';
-import { HomeAssistantError, callHomeAssistantService } from '@/lib/server/home-assistant';
+import { HomeAssistantError, callHomeAssistantService, fetchHomeAssistantEntity, type FetchOptions } from '@/lib/server/home-assistant';
 import { readCredentials } from '@/lib/server/home-assistant-store';
 import { confirmSceneSafeNow, forgetSnapshot } from '@/lib/server/home-assistant-snapshot';
 import { takeRateBudgets, type RateBudget } from '@/lib/server/rate-budget';
@@ -43,7 +43,7 @@ export const controlBudgetsFor = (householdId: string, actorKey: string, channel
  */
 export async function controlEntityAs(
   input: { householdId: string; actorKey: string; channel: ControlChannel; entityId: unknown; desired: unknown },
-  deps: { takeBudgets?: typeof takeRateBudgets; nowMs?: number } = {},
+  deps: { takeBudgets?: typeof takeRateBudgets; nowMs?: number; readCredentials?: typeof readCredentials; transport?: FetchOptions } = {},
 ): Promise<void> {
   const call = controlService(input.entityId, input.desired);
   if (!call) throw new HomeAssistantError('HomeHub can only switch lights, fans and scenes.');
@@ -55,13 +55,14 @@ export async function controlEntityAs(
     throw new HomeAssistantError(CONTROL_BUDGET_UNCHECKED);
   }
   if (!allowed) throw new HomeAssistantError(CONTROL_RATE_LIMITED);
-  const credentials = await readCredentials(input.householdId);
+  const credentials = await (deps.readCredentials ?? readCredentials)(input.householdId);
   if (!credentials) throw new HomeAssistantError('Home Assistant is not connected yet.');
   if (call.domain === 'scene') {
     // A scene can set locks or garage doors too: only scenes of lights and fans run, checked
     // against Home Assistant right now, never the cached snapshot (audit 3 HH-02, fail closed).
-    await confirmSceneSafeNow(credentials, call.entityId);
+    await confirmSceneSafeNow(credentials, call.entityId,
+      (url, token, entityId) => fetchHomeAssistantEntity(url, token, entityId, deps.transport));
   }
-  await callHomeAssistantService(credentials.url, credentials.token, call);
+  await callHomeAssistantService(credentials.url, credentials.token, call, deps.transport);
   forgetSnapshot(input.householdId);
 }

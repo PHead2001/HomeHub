@@ -14,6 +14,8 @@ import {
   fetchHomeAssistantEntity,
 } from '../../src/lib/server/home-assistant';
 import { SCENE_NOT_SAFE, SCENE_UNCONFIRMED, confirmSceneSafeNow } from '../../src/lib/server/home-assistant-snapshot';
+import { controlEntityAs } from '../../src/lib/server/home-assistant-control';
+import { MAX_SCENE_MEMBERS } from '../../src/lib/server/home-assistant';
 
 const publicResolver: Resolver = async () => ['93.184.216.34'];
 const resolverFor = (addresses: string[]): Resolver => async () => addresses;
@@ -119,7 +121,8 @@ describe('AU-3, AU-2: the snapshot', () => {
 
   test('keeps the change time and a thermostat reading, and says when the list was cut off', async () => {
     const many = Array.from({ length: 1005 }, (_, i) => ({ entity_id: `sensor.s${i}`, state: '1', attributes: {} }));
-    many[1] = { entity_id: 'scene.movie', state: 'scening', attributes: { entity_id: ['light.a', 'lock.front', 7] } } as never;
+    many[1] = { entity_id: 'scene.movie', state: 'scening', attributes: { entity_id: ['light.a', 'lock.front'] } } as never;
+    many[2] = { entity_id: 'scene.garbled', state: 'scening', attributes: { entity_id: ['light.a', 7] } } as never;
     many[0] = { entity_id: 'climate.home', state: 'heat', attributes: { current_temperature: 21.5, hvac_modes: ['heat'] }, last_changed: '2026-11-27T10:00:00+00:00' } as never;
     const fetchImpl = (async () => response(many)) as unknown as typeof fetch;
     const snapshot = await fetchHomeAssistantSnapshot('https://h.example.com', 't'.repeat(30), { fetchImpl, resolve: publicResolver });
@@ -127,6 +130,7 @@ describe('AU-3, AU-2: the snapshot', () => {
     assert.equal(snapshot.truncated, true);
     assert.equal(snapshot.entities.length, 1000);
     assert.deepEqual(snapshot.entities[1].attributes.entity_id, ['light.a', 'lock.front'], 'a scene keeps its members so unsafe scenes can be refused');
+    assert.equal(snapshot.entities[2].attributes.entity_id, undefined, 'a member list with anything but ids is not kept (phase 6, HH-02)');
     assert.deepEqual(snapshot.entities[0], {
       entity_id: 'climate.home', state: 'heat', last_changed: '2026-11-27T10:00:00+00:00',
       attributes: { friendly_name: undefined, unit_of_measurement: undefined, device_class: undefined, current_temperature: 21.5 },
@@ -266,5 +270,47 @@ describe('scene commands are checked against Home Assistant now (audit 3 HH-02)'
     await rejectsWith(confirmSceneSafeNow(credentials, 'scene.evening', async () => null), new RegExp(SCENE_NOT_SAFE));
     await rejectsWith(confirmSceneSafeNow(credentials, 'scene.evening', async () => { throw new Error('timeout'); }), /could not check this scene/);
     assert.ok(SCENE_UNCONFIRMED.includes('did not run it'));
+  });
+
+  // Phase 6 re-audit: a list past the cut-off once kept its first 200 members, hiding a lock.
+  const lights = (n: number) => Array.from({ length: n }, (_, i) => `light.l${i}`);
+  const controlWith = async (members: unknown) => {
+    const calls: Array<{ url: string; method?: string }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push({ url, method: init.method });
+      return url.includes('/api/states/') ? new Response(JSON.stringify(scene(members)), { status: 200 }) : new Response('[]', { status: 200 });
+    }) as unknown as typeof fetch;
+    const run = controlEntityAs({ householdId: 'h', actorKey: 'a', channel: 'interactive', entityId: 'scene.evening', desired: 'on' }, {
+      takeBudgets: async () => true,
+      readCredentials: async () => credentials as never,
+      transport: { fetchImpl, resolve: publicResolver },
+    });
+    return { run, calls };
+  };
+  const dispatches = (calls: Array<{ url: string }>) => calls.filter((call) => call.url.includes('/api/services/')).length;
+
+  test('a scene with more members than HomeHub reads, a lock past the cut-off, is refused and nothing is sent', async () => {
+    const entity = await fetchHomeAssistantEntity(credentials.url, credentials.token, 'scene.evening', {
+      fetchImpl: (async () => new Response(JSON.stringify(scene([...lights(MAX_SCENE_MEMBERS), 'lock.front_door'])), { status: 200 })) as unknown as typeof fetch,
+      resolve: publicResolver,
+    });
+    assert.equal(entity?.attributes.entity_id, undefined, 'the list is not kept, not cut');
+    const { run, calls } = await controlWith([...lights(MAX_SCENE_MEMBERS), 'lock.front_door']);
+    await rejectsWith(run, new RegExp(SCENE_NOT_SAFE));
+    assert.equal(dispatches(calls), 0, 'no command reached Home Assistant');
+  });
+
+  test('a garbled member list is refused and nothing is sent', async () => {
+    for (const members of [['light.lamp', 7], ['light.lamp', null], ['light.lamp', { id: 'lock.front' }], 'light.lamp']) {
+      const { run, calls } = await controlWith(members);
+      await rejectsWith(run, new RegExp(SCENE_NOT_SAFE));
+      assert.equal(dispatches(calls), 0, JSON.stringify(members));
+    }
+  });
+
+  test('a lights-only scene within the limit runs: one command', async () => {
+    const { run, calls } = await controlWith(lights(MAX_SCENE_MEMBERS));
+    await run;
+    assert.equal(dispatches(calls), 1);
   });
 });
