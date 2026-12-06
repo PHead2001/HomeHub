@@ -152,8 +152,9 @@ describe('invite redemption', () => {
     assert.equal((await house.collection('members').doc(newcomer.uid).get()).get('displayName'), 'Jo');
     const notes = await house.collection('notifications').where('sourceId', '==', newcomer.uid).get();
     assert.ok(notes.docs.length > 0);
-    for (const note of notes.docs) assert.match(String(note.get('message')), /Jo\b/);
-    for (const note of notes.docs) assert.doesNotMatch(String(note.get('message')), /Jordan/);
+    // Phase 6 re-audit HH-07: the approvers' notice names nobody (it outlives their permission).
+    for (const note of notes.docs) assert.match(String(note.get('message')), /^Someone joined with an invite code\./);
+    for (const note of notes.docs) assert.doesNotMatch(String(note.get('message')), /Jo\b|Jordan/);
   });
 
   test('expired, cancelled, used-up and unknown codes are refused with clear messages', async () => {
