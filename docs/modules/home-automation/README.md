@@ -77,6 +77,7 @@ Firestore rules deny every client read and write of `home-automation/*` (`allow 
 - At most one Home Assistant read per household per 15 s per server instance; one notice per event.
 - Missing credentials return "not connected"; an unreadable token says an owner or admin can replace it; non-2xx answers say what went wrong (redirect, rejected token, not Home Assistant, other status); network failures say the server could not reach Home Assistant.
 - A failed refresh keeps the last list; a failed control shows a toast and leaves the state as it was.
+- A long Home Assistant address (a Nabu Casa host is one unbroken word) wraps in the Devices card's "From <host>" line and in toasts (`[overflow-wrap:anywhere]`; audit 3 AU3-1), so it never widens a phone page; `tests/e2e/horizontal-overflow.spec.ts` checks the connected page at 390 px.
 
 ## Validation
 

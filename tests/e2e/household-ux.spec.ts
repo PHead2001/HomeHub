@@ -84,7 +84,7 @@ test.describe('household governance UX', () => {
     expect(tops[2]).toBeGreaterThan(tops[0]);
   });
 
-  test('members are cards; a pending member is an approval banner', async ({ page }) => {
+  test('members are cards; a pending member is an approval banner', async ({ page }, testInfo) => {
     await openHousehold(page, 'members');
     const banner = page.getByRole('region', { name: 'Approve Jamie?' });
     await expect(banner).toBeVisible();
@@ -111,7 +111,9 @@ test.describe('household governance UX', () => {
     // Customize opens the living matrix for that member.
     await menu.getByRole('menuitem', { name: 'Customize permissions' }).click();
     await expect(page.getByRole('tab', { name: 'Roles' })).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByRole('checkbox', { name: 'Delete shopping for Sam Member' })).toBeVisible();
+    // Phones show a list with a switch per permission (HO3-1); wider screens the matrix.
+    const isPhone = testInfo.project.name !== 'desktop-chromium';
+    await expect(page.getByRole(isPhone ? 'switch' : 'checkbox', { name: 'Delete shopping for Sam Member' })).toBeVisible();
   });
 
   test('HO-8: Make owner warns before handing a Guest the household; a role change says custom permissions reset', async ({ page }) => {
