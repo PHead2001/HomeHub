@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
-import { checkAction, checkRepository, checkWorkflow, workflowFiles } from '../../scripts/ci/check-workflow-policy.mjs';
+import { parse } from 'yaml';
+import { checkAction, checkRepository, checkWorkflow, checkWorkflowSet, workflowFiles } from '../../scripts/ci/check-workflow-policy.mjs';
 
 // Audit 3 HH-08: actions pinned to reviewed commits, the deploy identity only on the production
 // deploy job, and no pull-request code with production privileges. The policy itself is in
@@ -228,5 +229,46 @@ describe('workflow policy (HH-08)', () => {
   test('checkout must not persist the token', () => {
     const problems = check('x.yml', pr(`      - uses: actions/checkout@${SHA} # v6.1.0\n      - run: npm ci\n`));
     assert.ok(problems.some(p => /persist-credentials: false/.test(p)), problems.join('\n'));
+  });
+
+  test('phase 6: a second job with the deploy identity fails, in the same workflow or another', () => {
+    const second = deploy(pushMain).replace('jobs:\n', `jobs:\n  release:\n    runs-on: ubuntu-latest\n    environment: production\n    permissions:\n      contents: read\n      id-token: write\n    steps:\n${checkout}`);
+    const problems = check('d.yml', second);
+    assert.ok(problems.some(p => /only the one deploy job/.test(p)), problems.join('\n'));
+    // Each file alone passes; together they grant the identity twice.
+    const one = { path: 'a.yml', text: deploy(pushMain) };
+    const other = { path: 'b.yml', text: deploy(pushMain) };
+    assert.deepEqual(check(one.path, one.text), []);
+    assert.deepEqual(checkWorkflowSet([one]), []);
+    const set = checkWorkflowSet([one, other]) as string[];
+    assert.equal(set.length, 1);
+    assert.match(set[0], /granted to 2 jobs \(a\.yml: deploy; b\.yml: deploy\)/);
+  });
+});
+
+// Phase 6 TI-1 and TI-4: what the pull-request validation job must keep doing.
+describe('pull-request validation job', () => {
+  type Step = { name?: string; run?: string };
+  const ci = parse(readFileSync('.github/workflows/e2e-smoke.yml', 'utf8')) as { jobs: Record<string, { steps?: Step[] }> };
+  const job = Object.values(ci.jobs).find(j => j.steps?.some(s => s.run?.includes('npm run test:server')));
+  const runs = (job?.steps ?? []).map(s => s.run ?? '');
+  const firstRun = (pattern: RegExp) => runs.findIndex(run => run.split('\n').some(line => pattern.test(line.trim())));
+
+  test('there is one job running the server suite', () => {
+    assert.ok(job, 'a job runs npm run test:server');
+  });
+
+  test('TI-4: both lockfiles are audited at moderate or higher', () => {
+    assert.ok(firstRun(/^npm audit --audit-level=moderate$/) >= 0, 'the app lockfile audit');
+    assert.ok(firstRun(/^npm --prefix functions audit --audit-level=moderate$/) >= 0, 'the Cloud Functions lockfile audit');
+  });
+
+  test('TI-1: both installs run before any test suite', () => {
+    const appInstall = firstRun(/^npm ci$/);
+    const functionsInstall = firstRun(/^npm --prefix functions ci$/);
+    assert.ok(appInstall >= 0 && functionsInstall >= 0);
+    const firstTest = firstRun(/^npm run test:/);
+    assert.ok(firstTest > Math.max(appInstall, functionsInstall), 'installs come before the first npm run test:');
+    assert.ok(firstRun(/^npm run test:server$/) > functionsInstall);
   });
 });

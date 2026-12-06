@@ -201,8 +201,16 @@ export async function setMembersSeeSensitive(context: Context, input: { show: bo
  */
 export async function controlHomeAssistantEntity(context: Context, input: { entityId: string; desired: 'on' | 'off' }): Promise<Result<null>> {
   return run(context, 'automation.control', async (user) => {
-    // Budget (HH-09), scene check (HH-02) and the command, in the shared control operation.
-    await controlEntityAs({ householdId: user.householdId, actorKey: user.uid, channel: 'interactive', entityId: input?.entityId, desired: input?.desired });
+    // Budget (HH-09), scene check (HH-02), the permission again (HH-03) and the command, in the
+    // shared control operation.
+    await controlEntityAs({
+      householdId: user.householdId,
+      actorKey: user.uid,
+      channel: 'interactive',
+      entityId: input?.entityId,
+      desired: input?.desired,
+      recheck: () => authorizeHouseholdAction(context, 'automation.control'),
+    });
     return null;
   });
 }

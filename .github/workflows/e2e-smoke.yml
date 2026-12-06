@@ -41,8 +41,12 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install dependencies (app and Cloud Functions)
+        # Audit 3 TI-1: the server suite imports Cloud Functions code, so both installs come
+        # before any test.
+        run: |
+          npm ci
+          npm --prefix functions ci
 
       - name: Dependency advisories (app and Cloud Functions)
         # Audit 3 TI-4 / EH-20: fails on any moderate or higher advisory in either lockfile.
@@ -99,7 +103,6 @@ jobs:
 
       - name: Cloud Functions lint and build
         run: |
-          npm --prefix functions ci
           npm --prefix functions run lint
           npm --prefix functions run build
 
