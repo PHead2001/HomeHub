@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import type { MemberColor } from '@/lib/member-colors';
 import { canEditPermissions, permissionChanges, refusalMessage, type PolicyRefusal } from '@/lib/household-policy';
 import { getEffectivePermissions, getRolePresetPermissions } from '@/lib/permissions';
@@ -22,6 +23,7 @@ import {
   roleSummary,
   togglePermissionOverride,
 } from './household-model';
+import { PermissionList } from './permission-list';
 import { PermissionMatrix, type MatrixColumn } from './permission-matrix';
 
 /** Select value for the role-preset comparison (no member chosen). */
@@ -75,6 +77,8 @@ export function RolesPanel({
   const editable = Boolean(access?.ok);
   const saved = member ? normalizeOverrides(member.role, member.permissions) : {};
   const [saving, setSaving] = useState(false);
+  // Phones show one role at a time (HO3-1); the viewer's own role first.
+  const [phoneRole, setPhoneRole] = useState<HouseholdRole>(() => (viewerRole && MATRIX_ROLES.includes(viewerRole) ? viewerRole : 'member'));
 
   // The draft belongs to one member, role and saved state: choosing someone else,
   // or a role or permission change arriving live, starts again from what is stored.
@@ -86,6 +90,7 @@ export function RolesPanel({
   };
 
   const changes = member ? changedPermissions(member.role, saved, draft) : [];
+  const unsaved = new Set(changes);
   const customizedFromDefault = member ? new Set(Object.keys(draft) as HouseholdPermission[]) : new Set<HouseholdPermission>();
   // The server refuses a save that grants something the viewer does not hold; say so before they try.
   const saveDecision = member && editable
@@ -182,17 +187,63 @@ export function RolesPanel({
             ))}
           </ul>
         )}
+        {/* Phones: one person or role, a row per permission (HO3-1). Wider screens: the matrix. */}
+        {member ? (
+          <PermissionList
+            className="md:hidden"
+            subject={memberName(member)}
+            roleName={roleLabel(member.role).toLowerCase()}
+            defaults={getRolePresetPermissions(member.role)}
+            values={getEffectivePermissions(member.role, draft)}
+            editing={editable
+              ? {
+                  onToggle: (permission) => setDraft((prev) => togglePermissionOverride(member.role, prev, permission)),
+                  locked,
+                  unsaved,
+                  disabled: saving,
+                }
+              : undefined}
+          />
+        ) : (
+          <div className="space-y-3 md:hidden">
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              size="sm"
+              value={phoneRole}
+              onValueChange={(value) => value && setPhoneRole(value as HouseholdRole)}
+              aria-label="Choose a role"
+              className="flex-wrap justify-start"
+            >
+              {MATRIX_ROLES.map((role) => (
+                <ToggleGroupItem key={role} value={role}>{roleLabel(role)}</ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+            <PermissionList
+              role
+              subject={roleLabel(phoneRole)}
+              roleName={roleLabel(phoneRole).toLowerCase()}
+              defaults={getRolePresetPermissions(phoneRole)}
+              values={getRolePresetPermissions(phoneRole)}
+            />
+          </div>
+        )}
         <PermissionMatrix
+          className="hidden md:block"
           columns={columns}
           caption={member ? `Permissions for ${memberName(member)} compared with the ${roleLabel(member.role)} default` : 'Permissions for each role'}
         />
         {member && editable && (
-          <p className="text-xs text-muted-foreground" data-testid="matrix-lock-note">
+          <p className="hidden text-xs text-muted-foreground md:block" data-testid="matrix-lock-note">
             Locked boxes can&apos;t be changed: deleting the household and transferring ownership belong to the owner alone, and you can&apos;t give a permission you don&apos;t have yourself.
           </p>
         )}
         {member && editable && (
-          <div className="flex flex-col gap-3 rounded-lg border bg-muted/40 p-3 sm:flex-row sm:items-center sm:justify-between">
+          // On phones the bar stays in view above the tab bar while the list scrolls (HO3-3).
+          <div
+            className="sticky bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-20 flex flex-col gap-3 rounded-lg border bg-card p-3 shadow-raised sm:flex-row sm:items-center sm:justify-between md:static md:bg-muted/40 md:shadow-none"
+            data-permission-save-bar
+          >
             <p className="text-sm text-muted-foreground" aria-live="polite">
               {saveBlocked ? saveBlocked : changes.length === 0
                 ? customizedFromDefault.size === 0

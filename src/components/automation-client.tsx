@@ -314,10 +314,10 @@ export function AutomationClient() {
 
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
+          <div className="min-w-0">
             <CardTitle className="font-headline">Devices</CardTitle>
             <CardDescription>
-              From {status.host || 'Home Assistant'}
+              From <span className="[overflow-wrap:anywhere]">{status.host || 'Home Assistant'}</span>
               {updated ? <> · <span aria-live="polite">{updated}</span></> : null}
             </CardDescription>
           </div>
