@@ -171,6 +171,7 @@ export function HouseholdManagementClient() {
     ownEmail: currentUser?.email ?? null,
     weekStartsOn: readWeekStartsOn(household?.weekStartsOn),
     auditLimit,
+    timeZone: household?.timeZone ?? null,
   });
   const { members, auditLogs, auditHasMore, choreStats, choreStatsReady, invites } = live;
   // Invite expiry by the server's clock, moving on while a code is still active (HO-8);

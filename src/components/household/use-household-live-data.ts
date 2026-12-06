@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Timestamp, collection, doc, limit, onSnapshot, orderBy, query, where, type Query, type Unsubscribe } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { useHouseholdToday } from '@/lib/household-day';
 import { inviteDateToIso } from '@/lib/invite-codes';
 import { listedMembersQuery } from '@/lib/household/listed-members';
 import type { AuditLog, HouseholdMember, InviteCode } from '@/lib/types';
@@ -50,6 +51,8 @@ type Options = {
   weekStartsOn?: 0 | 1;
   /** How many activity entries to read, newest first (HO-22: pages of AUDIT_PAGE_SIZE). */
   auditLimit?: number;
+  /** The household's time zone (D-6): "open this week" counts from the household's today. */
+  timeZone?: string | null;
 };
 
 const byNewest = <T extends { createdAt: string }>(a: T, b: T) =>
@@ -60,8 +63,9 @@ const byNewest = <T extends { createdAt: string }>(a: T, b: T) =>
  * role can read that path under the rules, and each fails independently, so a
  * denied invite or audit read never blanks the member list.
  */
-export function useHouseholdLiveData({ householdId: requestedHouseholdId, enabled = true, currentMember, canListInvites, canReadAudit, canViewChores, canManageMembers = false, ownEmail = null, weekStartsOn = 1, auditLimit = AUDIT_PAGE_SIZE }: Options): HouseholdLiveData {
+export function useHouseholdLiveData({ householdId: requestedHouseholdId, enabled = true, currentMember, canListInvites, canReadAudit, canViewChores, canManageMembers = false, ownEmail = null, weekStartsOn = 1, auditLimit = AUDIT_PAGE_SIZE, timeZone = null }: Options): HouseholdLiveData {
   const householdId = enabled ? requestedHouseholdId : undefined;
+  const today = useHouseholdToday(timeZone);
   const [rawMembers, setRawMembers] = useState<HouseholdMember[] | null>(null);
   const [membersFailed, setMembersFailed] = useState(false);
   // Invite codes from two listeners, tagged with the household they were read for.
@@ -180,6 +184,13 @@ export function useHouseholdLiveData({ householdId: requestedHouseholdId, enable
       isCompleted: data.isCompleted === true,
       completedAt: typeof data.completedAt === 'string' ? data.completedAt : null,
       completedAtServer: data.completedAtServer ?? null,
+      // HO3-9: what "open this week" needs (due day, and the series a generated day belongs to).
+      dueDate: typeof data.dueDate === 'string' ? data.dueDate : '',
+      originalDueDate: typeof data.originalDueDate === 'string' ? data.originalDueDate : '',
+      ...(typeof data.templateId === 'string' ? { templateId: data.templateId } : {}),
+      ...(typeof data.sourceType === 'string' ? { sourceType: data.sourceType as ChoreLike['sourceType'] } : {}),
+      ...(typeof data.occurrenceKey === 'string' ? { occurrenceKey: data.occurrenceKey } : {}),
+      ...(Array.isArray(data.roomIds) ? { roomIds: data.roomIds.filter((id): id is string => typeof id === 'string') } : {}),
     });
     const listen = (part: 'open' | 'server' | 'legacy', q: Query) => onSnapshot(
       q,
@@ -246,9 +257,9 @@ export function useHouseholdLiveData({ householdId: requestedHouseholdId, enable
   const choreStatsReady = canViewChores && !parts.failed && Boolean(parts.open && parts.server && parts.legacy);
   const choreStats = useMemo(
     () => (choreStatsReady
-      ? choreStatsByMember(mergeChoresById(parts.open!, parts.server!, parts.legacy!), members, weekStart)
+      ? choreStatsByMember(mergeChoresById(parts.open!, parts.server!, parts.legacy!), members, weekStart, today)
       : new Map<string, MemberChoreStats>()),
-    [choreStatsReady, parts.open, parts.server, parts.legacy, members, weekStart],
+    [choreStatsReady, parts.open, parts.server, parts.legacy, members, weekStart, today],
   );
 
   return {

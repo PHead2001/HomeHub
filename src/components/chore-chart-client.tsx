@@ -31,6 +31,7 @@ import { playFeedback } from '@/lib/feedback';
 import { memberColorMap } from '@/lib/member-colors';
 import { addDaysToKey, choreDueKey, completionInstant, dayFromKey, type ChoreRecord } from '@/lib/chores/dates';
 import { choreCapabilities, collapseMissedRecurring, confettiCount, isToDoClear, matchesWhoFilter, newChoreDocId, openSubTasks, type ToDoEntry } from '@/lib/chores/list';
+import { laterOccurrenceIds } from '@/lib/chores/series';
 import { completerLabel, isDueAfterHouseholdDay } from '@/lib/chores/completion';
 import { tickCompletesChore } from '@/lib/chores/steps';
 import { mayReopen } from '@/lib/chores/completion';
@@ -1199,7 +1200,11 @@ export function ChoreChartClient() {
     .filter(entry => filters.due !== 'overdue' || choreDueKey(entry.chore) < today || entry.missed.length > 0);
   const futureChores = filteredChores.filter(c => !c.isCompleted && choreDueKey(c) > today).sort(byDue);
   const weekAhead = addDaysToKey(today, 7);
-  const visibleFutureChores = fullFuture ? futureChores : futureChores.filter(c => choreDueKey(c) <= weekAhead);
+  // HP3-2: the coming week lists a repeating chore once, at its next day (none when its
+  // day is already in To Do); Show All lists every generated day. A day a link points at
+  // (`?chore=`, from the calendar) always shows, so it can be found and highlighted.
+  const laterDays = laterOccurrenceIds(filteredChores, today);
+  const visibleFutureChores = fullFuture ? futureChores : futureChores.filter(c => choreDueKey(c) <= weekAhead && (!laterDays.has(c.id) || c.id === highlightId));
   const recentFrom = addDaysToKey(today, -3);
   const completedChores = filteredChores
     .filter(c => c.isCompleted && completionInstant(c))

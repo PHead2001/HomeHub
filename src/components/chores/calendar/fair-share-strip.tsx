@@ -23,7 +23,7 @@ export function FairShareStrip({ stats, colors, photos }: { stats: ChoreStats; c
               <MemberAvatar uid={member.uid} name={member.name} photoUrl={photos.get(member.uid)} color={colors.get(member.uid)} size="sm" decorative />
               <span className="min-w-0">
                 <span className="block font-medium">{member.name}</span>
-                <span className="block text-xs text-muted-foreground">{member.weekAssignedDone} of {member.weekAssigned} done · {share}% of the house&apos;s</span>
+                <span className="block text-xs text-muted-foreground">{member.weekAssignedDone} of {member.weekAssigned} due so far · did {share}% of the chores done this week</span>
               </span>
               <span aria-hidden className="h-2 w-16 overflow-hidden rounded-full bg-muted">
                 <span className={`block h-full ${colors.get(member.uid)?.classes.bg ?? 'bg-primary'}`} style={{ width: `${share}%` }} />

@@ -4,6 +4,7 @@ import { getFirestore, type DocumentReference, type QuerySnapshot } from 'fireba
 import { fixedNow } from './test-helpers';
 import { computeChoreFacts, computePetFacts, recurringTemplateIdsFrom, roomSummary, type RawDoc } from '../../src/lib/dashboard/facts';
 import { dayKey } from '../../src/lib/dashboard/dates';
+import { cadencesByTemplate } from '../../src/lib/chores/series';
 import { buildMorningBrief } from '../../src/lib/dashboard/brief';
 import { roomLinkName } from '../../src/lib/dashboard/touch';
 
@@ -34,6 +35,11 @@ async function expectedChoreFacts() {
     { uid: 'e2e-owner-uid', email: ownerEmail },
     fixedNow,
     recurringTemplateIdsFrom(docs(templates), dayKey(fixedNow)),
+    undefined,
+    undefined,
+    undefined,
+    // HP3-2: a repeating chore's due label carries its cadence ("daily, due today").
+    cadencesByTemplate(docs(templates), dayKey(fixedNow)),
   );
 }
 

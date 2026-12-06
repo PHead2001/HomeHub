@@ -5,10 +5,13 @@ import type { AuthorizedHouseholdUser } from '@/ai/action-auth';
 import { adminDb } from '@/lib/server/firebase-admin';
 import { serverNow } from '@/lib/server/clock';
 import type { HomeOverviewFacts } from '@/ai/overview-types';
-import { DAY_MS, dayDistance, label, summarizeOverviewMaintenance, summarizeOverviewPantry, toDate } from '@/ai/overview-fact-helpers';
+import { DAY_MS, label, summarizeOverviewMaintenance, summarizeOverviewPantry, toDate } from '@/ai/overview-fact-helpers';
 import { isAssignedTo, type AssigneeRecord } from '@functions/shared/assignee';
 import { isAddressedToMember } from '@functions/shared/notification-audience';
 import { canSeeCategory } from '@functions/shared/push-audience';
+import { choreDueKey, type ChoreRecord } from '@/lib/chores/dates';
+import { openThisWeek } from '@/lib/chores/series';
+import { householdDayZone, householdToday } from '@/lib/household-zone';
 
 // Audit 3 EH-15: the guarded clock (HOMEHUB_TEST_NOW only against the emulator).
 const getNow = () => serverNow();
@@ -27,21 +30,25 @@ export const aggregateHomeOverviewFacts = async (user: AuthorizedHouseholdUser):
   const facts: HomeOverviewFacts = {};
 
   if (user.permissions['chores.view']) {
-    const chores = docsData(await household.collection('chores').get());
-    const assigned = chores.filter(chore => isAssignedTo(chore as AssigneeRecord, { uid: user.uid, email: user.email }) && chore.isCompleted !== true);
-    const dated = assigned.map(chore => ({ chore, due: toDate(chore.dueDate) })).filter(item => item.due);
+    const [choreSnapshot, home] = await Promise.all([household.collection('chores').get(), household.get()]);
+    const chores = docsData(choreSnapshot);
+    // Audit 3 HP3-3: the reader's open work this week in the household's day, the same
+    // series rule as Home and the Household page (`openThisWeek`): a repeating chore's
+    // pre-generated future days count once, overdue days each count.
+    const zone = householdDayZone(typeof home.get('timeZone') === 'string' ? home.get('timeZone') : null);
+    const today = householdToday(zone, now);
+    const mine = chores.filter(chore => isAssignedTo(chore as AssigneeRecord, { uid: user.uid, email: user.email }) && chore.isCompleted !== true) as unknown as ChoreRecord[];
+    const open = openThisWeek(mine, today).map(chore => ({ chore, due: choreDueKey(chore) }));
+    const dated = open.filter(item => item.due !== '');
     facts.chores = {
-      assignedIncomplete: assigned.length,
-      overdue: dated.filter(item => dayDistance(item.due!, now) < 0).length,
-      dueToday: dated.filter(item => dayDistance(item.due!, now) === 0).length,
-      dueWithinSevenDays: dated.filter(item => {
-        const distance = dayDistance(item.due!, now);
-        return distance > 0 && distance <= 7;
-      }).length,
+      openThisWeek: open.length,
+      overdue: dated.filter(item => item.due < today).length,
+      dueToday: dated.filter(item => item.due === today).length,
+      dueWithinSevenDays: dated.filter(item => item.due > today).length,
       urgent: dated
-        .sort((left, right) => left.due!.getTime() - right.due!.getTime())
+        .sort((left, right) => left.due.localeCompare(right.due))
         .slice(0, 5)
-        .map(item => ({ label: label(item.chore.task, 'Assigned chore'), due: item.due!.toISOString().slice(0, 10) })),
+        .map(item => ({ label: label(item.chore.task, 'Assigned chore'), due: item.due })),
     };
   }
 

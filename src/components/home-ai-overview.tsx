@@ -25,7 +25,7 @@ type Metric = { section: OverviewSection; label: string; value: number; detail?:
 export const overviewMetrics = (result: HomeOverviewResult): Metric[] => {
   const { facts } = result;
   return [
-    ...(facts.chores ? [{ section: 'chores' as const, label: 'Your open chores', value: facts.chores.assignedIncomplete, detail: `${facts.chores.overdue} overdue` }] : []),
+    ...(facts.chores ? [{ section: 'chores' as const, label: 'Open this week', value: facts.chores.openThisWeek, detail: `${facts.chores.overdue} overdue` }] : []),
     ...(facts.shopping ? [{ section: 'shopping' as const, label: 'Needed items', value: facts.shopping.neededItems, detail: `${facts.shopping.activeLists} lists` }] : []),
     ...(facts.pantry ? [{ section: 'pantry' as const, label: 'Expiring soon', value: facts.pantry.expiringWithinSevenDays, detail: `${facts.pantry.expired} expired` }] : []),
     ...(facts.maintenance ? [{ section: 'maintenance' as const, label: 'Maintenance due', value: facts.maintenance.overdue + facts.maintenance.dueSoon, detail: `${facts.maintenance.overdue} overdue` }] : []),

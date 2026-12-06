@@ -19,7 +19,7 @@ const UrgentItemSchema = z.object({
 
 export const HomeOverviewFactsSchema = z.object({
   chores: z.object({
-    assignedIncomplete: z.number().int().nonnegative(),
+    openThisWeek: z.number().int().nonnegative(),
     overdue: z.number().int().nonnegative(),
     dueToday: z.number().int().nonnegative(),
     dueWithinSevenDays: z.number().int().nonnegative(),
