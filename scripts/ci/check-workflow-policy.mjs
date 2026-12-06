@@ -7,9 +7,9 @@
 // - No pull_request_target or workflow_run triggers: both run with the base repository's
 //   privileges on behalf of a pull request.
 // - Every workflow declares top-level permissions as a map, never read-all or write-all.
-// - id-token: write (the OIDC token Google Cloud exchanges for the deploy identity) appears only
-//   on a job with environment: production, in a workflow triggered only by pushes to main or by
-//   manual dispatch.
+// - id-token: write (the OIDC token Google Cloud exchanges for the deploy identity) appears on
+//   exactly one job in the repository (phase 6: a second one fails), with environment: production,
+//   in a workflow triggered only by pushes to main or by manual dispatch.
 // - A workflow a pull request triggers grants no write permission and reads no secrets.
 // - actions/checkout sets persist-credentials: false, so no later step inherits the token.
 // Local action definitions (.github/actions/*/action.yml) get the pin and checkout rules.
@@ -184,6 +184,7 @@ export function checkWorkflow(path, text) {
     return problems;
   }
   const allPerms = [['the workflow', top]];
+  const oidcJobs = [];
   for (const [name, job] of Object.entries(doc.jobs)) {
     if (!isMap(job)) {
       problems.push(`${path}: job ${name} isn't a mapping`);
@@ -201,6 +202,7 @@ export function checkWorkflow(path, text) {
     if (prTriggered && 'secrets' in job) problems.push(`${path}: job ${name} passes secrets in a pull-request workflow`);
 
     if (perms?.grants?.['id-token'] !== 'write') continue;
+    oidcJobs.push(name);
     if (environmentName(job.environment) !== 'production') problems.push(`${path}: job ${name} has id-token: write without environment: production`);
     const extra = names.filter(t => !PRIVILEGED_TRIGGERS.includes(t));
     if (extra.length) problems.push(`${path}: job ${name} has id-token: write in a workflow also triggered by ${extra.join(', ')}`);
@@ -211,6 +213,8 @@ export function checkWorkflow(path, text) {
       if (!onlyMain) problems.push(`${path}: job ${name} has id-token: write but push is not limited to the main branch`);
     }
   }
+
+  if (oidcJobs.length > 1) problems.push(`${path}: jobs ${oidcJobs.join(', ')} all have id-token: write; only the one deploy job may`);
 
   if (prTriggered) {
     for (const [who, perms] of allPerms) {
@@ -245,10 +249,27 @@ export const workflowFiles = (root = '.') => yamlFiles(join(root, '.github', 'wo
 /** Every local action definition under .github/actions. */
 export const actionFiles = (root = '.') => yamlFiles(join(root, '.github', 'actions'));
 
+/** The jobs granted id-token: write in one workflow, as `path: job` (unparseable files list none). */
+export function oidcJobsOf(path, text) {
+  const doc = parseFile(path, text, []);
+  if (!doc || !isMap(doc.jobs)) return [];
+  return Object.entries(doc.jobs)
+    .filter(([, job]) => isMap(job) && readPermissions(job.permissions)?.grants?.['id-token'] === 'write')
+    .map(([name]) => `${path}: ${name}`);
+}
+
+/** Policy violations across workflow files: the deploy identity is granted to one job in the repository. */
+export function checkWorkflowSet(files) {
+  const jobs = files.flatMap(({ path, text }) => oidcJobsOf(path, text));
+  return jobs.length > 1 ? [`id-token: write is granted to ${jobs.length} jobs (${jobs.join('; ')}); only the one deploy job may have it`] : [];
+}
+
 /** Every policy violation in the repository's .github directory. */
 export function checkRepository(root = '.') {
+  const workflows = workflowFiles(root).map(path => ({ path, text: readFileSync(path, 'utf8') }));
   return [
-    ...workflowFiles(root).flatMap(file => checkWorkflow(file, readFileSync(file, 'utf8'))),
+    ...workflows.flatMap(({ path, text }) => checkWorkflow(path, text)),
+    ...checkWorkflowSet(workflows),
     ...actionFiles(root).flatMap(file => checkAction(file, readFileSync(file, 'utf8'))),
   ];
 }

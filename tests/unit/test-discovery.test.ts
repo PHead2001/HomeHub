@@ -1,16 +1,38 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { SUITE_DIRS, testFiles } from '../../scripts/e2e/test-files.mjs';
 
 // Audit 3 TI-2 / EH-19: the rules, server and AI suites run every test file in their directory,
 // so a new security or server test can't be written and then never run.
 
-test('each suite runs every *.test.ts file in its directory, and nothing else', () => {
+test('each suite runs every *.test.ts file in its directory or below, and nothing else', () => {
   for (const dir of Object.values(SUITE_DIRS)) {
-    const onDisk = readdirSync(dir).filter((name) => name.endsWith('.test.ts')).map((name) => `${dir}/${name}`).sort();
+    const onDisk = (readdirSync(dir, { recursive: true }) as string[])
+      .filter((name) => name.endsWith('.test.ts'))
+      .map((name) => `${dir}/${name.replace(/\\/g, '/')}`)
+      .sort();
     assert.ok(onDisk.length > 0, `${dir} has tests`);
     assert.deepEqual(testFiles(dir), onDisk);
+  }
+});
+
+test('phase 6 TI-2: a test file in a nested folder is found; helpers and other files are not', () => {
+  const root = mkdtempSync(join(tmpdir(), 'homehub-discovery-'));
+  try {
+    mkdirSync(join(root, 'tests/server/deep/deeper'), { recursive: true });
+    for (const name of ['a.test.ts', 'helpers.ts', 'deep/b.test.ts', 'deep/deeper/c.test.ts', 'deep/notes.md']) {
+      writeFileSync(join(root, 'tests/server', name), '');
+    }
+    assert.deepEqual(testFiles('tests/server', root), [
+      'tests/server/a.test.ts',
+      'tests/server/deep/b.test.ts',
+      'tests/server/deep/deeper/c.test.ts',
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

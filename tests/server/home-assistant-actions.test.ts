@@ -88,6 +88,16 @@ describe('AU-14: controls are enforced on the server', () => {
     }
   });
 
+  test('phase 6 HH-09: the endpoint charges the interactive budget, whatever the caller sends', async () => {
+    const hits = async (channel: string) =>
+      ((await adminDb.collection('rateBudgets').doc(`ha-control:${channel}:actor:${HOUSE}:ha-controller`).get()).get('hits') as number[] | undefined)?.length ?? 0;
+    // A caller-supplied channel is ignored: the server always names the interactive one.
+    const input = { entityId: 'light.k', desired: 'on', channel: 'automated' } as unknown as { entityId: string; desired: 'on' };
+    assert.equal((await controlHomeAssistantEntity(as('controller'), input)).ok, false);
+    assert.equal(await hits('interactive'), 1);
+    assert.equal(await hits('automated'), 0);
+  });
+
   test('a light when Home Assistant is not connected says so', async () => {
     const result = await controlHomeAssistantEntity(as('controller'), { entityId: 'light.k', desired: 'on' });
     assert.equal(result.ok, false);

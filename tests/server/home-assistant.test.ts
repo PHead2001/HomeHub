@@ -313,4 +313,25 @@ describe('scene commands are checked against Home Assistant now (audit 3 HH-02)'
     await run;
     assert.equal(dispatches(calls), 1);
   });
+
+  // Phase 6 re-audit HH-03: the permission is checked again after the slow steps, right before
+  // the command is sent.
+  test('a permission removed while the scene is being checked stops the command', async () => {
+    let revoked = false;
+    const calls: Array<{ url: string }> = [];
+    const fetchImpl = (async (url: string) => {
+      calls.push({ url });
+      // The scene check is in flight when the permission is removed.
+      if (url.includes('/api/states/')) revoked = true;
+      return url.includes('/api/states/') ? new Response(JSON.stringify(scene(['light.lamp'])), { status: 200 }) : new Response('[]', { status: 200 });
+    }) as unknown as typeof fetch;
+    const recheck = async () => { if (revoked) throw new HomeAssistantError('forbidden'); };
+    const deps = { takeBudgets: async () => true, readCredentials: async () => credentials as never, transport: { fetchImpl, resolve: publicResolver } };
+    await rejectsWith(controlEntityAs({ householdId: 'h', actorKey: 'a', channel: 'interactive', entityId: 'scene.evening', desired: 'on', recheck }, deps), /forbidden/);
+    assert.equal(dispatches(calls), 0, 'no command reached Home Assistant');
+    // A light (no scene check) with the permission still held is sent once.
+    revoked = false;
+    await controlEntityAs({ householdId: 'h', actorKey: 'a', channel: 'interactive', entityId: 'light.lamp', desired: 'on', recheck }, deps);
+    assert.equal(dispatches(calls), 1);
+  });
 });

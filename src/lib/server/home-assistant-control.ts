@@ -39,10 +39,12 @@ export const controlBudgetsFor = (householdId: string, actorKey: string, channel
  * instance, charged before anything else and failing closed (HH-09); a scene is checked with
  * Home Assistant right before it runs (HH-02); then the command, and the cached snapshot is
  * forgotten. The caller has already authorized `actorKey` for `automation.control` (or, for a
- * rule, as the rule's owner). A different transport later (a local bridge) keeps this policy.
+ * rule, as the rule's owner); `recheck`, when given, repeats that check right before the command
+ * is sent, so a permission removed during the budget, credential and scene steps stops it (phase 6
+ * re-audit HH-03). A different transport later (a local bridge) keeps this policy.
  */
 export async function controlEntityAs(
-  input: { householdId: string; actorKey: string; channel: ControlChannel; entityId: unknown; desired: unknown },
+  input: { householdId: string; actorKey: string; channel: ControlChannel; entityId: unknown; desired: unknown; recheck?: () => Promise<unknown> },
   deps: { takeBudgets?: typeof takeRateBudgets; nowMs?: number; readCredentials?: typeof readCredentials; transport?: FetchOptions } = {},
 ): Promise<void> {
   const call = controlService(input.entityId, input.desired);
@@ -63,6 +65,8 @@ export async function controlEntityAs(
     await confirmSceneSafeNow(credentials, call.entityId,
       (url, token, entityId) => fetchHomeAssistantEntity(url, token, entityId, deps.transport));
   }
+  // Throws if the caller lost the permission (or was removed) since it was first checked.
+  if (input.recheck) await input.recheck();
   await callHomeAssistantService(credentials.url, credentials.token, call, deps.transport);
   forgetSnapshot(input.householdId);
 }
