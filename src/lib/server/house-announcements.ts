@@ -6,6 +6,8 @@ import { notificationAudience } from '@functions/shared/notification-audience';
 import { publicDisplayName } from '@/lib/member-directory';
 import type { VerifiedCaller } from '@/lib/server/household-membership';
 import { HOUSE_ANNOUNCEMENT_SOURCE_TYPE, validateHouseAnnouncement } from '@/lib/house-announcements';
+import { memberNoticeBudgets } from '@/lib/server/notices';
+import { checkRateBudgets } from '@/lib/server/rate-budget';
 
 // "Message the house" (NO-25; docs/modules/notifications/README.md). Only an active owner or
 // admin (by role) may post, checked here in one transaction that re-reads the household and
@@ -13,7 +15,7 @@ import { HOUSE_ANNOUNCEMENT_SOURCE_TYPE, validateHouseAnnouncement } from '@/lib
 // adds the server-only `silent` field and the activity entry). Household-wide, so the
 // message carries the poster's public name only, never an email.
 
-export type HouseAnnouncementRefusal = 'invalid_input' | 'not_found' | 'household_deleting' | 'not_member' | 'forbidden';
+export type HouseAnnouncementRefusal = 'invalid_input' | 'not_found' | 'household_deleting' | 'not_member' | 'forbidden' | 'rate_limited';
 
 export class HouseAnnouncementError extends Error {
   constructor(readonly code: HouseAnnouncementRefusal, message: string) {
@@ -40,6 +42,11 @@ export const postHouseAnnouncement = async (
       throw new HouseAnnouncementError('not_member', 'You are not part of this household.');
     }
     if (data?.role !== 'owner' && data?.role !== 'admin') throw new HouseAnnouncementError('forbidden', 'Only owners and admins can message the house.');
+    // Phase 6 re-audit (HH-06): a house message is a member notice, charged to the same durable
+    // per-person and per-household budgets as every other one (memberNoticeBudgets).
+    const budget = await checkRateBudgets(tx, adminDb, memberNoticeBudgets(id, caller.uid, undefined), now.getTime());
+    if (!budget.ok) throw new HouseAnnouncementError('rate_limited', 'Too many messages and notices from you this hour. Try again later.');
+    budget.record();
     const name = publicDisplayName(typeof data?.displayName === 'string' ? data.displayName : caller.displayName, '');
     const expiresAt = new Date(now.getTime() + checked.value.hours * 60 * 60 * 1000);
     const ref = householdRef.collection('notifications').doc(`${HOUSE_ANNOUNCEMENT_SOURCE_TYPE}-${now.getTime()}-${caller.uid}`);

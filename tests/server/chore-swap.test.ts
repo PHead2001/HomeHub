@@ -26,6 +26,8 @@ const notificationsFor = async (uid: string) => (await house().collection('notif
 
 beforeEach(async () => {
   await adminDb.recursiveDelete(house());
+  const budgets = await adminDb.collection('rateBudgets').listDocuments();
+  await Promise.all(budgets.filter((ref) => ref.id.includes(HOUSE)).map((ref) => ref.delete()));
   await house().set({ name: 'Swap', ownerUid: sam.uid, timeZone: 'America/Chicago', memberEmails: [] });
   for (const [uid, role, displayName, extra] of [[sam.uid, 'member', 'Sam', {}], [ada.uid, 'child', 'Ada', {}], [max.uid, 'member', 'Max', {}], [KID, 'child', 'Kiddo', { kind: 'identity' }]] as const) {
     await house().collection('members').doc(uid).set({ uid, role, status: 'active', displayName, ...extra });
@@ -192,5 +194,15 @@ describe('chore swaps (CH-31)', () => {
     // Phase 6 re-audit (HH-05): once Ada may not view chores, her offers (which name chores) are not listed.
     await house().collection('members').doc(ada.uid).update({ permissions: { 'chores.view': false } });
     assert.deepEqual(await listSwapOffersAs(adminDb, HOUSE, ada, NOW), []);
+  });
+  test('offering and withdrawing over and over is held to the shared notice budget (phase 6 re-audit, HH-06)', async () => {
+    for (let i = 0; i < 30; i++) {
+      const at = new Date(NOW.getTime() + i * 1000);
+      const offer = await offerSwapAs(adminDb, HOUSE, sam, { myChoreId: 'dishes', theirChoreId: 'bins' }, at);
+      assert.equal(offer.status, 'offered', `offer ${i}`);
+      assert.deepEqual(await answerSwapAs(adminDb, HOUSE, sam, { offerId: offer.status === 'offered' ? offer.offerId : '', answer: 'cancel' }, at), { status: 'cancelled' });
+    }
+    assert.deepEqual(await offerSwapAs(adminDb, HOUSE, sam, { myChoreId: 'dishes', theirChoreId: 'bins' }, new Date(NOW.getTime() + 31_000)), { status: 'refused', refused: 'rate-limited' });
+    assert.equal((await notificationsFor(ada.uid)).length, 30, 'no 31st notice');
   });
 });

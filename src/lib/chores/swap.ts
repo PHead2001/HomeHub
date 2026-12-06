@@ -108,7 +108,7 @@ export function readSwapOffer(value: unknown): SwapOffer | null {
   };
 }
 
-export type OfferOutcome = { status: 'offered'; offerId: string } | { status: 'refused'; refused: 'missing' | 'not-yours' | 'not-theirs' | 'same-person' | 'kid-profile' | 'done' | 'not-member' | 'too-many' };
+export type OfferOutcome = { status: 'offered'; offerId: string } | { status: 'refused'; refused: 'missing' | 'not-yours' | 'not-theirs' | 'same-person' | 'kid-profile' | 'done' | 'not-member' | 'too-many' | 'rate-limited' };
 export type AnswerOutcome = { status: 'accepted' | 'declined' | 'cancelled' } | { status: 'refused'; refused: 'missing' | 'not-for-you' | 'answered' | 'expired' | 'changed' };
 
 /** Plain words for every refusal. */
@@ -119,6 +119,7 @@ export const SWAP_REFUSED: Record<string, string> = {
   'same-person': 'Both chores are already yours.',
   'kid-profile': 'Kid profiles cannot answer swaps.',
   'not-member': 'Swaps are only between members with an approved account who may tick chores.',
+  'rate-limited': 'Too many swap offers and notices from you this hour. Try again later.',
   'too-many': `You already have ${MAX_PENDING_SWAPS} swap offers waiting. Wait for an answer, or withdraw one under Swap offers in To Do.`,
   done: 'One of those chores is already done.',
   'not-for-you': 'This swap is not yours to answer.',
