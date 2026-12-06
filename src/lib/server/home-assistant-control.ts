@@ -22,6 +22,13 @@ export const CONTROL_BUDGETS: Record<ControlChannel, { household: number; actor:
   automated: { household: 20, actor: 10, windowMs: 60_000 },
 };
 
+/**
+ * The transport the server actions use when the caller passes none. Tests only: an action-level
+ * test points it at a fake Home Assistant (phase 6 re-audit HH-03). Production leaves it unset, so
+ * the default address-pinned transport is used.
+ */
+export const controlTransport: { options?: FetchOptions } = {};
+
 export const CONTROL_RATE_LIMITED = 'Too many switches at once. Wait a few seconds and try again.';
 export const CONTROL_BUDGET_UNCHECKED = 'HomeHub could not check how many switches were sent just now, so it did not send this one. Try again in a moment.';
 
@@ -63,10 +70,10 @@ export async function controlEntityAs(
     // A scene can set locks or garage doors too: only scenes of lights and fans run, checked
     // against Home Assistant right now, never the cached snapshot (audit 3 HH-02, fail closed).
     await confirmSceneSafeNow(credentials, call.entityId,
-      (url, token, entityId) => fetchHomeAssistantEntity(url, token, entityId, deps.transport));
+      (url, token, entityId) => fetchHomeAssistantEntity(url, token, entityId, deps.transport ?? controlTransport.options));
   }
   // Throws if the caller lost the permission (or was removed) since it was first checked.
   if (input.recheck) await input.recheck();
-  await callHomeAssistantService(credentials.url, credentials.token, call, deps.transport);
+  await callHomeAssistantService(credentials.url, credentials.token, call, deps.transport ?? controlTransport.options);
   forgetSnapshot(input.householdId);
 }

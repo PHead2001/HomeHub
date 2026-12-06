@@ -13,6 +13,8 @@ import {
   setMembersSeeSensitive,
 } from '../../src/app/automation/actions';
 import { runAlerts } from '../../src/lib/server/home-assistant-snapshot';
+import { controlTransport } from '../../src/lib/server/home-assistant-control';
+import { persistCredentials } from '../../src/lib/server/home-assistant-store';
 import type { HomeAssistantEntitySummary } from '../../src/lib/automation/entities';
 
 // The automation server actions against the Auth and Firestore emulators. Home Assistant
@@ -96,6 +98,42 @@ describe('AU-14: controls are enforced on the server', () => {
     assert.equal((await controlHomeAssistantEntity(as('controller'), input)).ok, false);
     assert.equal(await hits('interactive'), 1);
     assert.equal(await hits('automated'), 0);
+  });
+
+  // Phase 6 re-audit HH-03, through the exported action: the page's control must check the
+  // permission again right before the command, so one removed while the scene was being checked
+  // stops it. (Fails if the action stops passing `recheck` to the shared control operation.)
+  test('phase 6 HH-03: a permission removed while the scene is checked stops the command at the endpoint', async () => {
+    await persistCredentials(HOUSE, CALLERS.owner.uid, { url: 'https://ha.example.com', accessToken: 'test-token' });
+    const calls: string[] = [];
+    const controller = house.collection('members').doc(CALLERS.controller.uid);
+    let revokeDuringCheck = true;
+    controlTransport.options = {
+      resolve: async () => ['93.184.216.34'],
+      fetchImpl: (async (url: string) => {
+        calls.push(url);
+        if (url.includes('/api/states/')) {
+          // The owner removes the permission while Home Assistant answers the scene check.
+          if (revokeDuringCheck) await controller.update({ permissions: {} });
+          return new Response(JSON.stringify({ entity_id: 'scene.evening', state: 'scening', attributes: { entity_id: ['light.k'] } }), { status: 200 });
+        }
+        return new Response('[]', { status: 200 });
+      }) as unknown as typeof fetch,
+    };
+    const dispatched = () => calls.filter((url) => url.includes('/api/services/')).length;
+    try {
+      const refused = await controlHomeAssistantEntity(as('controller'), { entityId: 'scene.evening', desired: 'on' });
+      assert.deepEqual(refused, { ok: false, message: 'You do not have permission to do that in this household.' });
+      assert.equal(calls.filter((url) => url.includes('/api/states/')).length, 1, 'the scene was checked');
+      assert.equal(dispatched(), 0, 'no command reached Home Assistant');
+      // With the permission back and kept, the same scene runs once.
+      revokeDuringCheck = false;
+      await controller.update({ permissions: { 'automation.control': true } });
+      assert.deepEqual(await controlHomeAssistantEntity(as('controller'), { entityId: 'scene.evening', desired: 'on' }), { ok: true, data: null });
+      assert.equal(dispatched(), 1);
+    } finally {
+      controlTransport.options = undefined;
+    }
   });
 
   test('a light when Home Assistant is not connected says so', async () => {
