@@ -53,9 +53,8 @@ test.describe('no page is wider than a phone (AU3-2)', () => {
     await Promise.all([
       house.update({ name: original.household ?? 'The Foxy Residence E2E', homeAssistant: FieldValue.delete() }),
       house.collection('members').doc(OWNER).update({ displayName: original.member ?? 'Alex E2E' }),
-      original.contact
-        ? house.collection('members').doc(OWNER).collection('private').doc('contact').set({ email: original.contact }, { merge: true })
-        : Promise.resolve(),
+      house.collection('members').doc(OWNER).collection('private').doc('contact')
+        .set({ email: original.contact ?? FieldValue.delete() }, { merge: true }),
       house.collection('home-automation').doc('credentials').delete(),
       house.collection('shopping-lists').doc('weekly-groceries').collection('items').doc('overflow-long').delete(),
       house.collection('barcode-library').doc('000000000017').delete(),
@@ -159,8 +158,14 @@ test.describe('no page is wider than a phone (AU3-2)', () => {
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
     await expect(row).toHaveAttribute('data-unsaved', 'true');
     await expect(page.getByText('1 unsaved change.')).toBeVisible();
-    const bar = (await page.locator('[data-permission-save-bar]').boundingBox())!;
-    expect(bar.y + bar.height).toBeLessThanOrEqual(844);
+    // Save takes a tap at its centre: not under the tab bar or the quick-add button.
+    const save = page.getByRole('button', { name: 'Save permissions' });
+    await expect(save).toBeInViewport();
+    expect(await save.evaluate((button) => {
+      const r = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return hit !== null && button.contains(hit);
+    })).toBe(true);
     await page.waitForTimeout(500);
     expect((await members.get()).docs.map((d) => JSON.stringify([d.id, d.get('permissions') ?? null]))).toEqual(before);
     const after = await overflow(page);
