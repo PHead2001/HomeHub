@@ -94,9 +94,9 @@ describe('message the house (NO-25)', () => {
   });
   test('house messages are charged to the shared member notice budget (phase 6 re-audit, HH-06)', async () => {
     for (let i = 0; i < 30; i++) {
-      await postHouseAnnouncement(owner, { householdId: HOUSE, message: `Note ${i}`, hours: 1, push: false }, new Date(NOW.getTime() + i));
+      await postHouseAnnouncement(owner, { householdId: HOUSE, message: `Note ${i}`, hours: 2, push: false }, new Date(NOW.getTime() + i));
     }
-    await refused(postHouseAnnouncement(owner, { householdId: HOUSE, message: 'One more', hours: 1, push: false }, new Date(NOW.getTime() + 30)), 'rate_limited');
+    await refused(postHouseAnnouncement(owner, { householdId: HOUSE, message: 'One more', hours: 2, push: false }, new Date(NOW.getTime() + 30)), 'rate_limited');
     assert.equal((await house().collection('notifications').get()).size, 30);
   });
 });
