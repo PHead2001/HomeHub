@@ -61,7 +61,7 @@ export type MemberChoreStats = {
   streak: number;
   /** False only while this member still has chores due today that are open. */
   streakActiveToday: boolean;
-  /** Chores due this week that are assigned to this member. */
+  /** Chores assigned to this member due this week so far (today and earlier, plus later days already done; audit 3 CH3-4). */
   weekAssigned: number;
   /** Of those, how many are done (by anyone). */
   weekAssignedDone: number;
@@ -72,7 +72,7 @@ export type MemberChoreStats = {
 export type ChoreStats = {
   weekStart: string;
   weekEnd: string;
-  /** Chores due this week assigned to current members (CH-21: unknown assignees are left out). */
+  /** Chores due this week so far assigned to current members (CH-21: unknown assignees are left out; CH3-4). */
   weekTotal: number;
   /** Chores current members completed this week. */
   weekCompletedTotal: number;
@@ -193,7 +193,9 @@ export function computeChoreStats(chores: readonly ChoreRecord[], members: reado
     const entry = assignee ? assigned.get(assignee) : undefined;
     if (!entry) continue;
     const completed = completionInstant(chore);
-    if (inWeek(due)) {
+    // CH3-4: this week's days due so far (and any later day already done), never the
+    // week's future generated days ("2 of 7" on a Tuesday for one daily chore).
+    if (inWeek(due) && (due <= today || completed)) {
       entry.weekAssigned += 1;
       if (completed) entry.weekAssignedDone += 1;
     }

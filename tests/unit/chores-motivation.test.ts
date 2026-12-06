@@ -134,9 +134,10 @@ describe('CH-21: the This week card', () => {
       done('2026-08-04', { assignedToUid: 'gone', completedByUid: 'gone' }),
       chore({ assignedToUid: 'kid', originalDueDate: '2026-08-07' }),
     ], '2026-08-06');
-    assert.equal(result.weekTotal, 3);
+    // The kid's open chore on Aug 7 is not due yet on Aug 6 (CH3-4: due so far).
+    assert.equal(result.weekTotal, 2);
     assert.equal(result.weekCompletedTotal, 2);
     const kid = kidOf(result);
-    assert.deepEqual([kid.weekAssigned, kid.weekAssignedDone, kid.contributionShare], [2, 1, 0.5]);
+    assert.deepEqual([kid.weekAssigned, kid.weekAssignedDone, kid.contributionShare], [1, 1, 0.5]);
   });
 });

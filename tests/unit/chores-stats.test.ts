@@ -107,8 +107,9 @@ describe('computeChoreStats', () => {
   });
 
   it('counts assigned chores of current members only and contribution from completions (CH-21)', () => {
-    // The chore assigned to someone who left is not part of the week.
-    assert.equal(stats.weekTotal, 7);
+    // The chore assigned to someone who left is not part of the week, nor is an open
+    // chore not due yet (CH3-4: due so far).
+    assert.equal(stats.weekTotal, 6);
     assert.equal(sam.weekAssigned, 3);
     assert.equal(sam.weekAssignedDone, 3);
     assert.equal(stats.weekCompletedTotal, 5);

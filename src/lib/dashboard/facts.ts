@@ -31,6 +31,7 @@ import { reminderGroupKey, remindersByUrgency } from '../maintenance/reminder-gr
 import { diffDays, localDay, safeTimeZone, toDay } from '../../../functions/src/shared/calendar';
 import { householdDayZone, householdToday } from '../household-day';
 import { normalizeRecurrence, type RecurrenceInput } from '../../../functions/src/shared/recurrence';
+import { OPEN_WINDOW_DAYS, choreSeriesKey, laterOccurrenceIds } from '../chores/series';
 
 export type RawDoc = Record<string, unknown> & { id: string };
 
@@ -329,8 +330,8 @@ export function recurringTemplateIdsFrom(templates: RawDoc[], today: string): Se
  * older missed instance of a series that has a newer one due counts once, as on
  * the Chores page.
  */
-/** How far ahead a room's "coming up" count looks. */
-export const UPCOMING_DAYS = 7;
+/** How far ahead a room's "coming up" count looks (the shared open-work window). */
+export const UPCOMING_DAYS = OPEN_WINDOW_DAYS;
 
 /**
  * A member's name for the dashboard (HP-32a): the display name, never an email. A
@@ -369,6 +370,8 @@ export function computeChoreFacts(
    */
   members?: readonly RawDoc[],
   limits: Readonly<FactLimits> = PREVIEW_LIMITS,
+  /** Cadence tags by template id (`cadencesByTemplate`): "daily" shown with a repeating chore's due label (HP3-2). */
+  cadences: ReadonlyMap<string, string> = new Map(),
 ): ChoreFacts {
   // D-6: "today" and "completed today" are the household's day (device zone only when the
   // household has none); due dates are date-only keys and are compared as stored.
@@ -381,6 +384,9 @@ export function computeChoreFacts(
   const collapsed = collapseMissedRecurring(dueByToday, recurringTemplateIds, members ? people : undefined);
   const folded = new Set(collapsed.flatMap((entry) => entry.missed.map((missed) => missed.id)));
   const missedBy = new Map(collapsed.filter((entry) => entry.missed.length > 0).map((entry) => [entry.chore.id, entry.missed.length]));
+  // HP3-2: a repeating chore is one series, listed once at its next relevant day; its
+  // other generated future days are neither listed nor counted as coming up.
+  const later = laterOccurrenceIds(records, today);
   const assigneeOf = (chore: ChoreRecord): { key: string; name: string | null } => {
     const record = chore as unknown as Record<string, unknown>;
     const uid = resolveAssigneeUid(record, people);
@@ -418,7 +424,7 @@ export function computeChoreFacts(
   const roomOrder = new Map<string, Array<{ chore: RoomState['chores'][number]; days: number }>>();
 
   for (const chore of records) {
-    if (folded.has(chore.id)) continue;
+    if (folded.has(chore.id) || later.has(chore.id)) continue;
     const key = choreDueKey(chore);
     const days = key ? diffDayKeys(today, key) : null;
     const completed = chore.isCompleted === true;
@@ -443,7 +449,8 @@ export function computeChoreFacts(
       todayDone += 1;
     }
 
-    const dueLabel = days === null ? 'no date' : `due ${relativeDays(days)}`;
+    const cadence = choreSeriesKey(chore) && chore.templateId ? cadences.get(chore.templateId) : undefined;
+    const dueLabel = `${cadence ? `${cadence}, ` : ''}${days === null ? 'no date' : `due ${relativeDays(days)}`}`;
     // The same assignment identity in a room's list as in today's work (a tablet's Take needs it).
     const assignee = assigneeOf(chore);
     for (const roomId of roomIds) {

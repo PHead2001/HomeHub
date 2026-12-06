@@ -135,7 +135,7 @@ export function MemberCard({
             {stats && (
               <>
                 {joined && ' · '}
-                {stats.doneThisWeek} {stats.doneThisWeek === 1 ? 'chore' : 'chores'} done this week · {stats.open} open
+                {stats.doneThisWeek} {stats.doneThisWeek === 1 ? 'chore' : 'chores'} done this week · {stats.open} open this week
               </>
             )}
           </p>

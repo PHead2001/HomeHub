@@ -16,7 +16,8 @@ export type OverviewUrgentItem = {
 
 export type HomeOverviewFacts = {
   chores?: {
-    assignedIncomplete: number;
+    /** Open this week (overdue, today, the next 7 days; a repeating chore's future days once), audit 3 HP3-3. */
+    openThisWeek: number;
     overdue: number;
     dueToday: number;
     dueWithinSevenDays: number;

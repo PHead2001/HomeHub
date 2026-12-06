@@ -10,6 +10,7 @@
 import { getEffectivePermissions, getRolePresetPermissions, householdPermissions, permissionLabels } from '@/lib/permissions';
 import { OWNER_ONLY_PERMISSIONS, canGrantPermission, effectivePermissions, normalizeOverrides, type PolicyMember } from '@/lib/household-policy';
 import { completionInstant, type ChoreRecord } from '@/lib/chores/dates';
+import { openThisWeek } from '@/lib/chores/series';
 import { resolveAssigneeUid } from '../../../functions/src/shared/assignee';
 import { publicDisplayName } from '@/lib/member-directory';
 import { HOUSEHOLD_NAME_MAX } from '@/lib/household-records';
@@ -180,6 +181,7 @@ export function startOfNextWeek(now = new Date(), weekStartsOn: 0 | 1 = 1): Date
 /* Member stats                                                               */
 /* ------------------------------------------------------------------------- */
 
+/** `open`: open this week (overdue, today and the next 7 days; a repeating chore's future days once, audit 3 HO3-9). */
 export type MemberChoreStats = { doneThisWeek: number; open: number };
 
 export type ChoreLike = {
@@ -190,6 +192,12 @@ export type ChoreLike = {
   completedAt?: string | null;
   /** Server completion stamp (Timestamp-like); authoritative when present. */
   completedAtServer?: unknown;
+  dueDate?: string;
+  originalDueDate?: string;
+  templateId?: string;
+  sourceType?: 'template' | 'temporary';
+  occurrenceKey?: string;
+  roomIds?: string[];
 };
 
 /**
@@ -221,6 +229,8 @@ export function choreStatsByMember(
   chores: readonly ChoreLike[],
   members: readonly { uid: string; email?: string | null }[],
   weekStart: Date,
+  /** The household's today: open chores count only this week's (`openThisWeek`). Without it every open chore counts. */
+  today?: string,
 ): Map<string, MemberChoreStats> {
   const stats = new Map<string, MemberChoreStats>();
   const bump = (uid: string, key: keyof MemberChoreStats) => {
@@ -228,6 +238,7 @@ export function choreStatsByMember(
     entry[key] += 1;
     stats.set(uid, entry);
   };
+  const openBy = new Map<string, ChoreLike[]>();
   for (const chore of chores) {
     const uid = resolveAssigneeUid(chore, members);
     if (!uid) continue;
@@ -239,8 +250,15 @@ export function choreStatsByMember(
       });
       if (at && at >= weekStart) bump(uid, 'doneThisWeek');
     } else {
-      bump(uid, 'open');
+      openBy.set(uid, [...(openBy.get(uid) ?? []), chore]);
     }
+  }
+  for (const [uid, open] of openBy) {
+    // HO3-9: never a month of pre-generated daily chores as "30 open".
+    const counted = today
+      ? openThisWeek(open.map((chore) => ({ ...chore, id: chore.id ?? '', isCompleted: false, dueDate: chore.dueDate ?? '', originalDueDate: chore.originalDueDate ?? '' })), today).length
+      : open.length;
+    for (let index = 0; index < counted; index += 1) bump(uid, 'open');
   }
   return stats;
 }

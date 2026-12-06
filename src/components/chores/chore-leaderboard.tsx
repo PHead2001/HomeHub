@@ -28,7 +28,7 @@ function ContributionRing({ member, color, total }: { member: MemberChoreStats; 
   const radius = 15;
   const circumference = 2 * Math.PI * radius;
   const percent = Math.round(member.contributionShare * 100);
-  const label = `${member.name} did ${member.weekCompleted} of the ${total} chores done this week (${percent}%), and ${member.weekAssignedDone} of their ${member.weekAssigned} assigned are done`;
+  const label = `${member.name} did ${member.weekCompleted} of the ${total} chores done this week (${percent}%), and ${member.weekAssignedDone} of the ${member.weekAssigned} assigned to them due so far are done`;
   return (
     <span role="img" aria-label={label} title={label} className="relative grid h-12 w-12 shrink-0 place-items-center">
       <svg viewBox="0 0 40 40" className="absolute inset-0 -rotate-90" aria-hidden>
@@ -157,7 +157,7 @@ export function ChoreLeaderboard({ stats, colors, photos, podium }: LeaderboardP
                   ? `${member.streak}-day streak${member.streakActiveToday ? '' : ' (keep it going today)'}`
                   : 'No streak yet'}
               </span>
-              <span className="block text-xs text-muted-foreground" data-testid="leaderboard-done-assigned">{member.weekCompleted} done · {member.weekAssignedDone} of {member.weekAssigned} assigned done</span>
+              <span className="block text-xs text-muted-foreground" data-testid="leaderboard-done-assigned">Did {member.weekCompleted} · {member.weekAssignedDone} of {member.weekAssigned} due so far</span>
             </span>
             {member.stickerMode ? (
               <Stickers count={member.stickers} />

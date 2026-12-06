@@ -14,7 +14,7 @@ Barcode lookup is an authenticated model-free server action owned jointly with t
 - Generate a recipe suggestion from pantry inventory, built around the stock that goes off soonest, with pantry and missing ingredients marked.
 - Summarize maintenance notes without changing them; the Maintenance Center stores the summary on the log with its notes hash (`summarizeStoredMaintenanceLog`).
 - Read a maintenance receipt (photo or PDF) into cost, provider and parts for the log form to confirm (`readMaintenanceReceipt`, MA-30); it never writes.
-- Generate a permission-filtered dashboard overview from exact server-calculated facts (shown as the AI rewrite of the dashboard's morning brief, on demand).
+- Generate a permission-filtered dashboard overview from exact server-calculated facts (shown as the AI rewrite of the dashboard's morning brief, on demand). The chore facts are the reader's open work this week in the household's day (audit 3 HP3-3, `openThisWeek` in `src/lib/chores/series.ts`): `openThisWeek` (shown as "Open this week"), overdue days, due today and due in the next 7 days with a repeating chore's pre-generated days counted once, and up to five soonest; never every open chore with no date limit.
 - Read a command-palette quick-add sentence the deterministic parser could not read, into one structured, previewable intent (no writes).
 - Resolve a barcode through the household library and Open Food Facts without calling OpenAI.
 

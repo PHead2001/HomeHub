@@ -160,7 +160,7 @@ test.describe('AI isolation, overview, and barcode hardening', () => {
     await expect(result).toBeVisible();
     await page.unroute(homePage, holdActions);
     const exactSeededMetrics = {
-      chores: ['Your open chores', '1', '0 overdue'],
+      chores: ['Open this week', '1', '0 overdue'],
       shopping: ['Needed items', '3', '2 lists'],
       pantry: ['Expiring soon', '1', '0 expired'],
       maintenance: ['Maintenance due', '6', '0 overdue'],
@@ -187,7 +187,7 @@ test.describe('AI isolation, overview, and barcode hardening', () => {
       await choreRef.update({ task: `AI-TEST:${scenario} Reset the kitchen` });
       await page.getByRole('button', { name: 'Rewrite the brief with AI' }).click();
       await expect(result.getByText(new RegExp(message, 'i'))).toBeVisible();
-      await expect(result.getByText('Your open chores')).toBeVisible();
+      await expect(result.getByText('Open this week')).toBeVisible();
     }
     await choreRef.update({ task: 'Reset the kitchen' });
 

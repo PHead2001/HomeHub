@@ -12,6 +12,7 @@ import { birthdayNamesOn } from '@/lib/profile/member-extras';
 import { newestFirst } from '../pets/care';
 import type { MissedEntry } from '../../../functions/src/shared/missed';
 import { computeChoreStats } from '../chores/stats';
+import { cadencesByTemplate } from '../chores/series';
 import type { ChoreRecord } from '../chores/dates';
 import { computeHomeHealth, isScored } from '../maintenance/health';
 import type { HomeAsset, Vehicle } from '../types';
@@ -124,7 +125,7 @@ export function assembleDashboardFacts(
     // (computeChoreFacts then reads its completion with `completionInstant`).
     const merged = new Map<string, RawDoc>();
     [...raw.openChores!, ...raw.todayChores!, ...raw.doneToday!, ...raw.doneTodayServer!].forEach((chore) => merged.set(chore.id, chore));
-    facts.chores = computeChoreFacts([...merged.values()], raw.rooms!, context.viewer, context.now, recurringTemplateIdsFrom(raw.templates!, today), zone, raw.members, context.limits);
+    facts.chores = computeChoreFacts([...merged.values()], raw.rooms!, context.viewer, context.now, recurringTemplateIdsFrom(raw.templates!, today), zone, raw.members, context.limits, cadencesByTemplate(raw.templates!, today));
   });
 
   const listsReady = Boolean(raw.lists && raw.lists.every((list) => raw.items?.[list.id] !== undefined));
