@@ -23,6 +23,9 @@ const refused = async (work: Promise<unknown>, code: string) => {
 
 beforeEach(async () => {
   await adminDb.recursiveDelete(house());
+  // The durable notice budgets (HH-06) outlive the household document.
+  const budgets = await adminDb.collection('rateBudgets').listDocuments();
+  await Promise.all(budgets.filter((ref) => ref.id.includes(HOUSE)).map((ref) => ref.delete()));
   await house().set({ name: 'Messages', ownerUid: owner.uid, timeZone: 'America/Chicago' });
   for (const [person, role] of [[owner, 'owner'], [admin, 'admin'], [member, 'member'], [guest, 'guest'], [pending, 'newuser']] as const) {
     await house().collection('members').doc(person.uid).set({
@@ -88,5 +91,12 @@ describe('message the house (NO-25)', () => {
     await refused(postHouseAnnouncement(owner, { householdId: 'bad/id', message: 'x', hours: 12, push: false }, NOW), 'not_found');
     await house().update({ deletingAt: new Date() });
     await refused(post(owner), 'household_deleting');
+  });
+  test('house messages are charged to the shared member notice budget (phase 6 re-audit, HH-06)', async () => {
+    for (let i = 0; i < 30; i++) {
+      await postHouseAnnouncement(owner, { householdId: HOUSE, message: `Note ${i}`, hours: 2, push: false }, new Date(NOW.getTime() + i));
+    }
+    await refused(postHouseAnnouncement(owner, { householdId: HOUSE, message: 'One more', hours: 2, push: false }, new Date(NOW.getTime() + 30)), 'rate_limited');
+    assert.equal((await house().collection('notifications').get()).size, 30);
   });
 });

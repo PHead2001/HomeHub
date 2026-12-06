@@ -11,6 +11,8 @@ import { buildNotificationDocument } from '@/lib/notifications';
 import { publicDisplayName } from '@/lib/member-directory';
 import { getMemberPermissions } from '@/lib/permissions';
 import type { HouseholdMember } from '@/lib/types';
+import { memberNoticeBudgets } from '@/lib/server/notices';
+import { checkRateBudgets } from '@/lib/server/rate-budget';
 
 /**
  * Chore swaps (CH-31) through the Admin SDK. Offering and accepting need
@@ -107,6 +109,11 @@ export async function offerSwapAs(
     // A cap on open offers, so nobody can flood a housemate's notifications.
     const open = openSwapOffers(pending.docs.map(doc => ({ status: 'pending' as const, expiresAt: String(doc.get('expiresAt') ?? '') })), now.toISOString()).length;
     if (open >= MAX_PENDING_SWAPS) return { status: 'refused', refused: 'too-many' };
+    // Phase 6 re-audit (HH-06): the offer's notice is charged to the shared member budgets, so
+    // offering and withdrawing over and over can't flood anyone.
+    const budget = await checkRateBudgets(tx, db, memberNoticeBudgets(householdId, caller.uid, toUid), nowMs);
+    if (!budget.ok) return { status: 'refused', refused: 'rate-limited' };
+    budget.record();
     const offerRef = house.collection('chore-swaps').doc();
     const fromName = nameOf(members.snap(caller.uid));
     const fromTask = String(mine.get('task') ?? '');
@@ -149,9 +156,16 @@ export async function answerSwapAs(
       tx.update(offerRef, { status: 'cancelled', answeredAt });
       return { status: 'cancelled' };
     }
+    // Phase 6 re-audit (HH-06): the answer's notice to the offerer is charged to the shared
+    // member budgets too; over budget, the answer still counts, without a notice.
+    const noticeBudget = () => checkRateBudgets(tx, db, memberNoticeBudgets(householdId, caller.uid, offer.fromUid), now.getTime());
     if (answer === 'decline') {
+      const budget = await noticeBudget();
       tx.update(offerRef, { status: 'declined', answeredAt });
-      notify(tx, house, householdId, offer.fromUid, 'Swap declined', `${callerName} kept ${offer.toTask}. You still have ${offer.fromTask}.`, offerId, 'declined');
+      if (budget.ok) {
+        budget.record();
+        notify(tx, house, householdId, offer.fromUid, 'Swap declined', `${callerName} kept ${offer.toTask}. You still have ${offer.fromTask}.`, offerId, 'declined');
+      }
       return { status: 'declined' };
     }
     if (answeredAt > offer.expiresAt) return { status: 'refused', refused: 'expired' };
@@ -164,11 +178,15 @@ export async function answerSwapAs(
       && swapAssignee(mine.data()!, members.people) === offer.fromUid && swapAssignee(theirs.data()!, members.people) === offer.toUid
       && maySwapAsMember(members.member(offer.fromUid), nowMs) && maySwapAsMember(members.member(offer.toUid), nowMs);
     if (!intact) return { status: 'refused', refused: 'changed' };
+    const budget = await noticeBudget();
     const from = members.snap(offer.fromUid);
     tx.update(mine.ref, { assignedToUid: offer.toUid, assignedToDisplayName: callerName, assignedToEmail: FieldValue.delete() });
     tx.update(theirs.ref, { assignedToUid: offer.fromUid, assignedToDisplayName: nameOf(from), assignedToEmail: FieldValue.delete() });
     tx.update(offerRef, { status: 'accepted', answeredAt });
-    notify(tx, house, householdId, offer.fromUid, 'Swap accepted', `${callerName} does ${offer.fromTask} and you do ${offer.toTask}.`, offerId, 'accepted');
+    if (budget.ok) {
+      budget.record();
+      notify(tx, house, householdId, offer.fromUid, 'Swap accepted', `${callerName} does ${offer.fromTask} and you do ${offer.toTask}.`, offerId, 'accepted');
+    }
     return { status: 'accepted' };
   });
 }
