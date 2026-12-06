@@ -207,6 +207,29 @@ test.describe('chores wave 2', () => {
     }
   });
 
+  test('Future lists a repeating chore once, and a link to a later day still finds and highlights it (HP3-2)', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    const days = ['2026-08-03', '2026-08-05'];
+    const ids = days.map((day) => `chores-ux-series-kitchen-${day}`);
+    await Promise.all(days.map((day, index) => seedChore(ids[index], {
+      task: 'Chores UX series', templateId: 'chores-ux-series', occurrenceKey: `chores-ux-series|kitchen|${day}`, dueDate: day, originalDueDate: day,
+    })));
+    try {
+      await open(page, '/chores', 'Chore Chart');
+      await page.getByRole('button', { name: /^Future \(\d+\)$/ }).click();
+      await expect(page.locator(`[data-chore-id="${ids[0]}"]`)).toBeVisible();
+      await expect(page.locator(`[data-chore-id="${ids[1]}"]`)).toHaveCount(0);
+
+      // The calendar's "Open in Chores" link to the later day.
+      await page.goto(`/chores?room=kitchen&chore=${ids[1]}`);
+      const target = page.locator(`[data-chore-id="${ids[1]}"]`);
+      await expect(target).toBeVisible();
+      await expect(target).toHaveAttribute('data-highlight', 'true');
+    } finally {
+      await Promise.all(ids.map((id) => household.collection('chores').doc(id).delete()));
+    }
+  });
+
   test('the calendar shows today, the overdue rail and moves a chore by keyboard', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
     const id = 'chores-ux-calendar';

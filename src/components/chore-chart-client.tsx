@@ -1201,9 +1201,10 @@ export function ChoreChartClient() {
   const futureChores = filteredChores.filter(c => !c.isCompleted && choreDueKey(c) > today).sort(byDue);
   const weekAhead = addDaysToKey(today, 7);
   // HP3-2: the coming week lists a repeating chore once, at its next day (none when its
-  // day is already in To Do); Show All lists every generated day.
+  // day is already in To Do); Show All lists every generated day. A day a link points at
+  // (`?chore=`, from the calendar) always shows, so it can be found and highlighted.
   const laterDays = laterOccurrenceIds(filteredChores, today);
-  const visibleFutureChores = fullFuture ? futureChores : futureChores.filter(c => choreDueKey(c) <= weekAhead && !laterDays.has(c.id));
+  const visibleFutureChores = fullFuture ? futureChores : futureChores.filter(c => choreDueKey(c) <= weekAhead && (!laterDays.has(c.id) || c.id === highlightId));
   const recentFrom = addDaysToKey(today, -3);
   const completedChores = filteredChores
     .filter(c => c.isCompleted && completionInstant(c))
