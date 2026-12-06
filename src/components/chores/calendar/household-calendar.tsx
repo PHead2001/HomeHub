@@ -50,6 +50,7 @@ import { EventChip, type ChipMember } from './event-chip';
 import { liveGroupStatus, useLiveDocs, type LiveSpec } from './use-live-docs';
 import { useIdleReturn } from './use-idle-return';
 import { FairShareStrip } from './fair-share-strip';
+import { useChoreSettings } from '@/components/chores/use-chore-settings';
 import { AwayDialog } from './away-dialog';
 import { CalendarFeedDialog } from './calendar-feed-dialog';
 
@@ -111,6 +112,8 @@ export function HouseholdCalendar() {
   const canSkip = Boolean(permissions['chores.delete']);
   const isManager = Boolean(currentMember && (currentMember.status ?? 'active') === 'active' && (currentMember.role === 'owner' || currentMember.role === 'admin'));
   const timeZone = safeTimeZone(household?.timeZone);
+  // Points and stickers follow the household's Show leaderboard preference (CA3-3).
+  const { settings: choreSettings } = useChoreSettings(householdId);
   const weekStartsOn = readWeekStartsOn(household?.weekStartsOn);
   const weekdayNames = useMemo(() => weekdayLabels(weekStartsOn), [weekStartsOn]);
   const isPhone = useIsPhone();
@@ -812,7 +815,7 @@ export function HouseholdCalendar() {
           </aside>
 
           <div className="min-w-0 space-y-4">
-            {currentWeek && canViewChores && <FairShareStrip stats={stats} colors={colors} photos={photos} />}
+            {currentWeek && canViewChores && <FairShareStrip stats={stats} colors={colors} photos={photos} showScores={choreSettings.leaderboardEnabled} />}
             <section aria-label={view === 'day' ? title : `${view === 'week' ? 'Week' : 'Month'} of ${title}`} className="min-w-0 rounded-xl border bg-card p-3 shadow-raised md:p-4">
               <div className="mb-3 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1">

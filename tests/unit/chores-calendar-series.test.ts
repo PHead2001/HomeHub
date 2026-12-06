@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import { dailyTemplateIds, filterEvents, hiddenAsRoutine, type CalendarEvent } from '../../src/lib/chores/calendar';
 import { computeChoreStats } from '../../src/lib/chores/stats';
 import { addDaysToKey } from '../../src/lib/chores/dates';
+import { fairShareMeasures } from '../../src/components/chores/calendar/fair-share-strip';
 
 // Audit 3 CA3-2 (hide routine daily chores in the grids, never an overdue day) and
 // CA3-3 (four separate fair-share measures).
@@ -69,5 +70,16 @@ describe('fair share measures (CA3-3)', () => {
     assert.equal(alex.weekAssigned, 0, 'not due yet');
     assert.equal(alex.workloadShare, 1);
     assert.equal(stats.members.find((m) => m.uid === 'sam')!.workloadShare, 0);
+  });
+});
+
+describe('Fair share scores follow Show leaderboard (CA3-3, review on #323)', () => {
+  const member = { uid: 'alex', name: 'Alex', weekAssigned: 2, weekAssignedDone: 1, contributionShare: 0.5, workloadShare: 0.4, weekPoints: 30, stickers: 0, stickerMode: false } as unknown as Parameters<typeof fairShareMeasures>[0];
+  it('shows Points while the leaderboard is on', () => {
+    assert.deepEqual(fairShareMeasures(member, true).map(m => m.label), ['Done of theirs', 'Share of what got done', 'Share of the workload', 'Points']);
+  });
+  it('leaves Points and Stickers out while it is off, keeping the other three', () => {
+    assert.deepEqual(fairShareMeasures(member, false).map(m => m.label), ['Done of theirs', 'Share of what got done', 'Share of the workload']);
+    assert.deepEqual(fairShareMeasures({ ...member, stickerMode: true }, false).map(m => m.label), ['Done of theirs', 'Share of what got done', 'Share of the workload']);
   });
 });

@@ -11,22 +11,24 @@ import type { ChoreStats, MemberChoreStats } from '@/lib/chores/stats';
 // - household contribution: their share of what the household completed this week;
 // - estimated workload: their share of this week's assigned effort (a chore with more
 //   steps weighs more, so five big chores never look like less than ten quick ones);
-// - points earned (stickers for child accounts).
+// - points earned (stickers for child accounts), only while the household shows the
+//   leaderboard: turning it off hides scores here too.
 
 const percent = (share: number) => `${Math.round(share * 100)}%`;
 
-function measures(member: MemberChoreStats): Array<{ label: string; value: string }> {
-  return [
+export function fairShareMeasures(member: MemberChoreStats, showScores: boolean): Array<{ label: string; value: string }> {
+  const base = [
     { label: 'Done of theirs', value: member.weekAssigned > 0 ? `${member.weekAssignedDone} of ${member.weekAssigned} due so far` : 'Nothing due yet' },
     { label: 'Share of what got done', value: percent(member.contributionShare) },
     { label: 'Share of the workload', value: percent(member.workloadShare) },
-    member.stickerMode
-      ? { label: 'Stickers', value: String(member.stickers) }
-      : { label: 'Points', value: String(member.weekPoints) },
   ];
+  if (!showScores) return base;
+  return [...base, member.stickerMode
+    ? { label: 'Stickers', value: String(member.stickers) }
+    : { label: 'Points', value: String(member.weekPoints) }];
 }
 
-export function FairShareStrip({ stats, colors, photos }: { stats: ChoreStats; colors: Map<string, MemberColor>; photos: Map<string, string | null | undefined> }) {
+export function FairShareStrip({ stats, colors, photos, showScores }: { stats: ChoreStats; colors: Map<string, MemberColor>; photos: Map<string, string | null | undefined>; showScores: boolean }) {
   const shown = stats.members.filter(member => member.weekAssigned > 0 || member.weekCompleted > 0 || member.weekEffort > 0);
   if (shown.length === 0) return null;
   return (
@@ -39,7 +41,7 @@ export function FairShareStrip({ stats, colors, photos }: { stats: ChoreStats; c
             <div className="min-w-0 flex-1">
               <p className="font-medium [overflow-wrap:anywhere]">{member.name}</p>
               <dl className="grid grid-cols-[auto_1fr] gap-x-2 text-xs">
-                {measures(member).map(measure => (
+                {fairShareMeasures(member, showScores).map(measure => (
                   <div key={measure.label} className="contents">
                     <dt className="text-muted-foreground">{measure.label}</dt>
                     <dd className="text-foreground">{measure.value}</dd>
