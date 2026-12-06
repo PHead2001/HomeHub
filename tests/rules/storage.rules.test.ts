@@ -176,12 +176,14 @@ describe('avatars', () => {
     await assertFails(uploadBytes(ref(storageFor(users.member), `users/${users.member.email}/avatars/doc.pdf`), pdf, { contentType: 'application/pdf' }));
   });
 
-  test('avatars under the account ID: only that account writes; signed-in people read; same limits', async () => {
+  test('avatars under the account ID: only that account writes and reads (HH-11); same limits', async () => {
     const own = (name: string) => ref(storageFor(users.member), `users/${users.member.uid}/avatars/${name}`);
     await assertSucceeds(uploadBytes(own('me.png'), png, image));
     await assertSucceeds(uploadBytes(own('me.png'), png, { contentType: 'image/webp' }));
-    await assertSucceeds(getBytes(ref(storageFor(users.owner), `users/${users.member.uid}/avatars/me.png`)));
-    await assertSucceeds(getBytes(ref(storageFor(users.stranger), `users/${users.member.uid}/avatars/me.png`)));
+    await assertSucceeds(getBytes(own('me.png')));
+    // Housemates show the link on the member record; reading the file would mint a new one.
+    await assertFails(getBytes(ref(storageFor(users.owner), `users/${users.member.uid}/avatars/me.png`)));
+    await assertFails(getBytes(ref(storageFor(users.stranger), `users/${users.member.uid}/avatars/me.png`)));
     await assertFails(getBytes(ref(environment.unauthenticatedContext().storage(), `users/${users.member.uid}/avatars/me.png`)));
     await assertFails(uploadBytes(ref(storageFor(users.owner), `users/${users.member.uid}/avatars/spoof.png`), png, image));
     await assertFails(uploadBytes(own('doc.pdf'), pdf, { contentType: 'application/pdf' }));
@@ -191,12 +193,13 @@ describe('avatars', () => {
     await assertSucceeds(deleteObject(own('me.png')));
   });
 
-  test('older photos under the email stay readable and their owner may delete them', async () => {
+  test('older photos under the email: only their owner reads or deletes them', async () => {
     await environment.withSecurityRulesDisabled(async context => {
       await uploadBytes(ref(context.storage(), `users/${users.member.email}/avatars/old.png`), png, image);
     });
     const legacy = ref(storageFor(users.member), `users/${users.member.email}/avatars/old.png`);
-    await assertSucceeds(getBytes(ref(storageFor(users.guest), `users/${users.member.email}/avatars/old.png`)));
+    await assertSucceeds(getBytes(legacy));
+    await assertFails(getBytes(ref(storageFor(users.guest), `users/${users.member.email}/avatars/old.png`)));
     await assertFails(uploadBytes(legacy, png, image));
     await assertFails(deleteObject(ref(storageFor(users.guest), `users/${users.member.email}/avatars/old.png`)));
     await assertSucceeds(deleteObject(legacy));
