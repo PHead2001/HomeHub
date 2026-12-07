@@ -7,7 +7,7 @@ import {
   autoMergeTarget, libraryCandidates, matchProducts, pantryCandidates, shoppingCandidates, type ProductCandidate,
 } from '../../src/lib/products/matching';
 import {
-  choiceQuestion, choicesToAsk, firstSuggestion, forList, mergePreview, neededSuggestion, pantryLine, requestedLine, typingLine,
+  choiceQuestion, choicesToAsk, firstSuggestion, sameDraft, forList, mergePreview, neededSuggestion, pantryLine, requestedLine, typingLine,
 } from '../../src/lib/products/suggestion';
 import { findMergeTarget, mergeTargetFor } from '../../src/lib/shopping/items';
 import { readPantryBatch } from '../../src/lib/shopping/pantry-batches';
@@ -245,6 +245,26 @@ describe('the shopping merge uses the service (SH3-4)', () => {
       const source = readFileSync(join(root, 'src', 'lib', 'products', file), 'utf8');
       assert.doesNotMatch(source, /from ['"](?:firebase|@\/lib\/firebase|@\/ai|@\/lib\/shopping)/, `${file} stays pure`);
     }
+  });
+});
+
+describe('a question belongs to the draft it was asked about (SH3-4)', () => {
+  test('any edit to the name, quantity or category makes the answer stale', () => {
+    const asked = { name: 'Milk', quantity: 1, category: '' };
+    assert.equal(sameDraft(asked, { name: ' milk ', quantity: '1', category: '' }), true, 'spacing, case and a string quantity are the same draft');
+    assert.equal(sameDraft(asked, { name: 'Milk', quantity: 3, category: '' }), false, 'quantity 1 -> 3');
+    assert.equal(sameDraft(asked, { name: 'Milk', quantity: 1, category: 'Dairy' }), false, 'category chosen');
+    assert.equal(sameDraft(asked, { name: 'Oat milk', quantity: 1, category: '' }), false, 'renamed');
+    assert.equal(sameDraft({ name: 'Milk', quantity: 1 }, { name: 'Milk', quantity: 1, category: undefined }), true);
+  });
+
+  test('Add Item answers only the current, unchanged draft; never the values captured when asking', () => {
+    const source = readFileSync(join(__dirname, '..', '..', 'src', 'components', 'shopping-list-client.tsx'), 'utf8');
+    assert.match(source, /onIncrease=\{\(\) => answerDialogChoice\(/);
+    assert.match(source, /onAddNew=\{\(\) => answerDialogChoice\(null\)\}/);
+    assert.match(source, /if \(!sameDraft\(asked\.values, current\)\) \{\s*setDialogChoice\(null\);\s*return;/);
+    assert.match(source, /dialogChoice && sameDraft\(dialogChoice\.values, \{ name: typedName, quantity: currentQuantity, category: typedCategory \}\)/);
+    assert.doesNotMatch(source, /onAddItemSubmit\(dialogChoice\.values/);
   });
 });
 

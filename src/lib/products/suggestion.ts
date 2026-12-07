@@ -125,6 +125,22 @@ export function choicesToAsk<E extends { name: string; mergeTargetId?: string | 
   return out;
 }
 
+/**
+ * Whether a form draft is still the one a question was asked about (SH3-4): the
+ * same name (case and spacing aside), quantity and category. Any edit while the
+ * question is open makes the answer stale, so it is dropped and the member
+ * submits the current draft again (which asks again if it still needs to).
+ */
+export function sameDraft(
+  asked: { name: string; quantity: number | string; category?: string | null },
+  current: { name?: string | null; quantity?: number | string | null; category?: string | null },
+): boolean {
+  const key = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+  return key(asked.name) === key(current.name)
+    && Number(asked.quantity) === Number(current.quantity)
+    && (asked.category ?? '') === (current.category ?? '');
+}
+
 /** The question for one entry: "Milk: Whole milk is already on the list." */
 export function choiceQuestion(entryName: string, match: ProductMatch): string {
   return match.kind === 'exact' && !match.sizesAgree

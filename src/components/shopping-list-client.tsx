@@ -107,7 +107,7 @@ import { QuickAddBar, type QuickAddOutcome } from './shopping/quick-add-bar';
 import { ProductChoice } from './shopping/product-choice';
 import { pantryCandidates, shoppingCandidates, type ProductCandidate } from '@/lib/products/matching';
 import { readPantryBatch } from '@/lib/shopping/pantry-batches';
-import { choicesToAsk, neededSuggestion, typingLine, type PendingChoice } from '@/lib/products/suggestion';
+import { choicesToAsk, neededSuggestion, sameDraft, typingLine, type PendingChoice } from '@/lib/products/suggestion';
 import { TripReceiptDialog } from './shopping/trip-receipt-dialog';
 import { useTripFlow } from './shopping/use-trip-flow';
 import { useInPageMorph } from './shopping/use-in-page-morph';
@@ -638,6 +638,7 @@ export function ShoppingListClient({
   const { watch, setValue, getValues } = form;
   const currentQuantity = watch('quantity');
   const typedName = watch('name');
+  const typedCategory = watch('category');
   // An Add Item submission that only resembles a needed item, waiting for the member's answer (SH3-4).
   const [dialogChoice, setDialogChoice] = useState<{
     values: z.infer<typeof itemSchema>;
@@ -820,6 +821,23 @@ export function ShoppingListClient({
     } finally {
       if (!keepGuard) guard.end(submissionId);
     }
+  };
+
+  /**
+   * Answers the open Add Item question with the draft as it is now (SH3-4). A draft
+   * edited since the question (name, quantity or category) never submits the old
+   * values: the question is dropped and the member presses Add again.
+   */
+  const answerDialogChoice = (mergeTargetId: string | null) => {
+    const asked = dialogChoice;
+    if (!asked) return;
+    const current = getValues();
+    if (!sameDraft(asked.values, current)) {
+      setDialogChoice(null);
+      return;
+    }
+    // Unchanged, so the validated values asked about are the draft's own.
+    void onAddItemSubmit(asked.values, { ...asked.extras, mergeTargetId });
   };
 
   // Saved entries are reported; failed ones go back into the field with an inline
@@ -1708,15 +1726,16 @@ export function ShoppingListClient({
                                     </FormItem>
                                   )}
                                 />
-                                {dialogChoice && normalizeItemName(typedName ?? '') === normalizeItemName(dialogChoice.values.name) && (
+                                {/* Only while the draft is still the one asked about: an edited name, quantity or category drops the question (SH3-4). */}
+                                {dialogChoice && sameDraft(dialogChoice.values, { name: typedName, quantity: currentQuantity, category: typedCategory }) && (
                                   <ProductChoice
                                     entryName={dialogChoice.choice.entry.name}
                                     quantity={dialogChoice.choice.entry.quantity}
                                     suggestion={dialogChoice.choice.suggestion}
                                     focusQuestion
                                     disabled={dialogStatus !== null}
-                                    onIncrease={() => void onAddItemSubmit(dialogChoice.values, { ...dialogChoice.extras, mergeTargetId: dialogChoice.choice.suggestion.match.candidate.id })}
-                                    onAddNew={() => void onAddItemSubmit(dialogChoice.values, { ...dialogChoice.extras, mergeTargetId: null })}
+                                    onIncrease={() => answerDialogChoice(dialogChoice.choice.suggestion.match.candidate.id)}
+                                    onAddNew={() => answerDialogChoice(null)}
                                   />
                                 )}
                                 <DialogFooter className="justify-between gap-2 sm:justify-between">

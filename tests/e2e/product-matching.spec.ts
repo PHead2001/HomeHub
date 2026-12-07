@@ -123,6 +123,28 @@ test.describe('SH3-4: product matching in the add flows', () => {
     expect(await named('Eggs')).toBe(0);
   });
 
+  test('Add Item: editing the quantity while the question is open drops it; nothing stale is saved', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await openList(page);
+    await page.getByRole('button', { name: 'Add Item' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Add Item to List' });
+    await dialog.getByLabel('Item Name').fill('milk');
+    await dialog.getByRole('button', { name: 'Add to List' }).click();
+    await expect(dialog.getByTestId('product-choice')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Increase item quantity' }).click();
+    await dialog.getByRole('button', { name: 'Increase item quantity' }).click();
+    // The draft changed (1 -> 3): the old question is gone and nothing was saved.
+    await expect(dialog.getByTestId('product-choice')).toHaveCount(0);
+    expect(await named('Milk')).toBe(0);
+    expect(await quantityOf('whole-milk')).toBe(1);
+    // Asking again with the current draft: the answer saves quantity 3.
+    await dialog.getByRole('button', { name: 'Add to List' }).click();
+    await dialog.getByTestId('product-choice').getByRole('button', { name: 'Add Milk as a new item' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(async () => (await items.where('name', '==', 'Milk').get()).docs[0]?.data().quantity).toBe(3);
+    expect(await quantityOf('whole-milk')).toBe(1);
+  });
+
   test('command palette: the needed item is the first suggestion; the preview asks for a similar name', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
     await page.clock.setFixedTime(fixedNow);
