@@ -129,11 +129,20 @@ test.describe('notifications (audit section 7)', () => {
     await expect(panel).toBeVisible();
     await expect(panel.getByRole('heading', { name: 'Notifications' })).toBeVisible();
     const box = (await panel.boundingBox())!;
-    // The whole layout width: the page keeps a stable scrollbar gutter (globals.css), which
-    // desktop Chromium draws 15 px wide; phones' overlay scrollbars take no width.
-    const layoutWidth = await page.evaluate(() => document.documentElement.clientWidth);
+    // As wide as anything fixed to both edges can be: the page keeps a stable scrollbar
+    // gutter (globals.css), which desktop Chromium draws 15 px wide while a dialog is open;
+    // phones' overlay scrollbars take no width. A fixed probe measures that span.
+    const fixedWidth = await page.evaluate(() => {
+      const probe = document.createElement('div');
+      probe.style.cssText = 'position:fixed;left:0;right:0;top:0;height:1px;pointer-events:none';
+      document.body.appendChild(probe);
+      const width = probe.getBoundingClientRect().width;
+      probe.remove();
+      return width;
+    });
+    expect(fixedWidth).toBeGreaterThanOrEqual(370);
     expect(box.x).toBeLessThanOrEqual(1);
-    expect(box.width).toBeGreaterThanOrEqual(layoutWidth - 1);
+    expect(box.width).toBeGreaterThanOrEqual(fixedWidth - 1);
     expect(box.height).toBeGreaterThanOrEqual(800);
     // Every group heading has its first item on screen; nothing ends at a bare heading.
     await expect(panel.getByRole('link', { name: new RegExp(title) })).toBeInViewport();
