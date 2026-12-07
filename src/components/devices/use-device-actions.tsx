@@ -177,7 +177,7 @@ const SENDERS: Partial<Record<DeviceCapability, (base: Base, intent: Readonly<Re
   'pantry.restock': (base, intent) => (intent.card === true
     ? putInPantryFromTabletAction({ ...(intentFields(intent) as unknown as CardPutInput), ...base })
     : restockPantryItemFromTabletAction({ ...base, barcode: String(intent.barcode ?? ''), name: String(intent.name ?? '') })),
-  // A correction to a saved library product (SH3-22, PIN level); no tablet screen offers it yet.
+  // A correction to a saved library product (SH3-22, PIN level), sent by the scan card after its action.
   'library.update': (base, intent) => updateLibraryProductFromTabletAction({ ...(intentFields(intent) as unknown as LibraryCorrection), ...base }),
   'pantry.restock.undo': (base) => undoPantryRestockFromTabletAction(base),
 };

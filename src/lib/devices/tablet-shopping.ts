@@ -66,6 +66,12 @@ export function kitchenListChoice({ lists, pickedId, defaultListId, defaultKnown
 /** One item as the kitchen view reads it (the fields its rows, groups and the activity line use). */
 export type KitchenItem = Pick<ShoppingListItem, 'id' | 'name' | 'quantity' | 'category' | 'status' | 'addedByUid' | 'purchasedByUid' | 'purchasedAt' | 'purchaseOpId'> & {
   createdAt: unknown;
+  /** For the scan card's SH3-4 matcher: the item's barcode and package size, when it has them. */
+  barcode?: string;
+  size?: number;
+  sizeUnit?: string;
+  /** Containers in one package ("3 × 150 g", SH3-22). */
+  packCount?: number;
   /** The tick was made on a wall tablet (its purchase attribution is bound to this purchase). */
   tickedOnTablet: boolean;
 };
@@ -85,6 +91,8 @@ export const kitchenItems = (docs: ReadonlyArray<{ id: string } & Record<string,
     purchasedAt: doc.purchasedAt,
     purchaseOpId,
     tickedOnTablet: Boolean(purchaseOpId && deviceTick && deviceTick.purchaseOpId === purchaseOpId),
+    ...(typeof doc.barcode === 'string' && doc.barcode ? { barcode: doc.barcode } : {}),
+    ...(typeof doc.size === 'number' && Number.isFinite(doc.size) && doc.size > 0 ? { size: doc.size, ...(typeof doc.sizeUnit === 'string' ? { sizeUnit: doc.sizeUnit } : {}), ...(typeof doc.packCount === 'number' ? { packCount: doc.packCount } : {}) } : {}),
   };
 });
 
