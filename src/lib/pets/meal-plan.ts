@@ -696,14 +696,22 @@ function dayMarkLabel(weekday: string, state: DayMark['state'], fed: number, pla
 }
 
 /**
- * The pet has confirmed meal times that start after `day` and no record of any
- * plan before them (a pet created with meal times): nothing was expected then.
- * The legacy target is not used for such a day, since it was synced from the
- * current plan and says nothing about the days before it (PE3-2).
+ * No goal applied on `day`: the pet has confirmed meal times that start after
+ * it, and the history either holds nothing (a pet created with meal times
+ * before creation recorded its start) or records no target for that day (the
+ * no-goal entry a new pet with meal times gets, `newPetData`, or a legacy
+ * schedule without a count). That entry stays first through later edits, so
+ * editing today's meal times never sets a goal for the days before the first
+ * plan (PE3-2). The legacy target is not used for such a day, since it was
+ * synced from the current plan and says nothing about earlier days.
  */
 function beforeAnyPlan(pet: PlanSource, day: string): boolean {
   const current = readMealPlan(pet);
-  return Boolean(current && day < current.effectiveFrom && readMealPlanHistory(pet).length === 0);
+  if (!current || day >= current.effectiveFrom) return false;
+  const history = readMealPlanHistory(pet);
+  if (history.length === 0) return true;
+  const entry = history.find((candidate) => day < candidate.until);
+  return Boolean(entry && !entry.slots && !entry.perDay && !entry.nonDaily);
 }
 
 /** Days between two household days (for the strip's tests and history). */

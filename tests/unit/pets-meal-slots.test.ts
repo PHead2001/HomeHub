@@ -29,6 +29,7 @@ import { feedConfirmOf, planFeed, type FeedSnapshot } from '../../src/lib/pets/f
 import { feedAgainPrompt, type FeedingStateView } from '../../src/lib/pets/feed-decision';
 import type { MealSlot, PetProfile } from '../../src/lib/pets/types';
 import { auditPetMealPlan, MEAL_PLAN_AUDIT_NEEDS } from '../../src/lib/pets/meal-plan-audit';
+import { newPetData } from '../../src/lib/pets/profile-transaction';
 
 const CHI = 'America/Chicago';
 /** A Chicago wall-clock time in November 2026 (CST, UTC-6). */
@@ -509,6 +510,26 @@ describe('schedule history: past days use the plan in force that day (PE-22g, PE
     assert.equal(byDay['2026-11-11'].state, 'untracked');
     assert.equal(byDay['2026-11-12'].state, 'partial');
     assert.equal(byDay['2026-11-13'].state, 'not-logged');
+  });
+
+  it('editing the meal times of a pet created with them keeps the days before its first plan without a goal (PE3-2, Codex on #325)', () => {
+    // Added with meal times on Thursday Nov 12 (Chicago), with a feeding backdated to Monday.
+    const fields = { name: 'Biscuit', type: 'Dog', dataAiHint: 'dog', foodSchedule: '', feedingsPerDay: null, portionAmount: null, portionUnit: null, slots: [BREAKFAST, DINNER], vetName: null, vetClinic: null, vetPhone: null, weightUnit: null };
+    const data = newPetData(fields, '', { uid: 'sam', name: 'Sam', timeZone: CHI }, nov(12, '12:00'));
+    assert.deepEqual(data.mealPlanHistory, [{ until: '2026-11-12', perDay: null }], 'the new pet records that no goal applied before its first plan');
+    const created: Pet = { foodSchedule: '', feedingsPerDay: 2, mealPlan: { slots: [BREAKFAST, DINNER], effectiveFrom: '2026-11-12' }, mealPlanHistory: data.mealPlanHistory as Pet['mealPlanHistory'] };
+    const logs = [feeding('old', nov(9, '08:00')), feeding('a', nov(12, '07:00'), { slotId: 'breakfast' })];
+    const states = (pet: Pet) => Object.fromEntries(feedingWeek(pet, logs, nov(14, '12:00'), CHI, { complete: true }).map((mark) => [mark.day, mark.state]));
+    const before = states(created);
+    // The meal times change on Saturday Nov 14: the original slots go to the history after the no-goal entry.
+    const edit = confirmMealPlan(created, [BREAKFAST], '2026-11-14')!;
+    assert.deepEqual(edit.mealPlanHistory, [{ until: '2026-11-12', perDay: null }, { until: '2026-11-14', slots: [BREAKFAST, DINNER] }]);
+    const after = states({ ...created, mealPlan: edit.mealPlan, mealPlanHistory: edit.mealPlanHistory, feedingsPerDay: 1 });
+    for (const day of ['2026-11-08', '2026-11-09', '2026-11-10', '2026-11-11', '2026-11-12', '2026-11-13']) {
+      assert.equal(after[day], before[day], `${day} is judged the same after the edit`);
+    }
+    assert.deepEqual([after['2026-11-09'], after['2026-11-10'], after['2026-11-11']], ['fed', 'untracked', 'untracked']);
+    assert.equal(after['2026-11-13'], 'not-logged', 'the original plan still judges its own days');
   });
 
   it('confirming keeps the plan that applied before, and a same-day edit adds no entry', () => {
