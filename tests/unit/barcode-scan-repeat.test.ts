@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { AFTER_CLOSE_MS, cardClosed, cardOpened, decideScan, NO_CARD } from '../../src/lib/barcode/scan-repeat';
+import { readFileSync } from 'node:fs';
+import { AFTER_CLOSE_MS, cardClosed, cardOpened, decideScan, morePending, NO_CARD, pendingFor } from '../../src/lib/barcode/scan-repeat';
 
 const MILK = '0008500002012';
 const BREAD = '0008500002029';
@@ -37,5 +38,28 @@ describe('scan card repeat policy (BL3-1, SH3-22)', () => {
 
   test('closing without an open card changes nothing', () => {
     assert.equal(cardClosed(NO_CARD, 5), NO_CARD);
+  });
+});
+
+describe('deliberate repeats before the card is up, kept per product (BL3-1)', () => {
+  test('counted for their product only; another product starts again', () => {
+    let pending = morePending(null, 'A');
+    pending = morePending(pending, 'A');
+    assert.equal(pendingFor(pending, 'A'), 2);
+    assert.equal(pendingFor(pending, 'B'), 0, 'never handed to the next product');
+    pending = morePending(pending, 'B');
+    assert.deepEqual(pending, { code: 'B', count: 1 });
+    assert.equal(pendingFor(null, 'A'), 0);
+  });
+
+  test('the scan station sends a typed repeat during a cardless Used up as one more Used up, and keeps none for the next card', () => {
+    const source = readFileSync('src/components/barcode/kitchen-scan-station.tsx', 'utf8');
+    assert.doesNotMatch(source, /extra\.current/);
+    assert.match(source, /for \(let more = takeMore\(key\); more > 0; more = takeMore\(key\)\)/);
+    assert.match(source, /const more = takeMore\(code\);/);
+    assert.match(source, /pendingMore\.current = null;\n\s*repeat\.current = cardClosed/);
+    // The photo goes with its own card only.
+    assert.doesNotMatch(source, /const picked = photoFile/);
+    assert.match(source, /await cardPhoto\.forCard\(photoCard\)/);
   });
 });

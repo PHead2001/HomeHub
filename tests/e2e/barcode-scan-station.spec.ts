@@ -143,6 +143,38 @@ test.describe('kitchen scan station', () => {
     await expect(page.getByText(`Which list for ${NAME}?`)).toHaveCount(0);
   });
 
+  test('a typed repeat during a Used up is one more Used up; it never adds to the next product\'s card (BL3-1)', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await openStation(page, 'restock');
+    // Three of the library product: two deliberate repeats on its card.
+    await scan(page, CODE);
+    await expect(card(page)).toBeVisible();
+    await scan(page, CODE);
+    await scan(page, CODE);
+    await expect(page.getByTestId('scan-card-quantity')).toHaveText('3');
+    await page.getByTestId('scan-card-pantry').click();
+    await expect.poll(() => packagesOf(CODE, CODE_ID), { timeout: 10_000 }).toEqual([3]);
+
+    // Used up, with the server slow to answer: the second typed scan arrives while the first is sent.
+    await page.getByRole('radio', { name: 'Used up' }).click();
+    const stationPosts = (url: URL) => url.pathname === '/library/scan';
+    await page.route(stationPosts, async (route) => {
+      if (route.request().method() === 'POST') await new Promise((resolve) => setTimeout(resolve, 1_500));
+      await route.continue();
+    });
+    await scan(page, CODE);
+    await scan(page, CODE);
+    await expect.poll(() => packagesOf(CODE, CODE_ID), { timeout: 15_000 }).toEqual([1]);
+    await expect(page.getByTestId('scan-station-line')).toContainText(`Used one ${NAME}. 1 left.`);
+    await page.unroute(stationPosts);
+
+    // The next product's card starts at one.
+    await page.getByRole('radio', { name: 'Restock' }).click();
+    await scan(page, MILK);
+    await expect(page.getByTestId('scan-card-name')).toHaveValue(MILK_NAME);
+    await expect(page.getByTestId('scan-card-quantity')).toHaveText('1');
+  });
+
   test('Undo of a card action and of a Used up is the server\'s, by the opId (EH-23)', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
     await openStation(page, 'restock');

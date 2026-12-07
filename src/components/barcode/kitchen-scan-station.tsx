@@ -18,7 +18,8 @@ import { chooseList, type ListTarget } from '@/lib/barcode/product-stock';
 import { normalizeGtin } from '@/lib/barcode/gtin';
 import { buildProductCard } from '@/lib/barcode/product-card';
 import { cardCorrection, cardDraft, highlightedAction, listInput, listMatch, oneMore, pendingSortItems, putInput, readLastShelf, rememberLastShelf, withLateSort, type ScanCardDraft } from '@/lib/barcode/scan-card';
-import { cardClosed, cardOpened, decideScan, NO_CARD, type RepeatState } from '@/lib/barcode/scan-repeat';
+import { cardClosed, cardOpened, decideScan, morePending, NO_CARD, pendingFor, type PendingMore, type RepeatState } from '@/lib/barcode/scan-repeat';
+import { createCardPhoto, NO_CARD_PHOTO, type CardPhotoState } from '@/lib/barcode/card-photo';
 import { uploadLibraryPhoto } from '@/lib/barcode/library-photo-upload';
 import { downscaleErrorCopy, downscaleImage, PRODUCT_PHOTO_MAX_BYTES } from '@/lib/images/downscale';
 import { shoppingCandidates } from '@/lib/products/matching';
@@ -118,14 +119,23 @@ export function KitchenScanStation() {
   // The scan card (SH3-22): the product a scan identified, checked and sent with one tap.
   const [card, setCard] = useState<{ draft: ScanCardDraft; note: string | null } | null>(null);
   const [cardBusy, setCardBusy] = useState(false);
-  const [photoFile, setPhotoFile] = useState<File | null>(null);
-  const [photoError, setPhotoError] = useState<string | null>(null);
+  // The card's optional photo, scoped to its card (`createCardPhoto`): a photo still being shrunk
+  // goes with its card's action, and never onto the next card.
+  const [photoState, setPhotoState] = useState<CardPhotoState>(NO_CARD_PHOTO);
+  const cardPhoto = useMemo(() => createCardPhoto(setPhotoState), []);
   // Which camera reads open a card (`decideScan`): one card per product in view, a typed second
   // scan of it is one more, another product waits for this card to close.
   const repeat = useRef<RepeatState>(NO_CARD);
   const waitingCodes = useRef<Array<{ code: string; source: ScanSource }>>([]);
-  // A typed second scan that came while the card was still being looked up.
-  const extra = useRef(0);
+  // Deliberate second scans of the product being handled before its card is up, or while its
+  // cardless Used up is sent: kept for that product only (`morePending`).
+  const pendingMore = useRef<PendingMore>(null);
+  const cardShown = useRef(false);
+  const takeMore = useCallback((code: string) => {
+    const count = pendingFor(pendingMore.current, code);
+    pendingMore.current = null;
+    return count;
+  }, []);
   // The scan handler, for a product that waited while a card was open (set once it exists, below).
   const handleScanRef = useRef<(code: string, source: ScanSource) => void>(() => undefined);
   const [askAdd, setAskAdd] = useState<string | null>(null);
@@ -277,23 +287,24 @@ export function KitchenScanStation() {
   // whatever this one's answer still takes), and the next product that waited opens.
   const closeCard = useCallback(() => {
     repeat.current = cardClosed(repeat.current, Date.now());
+    cardShown.current = false;
+    cardPhoto.next();
     setCard(null);
     setCardBusy(false);
-    setPhotoFile(null);
-    setPhotoError(null);
     drainWaiting();
-  }, [drainWaiting]);
+  }, [drainWaiting, cardPhoto]);
 
-  const openCard = useCallback((draft: ScanCardDraft, note: string | null) => {
-    const more = extra.current;
-    extra.current = 0;
+  const openCard = useCallback((draft: ScanCardDraft, note: string | null, code: string) => {
+    const more = takeMore(code);
+    cardShown.current = true;
+    cardPhoto.next();
     let next = draft;
     for (let i = 0; i < more; i += 1) next = oneMore(next);
     setCard({ draft: next, note });
     // BL3-1: the opt-in sound and buzz say the scan was read and the card is up (once: not again
     // when its action is confirmed).
     playFeedback('add');
-  }, []);
+  }, [takeMore, cardPhoto]);
 
   const handleOne = useCallback(async (barcode: string) => {
     if (!householdId || !canEdit) return;
@@ -331,6 +342,10 @@ export function KitchenScanStation() {
       if (mode === 'used' && found?.source === 'household') {
         const product = { barcode: found.libraryItem?.id ?? key, name: found.name, libraryId: found.libraryItem?.id ?? null };
         await apply(product, 'used');
+        // A deliberate repeat typed while it was sent is one more Used up each, never a card's quantity.
+        for (let more = takeMore(key); more > 0; more = takeMore(key)) {
+          for (let i = 0; i < more; i += 1) await apply(product, 'used');
+        }
         return;
       }
       const prefill = buildProductCard({
@@ -342,7 +357,7 @@ export function KitchenScanStation() {
       const note = lookupFailed
         ? 'Open Food Facts could not answer: name it yourself.'
         : found ? null : 'Nobody knows this barcode yet: give it a name.';
-      openCard(cardDraft(prefill, { lastShelf }), note);
+      openCard(cardDraft(prefill, { lastShelf }), note, key);
       opened = true;
       setLine(null);
     } catch (error) {
@@ -350,24 +365,24 @@ export function KitchenScanStation() {
     } finally {
       // Not opened (Used up, or a failure): the scan is done, back to scanning, and the next waits no more.
       if (!opened) {
+        // Nothing is left pending for a product whose scan is over.
+        pendingMore.current = null;
         repeat.current = cardClosed(repeat.current, Date.now());
         drainWaiting();
       }
       setBusy(false);
     }
-  }, [householdId, canEdit, library, apply, mode, toastError, aisles, openCard, drainWaiting]);
+  }, [householdId, canEdit, library, apply, mode, toastError, aisles, openCard, drainWaiting, takeMore]);
 
   const handleScan = useCallback((barcode: string, source: ScanSource = 'typed') => {
     const key = scanKey(barcode);
     const decision = decideScan(repeat.current, { code: key, source, now: Date.now() });
     if (decision === 'ignore') return;
     if (decision === 'more') {
-      // A deliberate second scan of the product on the card: one more (the card may still be loading).
-      setCard((current) => {
-        if (current) return { ...current, draft: oneMore(current.draft) };
-        extra.current += 1;
-        return current;
-      });
+      // A deliberate second scan of the product on the card: one more. Before its card is up (or
+      // during its cardless Used up) it is kept for that product.
+      if (cardShown.current) setCard((current) => (current ? { ...current, draft: oneMore(current.draft) } : current));
+      else pendingMore.current = morePending(pendingMore.current, key);
       return;
     }
     if (decision === 'wait') {
@@ -381,19 +396,10 @@ export function KitchenScanStation() {
 
   // The optional photo of a product without one (SH3-23): shrunk on the device, uploaded with the
   // Library page's path when the card's action is sent; a failed upload sends the action without it.
-  const pickPhoto = useCallback(async (picked: File | null) => {
-    setPhotoError(null);
-    if (!picked) {
-      setPhotoFile(null);
-      return;
-    }
-    const result = await downscaleImage(picked, { maxBytes: PRODUCT_PHOTO_MAX_BYTES });
-    if (!result.ok) {
-      setPhotoError(downscaleErrorCopy(result.reason));
-      return;
-    }
-    setPhotoFile(result.file);
-  }, []);
+  const pickPhoto = useCallback((picked: File | null) => cardPhoto.pick(picked, async (chosen) => {
+    const result = await downscaleImage(chosen, { maxBytes: PRODUCT_PHOTO_MAX_BYTES });
+    return result.ok ? { ok: true as const, file: result.file } : { ok: false as const, error: downscaleErrorCopy(result.reason) };
+  }), [cardPhoto]);
   const uploadedPhoto = useCallback(async (draft: ScanCardDraft, picked: File | null) => {
     if (!picked || !householdId || !draft.remember || draft.source === 'library') return null;
     if (isBrowserOffline()) {
@@ -422,10 +428,10 @@ export function KitchenScanStation() {
     const { draft } = card;
     setCardBusy(true);
     let closed = false;
-    const picked = photoFile;
+    const photoCard = cardPhoto.current();
     try {
       rememberLastShelf(browserStorage(), draft.shelf);
-      const photo = await uploadedPhoto(draft, picked);
+      const photo = await uploadedPhoto(draft, await cardPhoto.forCard(photoCard));
       const today = localDay(new Date(), safeTimeZone(timeZone ?? undefined));
       const input = putInput(draft, today, photo);
       sendCorrection(draft);
@@ -458,14 +464,14 @@ export function KitchenScanStation() {
       // A card already closed has handed its buttons to the next card.
       if (!closed) setCardBusy(false);
     }
-  }, [card, context, photoFile, uploadedPhoto, timeZone, sendCorrection, closeCard, sayRefused, offerUndo, toastError]);
+  }, [card, context, cardPhoto, uploadedPhoto, timeZone, sendCorrection, closeCard, sayRefused, offerUndo, toastError]);
 
   const listFromCard = useCallback(async (choice?: 'merge' | 'new', list?: ListTarget) => {
     if (!card || !context) return;
     const { draft } = card;
     setCardBusy(true);
     let closed = false;
-    const picked = photoFile;
+    const photoCard = cardPhoto.current();
     try {
       const target = await chooseList(context, list ?? destinationList ?? undefined);
       if (target.kind === 'pick') {
@@ -474,7 +480,7 @@ export function KitchenScanStation() {
       }
       setPick(null);
       if (target.created) setDestinationAttempt((value) => value + 1);
-      const photo = await uploadedPhoto(draft, picked);
+      const photo = await uploadedPhoto(draft, await cardPhoto.forCard(photoCard));
       const currentMatch = target.list.id === destinationList?.id ? listMatch(draft, candidates) : ({ kind: 'none' } as const);
       const input = withLateSort(listInput(draft, target.list.id, currentMatch, choice, photo), !isBrowserOffline());
       sendCorrection(draft);
@@ -503,7 +509,7 @@ export function KitchenScanStation() {
     } finally {
       if (!closed) setCardBusy(false);
     }
-  }, [card, context, photoFile, destinationList, uploadedPhoto, candidates, sendCorrection, closeCard, sayRefused, offerUndo, toast, toastError]);
+  }, [card, context, cardPhoto, destinationList, uploadedPhoto, candidates, sendCorrection, closeCard, sayRefused, offerUndo, toast, toastError]);
 
   if (!canEdit) {
     return <p className="rounded-xl border border-dashed p-6 text-muted-foreground">The scan station changes the pantry and the shopping list. Ask a household admin for shopping access.</p>;
@@ -625,7 +631,7 @@ export function KitchenScanStation() {
               onPantry={() => void putFromCard()}
               onList={(choice) => void listFromCard(choice)}
               onSkip={() => { setLine({ tone: 'ok', text: `Skipped ${card.draft.name.trim() || card.draft.barcode}.` }); closeCard(); }}
-              photo={{ file: photoFile, onFile: (picked) => void pickPhoto(picked), error: photoError }}
+              photo={{ file: photoState.file, onFile: (picked) => void pickPhoto(picked), error: photoState.error }}
             />
           </div>
         )}

@@ -48,6 +48,20 @@ export function decideScan(state: RepeatState, read: { code: string; source: Sca
   return 'open';
 }
 
+/**
+ * Deliberate second scans of a product that came before its card was up (the lookup still
+ * running) or while its cardless Used up was being sent. Kept per product: they belong to that
+ * product only, never to the next product's card.
+ */
+export type PendingMore = { code: string; count: number } | null;
+
+/** One more deliberate scan of `code` (a different product's pending count is dropped). */
+export const morePending = (pending: PendingMore, code: string): PendingMore =>
+  (pending && pending.code === code ? { code, count: pending.count + 1 } : { code, count: 1 });
+
+/** How many deliberate repeats of `code` are pending (0 for any other product). */
+export const pendingFor = (pending: PendingMore, code: string): number => (pending && pending.code === code ? pending.count : 0);
+
 /** A card for `code` opened. */
 export const cardOpened = (state: RepeatState, code: string): RepeatState => ({ ...state, open: code });
 
