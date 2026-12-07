@@ -17,8 +17,10 @@ import { countLibraryScan } from '@/lib/barcode/library-save';
 import { lookupErrorMiss, lookupMissCopy, type LookupMiss } from '@/lib/barcode/lookup-outcome';
 import { saveToLibraryHref } from '@/lib/barcode/library-writes';
 import { onListCopy, putOnList, restockOne, takeOneOf, undoPackageChanges, type ListTarget, type PackageDelta } from '@/lib/barcode/product-stock';
-import { readStationList, readStationMode, rememberStationList, rememberStationMode, restockLine, stationChangeConfirmed, STATION_MODES, stationModeFrom, stationProduct, usedUpLine, type StationMode, type StationProduct } from '@/lib/barcode/station';
+import { forgetStationList, readStationList, readStationMode, rememberStationList, stationDestinationGone, rememberStationMode, restockLine, stationChangeConfirmed, STATION_MODES, stationModeFrom, stationProduct, usedUpLine, type StationMode, type StationProduct } from '@/lib/barcode/station';
 import { readGroceryDestination } from '@/lib/shopping/destination-reads';
+import { eligibleGroceryLists } from '@/lib/shopping/destination';
+import { useLiveShoppingLists } from '@/lib/shopping/live';
 import { browserStorage } from '@/lib/shopping/overview';
 import { readShoppingLists } from '@/lib/shopping/pantry-batch-writes';
 import { USED_UP_UNDO_MS, packageChangeToast } from '@/lib/shopping/pantry-batches';
@@ -82,6 +84,21 @@ export function KitchenScanStation() {
       cancelled = true;
     };
   }, [householdId, canEdit, destinationAttempt]);
+  // The lists, live: a destination deleted elsewhere while the station is open is
+  // resolved again (and forgotten if it was this station's choice) before the next
+  // scan writes to it; a valid choice is never touched. Change offers the live lists.
+  const liveLists = useLiveShoppingLists(canEdit ? householdId : null);
+  const listsConfirmed = liveLists.status === 'ready' && !liveLists.fromCache;
+  const confirmedIds = useMemo(() => (listsConfirmed ? liveLists.value.map((list) => list.id) : null), [listsConfirmed, liveLists.value]);
+  const confirmedGroceries = useMemo(() => (listsConfirmed ? eligibleGroceryLists(liveLists.value) : null), [listsConfirmed, liveLists.value]);
+  const goneId = stationDestinationGone(destination?.list?.id, confirmedIds) ? destination?.list?.id ?? null : null;
+  useEffect(() => {
+    if (!goneId) return;
+    forgetStationList(browserStorage(), householdId, goneId);
+    setDestination(null);
+    setChanging(false);
+    setDestinationAttempt((value) => value + 1);
+  }, [goneId, householdId]);
   const chooseDestination = useCallback((list: ShoppingList) => {
     rememberStationList(browserStorage(), householdId, list.id);
     setDestination((current) => ({ list, lists: current?.lists ?? [list] }));
@@ -125,7 +142,9 @@ export function KitchenScanStation() {
     undoDismiss.current = handle.dismiss;
   }, [context, toast, toastError]);
 
-  const destinationList = destination?.list ?? null;
+  // A destination already known to be gone is never written to: the fresh lookup decides.
+  const destinationList = goneId ? null : destination?.list ?? null;
+  const changeLists = confirmedGroceries ?? destination?.lists ?? [];
   const addToList = useCallback(async (name: string, list?: ListTarget) => {
     if (!context) return;
     const target = list ?? destinationList ?? undefined;
@@ -246,7 +265,7 @@ export function KitchenScanStation() {
           <div className="space-y-2" data-testid="scan-station-destination">
             <p className="flex flex-wrap items-center gap-x-2 text-base">
               <span>{destination.list ? <>Adding to <span className="font-semibold">{destination.list.name}</span></> : 'Adding to a new Groceries list'}</span>
-              {destination.lists.length > 1 && (
+              {changeLists.length > 1 && (
                 <>
                   <span aria-hidden>·</span>
                   <Button variant="link" className="h-auto min-h-11 p-0 text-base" aria-expanded={changing} onClick={() => setChanging((value) => !value)}>
@@ -257,7 +276,7 @@ export function KitchenScanStation() {
             </p>
             {changing && (
               <div role="radiogroup" aria-label="Where Add to list sends items" className="grid gap-2">
-                {destination.lists.map((list) => (
+                {changeLists.map((list) => (
                   <button
                     key={list.id}
                     type="button"

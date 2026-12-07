@@ -1019,7 +1019,8 @@ export function PantryInventoryClient({
    * SH-6 / SH-29b: puts a product on a Grocery list through the Shopping list's
    * merge path, so an item already needed there gets one more instead of a
    * duplicate. One Grocery list: straight to it. Several: the picker, opened on
-   * the list last used here, else the default. None: a new "Groceries" list.
+   * the shared destination (SH3-15). None: a new "Groceries" list. Every await is
+   * followed by the request check, so a tab left meanwhile never reopens it.
    */
   const putOnList = useCallback(async (name: string) => {
     if (!householdId) return;
@@ -1030,6 +1031,8 @@ export function PantryInventoryClient({
       // The tab was hidden while the lists loaded: drop the request.
       if (request !== addToListRequestRef.current) return;
       const choice = await readGroceryListChoice(householdId, lists);
+      // Hidden again while the default and the lists' use were read: drop it too.
+      if (request !== addToListRequestRef.current) return;
       if (choice.kind === 'pick') {
         setListPick({ name, lists: choice.lists, preselectId: choice.preselectId });
         return;

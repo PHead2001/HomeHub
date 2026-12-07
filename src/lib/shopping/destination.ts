@@ -54,12 +54,20 @@ function mostRecent<T extends DestinationList>(lists: readonly T[], activity: Re
   return recent;
 }
 
-type ActivityFields = { createdAt?: unknown; purchasedAt?: unknown; editedAt?: unknown; restoredAt?: unknown };
+/**
+ * The item fields whose latest value says when a list was last used: added,
+ * ticked, edited, restored by Undo. The live listeners read them from every item;
+ * `readListActivity` queries the newest item by each, so both see the same use.
+ */
+export const ITEM_ACTIVITY_FIELDS = ['createdAt', 'purchasedAt', 'editedAt', 'restoredAt'] as const;
+
+type ActivityFields = Partial<Record<(typeof ITEM_ACTIVITY_FIELDS)[number], unknown>>;
 
 /** The latest moment an item was added, ticked, edited or restored (ms), or null when none is known. */
 export function itemActivityMillis(item: ActivityFields): number | null {
   let latest: number | null = null;
-  for (const value of [item.createdAt, item.purchasedAt, item.editedAt, item.restoredAt]) {
+  for (const field of ITEM_ACTIVITY_FIELDS) {
+    const value = item[field];
     const at = toMillis(value);
     if (at !== null && (latest === null || at > latest)) latest = at;
   }

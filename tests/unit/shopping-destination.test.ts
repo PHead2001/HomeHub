@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { eligibleGroceryLists, itemActivityMillis, listActivityMillis, resolveGroceryDestination, resolveListDestination } from '../../src/lib/shopping/destination';
+import { eligibleGroceryLists, ITEM_ACTIVITY_FIELDS, itemActivityMillis, listActivityMillis, resolveGroceryDestination, resolveListDestination } from '../../src/lib/shopping/destination';
 import { defaultList, findList } from '../../src/lib/dashboard/quick-add';
 import { groceryListChoice } from '../../src/lib/shopping/pantry-batches';
 import { quickAddDecision } from '../../src/lib/shopping/live-state';
@@ -110,5 +111,24 @@ describe('every surface that adds without a named list uses the resolver (SH3-15
     assert.deepEqual(groceryListChoice([weekly, costco], 'weekly'), { kind: 'pick', lists: [costco, weekly], preselectId: 'weekly' });
     assert.deepEqual(quickAddDecision({ requested: true, confirmed: true, canEdit: true, lists: [weekly, hardware, costco] }), { kind: 'open', listId: 'costco' });
     assert.deepEqual(quickAddDecision({ requested: true, confirmed: true, canEdit: true, lists: [weekly, hardware, costco], destinationId: 'weekly' }), { kind: 'open', listId: 'weekly' });
+  });
+});
+
+describe('both activity readers see the same use (SH3-15)', () => {
+  const read = (path: string) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+  test('every activity field counts, a restore by Undo included', () => {
+    assert.deepEqual([...ITEM_ACTIVITY_FIELDS], ['createdAt', 'purchasedAt', 'editedAt', 'restoredAt']);
+    for (const field of ITEM_ACTIVITY_FIELDS) assert.equal(itemActivityMillis({ createdAt: ts(1), [field]: ts(50) }), 50, field);
+  });
+
+  test('the one-time read queries the newest item by each of the same fields', () => {
+    const source = read('src/lib/shopping/destination-reads.ts');
+    assert.match(source, /ITEM_ACTIVITY_FIELDS\.map\(/);
+    assert.doesNotMatch(source, /\['createdAt', 'purchasedAt', 'editedAt'\]/);
+  });
+
+  test('the pantry drops a "Put on a shopping list" request after the tab was left during the destination read', () => {
+    const source = read('src/components/pantry-inventory-client.tsx');
+    assert.match(source, /await readGroceryListChoice\(householdId, lists\);\n(?:\s*\/\/.*\n)*\s*if \(request !== addToListRequestRef\.current\) return;/);
   });
 });

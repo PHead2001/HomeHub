@@ -74,6 +74,26 @@ export function rememberStationList(storage: KeyValueStorage | null, householdId
   }
 }
 
+/** Forgets this station's remembered destination in `householdId` when it is `listId` (a list deleted elsewhere; never throws). */
+export function forgetStationList(storage: KeyValueStorage | null, householdId: string | null | undefined, listId: string | null | undefined): void {
+  if (!storage || !householdId || !listId || readStationList(storage, householdId) !== listId) return;
+  const map = readMap(storage);
+  delete map[householdId];
+  try {
+    storage.setItem(STATION_MEMORY_KEY, JSON.stringify(map));
+  } catch {
+    // Storage blocked: nothing to forget.
+  }
+}
+
+/**
+ * The station's destination list was deleted elsewhere: the lists the server
+ * confirmed (`confirmedIds`; null while only the cache or nothing has answered,
+ * which is no proof) no longer hold it, so the station resolves it again.
+ */
+export const stationDestinationGone = (destinationId: string | null | undefined, confirmedIds: readonly string[] | null): boolean =>
+  Boolean(destinationId && confirmedIds && !confirmedIds.includes(destinationId));
+
 /** The action last chosen on this device, or null. */
 export function readStationMode(storage: KeyValueStorage | null): StationMode | null {
   try {

@@ -12,7 +12,7 @@ import { db } from '@/lib/firebase';
 import { getDocOfflineAware, getDocsOfflineAware } from '@/lib/firestore-offline';
 import type { ShoppingList } from '@/lib/types';
 import { groceryListChoice, type GroceryListChoice } from './pantry-batches';
-import { eligibleGroceryLists, itemActivityMillis, resolveGroceryDestination, type DestinationChoice, type DestinationList } from './destination';
+import { eligibleGroceryLists, ITEM_ACTIVITY_FIELDS, itemActivityMillis, resolveGroceryDestination, type DestinationChoice, type DestinationList } from './destination';
 
 const preferencesDoc = (householdId: string) => doc(db, 'households', householdId, 'shopping-settings', 'preferences');
 
@@ -27,18 +27,15 @@ export async function readDefaultGroceryListId(householdId: string): Promise<str
   }
 }
 
-/** The item fields whose latest value says when a list was last used. */
-const ACTIVITY_FIELDS = ['createdAt', 'purchasedAt', 'editedAt'] as const;
-
 /**
- * Each list's latest use (ms; null: none known): the newest `createdAt`,
- * `purchasedAt` and `editedAt` among its items, one single-field query of one
- * document each. A query that fails counts as nothing known for that field.
+ * Each list's latest use (ms; null: none known): the newest of each of
+ * `ITEM_ACTIVITY_FIELDS` (added, ticked, edited, restored) among its items, one
+ * single-field query of one document each, the same fields the live listeners use. A query that fails counts as nothing known for that field.
  */
 export async function readListActivity(householdId: string, listIds: readonly string[]): Promise<Record<string, number | null>> {
   const entries = await Promise.all(listIds.map(async (listId) => {
     const items = collection(db, 'households', householdId, 'shopping-lists', listId, 'items');
-    const latest = await Promise.all(ACTIVITY_FIELDS.map(async (field) => {
+    const latest = await Promise.all(ITEM_ACTIVITY_FIELDS.map(async (field) => {
       try {
         const snapshot = await getDocsOfflineAware(query(items, orderBy(field, 'desc'), limit(1)));
         const first = snapshot.docs[0];

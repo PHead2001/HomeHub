@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { readStationList, readStationMode, rememberStationList, rememberStationMode, restockLine, stationChangeConfirmed, STATION_MEMORY_KEY, stationModeFrom, stationProduct, usedUpLine } from '../../src/lib/barcode/station';
+import { forgetStationList, stationDestinationGone, readStationList, readStationMode, rememberStationList, rememberStationMode, restockLine, stationChangeConfirmed, STATION_MEMORY_KEY, stationModeFrom, stationProduct, usedUpLine } from '../../src/lib/barcode/station';
 
 describe('kitchen scan station (BL-20, BL-21)', () => {
   test('the mode comes from the address; Used up by default', () => {
@@ -62,12 +62,37 @@ describe('what the scan station remembers (BL3-1)', () => {
     assert.deepEqual(JSON.parse(storage.data.get(STATION_MEMORY_KEY)!), { 'house-a': { listId: 'weekly' }, 'house-b': { listId: 'costco' } });
   });
 
+  test('a destination deleted elsewhere is resolved again and forgotten; a valid choice is kept', () => {
+    // Only a server-confirmed list set is proof; the cache or no answer never is.
+    assert.equal(stationDestinationGone('weekly', ['costco']), true);
+    assert.equal(stationDestinationGone('weekly', ['weekly', 'costco']), false);
+    assert.equal(stationDestinationGone('weekly', null), false);
+    assert.equal(stationDestinationGone(null, []), false);
+    const storage = memory();
+    rememberStationList(storage, 'house-a', 'weekly');
+    rememberStationList(storage, 'house-b', 'weekly');
+    forgetStationList(storage, 'house-a', 'costco');
+    assert.equal(readStationList(storage, 'house-a'), 'weekly', 'another list is not forgotten');
+    forgetStationList(storage, 'house-a', 'weekly');
+    assert.equal(readStationList(storage, 'house-a'), null);
+    assert.equal(readStationList(storage, 'house-b'), 'weekly', 'other households keep theirs');
+  });
+
+  test('the station follows the live lists and never writes to a destination known to be gone', () => {
+    const source = readFileSync('src/components/barcode/kitchen-scan-station.tsx', 'utf8').replace(/\r\n/g, '\n');
+    assert.match(source, /useLiveShoppingLists\(/);
+    assert.match(source, /stationDestinationGone\(destination\?\.list\?\.id, confirmedIds\)/);
+    assert.match(source, /const destinationList = goneId \? null :/);
+    assert.match(source, /forgetStationList\(browserStorage\(\), householdId, goneId\)/);
+  });
+
   test('blocked or corrupt storage reads as nothing and never throws', () => {
     const throwing = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } };
     assert.equal(readStationList(throwing, 'house-a'), null);
     assert.equal(readStationMode(throwing), null);
     assert.doesNotThrow(() => rememberStationList(throwing, 'house-a', 'weekly'));
     assert.doesNotThrow(() => rememberStationMode(throwing, 'used'));
+    assert.doesNotThrow(() => forgetStationList(throwing, 'house-a', 'weekly'));
     const storage = memory();
     storage.data.set(STATION_MEMORY_KEY, '{not json');
     assert.equal(readStationList(storage, 'house-a'), null);
