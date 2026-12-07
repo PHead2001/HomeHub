@@ -116,7 +116,7 @@ Storage rules accept barcode-image creates and updates only when the object is 5
 - Shelf tiles in the pantry reuse library photos by the batches' stored barcode first (either form), and by exact (case-insensitive) name only for stock without a barcode (BL-16).
 - Household data takes precedence over Open Food Facts when the Firestore read succeeds.
 - Unknown products and public API failures return no product rather than inventing data; an outage, timeout or rate limit is reported as `unavailable`, never as `none`.
-- Camera permission/decode failures produce an error toast (an outcome, not a field problem).
+- Camera problems never produce a toast or a console error (BL3-2): the scanner shows one message over the camera area, read once by its status line, sorted by kind (permission denied, no camera, camera in use, not supported, start-up failure), with Retry where it helps and the number field always offered; the first of each kind is logged as a warning.
 - Replacing or removing an image in an edit deletes the prior managed Storage object after the edit is saved (best effort).
 - Missing Storage objects are treated as already cleaned. Other Storage failures can leave an orphaned object and produce a cleanup-specific toast without claiming metadata deletion failed.
 - Stored external image URLs render without requiring a Next.js remote-host allowlist and are never treated as managed objects.
