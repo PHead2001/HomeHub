@@ -18,6 +18,13 @@ export { DISMISS_UNDO_MS, dismissedToastText } from './undo-batch';
  * which is the one per-member change the notification rules allow. Offline,
  * the writes queue and sync on reconnect.
  */
+/**
+ * What a dismissal returns: how many notifications the next Undo restores, and that Undo.
+ * A caller that covers the toast (a modal sheet makes everything outside it inert) offers
+ * this Undo itself.
+ */
+export type DismissalUndo = { count: number; undo: () => void };
+
 export function useDismissNotifications() {
   const { currentUser } = useAuth();
   const { toast, toastError } = useToast();
@@ -42,13 +49,20 @@ export function useDismissNotifications() {
     }
   }, [currentUser, toastError]);
 
-  return useCallback(async (ids: string[]) => {
-    if (ids.length === 0 || !(await write(ids, false))) return;
+  return useCallback(async (ids: string[]): Promise<DismissalUndo | null> => {
+    if (ids.length === 0 || !(await write(ids, false))) return null;
     // One dismissal toast at a time: the newest toast's Undo restores every
     // dismissal made within the window, not just this one, so it replaces the
     // older dismissal toast at once (`group`; no second Undo, even mid-exit).
     const scope = `${currentUser?.householdId}|${currentUser?.uid}`;
     const pending = notificationUndoBatch.add(scope, ids);
+    // The toast's Undo and the caller's own (the phone bell sheet, NO3-2) restore the same
+    // batch; whichever runs first takes it, and the toast goes either way.
+    const undo = () => {
+      handle.dismiss();
+      const restore = notificationUndoBatch.take(scope);
+      if (restore.length > 0) void write(restore, true);
+    };
     const handle = toast({
       group: 'notification-dismiss',
       title: dismissedToastText(pending.length),
@@ -56,15 +70,12 @@ export function useDismissNotifications() {
       action: (
         <ToastAction
           altText={pending.length === 1 ? 'Undo dismissing the notification' : `Undo dismissing ${pending.length} notifications`}
-          onClick={() => {
-            handle.dismiss();
-            const restore = notificationUndoBatch.take(scope);
-            if (restore.length > 0) void write(restore, true);
-          }}
+          onClick={undo}
         >
           Undo
         </ToastAction>
       ),
     });
+    return { count: pending.length, undo };
   }, [currentUser?.householdId, currentUser?.uid, toast, write]);
 }

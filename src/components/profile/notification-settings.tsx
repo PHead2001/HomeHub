@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { BellRing, Loader2 } from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
@@ -10,6 +10,7 @@ import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { PushNotificationSettings } from '@/components/PushNotificationSettings';
 import { cn } from '@/lib/utils';
+import { MyDevicesSection, PushCategorySwitches, QuietHoursSection, usePushPreferences } from '@/components/profile/push-preferences';
 import {
   REMINDER_HOURS,
   hourLabel,
@@ -18,37 +19,12 @@ import {
   reminderZoneNote,
 } from '@/lib/profile/reminders';
 
-/**
- * How many devices get this person's alerts: the owner-only push document's token
- * list, followed live so a registration finishing after the page opened (the silent
- * one after sign-in, or another device) updates the count. Returns the unsubscribe.
- */
-function watchDeviceCount(email: string, onCount: (count: number | null) => void): () => void {
-  let stop: (() => void) | null = null;
-  let cancelled = false;
-  void Promise.all([import('@/lib/firebase'), import('firebase/firestore')])
-    .then(([{ db }, { doc, onSnapshot }]) => {
-      if (cancelled) return;
-      stop = onSnapshot(
-        doc(db, 'users', email, 'private', 'push'),
-        (snap) => {
-          const tokens = snap.exists() ? snap.get('fcmTokens') : [];
-          onCount(Array.isArray(tokens) ? tokens.length : 0);
-        },
-        () => onCount(null),
-      );
-    })
-    .catch(() => onCount(null));
-  return () => {
-    cancelled = true;
-    stop?.();
-  };
-}
-
 type ReminderChoice = { enabled: boolean; hour: number; overdueAlerts: boolean };
 
 /**
- * PR-17: one Notifications card. The daily chore reminder (PR-4 hour picker, PR-5
+ * PR-17, PR3-1: the one Notifications card. This device's push status first, then which
+ * categories are pushed to the member (PR3-2), the daily chore reminder and overdue alert,
+ * quiet hours and "My devices". The daily chore reminder (PR-4 hour picker, PR-5
  * household time zone, PR-15 saved as soon as it changes), the overdue alert switch
  * (NO-4), and this device's push panel (NO-5, NO-17, `PushNotificationSettings`
  * embedded), stated together: a reminder always lands in the bell, and reaches a
@@ -63,18 +39,7 @@ export function NotificationSettings() {
     overdueAlerts: currentUser?.choreSettings?.overdueAlerts !== false,
   });
   const [saving, setSaving] = useState(false);
-  const [deviceCount, setDeviceCount] = useState<number | null>(null);
-  const email = currentUser?.email ?? null;
-
-  useEffect(() => {
-    if (!email) return;
-    let live = true;
-    const stop = watchDeviceCount(email, (count) => { if (live) setDeviceCount(count); });
-    return () => {
-      live = false;
-      stop();
-    };
-  }, [email]);
+  const push = usePushPreferences();
 
   const hours = useMemo(() => REMINDER_HOURS.map((h) => ({ value: String(h), label: hourLabel(h) })), []);
 
@@ -110,7 +75,11 @@ export function NotificationSettings() {
           Reminders and alerts always appear in the bell. Where notifications are on, they also reach that device.
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-6">
+      <CardContent className="space-y-8">
+        {/* This device's status (NO-5, NO-17). */}
+        <PushNotificationSettings embedded />
+        <PushCategorySwitches push={push} />
+
         <section aria-labelledby="reminder-heading" className="space-y-4">
           <h3 id="reminder-heading" className="font-semibold">Daily chore reminder</h3>
           <div className="flex min-h-12 items-center justify-between gap-3 rounded-lg border p-4">
@@ -146,16 +115,11 @@ export function NotificationSettings() {
           </div>
           {saving && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Saving…</p>}
         </section>
-
-        <PushNotificationSettings embedded />
         {choice.enabled && (
           <p className="text-sm text-muted-foreground">Your daily reminder reaches a device as a notification only where it is registered for alerts; otherwise it waits in the bell.</p>
         )}
-        {deviceCount !== null && (
-          <p className="text-sm text-muted-foreground" data-testid="push-device-count">
-            {deviceCount === 0 ? 'No device gets your alerts as notifications yet.' : `${deviceCount} ${deviceCount === 1 ? 'device gets' : 'devices get'} your alerts as notifications.`}
-          </p>
-        )}
+        <QuietHoursSection push={push} />
+        <MyDevicesSection push={push} />
       </CardContent>
     </Card>
   );

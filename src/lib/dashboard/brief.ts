@@ -36,6 +36,15 @@ const firstName = (name: string | undefined | null) => {
 };
 
 /**
+ * The brief's opening words: the greeting and the first word of the person's greeting
+ * name ("Good morning, Sam."). Profile's greeting preview (PR3-3) uses the same words.
+ */
+export function briefOpener(greeting: string, name: string | null | undefined): string {
+  const first = firstName(name);
+  return `${greeting}${first ? `, ${first}` : ''}.`;
+}
+
+/**
  * Builds the brief. Returns segments (plain text plus links) and the flat text,
  * which is also the cache key for "already typed today".
  */
@@ -127,8 +136,7 @@ export function buildMorningBrief(facts: DashboardFacts, options: {
   }
 
   const incomplete = Boolean(facts.unavailable?.length || facts.pets?.unknown);
-  const name = options.household ? '' : firstName(options.name);
-  const opener = `${options.greeting}${name ? `, ${name}` : ''}. `;
+  const opener = `${briefOpener(options.greeting, options.household ? null : options.name)} `;
   const body: BriefSegment[] = phrases.length > 0
     ? (() => {
         const joined = joinPhrases(phrases);

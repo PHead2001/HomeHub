@@ -189,6 +189,18 @@ export function notificationSourceLabel(sourceType: string | undefined): string 
   return null;
 }
 
+/**
+ * The source label a Notification Center card shows beside its time (NO3-3): the plain
+ * label for its source, or `null` when there is none or when it only repeats the title
+ * ("Vehicle inspection" under a card already titled "Vehicle inspection").
+ */
+export function cardSourceLabel(title: string | undefined, sourceType: string | undefined): string | null {
+  const label = notificationSourceLabel(sourceType);
+  if (!label) return null;
+  const same = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();
+  return title && same(title) === same(label) ? null : label;
+}
+
 /** A friendly line for an empty, fully read inbox. Stable per day so it does not flicker. */
 export function caughtUpLine(now: Date): string {
   const lines = [

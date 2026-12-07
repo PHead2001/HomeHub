@@ -40,7 +40,7 @@ export default function ProfilePage() {
                     {/* Matches the two equal columns of ProfileClient (PR-18). */}
                     <div aria-hidden className="min-w-0 flex-[1_1_24rem] space-y-8">
                         <CardSkeleton lines={6} className="h-96" />
-                        <CardSkeleton lines={4} className="h-72" />
+                        <CardSkeleton lines={10} className="h-[48rem]" />
                     </div>
                     <div aria-hidden className="min-w-0 flex-[1_1_24rem] space-y-8">
                         <CardSkeleton lines={8} className="h-[36rem]" />

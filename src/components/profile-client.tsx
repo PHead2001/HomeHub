@@ -11,7 +11,7 @@ import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
+import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { FieldError } from '@/components/field-error';
 import { MemberAvatar } from '@/components/member-avatar';
@@ -25,8 +25,9 @@ import { TabletPinCard } from '@/components/profile/tablet-pin-card';
 import { BirthdayField, MemberColorPicker } from '@/components/profile/member-extras';
 import { nicknameError } from '@/lib/profile/member-extras';
 import { memberColorFor } from '@/lib/member-colors';
+import { personalGreetingPreview } from '@/lib/profile/names';
+import { greeting } from '@/lib/dashboard/ambience';
 import { AccountCard } from '@/components/profile/account-card';
-import { NotificationPreferencesCard } from '@/components/profile/notification-preferences-card';
 
 const profileSchema = z.object({
   displayName: z.string().trim().min(2, 'Use at least 2 characters.').max(60, 'Keep it under 60 characters.'),
@@ -182,7 +183,14 @@ export function ProfileClient() {
   };
 
   const watchedName = useWatch({ control: form.control, name: 'displayName' });
+  const watchedNickname = useWatch({ control: form.control, name: 'nickname' });
   if (!currentUser) return null;
+  // PR3-3: the greeting as the dashboard builds it, from the fields as typed (an invalid
+  // greeting name is not used).
+  const greetingPreview = personalGreetingPreview(
+    { nickname: nicknameError(watchedNickname ?? '') ? null : watchedNickname, displayName: watchedName, firstName: currentUser.firstName },
+    greeting(new Date(), household?.timeZone),
+  );
 
   const shownName = watchedName?.trim() || currentUser.displayName || currentUser.email;
   const shownPhoto = photoPreview ?? (removePhoto ? null : currentUser.avatarUrl);
@@ -193,7 +201,8 @@ export function ProfileClient() {
     // PR-18: two equal columns only when both fit at their rem-based minimum width
     // (24rem each): px breakpoints ignore the text size, so 130% text, or a 768-800 px
     // tablet, stacks them instead of squeezing one column. Personal information and
-    // notifications on the left, appearance beside them.
+    // notifications on the left, appearance beside them. PR3-1: every notification
+    // setting lives in the one Notifications card.
     <div className="mx-auto flex max-w-6xl flex-wrap gap-8">
       <div className="min-w-0 flex-[1_1_24rem] space-y-8">
         <Card>
@@ -276,10 +285,11 @@ export function ProfileClient() {
                   name="displayName"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Display Name</FormLabel>
+                      <FormLabel>Display name</FormLabel>
                       <FormControl>
                         <Input placeholder="Your name" autoComplete="name" maxLength={60} {...field} />
                       </FormControl>
+                      <FormDescription>Visible to your household.</FormDescription>
                       <FormMessage />
                     </FormItem>
                   )}
@@ -290,11 +300,16 @@ export function ProfileClient() {
                   name="nickname"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>What should we call you? <span className="font-normal text-muted-foreground">(optional)</span></FormLabel>
+                      <FormLabel>Personal greeting (optional)</FormLabel>
                       <FormControl>
                         <Input placeholder="For example Mom or Grandpa" autoComplete="nickname" maxLength={20} {...field} />
                       </FormControl>
-                      <p className="text-xs text-muted-foreground">Used in your dashboard greeting. Only you see it.</p>
+                      <FormDescription>Used only in your personal HomeHub greeting. Your household still sees your display name.</FormDescription>
+                      {/* PR3-3: what the dashboard will say, from the fields as typed. */}
+                      <p className="text-sm" data-testid="greeting-preview">
+                        <span className="text-muted-foreground">Preview: </span>
+                        {greetingPreview}
+                      </p>
                       <FormMessage />
                     </FormItem>
                   )}
@@ -320,7 +335,6 @@ export function ProfileClient() {
       </div>
       <div className="min-w-0 flex-[1_1_24rem] space-y-8">
         <AppearanceSettings />
-        <NotificationPreferencesCard />
         <TabletPinCard />
       </div>
     </div>
