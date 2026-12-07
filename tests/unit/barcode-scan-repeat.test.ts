@@ -67,6 +67,8 @@ describe('deliberate repeats before the card is up, kept per product (BL3-1)', (
     // A waiting product keeps the action it was scanned in and its typed repeats.
     assert.match(source, /queueWaiting\(waitingCodes\.current, \{ code: barcode, key, more: carried\?\.more \?\? 0, mode: carried\?\.mode \?\? mode \}, source\)/);
     assert.match(source, /handleOne\(barcode, action\)/);
+    // A scan that ends without a card (a Used up, a failure) hands over to the product that waited.
+    assert.match(source, /if \(!opened\) \{\r?\n(?:\s*\/\/[^\n]*\r?\n)?\s*pendingMore\.current = null;\r?\n\s*repeat\.current = cardClosed\(repeat\.current, Date\.now\(\)\);\r?\n\s*drainWaiting\(\);/);
     // Add to list matches against the list it goes to (read at the tap when it is not the loaded
     // destination), and a similar item is asked about before anything is sent.
     assert.match(source, /target\.list\.id === destinationList\?\.id && listItems\.status === 'ready'/);
