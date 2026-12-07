@@ -164,6 +164,23 @@ describe('policy table', () => {
     assert.deepEqual(DEVICE_CAPABILITIES.filter((capability) => policy(capability).readOnly), ['barcode.lookup']);
   });
 
+  it('library.photo and its discard are staged face capabilities (SH3-23): shopping.edit, Shopping section, no opId, never queued or undone', () => {
+    for (const capability of ['library.photo', 'library.photo.discard'] as const) {
+      const entry = policy(capability);
+      assert.equal(entry.levelClass, 'face', capability);
+      assert.equal(entry.staged, true, capability);
+      assert.equal(entry.section, 'shopping', capability);
+      // The permission the library's Storage rules ask of a phone's photo upload.
+      assert.deepEqual(entry.permissions, ['shopping.edit'], capability);
+      assert.ok(!entry.queueable && !entry.faceNeedsUndoProof && !entry.actorRule && !entry.points && !entry.readOnly, capability);
+      assert.ok(!UNDO_PROVEN.has(capability), capability);
+      assert.equal(requiresOpId(capability), false, capability);
+      assert.equal(requiredLevel(capability, { pointsPin: 'everyone', actorRole: 'child' }), 'face', capability);
+    }
+    // Only these two are staged: a new one is a deliberate change.
+    assert.deepEqual(DEVICE_CAPABILITIES.filter((capability) => policy(capability).staged), ['library.photo', 'library.photo.discard']);
+  });
+
   it('only face actions may queue', () => {
     for (const capability of DEVICE_CAPABILITIES) {
       if (policy(capability).queueable) assert.equal(policy(capability).levelClass, 'face', capability);
@@ -293,6 +310,9 @@ describe('audit 3 HH-10: face selection is attribution, not authentication', () 
     'shopping.add', 'shopping.add.undo', 'shopping.tick', 'shopping.tick.undo',
     // SH3-22: a read (the kitchen tablet's product lookup); it changes nothing to undo.
     'barcode.lookup',
+    // SH3-23: the scan card's photo upload and its discard, staged until a face* card action
+    // (with its own Undo) takes the upload; nothing anyone sees changes before that.
+    'library.photo', 'library.photo.discard',
   ].sort();
 
   it('exactly the reviewed list is reachable with a face, for every role', () => {
@@ -302,10 +322,10 @@ describe('audit 3 HH-10: face selection is attribution, not authentication', () 
     }
   });
 
-  it('every face entry that writes is face* (PIN until its Undo is proven); only a read-only entry is plain face', () => {
+  it('every face entry that writes is face* (PIN until its Undo is proven); only a read-only or staged entry is plain face', () => {
     for (const capability of DEVICE_CAPABILITIES) {
       if (policy(capability).levelClass !== 'face') continue;
-      if (policy(capability).readOnly) {
+      if (policy(capability).readOnly || policy(capability).staged) {
         assert.ok(!policy(capability).queueable && !policy(capability).actorRule, capability);
         continue;
       }

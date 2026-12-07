@@ -28,6 +28,12 @@ export type CardRemember = {
   category?: string;
   /** The pantry shelf. */
   location?: CardShelf;
+  /**
+   * SH3-23, wall tablet only: the tablet's own photo upload (`library.photo`) the product takes
+   * in the action's transaction. Never a URL: the server binds it to the calling tablet and
+   * refuses it from a personal client.
+   */
+  photoUpload?: string;
 };
 
 /** Put in pantry: the product, its shelf, an expiry (Fridge or Freezer only), how many packages and ONE package's size. */
@@ -80,7 +86,7 @@ export type LibraryCorrection = {
   nutriScore?: string | null;
 };
 
-const REMEMBER_KEYS = ['imageUrl', 'imagePath', 'allergens', 'nutriScore', 'brand', 'variant', 'packageText', 'category', 'location'] as const;
+const REMEMBER_KEYS = ['imageUrl', 'imagePath', 'allergens', 'nutriScore', 'brand', 'variant', 'packageText', 'category', 'location', 'photoUpload'] as const;
 
 /** The given (not undefined) fields of `value` among `keys`, copied. */
 const pick = <T extends object>(value: T, keys: readonly (keyof T)[]): Record<string, unknown> => {

@@ -40,6 +40,10 @@ export type ScanCardPhoto = {
   file: File | null;
   onFile: (file: File | null) => void;
   error?: string | null;
+  /** The button's words (default "Add photo (optional)"; the wall tablet says "Take photo"). */
+  label?: string;
+  /** Which camera a touch device opens (default the rear one; the wall tablet its own camera's side). */
+  capture?: 'user' | 'environment';
 };
 
 export type ScanCardProps = {
@@ -59,9 +63,9 @@ export type ScanCardProps = {
   /** Add to list; `choice` answers the matcher's question when it asked. */
   onList: (choice?: 'merge' | 'new') => void;
   onSkip: () => void;
-  /** The optional photo for a product without one (phones and computers; omitted on the wall tablet). */
+  /** The optional photo for a product without one (phones, computers and the wall tablet, SH3-23). */
   photo?: ScanCardPhoto;
-  /** Under the Remember switch (the tablet says photos come later). */
+  /** Under the Remember switch. */
   rememberNote?: string;
   /** The Add to list button is not offered (no list could be chosen). */
   listDisabled?: boolean;
@@ -310,16 +314,20 @@ export function ScanCard(props: ScanCardProps) {
   );
 }
 
-/** "Add photo" on phones and computers: the rear camera on touch devices, a file elsewhere. */
+/**
+ * "Add photo" on phones and computers ("Take photo" on the wall tablet): a camera on touch
+ * devices (the rear one unless the host says otherwise), a file elsewhere. The picked photo shows
+ * in the card's picture at once (a preview of the file on this device).
+ */
 function PhotoPicker({ photo, disabled }: { photo: ScanCardPhoto; disabled: boolean }) {
   const input = useRef<HTMLInputElement>(null);
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <input
         ref={input}
         type="file"
         accept="image/*"
-        capture="environment"
+        capture={photo.capture ?? 'environment'}
         className="sr-only"
         tabIndex={-1}
         aria-hidden
@@ -328,12 +336,12 @@ function PhotoPicker({ photo, disabled }: { photo: ScanCardPhoto; disabled: bool
         data-testid="scan-card-photo-input"
       />
       {photo.file ? (
-        <button type="button" className="inline-flex min-h-12 items-center gap-2 rounded-xl border-2 border-border px-3 disabled:opacity-60" disabled={disabled} onClick={() => photo.onFile(null)}>
+        <button type="button" className="inline-flex min-h-12 items-center gap-2 rounded-xl border-2 border-border px-3 disabled:opacity-60" disabled={disabled} onClick={() => photo.onFile(null)} data-testid="scan-card-photo-remove">
           <X aria-hidden className="h-5 w-5" /> Remove photo
         </button>
       ) : (
-        <button type="button" className="inline-flex min-h-12 items-center gap-2 rounded-xl border-2 border-border px-3 disabled:opacity-60" disabled={disabled} onClick={() => input.current?.click()}>
-          <Camera aria-hidden className="h-5 w-5" /> Add photo (optional)
+        <button type="button" className="inline-flex min-h-12 items-center gap-2 rounded-xl border-2 border-border px-3 disabled:opacity-60" disabled={disabled} onClick={() => input.current?.click()} data-testid="scan-card-photo-take">
+          <Camera aria-hidden className="h-5 w-5" /> {photo.label ?? 'Add photo (optional)'}
         </button>
       )}
       {photo.error && <p className="text-sm text-destructive">{photo.error}</p>}

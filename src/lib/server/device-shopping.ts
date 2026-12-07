@@ -7,6 +7,7 @@ import { authorizeDeviceAction, DEVICE_REQUEST_MAX_BYTES, type DeviceAuthority }
 import { DeviceActionError, asDeviceError } from '@/lib/server/device-errors';
 import { deviceOperationContext, deviceUndoContext } from '@/lib/server/operation-context';
 import type { DeviceCapability } from '@/lib/devices/action-policy';
+import { deviceRememberOf, withPhotoClaim } from '@/lib/server/device-library-photo';
 import {
   addShoppingItemsAs,
   tickShoppingItemAs,
@@ -82,14 +83,18 @@ export type DeviceAddResult = { result: AddResult; level: 'face' | 'pin' };
  * `shopping.add`: up to 20 entries ("milk, 2 bread") onto one list, credited to the selected
  * person (`addedByUid`) with the tablet's `deviceAttribution` on each new item; a name still
  * needed on the list raises that item's quantity instead. A list deleted meanwhile is `gone`.
+ * SH3-23: the scan card's `remember.photoUpload` names the tablet's own photo upload
+ * (`library.photo`), which the product takes in the add's transaction; an upload it does not
+ * take is removed (`withPhotoClaim`).
  */
 export async function addShoppingItemsFromTablet(input: DeviceShoppingRequest & AddIntent, options: DeviceShoppingOptions = {}): Promise<DeviceAddResult> {
   sized(input);
   const authority = await authorize('shopping.add', input, options);
-  const result = await addShoppingItemsAs(adminDb, authority.householdId, {
+  const { remember, claim } = deviceRememberOf(input.remember, authority.deviceId);
+  const result = await withPhotoClaim(authority.householdId, claim, () => addShoppingItemsAs(adminDb, authority.householdId, {
     listId: input.listId, entries: input.entries, barcode: input.barcode, imageUrl: input.imageUrl,
-    selectedCategory: input.selectedCategory, remember: input.remember,
-  }, deviceOperationContext(authority)).catch(asDeviceError);
+    selectedCategory: input.selectedCategory, remember, rememberPhoto: claim,
+  }, deviceOperationContext(authority))).catch(asDeviceError);
   return { result: answer(result), level: levelOf(authority) };
 }
 

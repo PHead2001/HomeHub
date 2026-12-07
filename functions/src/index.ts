@@ -21,6 +21,7 @@ import {sweepEndedGuestPasses} from "./guest-pass-sweep";
 import {
   sweepExpiredProofUploads, sweepOrphanProofPhotos, type ProofSweepBucket,
 } from "./chore-proof-sweep";
+import {sweepExpiredLibraryPhotoUploads} from "./library-photo-sweep";
 import {getAuth} from "firebase-admin/auth";
 import {getStorage} from "firebase-admin/storage";
 import {resumePetDeletions, type PetPhotoBucket} from "./shared/pet-delete";
@@ -452,6 +453,23 @@ export const householdUpkeep = onSchedule(
       } catch (error) {
         totals.failed++;
         logger.error("Chore proof photo sweep failed.", {
+          householdId: household.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      // A wall tablet's product photos no scan card took (SH3-23): the
+      // ticket expired, so it is claimed and its photo removed.
+      try {
+        const photos = await sweepExpiredLibraryPhotoUploads(db, proofBucket,
+          household.id, now);
+        if (photos > 0) {
+          logger.info("Removed unused tablet product photos.", {
+            householdId: household.id, removed: photos,
+          });
+        }
+      } catch (error) {
+        totals.failed++;
+        logger.error("Tablet product photo sweep failed.", {
           householdId: household.id,
           error: error instanceof Error ? error.message : String(error),
         });

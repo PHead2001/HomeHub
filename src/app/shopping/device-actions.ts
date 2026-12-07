@@ -17,6 +17,7 @@ import {
   takePantryItemFromTablet,
 } from '@/lib/server/device-pantry';
 import { lookupBarcodeFromTablet } from '@/lib/server/device-barcode';
+import { discardLibraryPhotoFromTablet, uploadLibraryPhotoFromTablet } from '@/lib/server/device-library-photo';
 import { clientAddress, trustedProxyHopsFromEnv, UNKNOWN_CLIENT } from '@/lib/devices/client-address';
 import type { DeviceRefusal } from '@/lib/devices/action-policy';
 import type { CardPutInput, CardRemember, LibraryCorrection } from '@/lib/scanner/card-intents';
@@ -119,4 +120,20 @@ export async function putInPantryFromTabletAction(input: Request & CardPutInput)
 
 export async function updateLibraryProductFromTabletAction(input: Request & LibraryCorrection) {
   return run('Tablet library correction', (address) => updateLibraryProductFromTablet(input, { clientAddress: address }));
+}
+
+// The scan card's optional product photo (SH3-23): the tablet sends the bytes (base64, at most
+// 640 KB) and the server checks, re-encodes and stores them, staged until the card's action takes
+// the upload (`remember.photoUpload`). Face level, never queued. Logic:
+// src/lib/server/device-library-photo.ts.
+
+type PhotoRequest = { idToken: string; householdId: string; actorUid: string; pinSessionId?: string; uploadId: string };
+
+export async function uploadLibraryPhotoFromTabletAction(input: PhotoRequest & { contentType: string; data: string }) {
+  return run('Tablet product photo', (address) => uploadLibraryPhotoFromTablet(input, { clientAddress: address }));
+}
+
+/** Skip on a card with an uploaded photo: the upload and its photo are removed. */
+export async function discardLibraryPhotoFromTabletAction(input: PhotoRequest) {
+  return run('Tablet product photo discard', (address) => discardLibraryPhotoFromTablet(input, { clientAddress: address }));
 }

@@ -15,6 +15,7 @@ import {
 import type { OperationContext } from '@/lib/server/operation-context';
 import { OperationError } from '@/lib/server/operation-errors';
 import { createdByOperation } from '@/lib/server/op-ledger';
+import { libraryPhotoUploadRefOf, ticketPhoto, type RememberPhotoClaim, type UndonePhoto } from '@/lib/server/library-photo-uploads';
 
 // Saving a product to the household library, on the server (docs/modules/barcode-library/
 // README.md, "Server operations"; audit BL-19, BL-22, 3 EH-23, SH3-22). One implementation for
@@ -62,6 +63,11 @@ export type LibraryProduct = {
   allergens: string[];
   nutriScore: ReturnType<typeof storedNutrition>['nutriScore'];
   card: CardProductFields;
+  /**
+   * SH3-23: a wall tablet's photo upload this product takes in the action's transaction (the
+   * device layer's claim, never a client URL); its photo fields come from the ticket.
+   */
+  photoClaim?: RememberPhotoClaim;
 };
 
 /** A save's product, checked as the rules check a phone's create (`invalid` otherwise). */
@@ -140,24 +146,57 @@ export async function saveProductToLibraryAs(
  * to it is the separate PIN-level `library.update`). Stored in the action's ledger result, so
  * a replay answers the same and its Undo knows whether a product is its own to take back.
  */
-export type RememberOutcome = { status: 'saved' | 'exists'; productId: string };
+export type RememberOutcome = {
+  status: 'saved' | 'exists';
+  productId: string;
+  /**
+   * SH3-23, only with a tablet photo claim: `saved` (the product was created with the uploaded
+   * photo and the upload ticket was taken in this transaction) or `dropped` (the ticket was gone
+   * or expired, or the product was saved already: the photo is not used, and the device layer
+   * discards the upload).
+   */
+  photo?: 'saved' | 'dropped';
+};
 
 /** The card's "Remember" input: the product fields besides the barcode and name, which come from the action. */
 export type RememberInput = Omit<LibrarySaveInput, 'barcode' | 'name'>;
 
-/** A card action's product to remember (null: the switch is off), checked before the transaction. */
-export const rememberOf = (householdId: string, remember: unknown, barcode: unknown, name: string): LibraryProduct | null => {
+/**
+ * A card action's product to remember (null: the switch is off), checked before the transaction.
+ * `photo` (SH3-23): a wall tablet's upload, claimed by the device layer from the card's
+ * `photoUpload` reference; a `remember` that names `photoUpload` itself (a personal client) is
+ * `invalid`, and so is a claim beside a photo URL or path.
+ */
+export const rememberOf = (householdId: string, remember: unknown, barcode: unknown, name: string, photo?: RememberPhotoClaim | null): LibraryProduct | null => {
   if (remember === undefined || remember === null || remember === false) return null;
   if (typeof remember !== 'object' || Array.isArray(remember)) throw new OperationError('invalid');
   const extra = remember as Record<string, unknown>;
   // Only the product's own fields: the barcode and name are the action's.
-  if ('barcode' in extra || 'name' in extra) throw new OperationError('invalid');
-  return libraryProductOf(householdId, { ...extra, barcode, name } as LibrarySaveInput);
+  if ('barcode' in extra || 'name' in extra || 'photoUpload' in extra) throw new OperationError('invalid');
+  const product = libraryProductOf(householdId, { ...extra, barcode, name } as LibrarySaveInput);
+  if (!photo) return product;
+  if (product.imageUrl || product.imagePath) throw new OperationError('invalid');
+  return { ...product, photoClaim: photo };
 };
 
-/** READ (in the action's read phase): whether the barcode is free. */
-export const rememberRead = async (tx: Transaction, db: Firestore, householdId: string, product: LibraryProduct | null): Promise<DocumentSnapshot | null> =>
-  (product ? tx.get(libraryRefOf(db, householdId, product.id)) : null);
+/** What a card action read for its product: the library document, and a tablet photo's upload ticket. */
+export type RememberSnapshot = { existing: DocumentSnapshot; ticket: DocumentSnapshot | null };
+
+/**
+ * READ (in the action's read phase): whether the barcode is free, and the upload ticket of a
+ * tablet photo. A ticket of another tablet is `invalid` (a foreign reference); a ticket that is
+ * gone (taken, discarded, swept) or expired only leaves the photo out (`rememberWrite`).
+ */
+export const rememberRead = async (tx: Transaction, db: Firestore, householdId: string, product: LibraryProduct | null): Promise<RememberSnapshot | null> => {
+  if (!product) return null;
+  const claim = product.photoClaim;
+  const [existing, ticket] = await Promise.all([
+    tx.get(libraryRefOf(db, householdId, product.id)),
+    claim ? tx.get(libraryPhotoUploadRefOf(db, householdId, claim.uploadId)) : Promise.resolve(null),
+  ]);
+  if (claim && ticket?.exists && ticket.get('deviceId') !== claim.deviceId) throw new OperationError('invalid');
+  return { existing, ticket };
+};
 
 /** WRITE (in the action's write phase, only when the action itself writes): create-only, never an overwrite. */
 export const rememberWrite = (
@@ -165,13 +204,28 @@ export const rememberWrite = (
   db: Firestore,
   householdId: string,
   product: LibraryProduct | null,
-  existing: DocumentSnapshot | null,
+  read: RememberSnapshot | null,
   ctx: OperationContext,
 ): RememberOutcome | undefined => {
-  if (!product || !existing) return undefined;
-  if (existing.exists) return { status: 'exists', productId: product.id };
-  tx.create(libraryRefOf(db, householdId, product.id), createData(product, ctx.actor.uid, ctx.now));
-  return { status: 'saved', productId: product.id };
+  if (!product || !read) return undefined;
+  const claim = product.photoClaim;
+  if (read.existing.exists) return { status: 'exists', productId: product.id, ...(claim ? { photo: 'dropped' as const } : {}) };
+  let created = product;
+  let photo: RememberOutcome['photo'];
+  if (claim) {
+    // SH3-23: the tablet's upload, taken in this transaction (its ticket deleted), so it belongs
+    // to this product only; the URL and path are the ones the server wrote, never the client's.
+    const taken = ticketPhoto(read.ticket, householdId, claim, ctx.now.getTime());
+    if (taken && read.ticket) {
+      created = { ...product, imageUrl: taken.imageUrl, imagePath: taken.imagePath };
+      tx.delete(read.ticket.ref);
+      photo = 'saved';
+    } else {
+      photo = 'dropped';
+    }
+  }
+  tx.create(libraryRefOf(db, householdId, product.id), createData(created, ctx.actor.uid, ctx.now));
+  return { status: 'saved', productId: product.id, ...(photo ? { photo } : {}) };
 };
 
 /** The product an action's stored result says it created (`library.status: 'saved'`), or null. */
@@ -203,6 +257,17 @@ export const rememberUndo = (
   return 'removed';
 };
 
+/**
+ * The photo of a product an Undo removed (`rememberUndo`: `removed`), for its cleanup after the
+ * transaction (`removeUndonePhoto`): its managed path, and whether the action's own stored
+ * result says it took a tablet upload for it (`library.photo: 'saved'`). Null without a managed photo.
+ */
+export const rememberedPhotoOf = (householdId: string, snapshot: DocumentSnapshot | null, stored: Record<string, unknown>): UndonePhoto | null => {
+  const path = snapshot?.get('imagePath');
+  if (typeof path !== 'string' || !photoPathAcceptedOnCreate(householdId, path)) return null;
+  const library = stored.library as { photo?: unknown } | undefined;
+  return { path, viaTicket: library?.photo === 'saved' };
+};
 /* -------------------------------------------------------------------------- */
 /* Corrections to a saved product (`library.update`, SH3-22)                  */
 /* -------------------------------------------------------------------------- */
