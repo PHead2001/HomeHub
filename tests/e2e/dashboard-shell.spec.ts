@@ -217,7 +217,7 @@ test.describe('dashboard, shell and notifications', () => {
     await expect(page.getByRole('button', { name: 'Search or quick add' })).toBeVisible();
   });
 
-  test('H18: the tab bar quick-add fans out and keeps B6 navigation', async ({ page }, testInfo) => {
+  test('H18, SL3-1: the tab bar quick-add opens the quick-add sheet and keeps B6 navigation', async ({ page }, testInfo) => {
     mobileOnly(testInfo);
     await openDashboard(page);
     const tabs = page.getByRole('navigation', { name: 'Primary' });
@@ -225,11 +225,10 @@ test.describe('dashboard, shell and notifications', () => {
 
     const fab = tabs.getByRole('button', { name: 'Quick add' });
     await fab.click();
-    await expect(fab).toHaveAttribute('aria-expanded', 'true');
-    const menu = page.getByRole('menu', { name: 'Quick add' });
-    await expect(menu.getByRole('menuitem', { name: 'Add chore' })).toBeVisible();
-    await menu.getByRole('menuitem', { name: 'Add shopping item' }).click();
     const palette = page.getByRole('dialog', { name: 'Search or quick add' });
+    const actions = palette.getByRole('navigation', { name: 'Quick actions' });
+    await expect(actions.getByRole('button', { name: 'Add chore' })).toBeVisible();
+    await actions.getByRole('button', { name: 'Add groceries' }).click();
     // Item mode, never a typed "add " prefix (QA-15).
     await expect(palette.getByTestId('palette-mode-item')).toBeVisible();
     await expect(palette.getByRole('combobox')).toHaveCount(0);

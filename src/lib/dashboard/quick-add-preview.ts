@@ -38,6 +38,15 @@ export function sectionUnreadable(result: { empty: boolean; metadata: { fromCach
   return result === null || (result.empty && result.metadata.fromCache);
 }
 
+/**
+ * Every one of these reads is known (none failed, none an empty offline cache), so the
+ * records they make up can be trusted, e.g. the chores, rooms, templates and members a
+ * chores question is answered from (QA3-1).
+ */
+export function allReadable(results: ReadonlyArray<{ empty: boolean; metadata: { fromCache: boolean } } | null>): boolean {
+  return results.every((result) => !sectionUnreadable(result));
+}
+
 /** The failed sections this intent depends on (empty when it can trust what loaded). */
 export function failedSectionsFor(intent: QuickAddIntent, failed: readonly IndexSection[]): IndexSection[] {
   return NEEDS[intent.kind].filter((section) => failed.includes(section));

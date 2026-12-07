@@ -20,10 +20,11 @@ export default function LibraryPage() {
                     <h1 className="font-headline text-3xl font-bold tracking-tight">Barcode Library</h1>
                     <p className="text-muted-foreground">Products your household has saved, so a scan fills in the name and photo.</p>
                 </div>
-                {/* BL-15: a small link, not a full-width button above the content. */}
-                <Link href="/shopping" className="inline-flex min-h-11 items-center gap-1 self-start text-sm font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline [@media(pointer:coarse)]:min-h-12">
+                {/* BL-15: a small link, not a full-width button above the content. Signed out
+                    it is left out: it would only lead to another sign-in (SL3-2). */}
+                {currentUser && <Link href="/shopping" className="inline-flex min-h-11 items-center gap-1 self-start text-sm font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline [@media(pointer:coarse)]:min-h-12">
                     <ArrowLeft className="h-4 w-4" aria-hidden /> Shopping
-                </Link>
+                </Link>}
             </div>
 
             {!currentUser && <SignInPrompt what="manage your barcode library" />}

@@ -16,11 +16,12 @@ import { householdCollectionQuery } from '@/lib/household/listed-members';
 import { getDocsOfflineAware } from '@/lib/firestore-offline';
 import { useAuth } from '@/hooks/use-auth';
 import type { QuickAddAsset, QuickAddList, QuickAddMember, QuickAddPet, QuickAddRoom, QuickAddVehicle } from '@/lib/dashboard/quick-add';
-import { INDEX_SECTIONS, sectionUnreadable, type IndexSection } from '@/lib/dashboard/quick-add-preview';
+import { allReadable, INDEX_SECTIONS, sectionUnreadable, type IndexSection } from '@/lib/dashboard/quick-add-preview';
 import { choresRoomHref, PANTRY_HREF, shoppingListHref } from '@/lib/dashboard/links';
 import { feedingPlan } from '@/lib/pets/care';
 import type { PetProfile } from '@/lib/pets/types';
 import { publicDisplayName } from '@/lib/member-directory';
+import type { ChoreSource } from '@/lib/dashboard/command-reading';
 
 export type IndexEntry = {
   id: string;
@@ -45,6 +46,19 @@ export type CommandIndex = {
   /** Home assets that are not retired. */
   assets: QuickAddAsset[];
   /**
+   * The open chores, rooms, chore templates and members as read, so a question ("what's
+   * due today?") is answered with the dashboard's own chore facts (QA3-1). Null without
+   * `chores.view`, or when one of those reads failed or came back empty from the offline
+   * cache (then the answer says the chores could not be read).
+   */
+  choreSource: ChoreSource | null;
+  /**
+   * Lists whose needed items could not be read (the read failed, or the offline cache
+   * came back empty and cannot prove there are none). Their items are unknown, never
+   * "nothing needed", so a shopping question about one says so (QA3-1).
+   */
+  unreadItemLists: string[];
+  /**
    * Sections the member may view whose read failed. Kept apart from "loaded and
    * empty", so a preview never treats "no vehicles" as "none could be read".
    */
@@ -54,7 +68,7 @@ export type CommandIndex = {
   retry: () => void;
 };
 
-const EMPTY: Omit<CommandIndex, 'retry'> = { entries: [], members: [], pets: [], lists: [], rooms: [], vehicles: [], assets: [], failed: [], loading: false };
+const EMPTY: Omit<CommandIndex, 'retry'> = { entries: [], members: [], pets: [], lists: [], rooms: [], vehicles: [], assets: [], choreSource: null, unreadItemLists: [], failed: [], loading: false };
 const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 const str = (value: unknown, fallback = '') => (typeof value === 'string' && value.trim() ? value.trim() : fallback);
 const rows = (snapshot: QuerySnapshot<DocumentData>) => snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Record<string, unknown> & { id: string }));
@@ -93,7 +107,7 @@ export function useCommandIndex(open: boolean): CommandIndex {
     const safe = <T,>(promise: Promise<T>) => promise.catch(() => null);
 
     (async () => {
-      const [members, lists, pets, chores, assets, vehicles, rooms, pantry] = await Promise.all([
+      const [members, lists, pets, chores, assets, vehicles, rooms, pantry, templates] = await Promise.all([
         safe(getDocsOfflineAware(householdCollectionQuery(base('members')))),
         permissions['shopping.view'] ? safe(getDocsOfflineAware(base('shopping-lists'))) : null,
         permissions['pets.view'] ? safe(getDocsOfflineAware(base('pets'))) : null,
@@ -103,6 +117,8 @@ export function useCommandIndex(open: boolean): CommandIndex {
         permissions['chores.view'] ? safe(getDocsOfflineAware(base('rooms'))) : null,
         // Pantry (QA-10): read under the same permission as the Pantry tab.
         permissions['shopping.view'] ? safe(getDocsOfflineAware(base('pantry-inventory'))) : null,
+        // Chore templates (QA3-1): repeating chores fold into one series when a question is answered.
+        permissions['chores.view'] ? safe(getDocsOfflineAware(base('chore-templates'))) : null,
       ]);
       // A section that was asked for and failed, or came back empty from the offline
       // cache (which cannot prove there are none), is unknown, never "empty".
@@ -117,12 +133,14 @@ export function useCommandIndex(open: boolean): CommandIndex {
       const results: Record<IndexSection, QuerySnapshot<DocumentData> | null> = { members, lists, pets, rooms, vehicles, assets };
       const failed = INDEX_SECTIONS.filter((section) => requested[section] && sectionUnreadable(results[section]));
       const listRows = lists ? rows(lists) : [];
-      const items = permissions['shopping.view']
-        ? (await Promise.all(listRows.map(async (list) => {
+      const itemReads = permissions['shopping.view']
+        ? await Promise.all(listRows.map(async (list) => {
             const snapshot = await safe(getDocsOfflineAware(query(base('shopping-lists', list.id, 'items'), where('status', '==', 'needed'))));
-            return snapshot ? rows(snapshot).map((item) => ({ item, list })) : [];
-          }))).flat()
+            return { list, unreadable: sectionUnreadable(snapshot), items: snapshot ? rows(snapshot).map((item) => ({ item, list })) : [] };
+          }))
         : [];
+      const items = itemReads.flatMap((read) => read.items);
+      const unreadItemLists = itemReads.filter((read) => read.unreadable).map((read) => read.list.id);
       if (cancelled) return;
 
       const roomRows = rooms ? rows(rooms) : [];
@@ -173,6 +191,7 @@ export function useCommandIndex(open: boolean): CommandIndex {
           return {
             id: pet.id,
             name: str(pet.name, 'Pet'),
+            species: str(pet.type) || undefined,
             portion: { amount: plan.amount, unit: plan.unit },
             profile: {
               foodSchedule: profile.foodSchedule,
@@ -200,11 +219,17 @@ export function useCommandIndex(open: boolean): CommandIndex {
         assets: assets
           ? rows(assets).filter((asset) => asset.status !== 'retired').map((asset) => ({ id: asset.id, name: str(asset.name, 'Home asset') }))
           : [],
+        // Only when all four are known: an empty offline cache cannot prove "nothing due".
+        choreSource: chores && rooms && templates && members && allReadable([chores, rooms, templates, members])
+          ? { chores: rows(chores), rooms: roomRows, templates: rows(templates), members: rows(members) }
+          : null,
+        unreadItemLists,
         failed,
         loading: false,
       };
-      // Pantry is search only, but a failed read still keeps the index out of the cache.
-      if (failed.length === 0 && (!permissions['shopping.view'] || pantry) && cacheKey) cache = { key: cacheKey, at: Date.now(), value };
+      // Pantry is search only and templates and list items only answer questions, but a
+      // failed read of any of them still keeps the index out of the cache.
+      if (failed.length === 0 && unreadItemLists.length === 0 && (!permissions['shopping.view'] || pantry) && (!permissions['chores.view'] || allReadable([chores, templates])) && cacheKey) cache = { key: cacheKey, at: Date.now(), value };
       setIndex(value);
       setLoaded(true);
     })().catch(() => {

@@ -11,6 +11,7 @@ import type { HouseholdPermission } from '@/lib/types';
 import { Button } from './ui/button';
 import { useAuth } from '@/hooks/use-auth';
 import { LoginDialog } from './login-dialog';
+import { usePageSignInShown } from './profile/sign-in-presence';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -187,6 +188,8 @@ export function Header() {
   const isPendingNewUser = currentMember?.role === 'newuser';
   // No Login button before Auth has answered (SL-11): a signed-in member would see it flash.
   const sessionKnown = useSessionKnown();
+  // A page showing its own Sign in (a signed-out deep link) gets no second one here (SL3-2).
+  const pageSignIn = usePageSignInShown();
 
   return (
     // data-site-header: kept out of the page crossfade during route view transitions.
@@ -279,9 +282,10 @@ export function Header() {
                 </DropdownMenu>
                 <SignOutConfirmDialog open={confirmSignOut} onOpenChange={setConfirmSignOut} />
               </>
-            ) : pathname === '/' ? null : sessionKnown ? (
+            ) : pathname === '/' || pageSignIn ? null : sessionKnown ? (
                 // The signed-out landing has one call to action of its own ("Sign in with
-                // Google", HP-29), so the header adds no second one there.
+                // Google", HP-29), and so does every page showing its sign-in prompt
+                // (SL3-2), so the header adds no second one there.
                 <LoginDialog>
                     <Button>Login</Button>
                 </LoginDialog>

@@ -139,13 +139,14 @@ export const indexCacheKey = (householdId: string, uid: string, permissions: Par
 
 /**
  * The palette's polite announcement (QA-20): the top suggestion when it is a quick
- * add, then the result count ("Quick add: Add Milk, to Groceries. 5 results.").
+ * add or the answer to a question (QA3-1), then the result count ("Quick add: Add
+ * Milk, to Groceries. 5 results.").
  */
 export function resultsAnnouncement(options: ReadonlyArray<{ group: string; label: string; detail?: string }>): string {
   const count = `${options.length} ${options.length === 1 ? 'result' : 'results'}.`;
   const top = options[0];
   if (!top) return 'No results.';
-  if (top.group === 'Quick add' || top.group === 'Add again') return `${top.group}: ${top.label}${top.detail ? `, ${top.detail}` : ''}. ${count}`;
+  if (top.group === 'Quick add' || top.group === 'Add again' || top.group === 'Answer') return `${top.group}: ${top.label}${top.detail ? `, ${top.detail}` : ''}. ${count}`;
   return count;
 }
 

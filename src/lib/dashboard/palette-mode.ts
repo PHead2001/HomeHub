@@ -1,6 +1,6 @@
 /**
  * Palette modes (QA-15): the dashboard tile "+" buttons, the N/A/F shortcuts and
- * the phone quick-add fan open the command palette in an explicit mode instead
+ * the phone quick-add sheet open the command palette in an explicit mode instead
  * of typing a text prefix into it. Feeding shows the household's pets as buttons
  * (one tap logs, no typing), Item is the shopping add with a list picker, Chore
  * is the chore add. Typed commands keep working; a bare command verb typed into
