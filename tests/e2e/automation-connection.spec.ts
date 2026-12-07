@@ -21,7 +21,7 @@ test.describe.serial('Home Assistant connection', () => {
 
     await address.fill('http://192.168.1.10:8123');
     await expect(page.getByText(/This is a local address: it only works inside your home network/)).toBeVisible();
-    await expect(page.getByText(/such as your Nabu Casa address/)).toBeVisible();
+    await expect(page.getByText(/needs the address that works away from home/)).toBeVisible();
     // Nothing was sent: no failed test, and the token field is not blamed.
     await expect(page.getByText('Could not connect')).toHaveCount(0);
     await expect(page.getByText('Paste the full long-lived access token.')).toHaveCount(0);

@@ -114,10 +114,12 @@ export function AutomationClient() {
     const result = await getHomeAssistantEntities(ctx).catch(failure);
     if (result.ok) {
       setList(result.data);
+      // AU3-10: the sensor check line follows the server's record while the page stays open.
+      setStatus((current) => (current ? { ...current, alertCheck: result.data.alertCheck } : current));
       setLoadError(null);
     } else {
       // A failed refresh keeps the last list, marked by its "Updated … ago".
-      setList((current) => current ?? { entities: [], fetchedAt: Date.now(), total: 0, truncated: false, hiddenSensitive: 0 });
+      setList((current) => current ?? { entities: [], fetchedAt: Date.now(), total: 0, truncated: false, hiddenSensitive: 0, alertCheck: null });
       setLoadError(result.message);
     }
     inFlight.current = false;

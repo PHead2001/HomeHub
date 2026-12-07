@@ -12,8 +12,8 @@
 // shared/ha-alert-run.ts. Credentials are read fresh on every run and read
 // again before anything is written, so a disconnect or a replaced token stops
 // it at once. A durable rate budget (shared/rate-budget.ts) allows one check
-// per household per ALERT_CHECK_GAP_MS across every instance, so overlapping
-// runs never ask Home Assistant twice.
+// per household per ALERT_CHECK_GAP_MS (2 minutes) across every instance, so
+// overlapping runs never ask Home Assistant twice.
 //
 // Each check records its outcome in households/{h}/home-automation/
 // alert-check (server-only, like the rest of home-automation/*): when it last
@@ -35,12 +35,11 @@ import {takeRateBudgets} from "./shared/rate-budget";
 export const ALERT_CHECK_SCHEDULE =
   `every ${ALERT_CHECK_INTERVAL_MINUTES} minutes`;
 /**
- * At most one check per household in this window, across every instance: a
- * minute shorter than the schedule, so a run that starts a little early is
- * never refused.
+ * At most one check per household in this window, across every instance. Well
+ * under the schedule, so a household reached later in one run than in the next
+ * is never skipped, yet two overlapping runs never ask Home Assistant twice.
  */
-export const ALERT_CHECK_GAP_MS =
-  (ALERT_CHECK_INTERVAL_MINUTES - 1) * 60 * 1000;
+export const ALERT_CHECK_GAP_MS = 2 * 60 * 1000;
 /** Households checked at once. */
 const CONCURRENCY = 8;
 

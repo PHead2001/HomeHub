@@ -86,11 +86,13 @@ export type HomeAssistantEntities = {
   truncated: boolean;
   /** AU-11: how many entities were withheld from this caller. */
   hiddenSensitive: number;
+  /** AU3-10: the scheduled sensor check's last outcome, refreshed with every list. */
+  alertCheck: AlertCheck | null;
 };
 
 export async function getHomeAssistantEntities(context: Context): Promise<Result<HomeAssistantEntities>> {
   return run(context, 'automation.view', async (user) => {
-    const [snapshot, config] = await Promise.all([householdSnapshot(user.householdId), readConfig(user.householdId)]);
+    const [snapshot, config, alertCheck] = await Promise.all([householdSnapshot(user.householdId), readConfig(user.householdId), readAlertCheck(user.householdId)]);
     const visible = visibleEntities(snapshot.entities, user.role, config.showSensitiveToMembers);
     return {
       entities: visible.entities,
@@ -98,6 +100,7 @@ export async function getHomeAssistantEntities(context: Context): Promise<Result
       total: snapshot.total,
       truncated: snapshot.truncated,
       hiddenSensitive: visible.hidden,
+      alertCheck,
     };
   });
 }

@@ -25,6 +25,19 @@ export const isOpening = (entity: HomeAssistantEntitySummary): boolean => {
 export const isOpen = (entity: HomeAssistantEntitySummary): boolean =>
   isOpening(entity) && (entity.state === 'on' || entity.state === 'open' || entity.state === 'opening');
 
+/** Leak, smoke, gas and CO sensors: the ones whose silence must never read as "all clear". */
+const SAFETY_SENSOR_CLASSES = new Set(['moisture', 'smoke', 'gas', 'carbon_monoxide']);
+const NO_DATA_STATES = new Set(['unavailable', 'unknown', '']);
+
+/**
+ * AU3-10: a leak or smoke sensor Home Assistant has no reading from. Shown as a warning, so
+ * "no data" is never mistaken for "dry" or "clear".
+ */
+export const isSilentSafetySensor = (entity: HomeAssistantEntitySummary): boolean =>
+  entityDomain(entity.entity_id) === 'binary_sensor'
+  && SAFETY_SENSOR_CLASSES.has(entity.attributes.device_class ?? '')
+  && NO_DATA_STATES.has((entity.state ?? '').trim().toLowerCase());
+
 export const isLightOn = (entity: HomeAssistantEntitySummary): boolean =>
   entityDomain(entity.entity_id) === 'light' && entity.state === 'on';
 
@@ -37,7 +50,7 @@ export type HomeStatus = {
   unavailable: number;
   /** "All doors closed · 2 lights on · 71 °F inside". */
   line: string;
-  /** Plain-language warnings, worst first: leaks, doors open 10+ min, low batteries. */
+  /** Plain-language warnings, worst first: leaks, leak or smoke sensors with no data (AU3-10), doors open 10+ min, low batteries. */
   warnings: string[];
 };
 
@@ -61,6 +74,7 @@ export function homeStatus(all: readonly HomeAssistantEntitySummary[], now: Date
   const lightsOn = entities.filter(isLightOn).length;
   const doorsOpen = entities.filter(isOpen).map((entity) => ({ entityId: entity.entity_id, name: entityName(entity), minutes: minutesSince(entity, now) }));
   const leaks = entities.filter(isLeak).map((entity) => ({ entityId: entity.entity_id, name: entityName(entity) }));
+  const silent = entities.filter(isSilentSafetySensor).map((entity) => entityName(entity));
   const lowBatteries = entities.filter(isLowBattery).map((entity) => ({ entityId: entity.entity_id, name: entityName(entity), percent: batteryPercent(entity) }));
   const inside = insideTemperature(entities);
   const anyOpenings = entities.some(isOpening);
@@ -71,6 +85,7 @@ export function homeStatus(all: readonly HomeAssistantEntitySummary[], now: Date
   ].filter((part): part is string => Boolean(part));
   const warnings = [
     ...leaks.map((leak) => `Leak: ${leak.name}`),
+    ...silent.map((name) => `No data from ${name}`),
     ...doorsOpen.filter((door) => door.minutes !== null && door.minutes >= DOOR_WARNING_MINUTES)
       .sort((a, b) => (b.minutes ?? 0) - (a.minutes ?? 0))
       .map((door) => `${door.name} open ${door.minutes} min`),
