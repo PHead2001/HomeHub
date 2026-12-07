@@ -310,7 +310,7 @@ export const planCompletion = (input: {
   const scheduleChanges = changes(schedule, nextSchedule, COMPLETION_SCHEDULE_FIELDS);
 
   const vehiclePatch: FieldValues = {};
-  if (ownerType === 'vehicle' && typeof mileage === 'number') Object.assign(vehiclePatch, mileagePatch(input.vehicle ?? {}, mileage, today));
+  if (ownerType === 'vehicle' && typeof mileage === 'number') Object.assign(vehiclePatch, mileagePatch(input.vehicle ?? {}, mileage, readingDayOf(completedDate, today)));
   const vehicleChanges = changes(input.vehicle ?? {}, applyPatch({ ...(input.vehicle ?? {}) }, vehiclePatch), COMPLETION_VEHICLE_FIELDS);
 
   return {
@@ -327,14 +327,34 @@ export const planCompletion = (input: {
 };
 
 /**
- * The max rule (MA-6b): a reading raises the vehicle's current mileage, never
- * lowers it; `mileageUpdatedAt` (household day) moves when the reading is at
- * least the current one.
+ * The day an odometer reading was taken: the log's or completion's own day, never later than
+ * today; today when it has none readable (MA3-3).
  */
-export const mileagePatch = (vehicle: { currentMileage?: unknown }, reading: number, today: string): FieldValues => {
+export const readingDayOf = (date: unknown, today: string): string => {
+  const day = typeof date === 'string' ? date.slice(0, 10) : '';
+  return isRealDay(day) && day <= today ? day : today;
+};
+
+/** The stored reading's day (`mileageUpdatedAt`, a day or an ISO time), or null when unknown. */
+const storedReadingDay = (value: unknown): string | null => {
+  const day = typeof value === 'string' ? value.slice(0, 10) : '';
+  return isRealDay(day) ? day : null;
+};
+
+/**
+ * The max rule (MA-6b, MA3-3): a reading taken on `readingDay` updates the vehicle only when it
+ * is not lower than the current mileage and not older than the current reading's day (an
+ * older log entered later never overwrites a more recent reading; an unknown day accepts it).
+ * A higher reading becomes the current mileage, and `mileageUpdatedAt` becomes the reading's
+ * day; the same mileage only moves the day forward ("date unknown" becomes known).
+ */
+export const mileagePatch = (vehicle: { currentMileage?: unknown; mileageUpdatedAt?: unknown }, reading: number, readingDay: string): FieldValues => {
   const current = typeof vehicle.currentMileage === 'number' ? vehicle.currentMileage : null;
   if (current !== null && reading < current) return {};
-  return { ...(current === null || reading > current ? { currentMileage: reading } : {}), mileageUpdatedAt: today };
+  const storedDay = storedReadingDay(vehicle.mileageUpdatedAt);
+  if (storedDay !== null && readingDay < storedDay) return {};
+  if (current !== null && reading === current) return storedDay === readingDay ? {} : { mileageUpdatedAt: readingDay };
+  return { currentMileage: reading, mileageUpdatedAt: readingDay };
 };
 
 /* -------------------------------------------------------------------------- */

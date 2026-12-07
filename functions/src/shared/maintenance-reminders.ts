@@ -71,6 +71,8 @@ export type VehicleInput = {
   nickname: string;
   status?: string;
   currentMileage?: number;
+  /** The day of the current mileage's reading, when known (MA3-3). */
+  mileageUpdatedAt?: string;
   serviceSchedules?: Schedule[];
   registrationExpiration?: string;
   inspectionExpiration?: string;
@@ -92,6 +94,13 @@ export type MaintenanceReminder = {
   dueDate?: string;
   dueMileage?: number;
   currentMileage?: number;
+  /**
+   * When the vehicle's current mileage was read (a day or an ISO time), when
+   * known: lets the copy say a mileage countdown is from an old reading
+   * (MA3-3).
+   * Never part of the reminder's identity or notification.
+   */
+  mileageUpdatedAt?: string;
   /** Snoozed by a member until its due date: shown, but not notified. */
   snoozed?: boolean;
   /** The day the snooze lasts until (set only while snoozed). */
@@ -283,6 +292,9 @@ export const buildMaintenanceReminders = (
           ...snoozeFields((byMiles === null || byMiles === "upcoming") &&
             isSnoozed(schedule, status), schedule),
           currentMileage: vehicle.currentMileage,
+          ...(typeof vehicle.mileageUpdatedAt === "string" &&
+            vehicle.mileageUpdatedAt ?
+            {mileageUpdatedAt: vehicle.mileageUpdatedAt} : {}),
           message: `${title} for ${vehicle.nickname} ${phrase[status]}.`,
           deepLink:
             `/maintenance?vehicle=${encodeURIComponent(vehicle.id)}` +

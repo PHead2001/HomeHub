@@ -11,7 +11,7 @@
 // with the client SDK. Record forms, attachments (upload and delete), receipts, the AI summary,
 // QR labels, renewals and Update mileage stay on phones.
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { Wrench } from 'lucide-react';
 import { buildMaintenanceReminders, type MaintenanceReminder } from '@functions/shared/maintenance-reminders';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -181,7 +181,9 @@ export function TabletMaintenanceView() {
 /**
  * Log service on the tablet: for a reminder, its completion with the details typed (as the
  * personal Log service: `maintenance.complete`); for a record without a schedule to complete, a
- * plain log (`maintenance.log`). The person is chosen after Save; Undo for 10 s.
+ * plain log (`maintenance.log`). The person is chosen after Save and recorded as who logged it
+ * (WT-18), so there is no name to type; Save leads, and the optional service provider, cost and
+ * notes sit behind "Add details" (MA3-2). Undo for 10 s.
  */
 function TabletLogServiceDialog({ entry, assets, vehicles, today, onReverted, onClose }: {
   entry: LogTarget; assets: HomeAsset[]; vehicles: Vehicle[]; today: string; onReverted: () => void; onClose: () => void;
@@ -196,6 +198,11 @@ function TabletLogServiceDialog({ entry, assets, vehicles, today, onReverted, on
   const [notes, setNotes] = useState('');
   const [cost, setCost] = useState('');
   const [provider, setProvider] = useState('');
+  // MA3-2: provider, cost and notes wait behind "Add details"; whoever is chosen after Save is
+  // recorded as the one who logged it, so nobody types their own name.
+  const [details, setDetails] = useState(false);
+  const detailsId = useId();
+  const saveRef = useRef<HTMLButtonElement>(null);
   const [mileage, setMileage] = useState(typeof vehicle?.currentMileage === 'number' ? String(vehicle.currentMileage) : '');
   const [error, setError] = useState<string | null>(null);
   const form = useTabletSubmit();
@@ -214,6 +221,7 @@ function TabletLogServiceDialog({ entry, assets, vehicles, today, onReverted, on
     }
     const costValue = cost.trim() ? Number(cost) : undefined;
     if (costValue !== undefined && !Number.isFinite(costValue)) {
+      setDetails(true);
       setError('Enter the cost as a number.');
       return;
     }
@@ -225,6 +233,7 @@ function TabletLogServiceDialog({ entry, assets, vehicles, today, onReverted, on
     // the fields together stay well under it, and a too-long entry is caught here, before
     // anyone is asked who they are (PR #212 review).
     if (title.length + notes.length + provider.length > TABLET_LOG_TEXT_MAX) {
+      setDetails(true);
       setError(`That is too much text for a tablet entry (at most ${TABLET_LOG_TEXT_MAX.toLocaleString('en-US')} characters in all). Shorten the notes, or add the rest on a phone.`);
       return;
     }
@@ -257,7 +266,17 @@ function TabletLogServiceDialog({ entry, assets, vehicles, today, onReverted, on
   };
   return (
     <Dialog open onOpenChange={(value) => { if (!value) onClose(); }}>
-      <DialogContent className="max-w-xl overflow-y-auto" data-testid="tablet-maintenance-log">
+      <DialogContent
+        className="max-w-xl overflow-y-auto"
+        data-testid="tablet-maintenance-log"
+        // MA3-2: with a title already there (a reminder's name), focus goes to Save, not the
+        // title, so the on-screen keyboard does not cover the form when it opens.
+        onOpenAutoFocus={(event) => {
+          if (!title.trim()) return;
+          event.preventDefault();
+          saveRef.current?.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle className="font-headline text-2xl">{entry.target ? `Log service: ${name}` : `Log maintenance: ${name}`}</DialogTitle>
           <DialogDescription>
@@ -270,13 +289,25 @@ function TabletLogServiceDialog({ entry, assets, vehicles, today, onReverted, on
           {entry.askMileage && (
             <Input value={mileage} onChange={(event) => setMileage(event.target.value.replace(/[^0-9]/g, ''))} inputMode="numeric" aria-label="Odometer reading (miles)" placeholder="Odometer reading" className="min-h-12 text-lg" data-testid="tablet-maintenance-log-mileage" />
           )}
-          <Input value={provider} onChange={(event) => setProvider(event.target.value)} aria-label="Done by (company or person, optional)" placeholder="Done by (optional)" maxLength={200} className="min-h-12 text-base" />
-          <Input value={cost} onChange={(event) => setCost(event.target.value)} inputMode="decimal" aria-label="Cost (optional)" placeholder="Cost (optional)" className="min-h-12 text-base" />
-          <Textarea value={notes} onChange={(event) => setNotes(event.target.value)} aria-label="Notes (optional)" placeholder="Notes (optional)" maxLength={TABLET_LOG_TEXT_MAX} className="min-h-24 text-base" />
           {error && <p role="alert" className="text-sm font-medium text-destructive" data-testid="tablet-maintenance-log-error">{error}</p>}
-          <div className="flex justify-end gap-2">
+          <button ref={saveRef} type="submit" className={`${PRIMARY} min-h-14 w-full text-lg`} disabled={form.busy} data-testid="tablet-maintenance-log-save">{entry.target ? 'Save and mark done' : 'Save'}</button>
+          <button
+            type="button"
+            className={`${BUTTON} w-full`}
+            aria-expanded={details}
+            aria-controls={detailsId}
+            onClick={() => setDetails((value) => !value)}
+            data-testid="tablet-maintenance-log-details-toggle"
+          >
+            {details ? 'Hide details' : 'Add details'}
+          </button>
+          <div id={detailsId} hidden={!details} className="space-y-3" data-testid="tablet-maintenance-log-details">
+            <Input value={provider} onChange={(event) => setProvider(event.target.value)} aria-label="Service provider or technician (optional)" placeholder="Service provider or technician (optional)" maxLength={200} className="min-h-12 text-base" />
+            <Input value={cost} onChange={(event) => setCost(event.target.value)} inputMode="decimal" aria-label="Cost (optional)" placeholder="Cost (optional)" className="min-h-12 text-base" />
+            <Textarea value={notes} onChange={(event) => setNotes(event.target.value)} aria-label="Notes (optional)" placeholder="Notes (optional)" maxLength={TABLET_LOG_TEXT_MAX} className="min-h-24 text-base" />
+          </div>
+          <div className="flex justify-end">
             <button type="button" className={BUTTON} onClick={onClose}>Cancel</button>
-            <button type="submit" className={PRIMARY} disabled={form.busy} data-testid="tablet-maintenance-log-save">{entry.target ? 'Save and mark done' : 'Save'}</button>
           </div>
         </form>
       </DialogContent>

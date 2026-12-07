@@ -8,7 +8,7 @@ import { diffDays } from '@functions/shared/calendar';
 import { EmptyState } from '@/components/empty-state';
 import { Badge } from '@/components/ui/badge';
 import { comingUpByMonth, COMING_UP_DAYS, type ComingUp as ComingUpData, type ComingUpEntry } from '@/lib/maintenance/coming-up';
-import { reminderBadgeLabel, spanLabel } from '@/lib/maintenance/reminder-copy';
+import { milesLeftLabel, reminderBadgeLabel, spanLabel } from '@/lib/maintenance/reminder-copy';
 import { cn } from '@/lib/utils';
 
 const ICONS = {
@@ -110,7 +110,7 @@ export function ComingUp({
               <li key={entry.reminder.id}>
                 <EntryButton
                   entry={entry}
-                  line={`At ${entry.reminder.dueMileage?.toLocaleString('en-US')} mi · ${entry.milesLeft?.toLocaleString('en-US')} mi to go`}
+                  line={`At ${entry.reminder.dueMileage?.toLocaleString('en-US')} mi · ${milesLeftLabel(entry.milesLeft ?? 0, entry.reminder.mileageUpdatedAt, today)}`}
                   onOpen={onOpen}
                 />
               </li>

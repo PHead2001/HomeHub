@@ -256,11 +256,25 @@ test('Log service on a vehicle service due by mileage asks for the odometer, rec
   await page.getByRole('button', { name: `Log service: Oil change tab-car for ${CAR_NAME}` }).click();
   const dialog = page.getByTestId('tablet-maintenance-log');
   await expect(dialog).toBeVisible();
+  // MA3-2: Save leads and has the focus (no keyboard over the form); no name to type, since
+  // the person chosen next is recorded; provider, cost and notes wait behind "Add details".
+  const save = dialog.getByTestId('tablet-maintenance-log-save');
+  await expect(save).toHaveText('Save and mark done');
+  await expect(save).toBeFocused();
+  await expect(dialog.getByText(/Done by/)).toHaveCount(0);
+  await expect(dialog.getByPlaceholder('Done by (optional)')).toHaveCount(0);
+  const toggle = dialog.getByTestId('tablet-maintenance-log-details-toggle');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(dialog.getByLabel('Cost (optional)')).toBeHidden();
   // The odometer prompt, prefilled with the recorded reading.
   const odometer = dialog.getByTestId('tablet-maintenance-log-mileage');
   await expect(odometer).toHaveValue('24000');
   await odometer.fill('25100');
-  await dialog.getByTestId('tablet-maintenance-log-save').click();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await dialog.getByLabel('Service provider or technician (optional)').fill('Corner Garage E2E');
+  await dialog.getByLabel('Cost (optional)').fill('45');
+  await save.click();
   await pick(page, OWNER_UID);
   await expect(page.getByTestId('pin-pad')).toHaveCount(0);
   await expect.poll(async () => ((await oilOf()).lastCompletion as { byUid?: string } | undefined)?.byUid, { timeout: 15_000 }).toBe(OWNER_UID);
@@ -271,6 +285,9 @@ test('Log service on a vehicle service due by mileage asks for the odometer, rec
   expect(logs.size).toBe(1);
   expect(logs.docs[0].get('mileage')).toBe(25_100);
   expect(logs.docs[0].get('doneByUid')).toBe(OWNER_UID);
+  // The optional service provider is a separate field from who logged it (MA3-2).
+  expect(logs.docs[0].get('serviceProvider')).toBe('Corner Garage E2E');
+  expect(logs.docs[0].get('cost')).toBe(45);
   expect(logs.docs[0].get('deviceAttribution')).toMatchObject({ deviceId: tablet!.deviceId, actorUid: OWNER_UID, level: 'face' });
   await page.locator('li').filter({ hasText: `Oil change tab-car for ${CAR_NAME}` }).getByTestId('tablet-undo').first().click();
   await expect.poll(async () => (await householdRef.collection('maintenance').where('vehicleId', '==', CAR_ID).get()).size, { timeout: 15_000 }).toBe(0);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, beforeEach, describe, test } from 'node:test';
-import { Timestamp } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { adminAuth, adminDb } from '../../src/lib/server/firebase-admin';
 import { personalOperationContext } from '../../src/lib/server/operation-context';
 import {
@@ -153,6 +153,17 @@ describe('completing a schedule', () => {
     assert.equal((await logs().doc(lower.id).get()).get('mileage'), 47000, 'the log keeps its own reading');
     await saveMaintenanceLogAs(adminDb, HOUSE, { opId: randomUUID(), values: { targetType: 'vehicle', vehicleId: 'car', title: 'Tires', date: '2026-03-01', type: 'repair', mileage: 52000 } }, ctx(SAM), { applyVehicleReading: true });
     assert.equal((await vehicles().doc('car').get()).get('currentMileage'), 52000);
+    // MA3-3: a log dated before the stored reading, entered later, never overwrites it.
+    await saveMaintenanceLogAs(adminDb, HOUSE, { opId: randomUUID(), values: { targetType: 'vehicle', vehicleId: 'car', title: 'Late entry', date: '2026-02-15', type: 'repair', mileage: 60000 } }, ctx(SAM), { applyVehicleReading: true });
+    car = (await vehicles().doc('car').get()).data()!;
+    assert.deepEqual([car.currentMileage, car.mileageUpdatedAt], [52000, '2026-03-01']);
+  });
+
+  test('a vehicle log reading is dated by the log, not by the day it was entered (MA3-3)', async () => {
+    await vehicles().doc('car').update({ currentMileage: 48750, mileageUpdatedAt: FieldValue.delete() });
+    await saveMaintenanceLogAs(adminDb, HOUSE, { opId: randomUUID(), values: { targetType: 'vehicle', vehicleId: 'car', title: 'Inspection', date: '2026-02-20', type: 'routine', mileage: 49000 } }, ctx(SAM), { applyVehicleReading: true });
+    const car = (await vehicles().doc('car').get()).data()!;
+    assert.deepEqual([car.currentMileage, car.mileageUpdatedAt], [49000, '2026-02-20']);
   });
 });
 

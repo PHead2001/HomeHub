@@ -26,18 +26,24 @@ import {
 const mi = (value: number) => `${value.toLocaleString('en-US')} mi`;
 
 /**
- * "Last updated N days ago" under a vehicle's odometer (MA-19, MA-6e), with a nudge when it is
- * older than 30 days, unknown, or missing (no mileage: reminders by mileage cannot start).
+ * A vehicle's odometer and how current it is (MA-19, MA-6e, MA3-3): "48,750 mi · Updated 12 days
+ * ago", "48,750 mi · Date unknown", "Mileage not recorded". A reading older than 30 days is
+ * emphasised; an unknown reading day is not (the mileage is still known). `dateOnly` drops the
+ * mileage where the card above already shows it (and shows nothing when there is none).
  */
-export function MileageFreshnessNote({ vehicle, today, className }: { vehicle: Pick<Vehicle, 'currentMileage' | 'mileageUpdatedAt'>; today: string; className?: string }) {
+export function MileageFreshnessNote({ vehicle, today, className, dateOnly = false }: {
+  vehicle: Pick<Vehicle, 'currentMileage' | 'mileageUpdatedAt'>; today: string; className?: string; dateOnly?: boolean;
+}) {
   const freshness = mileageFreshness(vehicle, today);
+  const text = dateOnly ? freshness.label : freshness.message;
+  if (!text) return null;
   return (
     <p
-      className={cn('text-xs', freshness.state === 'fresh' ? 'text-muted-foreground' : 'font-medium text-foreground', className)}
+      className={cn('text-xs', freshness.state === 'stale' ? 'font-medium text-foreground' : 'text-muted-foreground', className)}
       data-testid="mileage-freshness"
       data-state={freshness.state}
     >
-      {freshness.message}
+      {text}
     </p>
   );
 }
@@ -48,19 +54,22 @@ export function MileageFreshnessNote({ vehicle, today, className }: { vehicle: P
  * gets "Add mileage". Needs `maintenance.edit` (hidden otherwise).
  */
 export function UpdateMileageButton({
-  vehicle, today, size = 'sm', variant = 'outline', className, showFreshness = false,
+  vehicle, today, size = 'sm', variant = 'outline', className, showFreshness = false, freshnessDateOnly = false,
 }: {
   vehicle: Vehicle;
   today: string;
   size?: 'sm' | 'default';
   variant?: 'outline' | 'secondary' | 'ghost';
   className?: string;
-  /** Also show "last updated" under the button. */
+  /** Also show the mileage and when it was read under the button. */
   showFreshness?: boolean;
+  /** Only when it was read (the card above shows the mileage). */
+  freshnessDateOnly?: boolean;
 }) {
   const { permissions } = useAuth();
   const [open, setOpen] = useState(false);
-  if (!permissions['maintenance.edit']) return showFreshness ? <MileageFreshnessNote vehicle={vehicle} today={today} /> : null;
+  const note = showFreshness ? <MileageFreshnessNote vehicle={vehicle} today={today} dateOnly={freshnessDateOnly} /> : null;
+  if (!permissions['maintenance.edit']) return note;
   const missing = typeof vehicle.currentMileage !== 'number';
   return (
     <div className={cn('space-y-1', className)}>
@@ -68,7 +77,7 @@ export function UpdateMileageButton({
         <Gauge aria-hidden className="mr-2 h-4 w-4" />
         {missing ? 'Add mileage' : 'Update mileage'}
       </Button>
-      {showFreshness && <MileageFreshnessNote vehicle={vehicle} today={today} />}
+      {note}
       <UpdateMileageDialog vehicle={open ? vehicle : null} today={today} onOpenChange={setOpen} />
     </div>
   );

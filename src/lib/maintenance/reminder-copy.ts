@@ -7,6 +7,7 @@ import type {
   ReminderGroup,
   ReminderStatus,
 } from '../../../functions/src/shared/maintenance-reminders';
+import { MILEAGE_STALE_DAYS, mileageReadingAge, readingAgeLabel } from './mileage-freshness';
 
 const expires = (group: ReminderGroup) => group === 'warranty' || group === 'vehicle_document';
 
@@ -49,12 +50,26 @@ export const reminderSnoozeLabel = (reminder: Pick<MaintenanceReminder, 'snoozed
 };
 
 /**
+ * "250 mi to go" from the vehicle's current reading, or "1,000 mi over". The odometer only
+ * rises, so "over" is always true; "to go" is only as good as the reading, so a reading older
+ * than MILEAGE_STALE_DAYS, or of an unknown day, says so (MA3-3): "250 mi to go by the last
+ * reading, 45 days ago", "250 mi to go by the last reading, date unknown".
+ */
+export const milesLeftLabel = (left: number, mileageUpdatedAt: unknown, today: string) => {
+  if (left <= 0) return `${Math.abs(left).toLocaleString('en-US')} mi over`;
+  const toGo = `${left.toLocaleString('en-US')} mi to go`;
+  const age = mileageReadingAge(mileageUpdatedAt, today);
+  if (age === null) return `${toGo} by the last reading, date unknown`;
+  return age > MILEAGE_STALE_DAYS ? `${toGo} by the last reading, ${readingAgeLabel(age)}` : toGo;
+};
+
+/**
  * One line of "when" for a reminder card, e.g. "Due Aug 1, 2026 · 2 weeks ago",
  * "At 49,000 mi · 250 mi to go", "Expired Jul 30, 2026". It never repeats the
  * status word the badge already shows.
  */
 export const reminderDueDetail = (
-  reminder: Pick<MaintenanceReminder, 'group' | 'status' | 'dueDate' | 'dueMileage' | 'currentMileage'>,
+  reminder: Pick<MaintenanceReminder, 'group' | 'status' | 'dueDate' | 'dueMileage' | 'currentMileage'> & Partial<Pick<MaintenanceReminder, 'mileageUpdatedAt'>>,
   today: string,
 ) => {
   const parts: string[] = [];
@@ -69,7 +84,7 @@ export const reminderDueDetail = (
     const at = `At ${reminder.dueMileage.toLocaleString('en-US')} mi`;
     if (typeof reminder.currentMileage === 'number') {
       const left = reminder.dueMileage - reminder.currentMileage;
-      parts.push(`${at} · ${left <= 0 ? `${Math.abs(left).toLocaleString('en-US')} mi over` : `${left.toLocaleString('en-US')} mi to go`}`);
+      parts.push(`${at} · ${milesLeftLabel(left, reminder.mileageUpdatedAt, today)}`);
     } else {
       parts.push(at);
     }

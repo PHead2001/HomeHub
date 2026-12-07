@@ -89,7 +89,7 @@ export const VehiclesTab = React.memo(function VehiclesTab(props: VehiclesTabPro
     return (
       <div className="flex w-full min-w-0 flex-col gap-2" data-testid={`vehicle-card-wrap-${vehicle.id}`}>
         {card}
-        <UpdateMileageButton vehicle={vehicle} today={props.today} showFreshness variant="ghost" className="px-1" />
+        <UpdateMileageButton vehicle={vehicle} today={props.today} showFreshness freshnessDateOnly variant="ghost" className="px-1" />
       </div>
     );
   };
