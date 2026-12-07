@@ -545,11 +545,13 @@ export const householdUpkeep = onSchedule(
 const haTokenKeyK1 = defineSecret("homehubHaTokenKeyK1");
 
 export const homeAssistantAlerts = onSchedule(
-  // One instance: a sweep never runs beside another (the per-household rate
+  // One instance taking one request at a time: a sweep never runs beside
+  // another, even on a duplicate scheduler delivery (the per-household rate
   // budget already stops a repeat check; this also keeps the saved position
   // from being written by two sweeps at once).
   {schedule: ALERT_CHECK_SCHEDULE, timeZone: "UTC", retryCount: 0,
-    timeoutSeconds: 240, maxInstances: 1, secrets: [haTokenKeyK1]},
+    timeoutSeconds: 240, maxInstances: 1, concurrency: 1,
+    secrets: [haTokenKeyK1]},
   async () => {
     const key = haTokenKeyK1.value();
     const keyring = readTokenKeyring({
