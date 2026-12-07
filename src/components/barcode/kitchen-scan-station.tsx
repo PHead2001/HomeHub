@@ -113,7 +113,6 @@ export function KitchenScanStation() {
   const [askAdd, setAskAdd] = useState<string | null>(null);
   const [notStocked, setNotStocked] = useState<StationProduct | null>(null);
   const [pick, setPick] = useState<{ name: string; lists: ShoppingList[] } | null>(null);
-  const undoDismiss = useRef<(() => void) | null>(null);
   // Scans are handled one after another, in order (a quick second scan waits its turn).
   const queue = useRef<Promise<void>>(Promise.resolve());
 
@@ -135,14 +134,18 @@ export function KitchenScanStation() {
       toast({ title: shown.title, description: shown.description });
       return;
     }
+    // Each applied scan has its own Undo for its own opId: pressing it closes that toast only
+    // (several scans in a row each keep theirs for their 10 s), and only a Used up's Undo
+    // takes back the "Add to list?" it raised.
+    let dismissOwn: (() => void) | null = null;
     const handle = toast({
       title: shown.title,
       description: shown.description,
       duration: USED_UP_UNDO_MS,
       action: (
         <ToastAction altText={`Undo: ${title}`} onClick={() => {
-          undoDismiss.current?.();
-          setAskAdd(null);
+          dismissOwn?.();
+          if (capability === 'pantry.useUp') setAskAdd(null);
           void undoScannerIntent({ session: context.session, capability, opId }).then((answer) => {
             const copy = scannerUndoCopy(answer);
             if (copy) toast(copy);
@@ -152,7 +155,7 @@ export function KitchenScanStation() {
         </ToastAction>
       ),
     });
-    undoDismiss.current = handle.dismiss;
+    dismissOwn = handle.dismiss;
   }, [context, toast, toastError]);
 
   // A destination already known to be gone is never written to: the fresh lookup decides.
