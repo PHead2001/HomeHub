@@ -12,11 +12,16 @@ import { createChangeHub, createStopSignal, forgetIntents, settlesWithin, type Q
 export const PERSONAL_DB_NAME = 'homehub-personal';
 export const PERSONAL_DB_VERSION = 1;
 export const PERSONAL_QUEUE_LOCK = 'homehub-personal-queue';
+/** Held for a whole sync (one sender across tabs); never across a storage write's caller. */
+export const PERSONAL_SYNC_LOCK = 'homehub-personal-sync';
 
 const database = recordDatabase<'queue'>(PERSONAL_DB_NAME, PERSONAL_DB_VERSION, ['queue']);
 let storeInstance: RecordStore<QueuedScannerIntent> | null = null;
 export const queueStore = (): RecordStore<QueuedScannerIntent> => (storeInstance ??= database.store<QueuedScannerIntent>('queue'));
+/** The storage lock: every read and write of the queue, each short (never across a send). */
 export const queueLock = <R,>(work: () => Promise<R>): Promise<R> => withNamedLock(PERSONAL_QUEUE_LOCK, work);
+/** The sync lock: held by the one sync sending now, in any tab. */
+export const syncLock = <R,>(work: () => Promise<R>): Promise<R> => withNamedLock(PERSONAL_SYNC_LOCK, work);
 
 // Every tab of this origin shares the IndexedDB queue, so a change made in one (a scan
 // stored, a sync that sent and removed entries) is told to the others too.

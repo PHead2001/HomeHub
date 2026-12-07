@@ -11,8 +11,11 @@
 //   only the entries of the session signed in now; another account's or household's entries
 //   are never sent (the server refuses them too: `wrong_account`, membership), and they are
 //   removed when this device forgets that household (sign-out, leaving, switching; SL-3).
-// - Sync runs under the Web Lock `homehub-personal-queue`, oldest first, through the same
-//   server action a live scan uses, with the entry's opId (a resend reuses it, so the server
+// - Sync runs under the Web Lock `homehub-personal-sync` (one sender across tabs), oldest
+//   first, and takes the storage lock `homehub-personal-queue` only for each short read or
+//   write, never across a send, so a new scan is stored at once while a sync is sending (the
+//   next sync sends it). It
+//   goes through the same server action a live scan uses, with the entry's opId (a resend reuses it, so the server
 //   replays instead of applying twice) and, once the entry has waited, `queued: { createdAt }`.
 //   The server re-authorizes every send. Each entry is marked in flight durably before it is
 //   sent, so a crash mid-send leaves it uncertain and it is resent with the same opId.
@@ -234,10 +237,30 @@ export type SyncReport = {
 };
 
 /**
- * Sends this session's entries oldest first. Each is marked in flight (attempts + 1)
- * durably before it is sent; its resend reuses the same opId. Stops at the first entry
- * still in backoff or failing transiently, so later entries never overtake it. Entries of
- * another account or household are never sent and never touched here.
+ * One sender at a time for syncs that were given no lock of their own (tests, and any
+ * caller on one page); the browser passes the Web Lock `homehub-personal-sync` instead.
+ */
+let localSyncChain: Promise<unknown> = Promise.resolve();
+const localSyncLock: Lock = (work) => {
+  const next = localSyncChain.then(work, work);
+  localSyncChain = next.catch(() => undefined);
+  return next;
+};
+
+/**
+ * Sends this session's entries oldest first. Two locks: `syncLock` is held for the whole
+ * sync (one sender across tabs), `lock` (the storage lock every reader and writer of the
+ * queue takes) only for each short read or write, never across a network call, so a new
+ * scan is stored at once (and survives a reload) while a slow send or a backlog is still
+ * going, and a forget or a never-sent Undo removal never waits for one either. Each round
+ * re-reads the queue: the oldest due entry of the session is marked in flight (attempts + 1)
+ * durably under the storage lock, sent, and its outcome applied under the storage lock
+ * again, only while it is still stored (one forgotten meanwhile is never put back and its
+ * answer is not reported). Stops at the first entry still in backoff or failing
+ * transiently, so later entries never overtake it. Only the entries stored when it started
+ * are sent: one stored during the sync is sent by the next one (the storing page queues its
+ * own right after), so a scan made in another tab gets its answer in that tab. Entries of
+ * another account or household are never sent or touched.
  */
 export async function syncScannerQueue(deps: {
   store: ScannerStore;
@@ -245,57 +268,71 @@ export async function syncScannerQueue(deps: {
   session: ScannerSession;
   now: () => number;
   lock: Lock;
+  /** Held for the whole sync (default: one in-memory sender at a time). Never the storage lock. */
+  syncLock?: Lock;
   /** True once this sync must send nothing more (sign-out, a forgotten household). */
   stopped?: () => boolean;
 }): Promise<SyncReport> {
-  return deps.lock(async () => {
+  return (deps.syncLock ?? localSyncLock)(async () => {
     const report: SyncReport = { sent: 0, results: new Map(), dropped: [], halted: false, waiting: 0, otherSession: 0 };
-    const entries = syncOrder(await deps.store.all());
-    let stopped = false;
-    for (const stored of entries) {
-      if (!belongsToSession(stored, deps.session)) {
-        report.otherSession += 1;
-        continue;
-      }
-      // A backoff further ahead than the longest one is a clock that went back: due now.
-      const waitLeft = stored.nextAttemptAt === null ? 0 : stored.nextAttemptAt - deps.now();
-      if (stopped || deps.stopped?.() || (waitLeft > 0 && waitLeft <= RETRY_CAP_MS)) {
-        stopped = true;
-        report.waiting += 1;
-        continue;
-      }
-      const inflight = withSendFields(stored, { attempts: stored.attempts + 1, sendState: 'inflight' });
-      await deps.store.put(inflight);
+    const tried = new Set<string>();
+    // The entries stored when it started: one stored meanwhile is left to the sync of the
+    // page that stored it (queued behind this one), so its answer reaches that page.
+    const due = await deps.lock(async () => new Set((await deps.store.all()).map((entry) => entry.opId)));
+    for (;;) {
+      if (deps.stopped?.()) break;
+      // Under the storage lock: the next due entry, marked in flight before it is sent.
+      const next = await deps.lock(async () => {
+        const entries = syncOrder(await deps.store.all()).filter((entry) => belongsToSession(entry, deps.session) && due.has(entry.opId) && !tried.has(entry.opId));
+        const first = entries[0];
+        if (!first) return null;
+        // A backoff further ahead than the longest one is a clock that went back: due now.
+        const waitLeft = first.nextAttemptAt === null ? 0 : first.nextAttemptAt - deps.now();
+        if (waitLeft > 0 && waitLeft <= RETRY_CAP_MS) return null;
+        const inflight = withSendFields(first, { attempts: first.attempts + 1, sendState: 'inflight' });
+        await deps.store.put(inflight);
+        return inflight;
+      });
+      if (!next) break;
+      tried.add(next.opId);
       let result: SendResult;
       let answered = true;
       try {
-        result = await deps.send(inflight, { queued: sendsAsQueued(inflight, deps.now()) });
+        result = await deps.send(next, { queued: sendsAsQueued(next, deps.now()) });
       } catch {
         // No answer: it may or may not have reached the server.
         result = { ok: false, code: 'failed' };
         answered = false;
       }
       report.sent += 1;
-      const failures = answered && !result.ok && result.code === 'failed' ? (inflight.answeredFailures ?? 0) + 1 : inflight.answeredFailures ?? 0;
+      const failures = answered && !result.ok && result.code === 'failed' ? (next.answeredFailures ?? 0) + 1 : next.answeredFailures ?? 0;
       const outcome = failures >= MAX_ANSWERED_FAILURES ? 'drop' : classifySyncResult(result);
-      report.results.set(inflight.opId, { entry: inflight, outcome, result });
-      if (outcome === 'delete') {
-        await deps.store.delete(inflight.opId);
-      } else if (outcome === 'drop') {
-        await deps.store.delete(inflight.opId);
-        report.dropped.push({ entry: inflight, code: (result as { code: PersonalScanRefusal }).code });
-      } else {
-        await deps.store.put(withSendFields(inflight, {
-          answeredFailures: failures,
-          sendState: 'uncertain',
-          lastError: (result as { code: PersonalScanRefusal }).code,
-          nextAttemptAt: outcome === 'halt' ? null : deps.now() + retryDelay(inflight.attempts),
-        }));
-        stopped = true;
+      const kept = await deps.lock(async () => {
+        // Forgotten meanwhile (sign-out, another household): never put back.
+        if (!(await deps.store.get(next.opId))) return false;
+        if (outcome === 'delete' || outcome === 'drop') {
+          await deps.store.delete(next.opId);
+        } else {
+          await deps.store.put(withSendFields(next, {
+            answeredFailures: failures,
+            sendState: 'uncertain',
+            lastError: (result as { code: PersonalScanRefusal }).code,
+            nextAttemptAt: outcome === 'halt' ? null : deps.now() + retryDelay(next.attempts),
+          }));
+        }
+        return true;
+      });
+      if (!kept) continue;
+      report.results.set(next.opId, { entry: next, outcome, result });
+      if (outcome === 'drop') report.dropped.push({ entry: next, code: (result as { code: PersonalScanRefusal }).code });
+      if (outcome === 'retry' || outcome === 'halt') {
         report.halted = report.halted || outcome === 'halt';
-        report.waiting += 1;
+        break;
       }
     }
+    const left = await deps.store.all();
+    report.waiting = left.filter((entry) => belongsToSession(entry, deps.session)).length;
+    report.otherSession = left.length - report.waiting;
     return report;
   });
 }

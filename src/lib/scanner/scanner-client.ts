@@ -12,7 +12,7 @@
 import { waitForPendingWrites } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
 import { isBrowserOffline } from '@/lib/firestore-offline';
-import { emitScannerQueueChange, queueLock, queueStore, scannerSends } from './personal-store';
+import { emitScannerQueueChange, queueLock, queueStore, scannerSends, syncLock } from './personal-store';
 import {
   addScannedItemsAction,
   restockPantryItemAction,
@@ -93,7 +93,7 @@ const send = async (entry: QueuedScannerIntent, options: { queued: boolean }, si
   // time, the operation is not sent now (no answer: it stays queued and is retried later).
   // Everything, the token included, runs under the stop signal and one limit: a call that
   // never settles (a dropped connection the browser does not report, a token refresh that
-  // hangs) never holds the queue's lock past it (a send without an answer, resent later),
+  // hangs) never holds the sync lock past it (a send without an answer, resent later),
   // and the action is never called once a sign-out or a forgotten household stopped it.
   return stoppableSend(scannerSends, since, SEND_TIMEOUT_MS, () => prepareSend(entry.capability, {
     ownWrites: () => waitForPendingWrites(db),
@@ -196,6 +196,7 @@ export async function syncScannerIntents(session: ScannerSession | null = curren
       session,
       now: () => Date.now(),
       lock,
+      syncLock,
       stopped: () => scannerSends.stoppedSince(since),
     });
     if (report.sent > 0) emitChange();
@@ -242,8 +243,9 @@ const answerOf = async (key: string, session: ScannerSession): Promise<SentAnswe
       resolve(null);
     }, LIVE_ANSWER_WAIT_MS);
   });
-  // Syncs on this page run one at a time: once this one is done, an entry it did not answer
-  // for (offline, a backoff, an outage ahead of it) has no answer coming now.
+  // Syncs run one at a time (across tabs too) and each sends what was stored when it started,
+  // so this one, queued after the store, sends the entry: once it is done, an entry it did not
+  // answer for (offline, a backoff, an outage ahead of it) has no answer coming now.
   void syncScannerIntents(session).then(() => {
     const resolve = waiting.get(key);
     if (!resolve) return;

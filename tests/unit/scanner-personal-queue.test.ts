@@ -406,7 +406,7 @@ describe('scanner queue: review fixes (EH-23)', () => {
     assert.ok(Date.now() - started < 1000, 'the purge did not wait for the request limit');
     const report = await sync;
     assert.equal(calls, 1, 'the next entry was not sent after the stop');
-    assert.equal(report.results.get(uuid(1))?.outcome, 'retry');
+    assert.equal(report.results.has(uuid(1)), false, 'a forgotten scan\'s answer is not reported');
     assert.equal(purged, 2);
     assert.equal((await store.all()).length, 0, 'the stopped send did not put its entry back');
     await assert.rejects(signal.race(Promise.resolve(1), since), new RegExp(SCANNER_STOPPED));
@@ -595,5 +595,97 @@ describe('scanner sends: every operation waits for this device\'s own writes (EH
     const second = await syncScannerQueue({ store, send, session: SAM, now: () => T0.getTime() + 60_000, lock });
     assert.equal(second.results.get(uuid(7))?.outcome, 'delete');
     assert.deepEqual(server.sent.map((sent) => sent.capability), ['pantry.useUp']);
+  });
+});
+
+describe('scanner queue: storing never waits for sending (EH-23)', () => {
+  const later = <T,>() => {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => { resolve = done; });
+    return { promise, resolve };
+  };
+  const quickly = async <T,>(work: Promise<T>, what: string): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} waited for the send`)), 500); })]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  test('a new scan is stored at once while a slow send is in flight, and the next sync sends it', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    const answer = later<SendResult>();
+    const sent: string[] = [];
+    await enqueueIntent(store, add(1), lock);
+    const sync = syncScannerQueue({
+      store,
+      send: async (entry) => { sent.push(entry.serverOpId); return entry.serverOpId === uuid(1) ? answer.promise : { ok: true, data: { status: 'added' } }; },
+      session: SAM,
+      now: () => T0.getTime() + 1000,
+      lock,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual(sent, [uuid(1)], 'the first send is in flight');
+    await quickly(enqueueIntent(store, add(2, SAM, new Date(T0.getTime() + 1)), lock), 'storing a new scan');
+    assert.ok(await store.get(uuid(2)), 'the new scan is stored (it survives a reload)');
+    // Never sent yet: its Undo still removes it locally, without waiting either.
+    await quickly(enqueueIntent(store, add(3, SAM, new Date(T0.getTime() + 2)), lock), 'storing another');
+    assert.equal(await quickly(removeIfNeverSent(store, uuid(3), lock), 'removing a never-sent scan'), true);
+    answer.resolve({ ok: true, data: { status: 'added' } });
+    const report = await sync;
+    // Left to the sync of the page that stored it (its answer goes to that page).
+    assert.deepEqual(sent, [uuid(1)]);
+    assert.equal(report.sent, 1);
+    assert.equal(report.results.has(uuid(2)), false);
+    assert.equal(report.waiting, 1);
+    const next = await syncScannerQueue({ store, send: async (entry) => { sent.push(entry.serverOpId); return { ok: true, data: { status: 'added' } }; }, session: SAM, now: () => T0.getTime() + 1000, lock });
+    assert.equal(next.results.get(uuid(2))?.outcome, 'delete');
+    assert.deepEqual(sent, [uuid(1), uuid(2)]);
+    assert.equal((await store.all()).length, 0);
+  });
+
+  test('forgetting during a slow send does not wait for it, and the send\'s outcome never puts the entry back', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    const answer = later<SendResult>();
+    await enqueueIntent(store, add(1), lock);
+    const sync = syncScannerQueue({ store, send: () => answer.promise, session: SAM, now: () => T0.getTime() + 1000, lock });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(await quickly(forgetIntents(store, null, lock), 'forgetting'), 1);
+    answer.resolve({ ok: false, code: 'unavailable' });
+    const report = await sync;
+    assert.equal((await store.all()).length, 0, 'not put back for a retry');
+    assert.equal(report.results.size, 0);
+  });
+
+  test('storing the same scan again during its send is refused and leaves it in flight (its Undo is not a local removal)', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    const answer = later<SendResult>();
+    await enqueueIntent(store, add(1), lock);
+    const sync = syncScannerQueue({ store, send: () => answer.promise, session: SAM, now: () => T0.getTime() + 1000, lock });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await assert.rejects(quickly(enqueueIntent(store, add(1), lock), 'storing it again'));
+    assert.equal((await store.get(uuid(1)))?.sendState, 'inflight');
+    assert.equal(await removeIfNeverSent(store, uuid(1), lock), false);
+    answer.resolve({ ok: true, data: { status: 'added' } });
+    assert.equal((await sync).results.get(uuid(1))?.outcome, 'delete');
+  });
+
+  test('two syncs never send at once; each entry once', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    const server = fakeServer();
+    let inFlight = 0;
+    let most = 0;
+    const send: ScannerSender = async (entry, options) => {
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight -= 1;
+      return server.send(entry, options);
+    };
+    for (const n of [1, 2, 3]) await enqueueIntent(store, add(n, SAM, new Date(T0.getTime() + n)), lock);
+    await Promise.all([1, 2].map(() => syncScannerQueue({ store, send, session: SAM, now: () => T0.getTime() + 1000, lock })));
+    assert.equal(most, 1);
+    assert.deepEqual(server.sent.map((sent) => sent.serverOpId), [uuid(1), uuid(2), uuid(3)]);
   });
 });
