@@ -137,7 +137,8 @@ describe('QA-15: modes replace typed prefixes', () => {
     for (const file of ['src/components/dashboard/bento-grid.tsx', 'src/components/mobile-tab-bar.tsx', 'src/components/command/command-center.tsx']) {
       assert.doesNotMatch(read(file), /openCommandPalette\(\{\s*text|openPalette\(\{\s*text|text: '(?:fed|add|chore) '/, file);
     }
-    assert.match(read('src/components/command/events.ts'), /PaletteRequest = \{ mode\?: PaletteMode; voice\?: boolean \}/);
+    // A request carries a mode, voice or the phone sheet (SL3-1), never typed text.
+    assert.match(read('src/components/command/events.ts'), /PaletteRequest = \{ mode\?: PaletteMode; voice\?: boolean; sheet\?: boolean \}/);
   });
 
   it('the Feeding buttons use the shared one-tap feed action, not a second writer', () => {

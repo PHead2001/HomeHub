@@ -2,7 +2,7 @@
 
 /**
  * The command palette's modes (QA-15), opened by the dashboard tile "+" buttons,
- * the N/A/F shortcuts and the phone quick-add fan instead of a typed prefix:
+ * the N/A/F shortcuts and the phone quick-add sheet (SL3-1) instead of a typed prefix:
  * - Feeding: the household's pets as large buttons. One tap logs the pet's usual
  *   portion through the shared feed operation (`useFeedAction`: `pets.addLogs`,
  *   "Feed again?", Undo for 10 s), exactly like the dashboard's one-tap Fed. There

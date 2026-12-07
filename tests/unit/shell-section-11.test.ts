@@ -236,8 +236,8 @@ describe('SL-18: skip link and focus after navigation', () => {
     assert.match(source('src/components/mobile-tab-bar.tsx'), /data-shell-nav/);
     const component = source('src/components/shell/route-focus.tsx');
     assert.match(component, /preventScroll: true/);
-    // Closed overlays that stay mounted (the force-mounted account menu, the tab bar's
-    // hidden quick-add fan) never block it: only a shown one counts.
+    // Closed overlays that stay mounted (the force-mounted account menu) never block
+    // it: only a shown one counts.
     assert.match(component, /overlayOpen: overlayShown\(\)/);
     const rule = source('src/lib/shell/route-focus.ts');
     assert.match(rule, /closest\('\[aria-hidden="true"\]'\)/);

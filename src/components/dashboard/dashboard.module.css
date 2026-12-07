@@ -356,11 +356,6 @@
   100% { transform: scale(1); }
 }
 
-/* ---------- Radial quick-add (H18) ---------- */
-.fanItem {
-  transition: transform 220ms var(--ease-spring, var(--ease-standard)), opacity 160ms var(--ease-standard);
-}
-
 /* ---------- Pause and reduce ---------- */
 :global(:root[data-visibility='hidden']) .overdueGlow,
 :global(:root[data-visibility='hidden']) .wander,
@@ -398,7 +393,6 @@
   animation: none;
 }
 :global(:root[data-motion='reduce']) .roomVisual,
-:global(:root[data-motion='reduce']) .fanItem,
 :global(:root[data-motion='reduce']) .sky,
 :global(:root[data-motion='reduce']) .windowLight,
 :global(:root[data-motion='reduce']) .roomLayer,
@@ -447,7 +441,6 @@
     animation: none;
   }
   .roomVisual,
-  .fanItem,
   .sky,
   .windowLight,
   .roomLayer,

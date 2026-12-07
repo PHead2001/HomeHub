@@ -20,6 +20,8 @@ import { useRouter } from 'next/navigation';
 import {
   ArrowLeft,
   Bell,
+  Megaphone,
+  MessageCircleQuestion,
   Bot,
   CalendarDays,
   CheckSquare,
@@ -77,6 +79,8 @@ import { scanLookupErrorMessage, scanLookupOutcome } from '@/lib/dashboard/quick
 import { VOICE_DISCLOSURE, voiceAutoPreview } from '@/lib/dashboard/voice';
 import { ChoreMode, FeedingMode, ItemMode } from './palette-modes';
 import { bareVerbOffer, feedingModeState, itemModeState, modeBlocker, MODE_PERMISSION, type PaletteMode } from '@/lib/dashboard/palette-mode';
+import { choreAnswer, choreWork, readCommand, shoppingAnswer } from '@/lib/dashboard/command-reading';
+import { MAINTENANCE_LOGS_HREF, shoppingListHref } from '@/lib/dashboard/links';
 
 // The camera scanner loads only when the Scan button is pressed (QA-24).
 const PaletteScanner = dynamic(() => import('@/components/barcode-scanner').then((mod) => mod.BarcodeScanner), { ssr: false });
@@ -138,11 +142,15 @@ export type PreviewChoices = {
 
 const NO_CHOICES: PreviewChoices = { assignee: null, room: null, target: null };
 
+/** At most this many pets are looked up for one feeding question (QA3-1). */
+const FEEDING_ANSWERS = 4;
+
 export function CommandPalette({
   open,
   onOpenChange,
   initialMode,
   startVoice,
+  sheet = false,
   returnFocus = null,
 }: {
   /** What had focus when the palette was asked for; it gets focus back on close (QA-5). */
@@ -152,9 +160,14 @@ export function CommandPalette({
   /** Open in Feeding, Item or Chore mode (QA-15); null opens the typing palette. */
   initialMode: PaletteMode | null;
   startVoice: boolean;
+  /**
+   * Opened by the phone tab bar's "+" (SL3-1): on phones the palette is a bottom sheet
+   * whose empty state is a set of large labelled actions above the search field.
+   */
+  sheet?: boolean;
 }) {
   const router = useRouter();
-  const { currentUser, permissions, household } = useAuth();
+  const { currentUser, currentMember, permissions, household } = useAuth();
   const { toast, toastError } = useToast();
   const index = useCommandIndex(open);
   const voice = useVoiceInput();
@@ -260,23 +273,53 @@ export function CommandPalette({
     return candidate;
   }, [permissions]);
 
+  // What the sentence is for (QA3-1), before any action is offered: a question is
+  // answered, a negation prepares nothing, a polite request is read without its
+  // request words. Only an action reaches the quick-add parser and the AI reader.
+  const reading = useMemo(
+    () => readCommand(text, { members: index.members, pets: index.pets, lists: index.lists }),
+    [text, index.members, index.pets, index.lists],
+  );
+  const actionText = reading.kind === 'action' ? reading.text : null;
+
+  // A feeding question ("did anyone feed the dogs?") shows each pet's last feeding. Each
+  // pet is read once per palette, after typing pauses, never on every keystroke.
+  const [fedLines, setFedLines] = useState<Record<string, string>>({});
+  const fedRequested = useRef(new Set<string>());
+  const askedPets = useMemo(() => (reading.kind === 'question' && reading.topic === 'feeding' ? reading.pets.slice(0, FEEDING_ANSWERS) : []), [reading]);
+  const feedHouseholdId = currentUser?.householdId ?? null;
+  const feedTimeZone = household?.timeZone ?? null;
+  useEffect(() => {
+    if (askedPets.length === 0 || !feedHouseholdId) return;
+    const timer = window.setTimeout(() => {
+      for (const pet of askedPets) {
+        if (fedRequested.current.has(pet.id)) continue;
+        fedRequested.current.add(pet.id);
+        feedingPreviewLine(feedHouseholdId, pet.id, feedTimeZone, pet.profile)
+          .then((line) => setFedLines((current) => ({ ...current, [pet.id]: line })))
+          .catch(() => setFedLines((current) => ({ ...current, [pet.id]: 'Last feeding unavailable' })));
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [askedPets, feedHouseholdId, feedTimeZone]);
+
   // No suggestion until the index (members, rooms, lists, pets, vehicles, assets)
   // has loaded: a sentence read against half the records could pick the wrong (or
   // no) assignee, room, list or vehicle. Each new sentence is read against the
   // current time, so "tomorrow" stays right if the palette is open past midnight.
   const intent = useMemo(
-    () => (quickContext && !index.loading ? permitted(parseQuickAdd(text, { ...quickContext, now: householdWallClock(household?.timeZone) })) : null),
-    [text, quickContext, permitted, index.loading, household?.timeZone],
+    () => (quickContext && !index.loading && actionText ? permitted(parseQuickAdd(actionText, { ...quickContext, now: householdWallClock(household?.timeZone) })) : null),
+    [actionText, quickContext, permitted, index.loading, household?.timeZone],
   );
 
   // "milk and eggs, and remind Sam …" or "fed Maple and Oreo": every clause permitted (QA-25).
   const clauses = useMemo(() => {
-    if (!quickContext || index.loading) return null;
-    const read = parseQuickAddClauses(text, { ...quickContext, now: householdWallClock(household?.timeZone) });
+    if (!quickContext || index.loading || !actionText) return null;
+    const read = parseQuickAddClauses(actionText, { ...quickContext, now: householdWallClock(household?.timeZone) });
     if (!read) return null;
     const allowed = read.map((entry) => permitted(entry));
     return allowed.every((entry): entry is QuickAddIntent => entry !== null) ? allowed : null;
-  }, [text, quickContext, index.loading, permitted, household?.timeZone]);
+  }, [actionText, quickContext, index.loading, permitted, household?.timeZone]);
 
   // AI reading (H13 fallback): only on request, for a sentence the parser could not read.
   const [aiState, setAiState] = useState<{ status: 'idle' | 'reading' | 'none' | 'error'; message?: string }>({ status: 'idle' });
@@ -288,7 +331,8 @@ export function CommandPalette({
     () => (index.loading ? null : bareVerbOffer(text, index.pets, (candidate) => Boolean(permissions[MODE_PERMISSION[candidate]]))),
     [text, index.loading, index.pets, permissions],
   );
-  const offerAi = canQuickAdd && !index.loading && !bareOffer && shouldOfferAiParse(text, intent);
+  // The AI reader only ever prepares an action, so a question or a negation never offers it.
+  const offerAi = canQuickAdd && !index.loading && !bareOffer && actionText !== null && shouldOfferAiParse(actionText, intent);
 
   // Mic, speak, Confirm (QA-22): an explicit spoken intent goes straight to its
   // preview; nothing is saved before Confirm.
@@ -324,10 +368,11 @@ export function CommandPalette({
     const context = { ...quickContext, now: householdWallClock(household?.timeZone) };
     setAiState({ status: 'reading' });
     try {
-      const { input, refs } = buildAiParseRequest(text, context);
+      const sentence = actionText ?? text;
+      const { input, refs } = buildAiParseRequest(sentence, context);
       const output = unwrapAiActionResult(await parseCommand(input, await getAiActionContext(householdId)));
       if (!aiRequests.isCurrent(revision)) return;
-      const raw = intentFromAiParse(output, refs, context, text);
+      const raw = intentFromAiParse(output, refs, context, sentence);
       const read = permitted(raw);
       if (!read) {
         // Honest copy (QA-5): a shopping answer with no list to add to, or a kind the
@@ -347,12 +392,17 @@ export function CommandPalette({
     } finally {
       aiRequests.settle(revision);
     }
-  }, [currentUser?.householdId, quickContext, text, permitted, aiRequests, household?.timeZone, permissions]);
+  }, [currentUser?.householdId, quickContext, text, actionText, permitted, aiRequests, household?.timeZone, permissions]);
 
   const options = useMemo<Option[]>(() => {
-    const search = text.trim();
+    const typed = text.trim();
+    // A question or a negation searches its content words only ("whats due for the
+    // kitchen" searches "kitchen"); everything else searches what was typed.
+    const search = reading.kind === 'question' || reading.kind === 'negation' ? reading.search : typed;
+    // The phone's quick-add sheet shows its big actions instead of the mode rows and pages (SL3-1).
+    const sheetShown = sheet && !typed;
     const pages = PAGES.filter((page) => !page.permission || permissions[page.permission]);
-    const pageOptions: Option[] = pages
+    const pageOptions: Option[] = sheetShown || (typed && !search) ? [] : pages
       // Settings entries show only when searched for; the empty list keeps the main pages.
       .filter((page) => search || !page.href.includes('?') && !['Appearance', 'Chore reminders', 'Push notifications'].includes(page.label))
       .map((page) => ({ page, score: search ? searchScore({ label: page.label, keywords: page.keywords }, search) : 1 }))
@@ -371,26 +421,50 @@ export function CommandPalette({
     const groupIcons: Record<string, LucideIcon> = { Chores: CheckSquare, Rooms: Home, Shopping: ShoppingCart, Pantry: ShoppingCart, Pets: PawPrint, Maintenance: Wrench };
     // Every typed word against label, detail and keywords, one typo allowed, then
     // what is used often and lately (QA-11).
-    const records: Option[] = search
+    const found = search
       ? index.entries
           .map((entry) => ({ entry, score: searchScore(entry, search) }))
           .filter((item) => item.score > 0)
           .map((item) => ({ ...item, score: item.score + picks.boost(item.entry.id) }))
           .sort((a, b) => b.score - a.score)
           .slice(0, 8)
-          .map(({ entry }) => ({
-            id: entry.id,
-            group: entry.group,
-            label: entry.label,
-            detail: entry.detail,
-            icon: groupIcons[entry.group],
-            run: () => {
-              picks.record([entry.id]);
-              navigate(entry.href);
-              if (entry.hitId) highlightRowWhenShown(entry.hitId);
-            },
-          }))
+          .map(({ entry }) => entry)
       : [];
+    const records: Option[] = found.map((entry) => ({
+      id: entry.id,
+      group: entry.group,
+      label: entry.label,
+      detail: entry.detail,
+      icon: groupIcons[entry.group],
+      run: () => {
+        picks.record([entry.id]);
+        navigate(entry.href);
+        if (entry.hitId) highlightRowWhenShown(entry.hitId);
+      },
+    }));
+
+    // A question gets its answer first, from what the palette has already read (QA3-1).
+    const answers: Option[] = [];
+    if (reading.kind === 'question' && !index.loading) {
+      const answer = (id: string, title: string, detail: string | undefined, href: string, icon: LucideIcon = MessageCircleQuestion) =>
+        answers.push({ id: `answer-${id}`, group: 'Answer', label: title, detail, icon, run: () => navigate(href) });
+      if (reading.topic === 'chores' && index.choreSource && currentUser) {
+        const work = choreWork(index.choreSource, { uid: currentUser.uid, email: currentUser.email }, new Date(), household?.timeZone, reading.day);
+        const reply = choreAnswer(work, reading);
+        answer('chores', reply.title, reply.detail, '/chores', CheckSquare);
+      } else if (reading.topic === 'feeding') {
+        for (const pet of reading.pets.slice(0, FEEDING_ANSWERS)) {
+          answer(`fed-${pet.id}`, `${pet.name}: ${fedLines[pet.id] ?? 'Checking the last feeding…'}`, undefined, `/pets/${encodeURIComponent(pet.id)}`, PawPrint);
+        }
+      } else if (reading.topic === 'shopping') {
+        const lists = reading.list ? [reading.list] : index.lists.slice(0, 3);
+        for (const list of lists) {
+          const items = index.entries.filter((entry) => entry.group === 'Shopping' && entry.hitId && entry.href === shoppingListHref(list.id)).map((entry) => entry.label);
+          const reply = shoppingAnswer(list.name, items);
+          answer(`list-${list.id}`, reply.title, reply.detail, shoppingListHref(list.id), ShoppingCart);
+        }
+      }
+    }
 
     const quick: Option[] = [];
     if (bareOffer?.kind === 'feed') {
@@ -448,27 +522,44 @@ export function CommandPalette({
         },
       });
     }
-    // Bare words ("milk and eggs") become a shopping suggestion only when search finds nothing.
-    // A bare-words guess gives way only to an exact result (QA-2, QA-11).
+    // A bare-words grocery guess ("dishwasher", "yogurt") is search first (QA3-2): when
+    // anything already in the household matches, those records lead and the add is the
+    // last choice; a pantry match offers its own name ("Add Greek yogurt"). An explicit
+    // add ("add dishwasher tablets to groceries") keeps the add first. A guess still
+    // gives way entirely to an exact result (QA-2, QA-11).
+    const previewOf = (entry: QuickAddIntent) => () => {
+      invalidateAi();
+      setPendingFromAi(false);
+      setPending(entry);
+    };
+    const trailing: Option[] = [];
     if (intent && !(intent.kind === 'shopping' && !intent.explicit && exactResultHidesGuess(search, [...records, ...pageOptions]))) {
-      const description = describeIntent(intent, self);
-      quick.push({
-        id: 'quick-add',
-        group: 'Quick add',
-        label: description.title,
-        detail: description.detail,
-        hint: 'Enter',
-        icon: Plus,
-        run: () => {
-          invalidateAi();
-          setPendingFromAi(false);
-          setPending(intent);
-        },
-      });
+      const guess = intent.kind === 'shopping' && !intent.explicit && records.length > 0;
+      const pantry = guess && intent.kind === 'shopping' && intent.items.length === 1
+        ? found.filter((entry) => entry.group === 'Pantry').slice(0, 2)
+        : [];
+      if (pantry.length > 0 && intent.kind === 'shopping') {
+        for (const entry of pantry) {
+          const named: QuickAddIntent = { ...intent, items: [{ name: entry.label, quantity: intent.items[0].quantity }] };
+          const description = describeIntent(named, self);
+          trailing.push({ id: `quick-add-pantry-${entry.id}`, group: 'Add to list', label: description.title, detail: description.detail, icon: Plus, run: previewOf(named) });
+        }
+      } else {
+        const description = describeIntent(intent, self);
+        (guess ? trailing : quick).push({
+          id: 'quick-add',
+          group: guess ? 'Add to list' : 'Quick add',
+          label: description.title,
+          detail: description.detail,
+          hint: guess ? undefined : 'Enter',
+          icon: Plus,
+          run: previewOf(intent),
+        });
+      }
     }
     // An empty palette offers what is added often ("Add again", QA-18) and the
     // tile actions; a tap goes straight to the preview or the mode.
-    if (!search && quickContext && !index.loading) {
+    if (!typed && quickContext && !index.loading) {
       const list = quickContext.lists.find((candidate) => candidate.type === 'Grocery') ?? quickContext.lists[0] ?? null;
       if (list && permissions['shopping.edit']) {
         for (const name of recentItems.top(3)) {
@@ -479,15 +570,11 @@ export function CommandPalette({
             label: name,
             detail: `to ${list.name}`,
             icon: Plus,
-            run: () => {
-              invalidateAi();
-              setPendingFromAi(false);
-              setPending(again);
-            },
+            run: previewOf(again),
           });
         }
       }
-      for (const target of (['feeding', 'item', 'chore'] as const).filter((candidate) => permissions[MODE_PERMISSION[candidate]])) {
+      for (const target of (['feeding', 'item', 'chore'] as const).filter((candidate) => !sheetShown && permissions[MODE_PERMISSION[candidate]])) {
         quick.push({
           id: `quick-add-mode-empty-${target}`,
           group: 'Quick add',
@@ -503,18 +590,18 @@ export function CommandPalette({
     }
     // Reading with AI uses a daily AI request, so Enter picks it first only when
     // nothing else matches; otherwise it is the last choice.
-    const others = quick.length + records.length + pageOptions.length;
+    const others = answers.length + quick.length + records.length + pageOptions.length + trailing.length;
     const ai: Option[] = offerAi ? [{
       id: 'quick-add-ai',
       group: others > 0 ? 'Ask AI' : 'Quick add',
-      label: `Read “${search.length > 60 ? `${search.slice(0, 57)}…` : search}” with AI`,
+      label: `Read “${typed.length > 60 ? `${typed.slice(0, 57)}…` : typed}” with AI`,
       detail: 'Shows a preview first; uses one AI request',
       icon: Sparkles,
       run: () => void readWithAi(),
     }] : [];
     // Group, then rank: each group's options stay together (QA-5).
-    return groupContiguous([...quick, ...records, ...pageOptions, ...ai]);
-  }, [text, permissions, index.entries, index.loading, intent, self, navigate, offerAi, readWithAi, invalidateAi, bareOffer, quickContext, picks, recentItems, clauses, assignable]);
+    return groupContiguous([...answers, ...quick, ...records, ...pageOptions, ...trailing, ...ai]);
+  }, [text, reading, sheet, permissions, index.entries, index.loading, index.choreSource, index.lists, intent, self, navigate, offerAi, readWithAi, invalidateAi, bareOffer, quickContext, picks, recentItems, clauses, assignable, currentUser, household?.timeZone, fedLines]);
 
   const active = Math.min(activeChoice, Math.max(0, options.length - 1));
 
@@ -1093,6 +1180,40 @@ export function CommandPalette({
     </li>
   ));
   const announcement = index.loading ? 'Loading…' : resultsAnnouncement(options);
+  // The phone quick-add sheet's actions (SL3-1): the frequent adds, one tap each, only
+  // those this member may use. "Message house" is the owner and admin announcement on
+  // the Household page (NO-25).
+  const ownerOrAdmin = Boolean(currentMember && (currentMember.status ?? 'active') === 'active' && (currentMember.role === 'owner' || currentMember.role === 'admin'));
+  const openMode = (target: PaletteMode) => () => {
+    invalidateAi();
+    setModeText('');
+    setMode(target);
+  };
+  const sheetActions: Array<{ id: string; label: string; icon: LucideIcon; run: () => void }> = [
+    ...(permissions['chores.create'] ? [{ id: 'chore', label: 'Add chore', icon: CheckSquare, run: openMode('chore') }] : []),
+    ...(permissions['shopping.edit'] ? [{ id: 'item', label: 'Add groceries', icon: ShoppingCart, run: openMode('item') }] : []),
+    ...(permissions['pets.addLogs'] ? [{ id: 'feeding', label: 'Feed pets', icon: PawPrint, run: openMode('feeding') }] : []),
+    ...(permissions['maintenance.createLogs'] ? [{ id: 'maintenance', label: 'Log maintenance', icon: Wrench, run: () => navigate(MAINTENANCE_LOGS_HREF) }] : []),
+    ...(canScan ? [{ id: 'scan', label: 'Scan barcode', icon: ScanBarcode, run: () => setScan({ open: true, status: 'idle' }) }] : []),
+    ...(ownerOrAdmin && permissions['household.view'] ? [{ id: 'message', label: 'Message house', icon: Megaphone, run: () => navigate('/household') }] : []),
+  ];
+  const showSheetActions = sheet && !text.trim() && sheetActions.length > 0;
+  // Why nothing is offered for a question without an answer, or for a negation (QA3-1).
+  const readingNote = index.loading ? null
+    : reading.kind === 'negation' ? 'Nothing will be added.'
+      : reading.kind === 'question' && !options.some((option) => option.group === 'Answer')
+        ? 'That reads as a question, so nothing is added. Ask what is due, when a pet was fed, or what is on a list.'
+        : null;
+  // The results listbox; the phone sheet (SL3-1) shows it above the search field.
+  const resultsList = (
+    <Stagger as="ul" id={listId} role="listbox" aria-label="Results" className="max-h-[min(60vh,24rem,calc(var(--dialog-max-h)_-_var(--keyboard-inset,0px)_-_8rem))] overflow-y-auto pb-2 md:max-h-[min(60vh,30rem,calc(var(--dialog-max-h)_-_var(--keyboard-inset,0px)_-_8rem))]">
+      {listItems.length > 0 || (sheet && showSheetActions) ? listItems : (
+        <li role="presentation" className="px-4 py-6 text-center text-sm text-muted-foreground">
+          {index.loading ? 'Loading…' : reading.kind === 'question' || reading.kind === 'negation' ? 'Nothing else matches.' : 'No matches. Try “add milk” or “chore vacuum tomorrow”.'}
+        </li>
+      )}
+    </Stagger>
+  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -1100,13 +1221,18 @@ export function CommandPalette({
         hideClose
         // Wider on tablets, and on a touch screen high up so the on-screen keyboard leaves
         // the top results visible (QA-14); the list shrinks by `--keyboard-inset`.
-        className="top-[12%] max-w-lg translate-y-0 gap-0 overflow-hidden p-0 sm:top-[15%] md:max-w-2xl coarse:top-2"
+        // The phone quick-add sheet (SL3-1) is a bottom sheet below 640 px, lifted above the
+        // on-screen keyboard (`phoneSheet`), with its search field at the bottom.
+        phoneSheet={sheet}
+        className={cn('top-[12%] max-w-lg translate-y-0 gap-0 overflow-hidden p-0 sm:top-[15%] md:max-w-2xl', !sheet && 'coarse:top-2')}
         data-testid="command-palette"
+        data-sheet={sheet || undefined}
         // Feeding mode has no field: focus waits on the dialog until its pets have loaded,
         // and FeedingMode then puts it on the first pet (never on "Search or type instead").
         onOpenAutoFocus={(event) => {
           // Opened by voice on a touch screen, nothing takes focus either, so no keyboard rises (QA-14).
-          const holdFocus = (mode === 'feeding' && !pending) || (coarse && startVoice && !mode);
+          // Nor as the phone sheet: its actions come first, the keyboard only when the field is tapped (SL3-1).
+          const holdFocus = (mode === 'feeding' && !pending) || (coarse && (startVoice || sheet) && !mode);
           if (!holdFocus) return;
           event.preventDefault();
           (event.currentTarget as HTMLElement | null)?.focus();
@@ -1240,12 +1366,37 @@ export function CommandPalette({
           />
         ) : (
           <>
-            <div className="flex items-center gap-2 border-b px-3">
+            {sheet && showSheetActions && (
+              <nav aria-label="Quick actions" className="border-b px-3 pb-3 pt-4" data-testid="palette-sheet-actions">
+                <h2 className="px-1 pb-2 text-sm font-medium text-muted-foreground">Quick add</h2>
+                <ul className="grid grid-cols-2 gap-2">
+                  {sheetActions.map((action) => {
+                    const Icon = action.icon;
+                    return (
+                      <li key={action.id}>
+                        <button
+                          type="button"
+                          onClick={action.run}
+                          className="flex min-h-14 w-full items-center gap-3 rounded-xl border bg-card px-3 py-2 text-left text-base font-medium shadow-raised transition-colors hover:bg-accent"
+                          data-testid={`palette-sheet-${action.id}`}
+                        >
+                          <Icon aria-hidden className="h-5 w-5 shrink-0 text-primary" />
+                          <span className="min-w-0 leading-tight">{action.label}</span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </nav>
+            )}
+            {sheet && resultsList}
+            <div className={cn('flex items-center gap-2 px-3', sheet ? 'border-t' : 'border-b')} data-testid="palette-search-row">
               <Search aria-hidden className="h-4 w-4 shrink-0 text-muted-foreground" />
               <input
                 ref={inputRef}
-                // Opened by voice on a touch screen: no keyboard until the field is tapped (QA-14).
-                autoFocus={!(coarse && startVoice)}
+                // Opened by voice, or as the phone's quick-add sheet, on a touch screen: no
+                // keyboard until the field is tapped (QA-14, SL3-1).
+                autoFocus={!(coarse && (startVoice || sheet))}
                 value={text}
                 onChange={(event) => {
                   setText(event.target.value);
@@ -1341,16 +1492,13 @@ export function CommandPalette({
               )}
               {aiState.status === 'error' && <p className="border-b px-4 py-2 text-xs text-destructive">{aiState.message}</p>}
             </div>
+            {/* A question or a negation never prepares anything (QA3-1); say so when there is no answer to show. */}
+            <div role="status" aria-live="polite" data-testid="palette-reading-note">
+              {readingNote && <p className="border-b px-4 py-2 text-xs text-muted-foreground">{readingNote}</p>}
+            </div>
             {/* The top suggestion and the result count, announced politely (QA-20). */}
             <div className="sr-only" role="status" aria-live="polite" data-testid="palette-announcement">{announcement}</div>
-            {/* Results enter in turn when the palette opens (H12); the list is the combobox's listbox. */}
-            <Stagger as="ul" id={listId} role="listbox" aria-label="Results" className="max-h-[min(60vh,24rem,calc(var(--dialog-max-h)_-_var(--keyboard-inset,0px)_-_8rem))] overflow-y-auto pb-2 md:max-h-[min(60vh,30rem,calc(var(--dialog-max-h)_-_var(--keyboard-inset,0px)_-_8rem))]">
-              {listItems.length > 0 ? listItems : (
-                <li role="presentation" className="px-4 py-6 text-center text-sm text-muted-foreground">
-                  {index.loading ? 'Loading…' : 'No matches. Try “add milk” or “chore vacuum tomorrow”.'}
-                </li>
-              )}
-            </Stagger>
+            {!sheet && resultsList}
             <p className="hidden border-t px-4 py-2 text-[11px] text-muted-foreground sm:block coarse:hidden">
               ↑ ↓ to move · Enter to choose · Esc to close · ? for shortcuts
             </p>

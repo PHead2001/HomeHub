@@ -192,7 +192,8 @@ export default function PetDetailPage({ params }: { params: Promise<{ petId: str
   if (!pet || !householdId) {
     return (
       <div className="container mx-auto px-4 py-8">
-        {backButton}
+        {/* Signed out, in-app navigation would only lead to another sign-in (SL3-2): the prompt alone. */}
+        {currentUser && backButton}
         {currentUser ? (
           <EmptyState
             kind="pets"

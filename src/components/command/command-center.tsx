@@ -24,9 +24,8 @@ import { PALETTE_EVENT, SHORTCUT_HELP_EVENT, type PaletteRequest } from './event
 const GO_TIMEOUT_MS = 1200;
 
 // An overlay counts only while it is actually shown. Some menus stay in the DOM while
-// closed (the tab bar's quick-add fan is aria-hidden and visibility:hidden, and the
-// whole tab bar is display:none on desktop), so a bare role query would block every
-// shortcut all the time.
+// closed (the whole tab bar is display:none on desktop), so a bare role query would
+// block every shortcut all the time.
 function hasOpenOverlay(): boolean {
   const overlays = document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"], [role="menu"]');
   for (const element of overlays) {
@@ -46,6 +45,7 @@ export function CommandCenter() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteMode, setPaletteMode] = useState<PaletteMode | null>(null);
   const [paletteVoice, setPaletteVoice] = useState(false);
+  const [paletteSheet, setPaletteSheet] = useState(false);
   const [paletteKey, setPaletteKey] = useState(0);
   const [helpOpen, setHelpOpen] = useState(false);
   const [returnFocus, setReturnFocus] = useState<HTMLElement | null>(null);
@@ -63,6 +63,7 @@ export function CommandCenter() {
     setReturnFocus(active instanceof HTMLElement && active !== document.body ? active : null);
     setPaletteMode(request.mode ?? null);
     setPaletteVoice(Boolean(request.voice));
+    setPaletteSheet(Boolean(request.sheet));
     setHelpOpen(false);
     setPaletteKey((key) => key + 1);
     setPaletteOpen(true);
@@ -122,7 +123,7 @@ export function CommandCenter() {
 
   return (
     <>
-      <CommandPalette key={paletteKey} open={paletteOpen} onOpenChange={setPaletteOpen} initialMode={paletteMode} startVoice={paletteVoice} returnFocus={returnFocus} />
+      <CommandPalette key={paletteKey} open={paletteOpen} onOpenChange={setPaletteOpen} initialMode={paletteMode} startVoice={paletteVoice} sheet={paletteSheet} returnFocus={returnFocus} />
       <Dialog open={helpOpen} onOpenChange={setHelpOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>

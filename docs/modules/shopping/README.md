@@ -46,7 +46,7 @@ This module owns shopping-list metadata, list categories, needed/purchased items
 - Scan a barcode while adding an item. An unknown code offers "Save to library" inside the Add Item dialog (the Barcode Library opens Add with the code filled in); a lookup that cannot answer says "Lookup unavailable" instead of "not found" (BL-9).
 - Scan to tick (SH-33f): on an open list, **Scan to tick** in the actions menu (members with `shopping.edit`) opens a scanner; a scanned product that matches a needed item is ticked with the usual 10 s Undo, an item already in the cart says so, and a product not on the list shows "Not on this list" with **Add** (one package, as a scan in Add Item).
 - Open the household barcode catalog from the `Barcode Library` action in the page header (overview and pantry) or in the open list's actions menu.
-- Share a recipe link, product page or text into the installed app (`/share`), pick a list, and confirm to add it as an item, optionally keeping the link.
+- Share a recipe link, product page or text into the installed app (`/share`), pick a list, and confirm to add it as an item, optionally keeping the link. Signed out, the share page shows one "Sign in" button of its own, and the header shows no Login beside it (SL3-2).
 - Open lists and tick items with no connection; ticks sync when the connection returns.
 - Launch the "Add to shopping" home-screen shortcut (`/shopping?quickAdd=1`) to open the add-item dialog directly. With no lists it says "No shopping lists yet" with a **Create Groceries** action that creates the Groceries template list and opens it (SH-10h); a member who cannot edit is told so.
 

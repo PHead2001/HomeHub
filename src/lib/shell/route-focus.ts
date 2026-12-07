@@ -42,7 +42,7 @@ export const OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], [role="m
 
 /**
  * Whether an overlay is shown. Some stay in the DOM while closed (the account menu is
- * force-mounted; the tab bar's quick-add fan is aria-hidden and hidden), so only a
+ * force-mounted; a closed Radix dialog keeps `data-state="closed"`), so only a
  * visible one outside an aria-hidden subtree counts (the same test as the shortcuts in
  * `command-center.tsx`).
  */

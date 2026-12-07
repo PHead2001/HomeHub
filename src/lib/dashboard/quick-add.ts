@@ -24,6 +24,8 @@ export type QuickAddMember = { uid: string; email?: string; name: string };
 export type QuickAddPet = {
   id: string;
   name: string;
+  /** The pet's species as stored ("Dog", "Cat"), so "fed the dogs" finds them (QA3-1). */
+  species?: string;
   portion?: { amount: number; unit: PortionUnit };
   /** The pet's plan fields, so a quick feed shows the same meal-slot status as the card (PE-22h). */
   profile?: Pick<PetProfile, 'foodSchedule' | 'feedingsPerDay' | 'portionAmount' | 'portionUnit' | 'mealPlan' | 'mealPlanHistory'>;
@@ -71,6 +73,8 @@ export type FeedingIntent = {
   food?: FoodType | null;
   /** Other pets the same sentence named ("fed Maple and Oreo"): each gets its own feeding (QA-4, QA-25). */
   alsoPets?: QuickAddPet[];
+  /** The pets were named by kind ("fed the dogs", QA3-1): every one of them gets its own feeding. */
+  byKind?: true;
 };
 
 export type ChoreIntent = {
@@ -478,7 +482,10 @@ function parseFeeding(text: string, context: QuickAddContext): FeedingIntent | n
   const match = /^(?:i\s+)?(?:fed|feed|fed up|feeding)\s+(.+)$/i.exec(text) ?? /^(.+?)\s+(?:ate|was fed|has eaten|got fed)\b(.*)$/i.exec(text);
   if (!match) return null;
   const rest = match[1].toLowerCase();
-  const pets = namedPets(rest, context.pets);
+  let pets = namedPets(rest, context.pets);
+  // "fed the dogs" (QA3-1): the pets of that kind, when the sentence names no pet.
+  const byKind = pets.length === 0;
+  if (byKind) pets = petsOfKind(rest, context.pets);
   if (pets.length === 0) return null;
   const [pet, ...alsoPets] = pets;
   // The Pets module's portion parser reads amounts whole (".5 cups", "1/2 cup",
@@ -493,7 +500,38 @@ function parseFeeding(text: string, context: QuickAddContext): FeedingIntent | n
     unit: portion?.unit ?? null,
     ...(foodFromText(rest) ? { food: foodFromText(rest) } : {}),
     ...(alsoPets.length > 0 ? { alsoPets } : {}),
+    ...(byKind && alsoPets.length > 0 ? { byKind: true as const } : {}),
   };
+}
+
+const KIND_WORDS: Array<[RegExp, string | null, boolean]> = [
+  // [words, species (null: every pet), plural]
+  [/^(?:dogs|puppies|pups)$/, 'dog', true],
+  [/^(?:dog|puppy|pup)$/, 'dog', false],
+  [/^(?:cats|kitties|kittens)$/, 'cat', true],
+  [/^(?:cat|kitty|kitten)$/, 'cat', false],
+  [/^birds$/, 'bird', true],
+  [/^bird$/, 'bird', false],
+  [/^fish$/, 'fish', true],
+  [/^(?:pets|animals|everyone|everybody)$/, null, true],
+];
+
+/**
+ * The pets a sentence names by kind rather than by name (QA3-1): "the dogs" is every
+ * dog, "the pets" every pet, "the dog" the household's only dog. A singular word that
+ * fits more than one pet ("the cat" with two cats) names none: the palette then offers
+ * search, never a guess.
+ */
+export function petsOfKind(text: string, pets: readonly QuickAddPet[]): QuickAddPet[] {
+  for (const word of foldAccents(text).split(/[^\p{L}\p{N}]+/u)) {
+    for (const [pattern, species, plural] of KIND_WORDS) {
+      if (!pattern.test(word)) continue;
+      const matches = species === null ? [...pets] : pets.filter((pet) => (pet.species ?? '').trim().toLowerCase() === species);
+      if (matches.length === 0) return [];
+      return plural || matches.length === 1 ? matches : [];
+    }
+  }
+  return [];
 }
 
 /** The food a feeding sentence names, or null (QA-4). */
@@ -877,8 +915,8 @@ export function parseQuickAddClauses(input: string, context: QuickAddContext): Q
  */
 function expandPets(intent: QuickAddIntent | null, text: string, pets: readonly QuickAddPet[]): QuickAddIntent[] | null {
   if (!intent || intent.kind !== 'feeding' || !intent.alsoPets?.length) return null;
-  const { alsoPets, ...first } = intent;
-  if (!petsListed(text, [first.pet, ...alsoPets], pets)) return null;
+  const { alsoPets, byKind, ...first } = intent;
+  if (!byKind && !petsListed(text, [first.pet, ...alsoPets], pets)) return null;
   return [first, ...alsoPets.map((pet) => ({ ...first, pet }))];
 }
 

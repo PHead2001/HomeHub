@@ -12,6 +12,7 @@ import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Skeleton } from '@/components/ui/skeleton';
 import { LoginDialog } from '@/components/login-dialog';
+import { useOwnsPageSignIn } from '@/components/profile/sign-in-presence';
 import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { listTint } from '@/lib/shopping/list-style';
@@ -165,11 +166,9 @@ export function ShareTargetClient({ shared }: { shared: SharedContent }) {
 
   if (!currentUser) {
     return (
-      <StateCard title="Sign in to save this" description="Log in to HomeHub to add what you shared to a household shopping list.">
+      <StateCard title="Sign in to save this" description="Sign in to HomeHub to add what you shared to a household shopping list.">
         <SharedPreview shared={shared} />
-        <LoginDialog>
-          <Button className="w-full sm:w-auto">Login</Button>
-        </LoginDialog>
+        <ShareSignIn />
       </StateCard>
     );
   }
@@ -306,5 +305,15 @@ export function ShareTargetClient({ shared }: { shared: SharedContent }) {
         </Button>
       </CardFooter>
     </Card>
+  );
+}
+
+/** The share page's one sign-in (SL3-2): the header leaves out its Login while it shows. */
+function ShareSignIn() {
+  useOwnsPageSignIn();
+  return (
+    <LoginDialog>
+      <Button className="w-full sm:w-auto">Sign in</Button>
+    </LoginDialog>
   );
 }

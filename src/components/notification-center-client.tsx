@@ -19,6 +19,9 @@ import { db } from "@/lib/firebase";
 import type { Notification, NotificationCategory } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/empty-state";
+import { SignInPrompt } from "@/components/profile/sign-in-prompt";
+import { useSessionKnown } from "@/hooks/use-session-known";
+import NotificationsLoading from "@/app/notifications/loading";
 import { NumberTicker } from "@/components/motion/number-ticker";
 import { Stagger } from "@/components/motion/stagger";
 import { PeekCard, PeekFacts } from "@/components/ui/peek-link";
@@ -225,6 +228,7 @@ function NotificationCenterItem({
 
 export function NotificationCenterClient() {
   const { currentUser, permissions } = useAuth();
+  const sessionKnown = useSessionKnown();
   const dismissNotifications = useDismissNotifications();
   const markRead = useMarkRead();
   const canDismiss = Boolean(permissions['notifications.dismiss']);
@@ -344,6 +348,17 @@ export function NotificationCenterClient() {
       canView: (permission) => Boolean(permissions[permission]),
     }, now);
   }, [currentUser, permissions, notifications, now]);
+
+  // A signed-out visitor (a notification link opened elsewhere) gets the one sign-in
+  // prompt, never an empty "All caught up" (SL3-2); the skeleton until Auth answers.
+  if (!currentUser) {
+    if (!sessionKnown) return <NotificationsLoading />;
+    return (
+      <div className="container mx-auto max-w-3xl px-4 py-6 md:py-8">
+        <SignInPrompt what="see your notifications" />
+      </div>
+    );
+  }
 
   return (
     // NO-16: a readable column on wide screens, with the dismiss button close to the text.

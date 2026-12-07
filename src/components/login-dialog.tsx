@@ -3,7 +3,9 @@
 
 import { useState, type ReactNode } from "react"
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import { useAuth } from "@/hooks/use-auth"
+import { safeReturnPath } from "@/lib/auth/return-path"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -36,10 +38,18 @@ const GoogleIcon = () => (
 export function LoginDialog({ children }: LoginDialogProps) {
   const [open, setOpen] = useState(false);
   const { signInWithGoogle, loading } = useAuth();
+  const router = useRouter();
 
   const handleLogin = async () => {
-    // We don't need to close the dialog here, as the page will redirect.
+    // SL3-2: sign-in happens in a popup, so the visitor stays on the page they asked for
+    // (a notification, an asset QR code, an invitation or a shared link), and that page
+    // then checks their access itself. Should anything move this page while the popup
+    // is open, it comes back to the requested page: a same-site path only.
+    const here = () => `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    const requested = safeReturnPath(here());
     await signInWithGoogle();
+    // The dialog unmounts with the signed-out view; nothing else to close.
+    if (requested && safeReturnPath(here()) !== requested) router.replace(requested);
   }
 
   return (
