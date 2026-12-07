@@ -57,7 +57,7 @@ describe('deliberate repeats before the card is up, kept per product (BL3-1)', (
     assert.doesNotMatch(source, /extra\.current/);
     assert.match(source, /for \(let more = takeMore\(key\); more > 0; more = takeMore\(key\)\)/);
     assert.match(source, /const more = takeMore\(code\);/);
-    assert.match(source, /pendingMore\.current = null;\n\s*repeat\.current = cardClosed/);
+    assert.match(source, /pendingMore\.current = null;\r?\n\s*repeat\.current = cardClosed/);
     // The photo goes with its own card only.
     assert.doesNotMatch(source, /const picked = photoFile/);
     assert.match(source, /await cardPhoto\.forCard\(photoCard\)/);
