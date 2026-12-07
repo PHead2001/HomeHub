@@ -17,7 +17,7 @@ import { lookupErrorMiss } from '@/lib/barcode/lookup-outcome';
 import { chooseList, type ListTarget } from '@/lib/barcode/product-stock';
 import { normalizeGtin } from '@/lib/barcode/gtin';
 import { buildProductCard } from '@/lib/barcode/product-card';
-import { cardCorrection, cardDraft, highlightedAction, listInput, listMatch, oneMore, pendingSortItems, putInput, readLastShelf, rememberLastShelf, withLateSort, type ScanCardDraft } from '@/lib/barcode/scan-card';
+import { cardCorrection, cardDraft, highlightedAction, listInput, listMatch, oneMore, pendingSortItems, putInput, readLastShelf, rememberLastShelf, withLaterRepeats, withLateSort, type ScanCardDraft } from '@/lib/barcode/scan-card';
 import { cardClosed, cardOpened, decideScan, morePending, NO_CARD, pendingFor, type PendingMore, type RepeatState } from '@/lib/barcode/scan-repeat';
 import { createCardPhoto, NO_CARD_PHOTO, type CardPhotoState } from '@/lib/barcode/card-photo';
 import { uploadLibraryPhoto } from '@/lib/barcode/library-photo-upload';
@@ -131,6 +131,9 @@ export function KitchenScanStation() {
   // cardless Used up is sent: kept for that product only (`morePending`).
   const pendingMore = useRef<PendingMore>(null);
   const cardShown = useRef(false);
+  // Deliberate repeats on the open card, counted as they come: an action that is still getting
+  // ready (a photo, the list) sends the ones that came after its tap too (`withLaterRepeats`).
+  const cardRepeats = useRef(0);
   const takeMore = useCallback((code: string) => {
     const count = pendingFor(pendingMore.current, code);
     pendingMore.current = null;
@@ -381,7 +384,10 @@ export function KitchenScanStation() {
     if (decision === 'more') {
       // A deliberate second scan of the product on the card: one more. Before its card is up (or
       // during its cardless Used up) it is kept for that product.
-      if (cardShown.current) setCard((current) => (current ? { ...current, draft: oneMore(current.draft) } : current));
+      if (cardShown.current) {
+        cardRepeats.current += 1;
+        setCard((current) => (current ? { ...current, draft: oneMore(current.draft) } : current));
+      }
       else pendingMore.current = morePending(pendingMore.current, key);
       return;
     }
@@ -426,6 +432,7 @@ export function KitchenScanStation() {
   const putFromCard = useCallback(async () => {
     if (!card || !context) return;
     const { draft } = card;
+    const repeatsAtTap = cardRepeats.current;
     setCardBusy(true);
     let closed = false;
     const photoCard = cardPhoto.current();
@@ -433,7 +440,7 @@ export function KitchenScanStation() {
       rememberLastShelf(browserStorage(), draft.shelf);
       const photo = await uploadedPhoto(draft, await cardPhoto.forCard(photoCard));
       const today = localDay(new Date(), safeTimeZone(timeZone ?? undefined));
-      const input = putInput(draft, today, photo);
+      const input = putInput(withLaterRepeats(draft, cardRepeats.current - repeatsAtTap), today, photo);
       sendCorrection(draft);
       closeCard();
       closed = true;
@@ -469,6 +476,7 @@ export function KitchenScanStation() {
   const listFromCard = useCallback(async (choice?: 'merge' | 'new', list?: ListTarget) => {
     if (!card || !context) return;
     const { draft } = card;
+    const repeatsAtTap = cardRepeats.current;
     setCardBusy(true);
     let closed = false;
     const photoCard = cardPhoto.current();
@@ -482,7 +490,7 @@ export function KitchenScanStation() {
       if (target.created) setDestinationAttempt((value) => value + 1);
       const photo = await uploadedPhoto(draft, await cardPhoto.forCard(photoCard));
       const currentMatch = target.list.id === destinationList?.id ? listMatch(draft, candidates) : ({ kind: 'none' } as const);
-      const input = withLateSort(listInput(draft, target.list.id, currentMatch, choice, photo), !isBrowserOffline());
+      const input = withLateSort(listInput(withLaterRepeats(draft, cardRepeats.current - repeatsAtTap), target.list.id, currentMatch, choice, photo), !isBrowserOffline());
       sendCorrection(draft);
       closeCard();
       closed = true;

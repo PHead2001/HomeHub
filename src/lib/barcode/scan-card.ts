@@ -168,6 +168,14 @@ export function withQuantity(draft: ScanCardDraft, quantity: number): ScanCardDr
   return { ...draft, quantity: Math.min(MAX_CARD_QUANTITY, Math.max(1, next)) };
 }
 
+/**
+ * The card as its action sends it: `repeats` deliberate scans of the product that came while the
+ * action was still getting ready (a photo shrinking or uploading, the list being resolved) are
+ * part of it, never lost when the card closes.
+ */
+export const withLaterRepeats = (draft: ScanCardDraft, repeats: number): ScanCardDraft =>
+  (repeats > 0 ? withQuantity(draft, draft.quantity + repeats) : draft);
+
 /** A deliberate second scan of the same product while its card is open: one more. */
 export const oneMore = (draft: ScanCardDraft): ScanCardDraft => withQuantity(draft, draft.quantity + 1);
 

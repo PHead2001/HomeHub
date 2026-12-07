@@ -61,5 +61,7 @@ describe('deliberate repeats before the card is up, kept per product (BL3-1)', (
     // The photo goes with its own card only.
     assert.doesNotMatch(source, /const picked = photoFile/);
     assert.match(source, /await cardPhoto\.forCard\(photoCard\)/);
+    // A repeat typed while the action gets ready goes with it (never lost when the card closes).
+    assert.equal((source.match(/withLaterRepeats\(draft, cardRepeats\.current - repeatsAtTap\)/g) ?? []).length, 2);
   });
 });

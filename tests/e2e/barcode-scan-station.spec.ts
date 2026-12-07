@@ -278,6 +278,36 @@ test.describe('kitchen scan station', () => {
     expect((await library.doc(UNKNOWN_ID).get()).data()).toMatchObject({ name: UNKNOWN_NAME, createdByUid: ownerUid });
   });
 
+  test('a deliberate repeat typed while the card is still sending (its photo uploading) is part of what it sends', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await openStation(page, 'restock');
+    await expect(page.getByTestId('scanner-camera-error')).toBeVisible();
+    await scan(page, UNKNOWN);
+    await page.getByTestId('scan-card-name').fill(UNKNOWN_NAME);
+    const base64 = await page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 64;
+      canvas.height = 64;
+      const context = canvas.getContext('2d')!;
+      context.fillStyle = '#2980b9';
+      context.fillRect(0, 0, 64, 64);
+      return canvas.toDataURL('image/png').split(',')[1];
+    });
+    await page.getByTestId('scan-card-photo-input').setInputFiles({ name: 'tortillas.png', mimeType: 'image/png', buffer: Buffer.from(base64, 'base64') });
+    // The photo upload is slow: the card is still open while Put in pantry gets ready.
+    const slowUpload = async (route: import('@playwright/test').Route) => {
+      if (route.request().method() === 'POST') await new Promise((resolve) => setTimeout(resolve, 2_000));
+      await route.continue();
+    };
+    await page.route('http://127.0.0.1:9199/**', slowUpload);
+    await page.getByTestId('scan-card-pantry').click();
+    await expect(card(page)).toBeVisible();
+    await scan(page, UNKNOWN);
+    await expect.poll(() => packagesOf(UNKNOWN, UNKNOWN_ID), { timeout: 15_000 }).toEqual([2]);
+    await expect(card(page)).toHaveCount(0);
+    await page.unroute('http://127.0.0.1:9199/**', slowUpload);
+  });
+
   test('the same barcode held in view is one card; a deliberate second scan makes it 2; another product waits its turn', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
     // The real clock: the camera's repeat pacing and the card's after-close window are timed.

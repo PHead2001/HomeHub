@@ -20,6 +20,7 @@ import {
   rememberOf,
   pendingSortItems,
   withLateSort,
+  withLaterRepeats,
   withQuantity,
   withShelf,
 } from '../../src/lib/barcode/scan-card';
@@ -241,5 +242,14 @@ describe('a multipack and the late AI sort on the list (SH3-22)', () => {
       { itemId: 'c', name: 'Cola', created: false, pendingCategory: true },
     ] }), [{ itemId: 'a', name: 'Tin' }]);
     assert.deepEqual(pendingSortItems(null), []);
+  });
+});
+
+describe('repeats that come while an action gets ready (SH3-22)', () => {
+  test('are part of what the action sends, within the card\'s bounds', () => {
+    const draft = cardDraft(buildProductCard({ barcode: '0000000000001', library: null, openFoodFacts: null, householdAisles: [] }), {});
+    assert.equal(withLaterRepeats(draft, 0), draft);
+    assert.equal(withLaterRepeats(draft, 2).quantity, draft.quantity + 2);
+    assert.equal(withLaterRepeats({ ...draft, quantity: 98 }, 5).quantity, 99);
   });
 });
