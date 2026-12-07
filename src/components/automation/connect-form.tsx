@@ -14,12 +14,21 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { friendlyError } from '@/lib/friendly-error';
+import { checkHomeAssistantAddress } from '@/lib/automation/address-check';
 
 const credentialsSchema = z.object({
-  url: z.string().trim().url('Enter the full address, starting with https://'),
+  // AU3-3: format, protocol and local addresses are explained as they are typed. The server
+  // repeats its own, stricter checks on Test and connect.
+  url: z.string().superRefine((value, context) => {
+    const check = checkHomeAssistantAddress(value);
+    if (!check.ok) context.addIssue({ code: z.ZodIssueCode.custom, message: check.message });
+  }),
   accessToken: z.string().trim().min(20, 'Paste the full long-lived access token.'),
 });
 type Credentials = z.infer<typeof credentialsSchema>;
+
+/** How long typing pauses before the address is checked (AU3-3). */
+const URL_CHECK_DELAY_MS = 500;
 
 /**
  * AU-7: connecting, with a short step-by-step guide, a "Why https?" note, and focus moved
@@ -32,6 +41,10 @@ export function ConnectForm({ onSaved }: { onSaved: (host: string, count: number
   const [attempt, setAttempt] = useState(0);
   const errorRef = useRef<HTMLDivElement>(null);
   const form = useForm<Credentials>({ resolver: zodResolver(credentialsSchema), defaultValues: { url: '', accessToken: '' } });
+  const urlCheck = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (urlCheck.current) clearTimeout(urlCheck.current);
+  }, []);
 
   useEffect(() => {
     if (error) errorRef.current?.focus();
@@ -93,7 +106,24 @@ export function ConnectForm({ onSaved }: { onSaved: (host: string, count: number
                 <FormItem>
                   <FormLabel>Home Assistant address</FormLabel>
                   <FormControl>
-                    <Input placeholder="https://your-home.ui.nabu.casa" inputMode="url" autoComplete="off" {...field} />
+                    <Input
+                      placeholder="https://your-home.ui.nabu.casa"
+                      inputMode="url"
+                      autoComplete="off"
+                      {...field}
+                      onChange={(event) => {
+                        field.onChange(event);
+                        // AU3-3: checked as it is typed, once typing pauses, so a half-typed
+                        // address isn't called local on its way to being complete.
+                        if (urlCheck.current) clearTimeout(urlCheck.current);
+                        urlCheck.current = setTimeout(() => void form.trigger('url'), URL_CHECK_DELAY_MS);
+                      }}
+                      onBlur={() => {
+                        field.onBlur();
+                        if (urlCheck.current) clearTimeout(urlCheck.current);
+                        if (form.getValues('url').trim()) void form.trigger('url');
+                      }}
+                    />
                   </FormControl>
                   <FormDescription>An https address that works away from home. Any path after the address is ignored.</FormDescription>
                   <FormMessage />
