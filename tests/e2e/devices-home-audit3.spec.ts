@@ -100,7 +100,7 @@ test('CA3-1: Calendar is one timeline in date order; a snoozed reminder sits at 
   expect(at('Audit3 water the ferns'), 'the chore (day 4) before the due-soon reminder (day 5)').toBeLessThan(at('Audit3 test smoke alarms'));
   // Headings in time order: Overdue, Today, Upcoming (each only when it has rows).
   const headings = await view.locator('h2').allTextContents();
-  const order = ['Overdue', 'Today', 'Upcoming', 'No date'].filter((label) => headings.includes(label));
+  const order = ['Overdue', 'Today', 'Upcoming'].filter((label) => headings.includes(label));
   expect(headings.filter((label) => order.includes(label))).toEqual(order);
 });
 
@@ -129,6 +129,9 @@ test('CH3-2: when the last chore of the day is done, Chores says so with the cou
 
   await expect(view.getByTestId('tablet-chores-all-done')).toContainText('All done for today', { timeout: 20_000 });
   await expect(view.getByTestId('tablet-chores-done-count')).toHaveText(/^\d+ chores? done$/);
+  // The leaderboard is on in the seed: today's points (credited to the owner) and the household's streak (today counts).
+  await expect(view.getByTestId('tablet-chores-points')).toHaveText(/^\d+ points? earned$/, { timeout: 20_000 });
+  await expect(view.getByTestId('tablet-chores-streak')).toHaveText(/^\d+-day streak$/);
   await expect(view.getByTestId('tablet-chores-done-today')).toContainText('Audit3 wipe the counters');
   await expect(view.getByRole('heading', { name: 'Coming up tomorrow' })).toBeVisible();
   await expect(view.getByTestId('tablet-chores-next')).toContainText('Audit3 sort the recycling');

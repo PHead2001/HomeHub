@@ -73,7 +73,7 @@ test.describe('chores wave 2', () => {
     const points = ribbon.getByTestId('ribbon-points').first();
     await expect(points.locator('[aria-hidden="true"]').first()).toHaveText(/^\d+ pts$/);
     await expect(points.locator('.sr-only')).toHaveText(/^\d+ points?$/);
-    // No spoken copy repeats the visible unit ("21 points pts").
+    // No spoken copy repeats the visible unit, and the streak is one phrase.
     expect(await ribbon.evaluate((el) => el.textContent ?? '')).not.toMatch(/points\s*pts|\s-day streak/);
     for (const streak of await ribbon.getByTestId('ribbon-streak').all()) {
       await expect(streak.locator('.sr-only')).toHaveText(/^\d+-day streak$/);

@@ -38,7 +38,7 @@ import {
 import { useTablet } from './tablet-context';
 import { PersonDoneMoment } from '@/components/chores/person-done-moment';
 import { HouseCleanMoment } from '@/components/chores/house-clean-moment';
-import { cleanHouseRooms, clearedAssignees, houseCleanShown, houseCleanStorageKey, markHouseCleanShown, personDoneStorageKey, personDoneTitle, type CleanRoom } from '@/lib/chores/house-clean';
+import { allDoneTransition, cleanHouseRooms, clearedAssignees, houseCleanShown, houseCleanStorageKey, markHouseCleanShown, personDoneStorageKey, personDoneTitle, type CleanRoom } from '@/lib/chores/house-clean';
 import { houseCleanReady } from '@/lib/dashboard/celebration';
 import { GENERAL_ROOM_ID, UNKNOWN_ROOM_ID, type ChoreFacts } from '@/lib/dashboard/facts';
 import type { SectionState } from '@/lib/dashboard/dashboard-store';
@@ -159,12 +159,12 @@ function usePersonDoneOnTablet(list: ReadonlyArray<{ assigneeKey?: string; assig
  */
 function useHouseCleanOnTablet(open: number | null, chores: ChoreFacts | undefined, state: SectionState | undefined) {
   const { householdId, household } = useTablet();
-  const previous = useRef<number | null>(null);
+  const sawWork = useRef(false);
   const [rooms, setRooms] = useState<CleanRoom[] | null>(null);
   useEffect(() => {
-    const before = previous.current;
-    previous.current = open;
-    if (before === null || open === null || before === 0 || open > 0 || !chores || !houseCleanReady(state, chores)) return;
+    const step = allDoneTransition(sawWork.current, open, Boolean(chores) && houseCleanReady(state, chores));
+    sawWork.current = step.sawWork;
+    if (!step.celebrate || !chores) return;
     const key = houseCleanStorageKey(householdId, householdToday(household?.timeZone));
     if (houseCleanShown(key)) return;
     markHouseCleanShown(key);

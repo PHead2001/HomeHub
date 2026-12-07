@@ -204,10 +204,11 @@ test('night dimming follows household quiet hours', async ({}, testInfo) => {
   desktopOnly(testInfo);
   const page = tabletPage();
   await householdRef.update({ quietHours: { start: '00:00', end: '23:59' } });
-  await page.clock.fastForward('00:35');
+  // The shell's clock turns over on the minute boundary (HP3-1): past the next one.
+  await page.clock.fastForward('01:05');
   await expect(page.getByTestId('tablet-night-dim')).toBeVisible();
   await householdRef.update({ quietHours: null });
-  await page.clock.fastForward('00:35');
+  await page.clock.fastForward('01:05');
   await expect(page.getByTestId('tablet-night-dim')).toHaveCount(0);
 });
 

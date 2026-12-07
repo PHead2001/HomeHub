@@ -5,6 +5,7 @@ import { computeChoreFacts, SECTION_LIMITS, type ChoreEntry, type DashboardFacts
 import { calendarTimeline, choresFinished, FINISHED_NEXT } from '../../src/lib/devices/tablet-sections';
 import { defaultSections } from '../../src/lib/devices/settings';
 import { ribbonNames } from '../../src/lib/chores/ribbon-names';
+import { allDoneTransition } from '../../src/lib/chores/house-clean';
 import { fitHouse, HOUSE_GEOMETRY, layoutHouse, PET_HEIGHT, PET_STRIP, placePets, roomFloorStrips, stripPadding } from '../../src/lib/dashboard/house-layout';
 
 // Audit 3, Home and Chores on the wall tablet: HP3-1 (one clock), CH3-2 (the finished

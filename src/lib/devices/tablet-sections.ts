@@ -84,13 +84,12 @@ export type TimelineEntry =
   | { kind: 'chore'; key: string; days: number | null; chore: ChoreEntry }
   | { kind: 'maintenance'; key: string; days: number | null; item: MaintenanceItem };
 
-export type TimelineGroup = { key: 'overdue' | 'today' | 'upcoming' | 'undated'; label: string; entries: TimelineEntry[] };
+export type TimelineGroup = { key: 'overdue' | 'today' | 'upcoming'; label: string; entries: TimelineEntry[] };
 
 const TIMELINE_LABELS: Record<TimelineGroup['key'], string> = {
   overdue: 'Overdue',
   today: 'Today',
   upcoming: 'Upcoming',
-  undated: 'No date',
 };
 
 /**
@@ -98,8 +97,9 @@ const TIMELINE_LABELS: Record<TimelineGroup['key'], string> = {
  * now; the order never depends on which module an entry came from). Entries are sorted by
  * the date they show (`days`, whole household days from today): a snoozed reminder sits at
  * the date its row shows, not after the due-soon ones as Maintenance's urgency groups put
- * it. Groups: Overdue (past their day, or a service already over its mileage), Today,
- * Upcoming, then anything without a date. Ties keep chores before maintenance and each
+ * it. Groups: Overdue (past their day, or a service already over its mileage), Today and
+ * Upcoming (the Calendar lists only dated entries; one without a date would sort last in
+ * Upcoming). Ties keep chores before maintenance and each
  * module's own order. Chores have no time of day, so nothing is given an invented time.
  */
 export function calendarTimeline(facts: DashboardFacts, sections: DeviceSections): TimelineGroup[] {
@@ -111,10 +111,9 @@ export function calendarTimeline(facts: DashboardFacts, sections: DeviceSections
   const groupOf = (entry: TimelineEntry): TimelineGroup['key'] => {
     const overdue = entry.kind === 'chore' ? entry.chore.overdue : entry.item.overdue;
     if (overdue || (entry.days !== null && entry.days < 0)) return 'overdue';
-    if (entry.days === null) return 'undated';
     return entry.days === 0 ? 'today' : 'upcoming';
   };
-  const order = (['overdue', 'today', 'upcoming', 'undated'] as const);
+  const order = (['overdue', 'today', 'upcoming'] as const);
   const sorted = entries
     .map((entry, index) => ({ entry, index }))
     .sort((a, b) => (a.entry.days ?? Number.MAX_SAFE_INTEGER) - (b.entry.days ?? Number.MAX_SAFE_INTEGER) || a.index - b.index)
