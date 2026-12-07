@@ -28,6 +28,7 @@ export function ScanToTick({
   listId,
   listName,
   items,
+  itemsReady = true,
   aisles = [],
   onTick,
   open: openProp,
@@ -41,6 +42,11 @@ export function ScanToTick({
   listId: string;
   listName: string;
   items: readonly ShoppingListItem[];
+  /**
+   * False while `items` is still loading (or its listener has not answered): the card's Add to list
+   * then reads the list's items before it sends, so a similar item is asked about, never merged by name.
+   */
+  itemsReady?: boolean;
   /** The open list's aisles, for the card. */
   aisles?: readonly string[];
   onTick: (item: ShoppingListItem) => void | Promise<void>;
@@ -87,6 +93,7 @@ export function ScanToTick({
     timeZone: household?.timeZone ?? null,
     list: { id: listId, name: listName },
     items,
+    itemsReady,
     aisles,
     library,
     // An item added by scanning this code ticks without a lookup (works offline).

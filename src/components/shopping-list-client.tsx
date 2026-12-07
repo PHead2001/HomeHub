@@ -1695,6 +1695,7 @@ export function ShoppingListClient({
                     listId={selectedList.id}
                     listName={selectedList.name}
                     items={listItems}
+                    itemsReady={itemsState.status === 'ready'}
                     aisles={categories}
                     onTick={toggleItemStatus}
                     library={libraryPhotos}

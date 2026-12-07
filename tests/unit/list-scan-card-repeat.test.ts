@@ -28,3 +28,15 @@ test('useListScanCard keeps repeats per product and scopes the photo to its card
   // Closing the scanner mid-action never lets the old action close a card opened after it.
   assert.equal((source.match(/if \(started === generation\.current\) closeCard\(\);/g) ?? []).length, 2);
 });
+
+// Every host whose items come from a live listener says when they are not loaded yet (or the
+// listener failed), so Add to list reads the list before it sends (never a name-only merge).
+test('the list and pantry hosts pass their items\' readiness to the scan card', () => {
+  const tick = readFileSync('src/components/shopping/scan-to-tick.tsx', 'utf8');
+  assert.match(tick, /itemsReady = true,/);
+  assert.match(tick, /items,\r?\n\s*itemsReady,\r?\n\s*aisles,/);
+  const list = readFileSync('src/components/shopping-list-client.tsx', 'utf8');
+  assert.equal((list.match(/itemsReady(?:=\{|: )itemsState\.status === 'ready'/g) ?? []).length, 2, 'Add Item and Scan to tick');
+  const pantry = readFileSync('src/components/pantry-inventory-client.tsx', 'utf8');
+  assert.match(pantry, /itemsReady: scanListItems\.status === 'ready'/);
+});
