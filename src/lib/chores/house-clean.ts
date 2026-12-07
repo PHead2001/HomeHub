@@ -106,6 +106,20 @@ export function clearedAssignees(
     .filter(key => !remaining.has(key));
 }
 
+/**
+ * CH3-2: whether a live list of today's work just became all done, for "House is clean"
+ * on the wall tablet's Chores view. `sawWork` remembers that work was listed since the
+ * last celebration, so a view opened on a finished day never celebrates, and a list that
+ * empties while the data is not yet trusted (`ready` false: cached, overdue or missed
+ * left) celebrates once it is. `open` is null while the list is not loaded.
+ */
+export function allDoneTransition(sawWork: boolean, open: number | null, ready: boolean): { sawWork: boolean; celebrate: boolean } {
+  if (open === null) return { sawWork, celebrate: false };
+  if (open > 0) return { sawWork: true, celebrate: false };
+  if (sawWork && ready) return { sawWork: false, celebrate: true };
+  return { sawWork, celebrate: false };
+}
+
 /** localStorage key: the moment shows at most once per person per household day on a device. */
 export function personDoneStorageKey(householdId: string, uid: string, day: string): string {
   return `homehub.personDone.${householdId}.${uid}.${day}`;

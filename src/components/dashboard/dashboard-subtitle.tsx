@@ -12,42 +12,32 @@
  * items, each carrying its leading separator; when they still do not fit (large text, a
  * narrow pane) they wrap onto a second line instead of running into the brief. Only the
  * name truncates, and only when it alone is wider than the pane.
+ *
+ * On a registered wall tablet (HP3-1, `nameOnly`) the line is the household name alone:
+ * the tablet's top bar already shows the household's time, date and weather, and a second
+ * time on the same screen would cost the tiles a row.
  */
-import { useEffect, useState } from 'react';
 import { temperatureLabel } from '@/lib/dashboard/weather';
 import { useLiveWeather } from '@/lib/dashboard/use-weather';
+import { useMinuteClock } from '@/hooks/use-minute-clock';
 import styles from './dashboard.module.css';
-
-/** The current time, re-read on each minute boundary and when the page is shown again. */
-function useMinuteClock(): Date {
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    let id = 0;
-    const schedule = () => {
-      window.clearTimeout(id);
-      const current = new Date();
-      setNow(current);
-      // A little past the boundary so the new minute has started on every clock.
-      id = window.setTimeout(schedule, 60_000 - (current.getTime() % 60_000) + 50);
-    };
-    const onVisible = () => {
-      if (document.visibilityState !== 'hidden') schedule();
-    };
-    schedule();
-    document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('pageshow', schedule);
-    return () => {
-      window.clearTimeout(id);
-      document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('pageshow', schedule);
-    };
-  }, []);
-  return now;
-}
 
 const Dot = () => <span aria-hidden className="px-1">·</span>;
 
-export function DashboardSubtitle({ householdName, timeZone }: { householdName?: string | null; timeZone?: string }) {
+export function DashboardSubtitle({ householdName, timeZone, nameOnly = false }: { householdName?: string | null; timeZone?: string; nameOnly?: boolean }) {
+  if (nameOnly) {
+    return householdName ? (
+      <div className={styles.subtitle}>
+        <p className="flex min-w-0 flex-wrap items-baseline text-muted-foreground" data-testid="dashboard-household-line">
+          <span className="min-w-[3ch] max-w-full truncate font-medium text-foreground" data-testid="dashboard-household-name" title={householdName}>{householdName}</span>
+        </p>
+      </div>
+    ) : null;
+  }
+  return <DatedSubtitle householdName={householdName} timeZone={timeZone} />;
+}
+
+function DatedSubtitle({ householdName, timeZone }: { householdName?: string | null; timeZone?: string }) {
   const now = useMinuteClock();
   const weather = useLiveWeather();
   // The household's date and time (D-6), the same day every tile counts from.

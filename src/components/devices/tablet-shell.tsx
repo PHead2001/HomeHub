@@ -70,6 +70,7 @@ import { watchKeepAwake, type WakeLockApi } from '@/lib/devices/wake-lock';
 import { isShellBusy, subscribeShellBusy, whileBusy } from '@/lib/shell/busy';
 import { browserBackStack } from '@/lib/shell/back-stack';
 import { useShellBusy } from '@/hooks/use-shell-busy';
+import { useMinuteClock } from '@/hooks/use-minute-clock';
 import { DashboardScopeProvider, type DashboardScope } from '@/lib/dashboard/dashboard-scope';
 import { useDashboardData } from '@/lib/dashboard/use-dashboard-data';
 import { setDeviceWeather } from '@/lib/dashboard/use-weather';
@@ -807,19 +808,10 @@ function TabletFrame(props: {
     return watch.stop;
   }, []);
 
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 30_000);
-    // HP-17: a screen that wakes shows the right time at once, not up to 30 s later.
-    const wake = () => { if (document.visibilityState === 'visible') setNow(new Date()); };
-    document.addEventListener('visibilitychange', wake);
-    window.addEventListener('pageshow', wake);
-    return () => {
-      window.clearInterval(id);
-      document.removeEventListener('visibilitychange', wake);
-      window.removeEventListener('pageshow', wake);
-    };
-  }, []);
+  // HP3-1: one clock for the top bar, the ambient screen and quiet hours, turning over on
+  // the minute boundary like every other clock (`useMinuteClock`). HP-17: a screen that
+  // wakes, or a page shown again, re-reads the time at once.
+  const now = useMinuteClock();
   const quiet = isQuietAt(household.quietHours, household.timeZone, now);
 
   const value: TabletContextValue = {

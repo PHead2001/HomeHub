@@ -16,6 +16,10 @@ export type StreakTileModel = {
   longest: number;
   /** Chores the household completed this week (Monday to Sunday). */
   weekCompleted: number;
+  /** CH3-2: the household's own fair streak in days (`ChoreStats.householdStreak`); 0 with nothing scheduled. */
+  household: number;
+  /** CH3-2: points the household earned today. */
+  todayPoints: number;
 };
 
 const TOP = 3;
@@ -41,6 +45,8 @@ export function streakTileModel(stats: ChoreStats): StreakTileModel {
     running: withStreak.length,
     longest: withStreak[0]?.streak ?? 0,
     weekCompleted: stats.members.reduce((sum, member) => sum + member.weekCompleted, 0),
+    household: stats.householdStreak,
+    todayPoints: stats.todayPoints,
   };
 }
 

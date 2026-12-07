@@ -76,6 +76,51 @@ test.describe('dashboard house (H01, H02, H22, H03)', () => {
     await context.close();
   });
 
+  test('HP3-5: pets walk in the floor strip, never over a room\'s status line (phone 390 px and tablet 1263x818)', async ({ browser }, testInfo) => {
+    desktopOnly(testInfo);
+    test.setTimeout(90_000);
+    const sizes = [
+      { name: 'phone', viewport: { width: 390, height: 844 }, isMobile: true },
+      { name: 'tablet', viewport: { width: 1263, height: 818 }, isMobile: false },
+    ];
+    for (const size of sizes) {
+      const context = await browser.newContext({
+        baseURL: 'http://127.0.0.1:9002',
+        viewport: size.viewport,
+        isMobile: size.isMobile,
+        hasTouch: true,
+        // Pets rest at their first point, so their boxes are stable.
+        reducedMotion: 'reduce',
+        storageState: 'playwright/.auth/e2e-owner.json',
+      });
+      const page = await context.newPage();
+      await openDashboard(page);
+      const house = page.getByTestId('living-house');
+      await expect(house.getByTestId('house-room-kitchen')).toBeVisible();
+      await expect(house.locator('[data-pet-figure]').first()).toBeAttached({ timeout: 20_000 });
+      const boxes = await house.evaluate((root) => {
+        const box = (el: Element) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; };
+        return {
+          pets: [...root.querySelectorAll('[data-pet-figure]')].map((el) => ({ id: el.getAttribute('data-pet-figure'), ...box(el) })),
+          states: [...root.querySelectorAll('[data-room-state]')].filter((el) => getComputedStyle(el).display !== 'none').map((el) => ({
+            id: el.getAttribute('data-room-state'), ...box(el), link: box(el.closest('a')!),
+          })),
+        };
+      });
+      expect(boxes.states.length, `${size.name}: the status lines show`).toBeGreaterThan(0);
+      for (const state of boxes.states) {
+        // Visible and whole: not pushed out of the room by the strip.
+        expect(state.h, `${size.name} ${state.id} status height`).toBeGreaterThan(0);
+        expect(state.y + state.h, `${size.name} ${state.id} status inside its room`).toBeLessThanOrEqual(state.link.y + state.link.h + 0.5);
+        for (const pet of boxes.pets) {
+          const overlap = pet.x < state.x + state.w && state.x < pet.x + pet.w && pet.y < state.y + state.h - 0.5 && state.y < pet.y + pet.h;
+          expect(overlap, `${size.name}: pet ${pet.id} over the status of ${state.id}`).toBe(false);
+        }
+      }
+      await context.close();
+    }
+  });
+
   test('H22: the streaks tile shows Chores streak stats exactly', async ({ page }) => {
     // Fair streaks (CH-19) read open and completed chores on the household's day, as the tile does.
     const [chores, members, home, missed] = await Promise.all([

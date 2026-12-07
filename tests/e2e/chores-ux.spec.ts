@@ -65,6 +65,26 @@ test.describe('chores wave 2', () => {
     expect(box && box.x + box.width).toBeLessThanOrEqual(width);
   });
 
+  test('CH3-3: the ribbon reads "21 pts" on screen, "21 points" to a screen reader, and first names fit on a 390 px phone', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, '/chores', 'Chore Chart');
+    const ribbon = page.getByTestId('chores-leaderboard-ribbon');
+    await expect(ribbon).toBeVisible();
+    const points = ribbon.getByTestId('ribbon-points').first();
+    await expect(points.locator('[aria-hidden="true"]').first()).toHaveText(/^\d+ pts$/);
+    await expect(points.locator('.sr-only')).toHaveText(/^\d+ points?$/);
+    // No spoken copy repeats the visible unit, and the streak is one phrase.
+    expect(await ribbon.evaluate((el) => el.textContent ?? '')).not.toMatch(/points\s*pts|\s-day streak/);
+    for (const streak of await ribbon.getByTestId('ribbon-streak').all()) {
+      await expect(streak.locator('.sr-only')).toHaveText(/^\d+-day streak$/);
+    }
+    // Each member's first name is shown whole, never cut with an ellipsis.
+    for (const name of await ribbon.getByTestId('ribbon-name').all()) {
+      expect(await name.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    }
+    expect(await documentOverflow(page)).toBeLessThanOrEqual(0);
+  });
+
   test('one tap completes a chore and Undo restores it exactly', async ({ page }) => {
     const id = 'chores-ux-one-tap';
     const ref = household.collection('chores').doc(id);

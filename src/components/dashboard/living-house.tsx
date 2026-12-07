@@ -7,7 +7,9 @@
  * - each room glows amber with a badge when it has overdue chores, shows a dot for
  *   chores due today, and sparkles once when today's work there is done;
  * - fed pets wander between rooms; a pet not fed on schedule sits by its bowl; a
- *   pet whose feeding history is unavailable rests without any claim;
+ *   pet whose feeding history is unavailable rests without any claim. Pets walk in each
+ *   room's floor strip, below the room's text (HP3-5), on an HTML layer animated with
+ *   transforms only, so the walk runs on the compositor (PF-1);
  * - the pantry (drawn as a fridge) shows how stocked it is and pulses when food
  *   expires soon, both counted over the whole pantry (HP-9);
  * - the car and the outdoor HVAC unit (only when the home has a climate asset, HP-8)
@@ -47,7 +49,7 @@ import { seasonFor, type Season } from '@/lib/dashboard/ambience';
 import { isComposingKey, isTypingTarget, konamiStep } from '@/lib/dashboard/shortcuts';
 import { roomSummary, type DashboardFacts, type PetState, type RoomState } from '@/lib/dashboard/facts';
 import { choresRoomHref, roomMorphName, MAINTENANCE_OVERVIEW_HREF, MAINTENANCE_REMINDERS_HREF, PANTRY_HREF, petFeedingHref } from '@/lib/dashboard/links';
-import { fitHouse, layoutHouse, MAX_HOUSE_ROOMS, placePets, roomNeighbor, type HouseLayout, type NavKey, type PetPlacement, type RoomPlacement } from '@/lib/dashboard/house-layout';
+import { fitHouse, layoutHouse, MAX_HOUSE_ROOMS, PET_STRIP, placePets, roomFloorStrips, roomNeighbor, stripPadding, type HouseLayout, type NavKey, type PetPlacement, type RoomPlacement } from '@/lib/dashboard/house-layout';
 import { healthSummaryText, type HealthResult } from '@/lib/maintenance/health';
 import { playPetSound } from '@/lib/dashboard/pet-sound';
 import { useLiveWeather } from '@/lib/dashboard/use-weather';
@@ -145,6 +147,12 @@ function RoomShape({ placement, room, lit, active, device }: { placement: RoomPl
   );
 }
 
+/**
+ * One pet on the scene's HTML layer (PF-1): positions are scene units, turned into CSS
+ * lengths by the layer (`--u`, one unit of the scene in the layer's width), and every
+ * movement (the walk, leaving the bowl, the hop) is a transform, so it runs on the
+ * compositor instead of re-rendering the SVG.
+ */
 function PetFigure({ pet, placement, hopping, onHopEnd }: { pet: PetState; placement: PetPlacement; hopping: boolean; onHopEnd: () => void }) {
   // PE-31e: a pet that was just fed walks away from its bowl (no motion under reduced motion: it is simply elsewhere).
   const previous = useRef<PetPlacement['mode'] | null>(null);
@@ -160,25 +168,55 @@ function PetFigure({ pet, placement, hopping, onHopEnd }: { pet: PetState; place
   }, [placement.mode, placement.at]);
   const [p0, p1, p2] = [placement.path[0], placement.path[1] ?? placement.path[0], placement.path[2] ?? placement.path[0]];
   const style = {
-    '--p0x': `${p0.x}px`, '--p0y': `${p0.y}px`,
-    '--p1x': `${p1.x}px`, '--p1y': `${p1.y}px`,
-    '--p2x': `${p2.x}px`, '--p2y': `${p2.y}px`,
-    transform: `translate(${placement.at.x}px, ${placement.at.y}px)`,
+    '--x': placement.at.x, '--y': placement.at.y,
+    '--p0x': p0.x, '--p0y': p0.y,
+    '--p1x': p1.x, '--p1y': p1.y,
+    '--p2x': p2.x, '--p2y': p2.y,
   } as CSSProperties;
   return (
-    <g
+    <div
       data-pet-figure={pet.id}
       data-pet-mode={placement.mode}
       data-left-bowl={leftBowl ? 'true' : undefined}
-      className={cn(placement.mode === 'wander' && styles.petWalk, leftBowl && styles.leaveBowl)}
-      style={leftBowl ? { ...style, '--from-x': `${leftBowl.x}px`, '--from-y': `${leftBowl.y}px` } as CSSProperties : style}
+      className={cn(styles.petFigure, placement.mode === 'wander' && styles.petWalk, leftBowl && styles.leaveBowl)}
+      style={leftBowl ? { ...style, '--from-x': leftBowl.x, '--from-y': leftBowl.y } as CSSProperties : style}
     >
-      <g className={cn(hopping && styles.hop)} onAnimationEnd={onHopEnd}>
-        <circle cx="0" cy="-9" r="9" className={cn('fill-card', pet.needsMeal ? 'stroke-warning' : 'stroke-border')} strokeWidth="1.5" />
-        <PetIcon type={pet.type} x={-6} y={-15} width={12} height={12} className="text-foreground" strokeWidth={2} />
-      </g>
-    </g>
+      <div
+        className={cn(styles.petBody, hopping && styles.hop, 'flex items-center justify-center rounded-full bg-card text-foreground', pet.needsMeal ? 'border-warning' : 'border-border')}
+        onAnimationEnd={onHopEnd}
+      >
+        <PetIcon type={pet.type} aria-hidden className="h-3/4 w-3/4" strokeWidth={2} />
+      </div>
+    </div>
   );
+}
+
+/**
+ * The scene's moving touches on the HTML layer (PF-1): winter snowflakes and the holiday
+ * tree's lights, placed in scene units and animated with transform and opacity only.
+ */
+function SceneSparkles({ layout, season }: { layout: HouseLayout; season: NonNullable<Season> }) {
+  const at = (x: number, y: number) => ({ left: `${(x / layout.width) * 100}%`, top: `${(y / layout.height) * 100}%` });
+  if (season === 'winter') {
+    return (
+      <>
+        {[0.15, 0.4, 0.62, 0.86].map((t, index) => (
+          <span key={t} className={cn(styles.sceneDot, styles.snow, 'bg-foreground/80')} style={{ ...at(Math.round(layout.width * t), 6), animationDelay: `${index * -3.5}s` }} data-scene-snow />
+        ))}
+      </>
+    );
+  }
+  if (season === 'holidays') {
+    const base = { x: layout.width - 22, y: layout.groundY - 2 };
+    return (
+      <>
+        {[[-6, -6], [5, -16], [7, -3], [-3, -22]].map(([x, y], index) => (
+          <span key={index} className={cn(styles.sceneDot, styles.twinkle, index % 2 ? 'bg-warning' : 'bg-destructive')} style={{ ...at(base.x + x, base.y + y), animationDelay: `${index * 0.4}s` }} data-scene-light />
+        ))}
+      </>
+    );
+  }
+  return null;
 }
 
 function Scenery({ layout, season, golden, lit }: { layout: HouseLayout; season: Season; golden: boolean; lit: boolean }) {
@@ -207,18 +245,13 @@ function Scenery({ layout, season, golden, lit }: { layout: HouseLayout; season:
             points={points([layout.roofFront[0], apex, layout.roofFront[2], { x: layout.roofFront[2].x - 18, y: body.y - 4 }, { x: apex.x, y: apex.y + 10 }, { x: layout.roofFront[0].x + 18, y: body.y - 4 }])}
             className="fill-foreground/80"
           />
-          {[0.15, 0.4, 0.62, 0.86].map((t, index) => (
-            <circle key={t} cx={Math.round(width * t)} cy={6} r="1.6" className={cn(styles.snow, 'fill-foreground/80')} style={{ animationDelay: `${index * -3.5}s` }} />
-          ))}
         </>
       )}
       {season === 'holidays' && (
         <g transform={`translate(${width - 22} ${groundY - 2})`}>
           <polygon points="0,-30 12,-8 -12,-8" className="fill-success" />
           <polygon points="0,-20 15,2 -15,2" className="fill-success" />
-          {[[-6, -6], [5, -16], [7, -3], [-3, -22]].map(([x, y], index) => (
-            <circle key={index} cx={x} cy={y} r="1.6" className={cn(styles.twinkle, index % 2 ? 'fill-warning' : 'fill-destructive')} style={{ animationDelay: `${index * 0.4}s` }} />
-          ))}
+          {/* The lights twinkle on the HTML layer (SceneSparkles, PF-1). */}
         </g>
       )}
       {season === 'halloween' && (
@@ -238,6 +271,7 @@ function Scenery({ layout, season, golden, lit }: { layout: HouseLayout; season:
 function RoomLink({
   room,
   placement,
+  strip,
   sparkle,
   morphing,
   loading = false,
@@ -246,6 +280,8 @@ function RoomLink({
 }: {
   room: RoomState;
   placement: RoomPlacement;
+  /** HP3-5: the room's floor strip in scene units, kept clear of text for the pets. */
+  strip: number;
   sparkle: boolean;
   morphing: boolean;
   /** HP-7b: drawn from an earlier day's layout while the chores load; no counts are claimed. */
@@ -298,8 +334,10 @@ function RoomLink({
           onBlur={() => onActive(null)}
         >
           <span
-            className={cn(styles.roomVisual, 'flex h-full flex-col justify-between gap-0.5 overflow-hidden px-[9%] pb-[14%] pt-[10%]')}
-            style={morphing ? morphStyle(roomMorphName(room.id)) : undefined}
+            className={cn(styles.roomVisual, 'flex h-full flex-col justify-between gap-0.5 overflow-hidden px-[9%] pt-[9%]')}
+            // HP3-5: the text ends above the room's floor strip (percentage padding is of the width).
+            style={{ paddingBottom: stripPadding(strip, placement.w), ...(morphing ? morphStyle(roomMorphName(room.id)) : null) }}
+            data-room-text={room.id}
           >
             <span className="flex min-w-0 items-start justify-between gap-1">
               <span className={cn(styles.roomName, 'truncate text-xs font-semibold sm:text-sm')} data-room-name={room.id}>{room.name}</span>
@@ -314,7 +352,7 @@ function RoomLink({
               ) : null}
             </span>
             <span className="flex min-h-0 min-w-0 flex-1 flex-col justify-end">
-              <span className={cn(styles.roomState, 'hidden truncate text-[11px] min-[420px]:block sm:text-xs', room.status === 'overdue' ? 'text-foreground' : 'text-muted-foreground')}>{summary}</span>
+              <span className={cn(styles.roomState, 'hidden truncate text-[11px] min-[420px]:block sm:text-xs', room.status === 'overdue' ? 'text-foreground' : 'text-muted-foreground')} data-room-state={room.id}>{summary}</span>
               {inline.length > 0 && (
                 // HP-13a: a size container; only the lines that fit the room's height show
                 // (dashboard.module.css), and on phones the list moves under the house.
@@ -639,6 +677,8 @@ export function LivingHouse({
     () => placePets(pets, layout, Object.fromEntries(shownRooms.map((room) => [room.id, room.name]))),
     [pets, layout, shownRooms],
   );
+  // HP3-5: each room's floor strip (pets walk there; the room's text stays above it).
+  const strips = useMemo(() => roomFloorStrips(layout, petPlacements), [layout, petPlacements]);
   const maintenance = facts.maintenance;
   const pantry = facts.pantry;
   const activeSeason = seasonalOn ? season : null;
@@ -771,6 +811,11 @@ export function LivingHouse({
                 {petPlacements.map((placement) => (placement.mode === 'bowl' && placement.bowl ? (
                   <path key={`bowl-${placement.id}`} d={`M${placement.bowl.x - 8} ${placement.bowl.y - 5}h16l-3 6h-10z`} className="fill-warning" />
                 ) : null))}
+              </svg>
+              {/* PF-1: pets, snow and tree lights move on an HTML layer (transform and opacity
+                  only, on the compositor); `--house-w` makes one scene unit a CSS length. */}
+              <div aria-hidden className={styles.sceneLayer} style={{ '--house-w': layout.width } as CSSProperties} data-testid="house-scene-layer">
+                {activeSeason && <SceneSparkles layout={layout} season={activeSeason} />}
                 {petPlacements.map((placement, index) => (
                   <PetFigure
                     // HP-16a: the walk runs three times, and again after the next feeding.
@@ -781,7 +826,7 @@ export function LivingHouse({
                     onHopEnd={() => setHoppingPet(null)}
                   />
                 ))}
-              </svg>
+              </div>
 
               {roomsState === 'rooms' ? (
                 <ul ref={roomsRef} aria-label="Rooms" className="absolute inset-0" onKeyDown={onRoomsKeyDown}>
@@ -792,6 +837,7 @@ export function LivingHouse({
                         key={room.id}
                         room={room}
                         placement={placement}
+                        strip={strips[room.id] ?? PET_STRIP}
                         sparkle={room.status === 'clear' && room.doneToday > 0}
                         morphing={zoom?.id === room.id}
                         loading={!facts.chores}

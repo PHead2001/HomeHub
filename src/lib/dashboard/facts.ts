@@ -91,6 +91,17 @@ export type ChoreEntry = {
   room?: string;
   /** Older missed instances of the same series folded into this one ("+2 earlier missed"). */
   missed?: number;
+  /** Whole household days to the due day (negative when overdue); null without a date (CA3-1 sorts by it). */
+  days?: number | null;
+};
+
+/** A chore completed on the household's today (CH3-2: who did what today). */
+export type DoneTodayEntry = {
+  id: string;
+  task: string;
+  /** Who completed it (member name, else the completion's stored name); null when unknown. Never an email. */
+  by: string | null;
+  room?: string;
 };
 
 export type ChoreFacts = {
@@ -117,6 +128,8 @@ export type ChoreFacts = {
   missed?: number;
   /** Section views only (`SECTION_LIMITS`): every open chore due within the next week, overdue first. Empty in previews. */
   upcoming?: ChoreEntry[];
+  /** CH3-2: chores completed on the household's today, latest first. */
+  doneToday?: DoneTodayEntry[];
 };
 
 /** The most chores `todayWork` lists (the tile shows fewer; the rest is "+N more" to /chores). */
@@ -424,6 +437,14 @@ export function computeChoreFacts(
   let todayDone = 0;
   let overdueTotal = 0;
   const openWithDays: Array<{ entry: ChoreEntry; days: number; mineOnly?: boolean }> = [];
+  const doneToday: Array<{ entry: DoneTodayEntry; at: number }> = [];
+  const completerOf = (chore: ChoreRecord): string | null => {
+    const record = chore as unknown as Record<string, unknown>;
+    const uid = typeof record.completedByUid === 'string' ? record.completedByUid.trim() : '';
+    const email = typeof record.completedByEmail === 'string' ? record.completedByEmail.trim().toLowerCase() : '';
+    const person = people.find((entry) => (uid && entry.uid === uid) || (!uid && email && entry.email?.toLowerCase() === email));
+    return person?.name ?? memberName(record.completedByName);
+  };
   const roomOrder = new Map<string, Array<{ chore: RoomState['chores'][number]; days: number }>>();
 
   for (const chore of records) {
@@ -478,7 +499,12 @@ export function computeChoreFacts(
       roomOrder.set(room.id, entries);
     }
 
-    if (completed) continue;
+    if (completed) {
+      if (completedToday && !mineOnly) {
+        doneToday.push({ entry: { id: chore.id, task: text(chore.task, 'Chore'), by: completerOf(chore), room: roomMap.get(roomIds[0])?.name }, at: finishedAt?.getTime() ?? 0 });
+      }
+      continue;
+    }
     if (mine) {
       // Open for you today: overdue or due today, not future generated occurrences.
       if (days !== null && days <= 0) mineOpen += 1;
@@ -499,6 +525,7 @@ export function computeChoreFacts(
         due: days === null ? 'none' : days < 0 ? 'overdue' : days === 0 ? 'today' : 'later',
         room: firstRoom?.name,
         missed: missedBy.get(chore.id) ?? 0,
+        days,
       },
       days: days ?? Number.MAX_SAFE_INTEGER,
       mineOnly,
@@ -542,6 +569,7 @@ export function computeChoreFacts(
     upcoming: household.filter((item) => item.days <= UPCOMING_DAYS).slice(0, limits.upcoming).map((item) => item.entry),
     todayWorkTotal: todayWork.length,
     missed: folded.size,
+    doneToday: doneToday.sort((a, b) => b.at - a.at).map((item) => item.entry),
   };
 }
 

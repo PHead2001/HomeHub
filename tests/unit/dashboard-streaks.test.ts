@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { computeChoreStats } from '../../src/lib/chores/stats';
+import { chorePoints, computeChoreStats } from '../../src/lib/chores/stats';
 import type { ChoreRecord } from '../../src/lib/chores/dates';
 import { leaderboardEnabledFrom, mayShowRanking, streakDaysLabel, streakMembersFrom, streakSummary, streakTileModel } from '../../src/lib/dashboard/streaks';
 import { assembleDashboardFacts, HEALTH_FAILURE, LEADERBOARD_FAILURE, STREAKS_FAILURE, type DashboardAccess, type DashboardRaw } from '../../src/lib/dashboard/assemble';
@@ -58,9 +58,29 @@ describe('household streaks tile', () => {
 
   it('has an empty state with nobody on a streak', () => {
     const model = streakTileModel(computeChoreStats([], streakMembersFrom(memberRecords), now));
-    assert.deepEqual(model, { top: [], running: 0, longest: 0, weekCompleted: 0 });
+    // CH3-2: a household with nothing scheduled has no streak of its own and no points today.
+    assert.deepEqual(model, { top: [], running: 0, longest: 0, weekCompleted: 0, household: 0, todayPoints: 0 });
     assert.equal(streakSummary(model), 'No streaks yet. 0 chores done this week.');
-    assert.equal(streakSummary({ top: [{ uid: 'm', name: 'Morgan', streak: 1, activeToday: false }], running: 1, longest: 1, weekCompleted: 1 }), 'Best streak: 1 day, Morgan. 1 chore done this week.');
+    assert.equal(streakSummary({ top: [{ uid: 'm', name: 'Morgan', streak: 1, activeToday: false }], running: 1, longest: 1, weekCompleted: 1, household: 0, todayPoints: 0 }), 'Best streak: 1 day, Morgan. 1 chore done this week.');
+  });
+
+  it('CH3-2: counts the household streak over every chore due, and today\'s points', () => {
+    const chores = [
+      done('a1', 'alex@example.test', 3), done('a2', 'alex@example.test', 4), done('a3', 'alex@example.test', 5),
+      done('s1', 'sam@example.test', 5),
+      // Unassigned work counts for the household too.
+      { ...done('u1', '', 4), assignedToEmail: undefined } as unknown as ChoreRecord,
+    ];
+    const model = streakTileModel(computeChoreStats(chores, streakMembersFrom(memberRecords), now));
+    assert.equal(model.household, 3);
+    assert.equal(model.todayPoints, chorePoints(chores[2]) + chorePoints(chores[3]));
+    // A day left undone ends it; a chore still open today neither counts nor breaks it.
+    const missedDay = { id: 'open4', task: 'open4', dueDate: '2026-08-04', originalDueDate: '2026-08-04', isCompleted: false } as unknown as ChoreRecord;
+    assert.equal(computeChoreStats([...chores, missedDay], streakMembersFrom(memberRecords), now).householdStreak, 1);
+    const openToday = { id: 'open5', task: 'open5', dueDate: '2026-08-05', originalDueDate: '2026-08-05', isCompleted: false } as unknown as ChoreRecord;
+    assert.equal(computeChoreStats([...chores, openToday], streakMembersFrom(memberRecords), now).householdStreak, 2);
+    // An expired missed day (CH-7) breaks it as the open chore did.
+    assert.equal(computeChoreStats(chores, streakMembersFrom(memberRecords), now, { missed: [{ day: '2026-08-04', assignedToUid: null }] }).householdStreak, 1);
     assert.equal(streakDaysLabel(1), '1 day');
     assert.equal(streakDaysLabel(4), '4 days');
   });
