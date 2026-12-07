@@ -10,8 +10,7 @@
  * - `barcode`: the same barcode (UPC-A, EAN-13, UPC-E and EAN-8 forms of one
  *   code are one product, `sameBarcode`). `auto` when the sizes agree.
  * - `exact`: the same product name once case, spacing, punctuation, plurals,
- *   sizes and packaging words are folded (`productName`), with no barcode
- *   conflict. `auto` only when the names are the same beyond doubt (the
+ *   sizes, filler words and container words are folded (`productName`). `auto` only when the names are the same beyond doubt (the
  *   stored key, or the strict key: case, accents, punctuation and plurals
  *   only, `strictKey`) and the sizes agree. "Whole milk 1 gallon" and "Whole
  *   milk 128 fl oz" match but are asked about; "Eggs." and "egg" merge.
@@ -26,7 +25,7 @@
  * caller keeps them separate until the member says otherwise.
  */
 import { sameBarcode } from '@/lib/barcode/gtin';
-import { itemNameKey, productName, readSize, sizesCompatible, strictKey, type ProductName, type ProductSize } from './normalise';
+import { itemNameKey, productName, readSize, singularWord, sizesCompatible, strictKey, type ProductName, type ProductSize } from './normalise';
 
 export type ProductSource = 'shopping' | 'pantry' | 'library';
 export type MatchKind = 'barcode' | 'exact' | 'alias' | 'similar';
@@ -68,13 +67,15 @@ export type ProductMatch<C extends ProductCandidate = ProductCandidate> = {
  * of it: "peanut butter" is not a kind of butter, "coconut milk" not a kind of
  * milk. A generic name is never offered such a product as "similar".
  */
-const DIFFERENT_PRODUCT = new Set([
+const DIFFERENT_PRODUCT_WORDS = [
   'peanut', 'almond', 'cashew', 'hazelnut', 'coconut', 'oat', 'soy', 'soya', 'rice', 'hemp', 'chocolate', 'cocoa',
   'ice', 'sour', 'cream', 'cottage', 'goat', 'condensed', 'evaporated', 'powdered', 'powder', 'sweet', 'baby',
   'apple', 'orange', 'lemon', 'lime', 'tomato', 'garlic', 'onion', 'chicken', 'beef', 'pork', 'turkey', 'fish',
   'vegetable', 'veggie', 'hot', 'bbq', 'dish', 'hand', 'body', 'laundry', 'dog', 'cat', 'pet', 'butter', 'milk',
   'corn', 'maple', 'cake', 'pie', 'bread', 'egg', 'peanut-butter', 'shea', 'cocoa-butter',
-]);
+];
+/** In the key's own word form ("baby" is "babie" there). */
+const DIFFERENT_PRODUCT = new Set(DIFFERENT_PRODUCT_WORDS.map((word) => word.split('-').map(singularWord).join('-')));
 
 const KIND_RANK: Readonly<Record<MatchKind, number>> = { barcode: 0, exact: 1, alias: 2, similar: 3 };
 const sourceRank = (candidate: ProductCandidate) =>

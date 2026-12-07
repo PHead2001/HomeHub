@@ -541,14 +541,17 @@ export function CommandPalette({
     const trailing: Option[] = [];
     // An item already needed on the list is the first suggestion (SH3-4): "Whole milk is
     // already on the list · +1", matched deterministically from the index (no AI). It opens
-    // the preview with "Increase quantity" chosen; nothing is saved until Confirm. An exact
-    // record result still wins for a bare guess (QA-2).
+    // the preview; for a match that merges on its own the target is set, otherwise the
+    // preview asks (Increase quantity / Add as a new item), so Enter, Enter never raises a
+    // merely similar item. An exact record result still wins for a bare guess (QA-2).
     if (intent?.kind === 'shopping' && intent.list && permissions['shopping.edit']
       && !(!intent.explicit && exactResultHidesGuess(search, [...records, ...pageOptions]))) {
       const first = firstSuggestion(intent.items, forList(index.products, intent.list.id));
       if (first) {
         const targetId = first.suggestion.match.candidate.id;
-        const raised: QuickAddIntent = { ...intent, items: intent.items.map((item, at) => (at === first.index ? { ...item, mergeTargetId: targetId } : item)) };
+        const raised: QuickAddIntent = first.suggestion.match.auto
+          ? { ...intent, items: intent.items.map((item, at) => (at === first.index ? { ...item, mergeTargetId: targetId } : item)) }
+          : intent;
         quick.unshift({
           id: 'quick-add-match',
           group: 'Already on the list',

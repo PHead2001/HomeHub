@@ -86,7 +86,13 @@ export async function addShoppingItems(
   });
   // Each save state is kept: only `saved` and `stored-locally` are confirmed;
   // `sending` and `uncertain` stay unconfirmed until `settled` says how they ended.
-  const outcome = shoppingAddOutcome(items, outcomes);
+  const typed = shoppingAddOutcome(items, outcomes);
+  // A saved entry that raised an item already on the list is named as that item ("Milk"
+  // raised "Whole milk", SH3-4), so the toast and "Add again" say what was raised.
+  const outcome = { ...typed, saved: typed.saved.map((entry) => {
+    const result = outcomes[items.indexOf(entry)];
+    return result?.merged ? { ...entry, name: result.name } : entry;
+  }) };
   // A late confirmation carries where it was saved (`saveTarget`), so it gets Undo too (QA-9).
   const settled = Promise.all(outcomes.map(async (entryOutcome, index) => {
     if (entryOutcome.state !== 'sending' && entryOutcome.state !== 'uncertain') return null;

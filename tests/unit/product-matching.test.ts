@@ -25,7 +25,14 @@ describe('product names (SH3-4)', () => {
     assert.equal(productName('Eggs').key, 'egg');
     assert.equal(productName('  EGG. ').key, 'egg');
     assert.equal(productName('Tomatoes').key, 'tomato');
-    assert.equal(productName('Berries').key, 'berry');
+    assert.equal(productName('Berries').key, productName('berry').key);
+    assert.equal(strictKey('Cookies'), strictKey('Cookie'));
+    assert.equal(strictKey('Pies'), strictKey('pie'));
+    assert.equal(strictKey('Shoes'), strictKey('shoe'));
+    assert.equal(strictKey('Candies'), strictKey('candy'));
+    assert.equal(strictKey('Brownies'), strictKey('brownie'));
+    assert.equal(strictKey('Potatoes'), strictKey('potato'));
+    assert.notEqual(strictKey('Day'), strictKey('Die'), 'a vowel before y is not changed');
     assert.equal(productName('Peaches').key, 'peach');
     assert.equal(productName('Loaves').key, 'loaf');
     assert.equal(productName('Hummus').key, 'hummus', 'a final -us is not a plural');
@@ -119,6 +126,7 @@ describe('matching hierarchy (SH3-4)', () => {
     assert.deepEqual(kinds('milk', [needed('c', 'Milk chocolate')]), []);
     assert.deepEqual(kinds('chocolate', [needed('c', 'Milk chocolate')]), []);
     assert.deepEqual(kinds('cream', [needed('i', 'Ice cream')]), []);
+    assert.deepEqual(kinds('spinach', [needed('b', 'Baby spinach')]), [], 'a qualifier ending in y is still recognised');
     assert.deepEqual(kinds('peanut butter', [needed('p', 'Crunchy peanut butter')]), [['p', 'similar', false]]);
     assert.deepEqual(kinds('tomatoes', [needed('t', 'Cherry tomatoes')]), [['t', 'similar', false]]);
   });

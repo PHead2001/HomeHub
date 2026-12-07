@@ -104,15 +104,29 @@ const IRREGULAR: Readonly<Record<string, string>> = {
   loaves: 'loaf', leaves: 'leaf', knives: 'knife', halves: 'half', children: 'child', mice: 'mouse', geese: 'goose', teeth: 'tooth',
 };
 
-/** One word without its plural ending ("eggs" → "egg", "berries" → "berry", "tomatoes" → "tomato"). */
-export function singularWord(word: string): string {
+/** A plural word without its ending ("eggs" → "egg", "tomatoes" → "tomato", "cookies" → "cookie"). */
+function withoutPlural(word: string): string {
   if (IRREGULAR[word]) return IRREGULAR[word];
   if (word.length <= 3 || KEEP_S.test(word)) return word;
-  if (word.endsWith('ies')) return `${word.slice(0, -3)}y`;
+  if (word.endsWith('ies')) return word.slice(0, -1);
   if (word.endsWith('oes')) return word.slice(0, -2);
   if (/(?:ches|shes|sses|xes|zes)$/.test(word)) return word.slice(0, -2);
   if (word.endsWith('s')) return word.slice(0, -1);
   return word;
+}
+
+/**
+ * One form for the singular and the plural of a word, so both compare equal:
+ * the plural ending goes, and the two spellings a singular can take before it
+ * meet ("berry" / "berries" → "berrie", "cookie" / "cookies" → "cookie",
+ * "shoe" / "shoes" and "tomato" / "tomatoes" → "sho", "tomato"). An internal
+ * key, never shown.
+ */
+export function singularWord(word: string): string {
+  const single = withoutPlural(word);
+  if (/[^aeiou]y$/.test(single) && single.length > 2) return `${single.slice(0, -1)}ie`;
+  if (single.endsWith('oe') && single.length > 3) return single.slice(0, -1);
+  return single;
 }
 
 const escapeUnit = (name: string) => name.replace(/[.]/g, '[.]').replace(/ /g, '\\s*');

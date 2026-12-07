@@ -37,9 +37,10 @@ export function normalizeItemName(value: string): string {
  * The still-needed item an added name merges into without asking, if any: the
  * product-matching service's `autoMergeTarget` (SH3-4). A needed item with the
  * same stored key ("milk" and " Milk ") is found first, exactly as before; then
- * one that is the same product once plurals, punctuation, sizes and packaging
- * words are folded ("Eggs" and "egg"), when the sizes agree. A merely similar
- * name ("milk" and "Whole milk") is never merged here: the add flows ask.
+ * one whose name differs only in case, accents, punctuation or plurals
+ * ("Eggs." and "egg"). A merely similar name ("milk" and "Whole milk") or one
+ * that differs in a size, number or packaging word is never merged here: the
+ * add flows ask.
  * Purchased items are left alone: they belong to the trip in progress.
  */
 export function findMergeTarget<T extends Pick<ShoppingListItem, 'name' | 'status'>>(items: readonly T[], name: string): T | undefined {

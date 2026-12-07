@@ -52,7 +52,8 @@ type PendingChip = { id: number; names: string; label: string };
  *   entry that only resembles a needed item ("milk" for "Whole milk") is asked
  *   about once, before anything is saved or the field is cleared: "Increase
  *   quantity" or "Add as a new item", for every such entry in one panel.
- *   Exact matches merge on their own as before. Offline nothing merges, so
+ *   Names that differ only in case, punctuation or plurals merge on their own,
+ *   as same-name merges always did. Offline nothing merges, so
  *   nothing is asked. Typing again drops the question.
  *
  * The Undo snackbar (SH-15a) is passed as `above` and drawn in the same sticky
