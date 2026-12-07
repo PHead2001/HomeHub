@@ -117,7 +117,7 @@ test.describe('notifications (audit section 7)', () => {
     await expect(card.getByText('Vehicle inspection', { exact: true })).toHaveCount(1);
   });
 
-  test('NO3-2: on a 390 px phone the bell opens a full-screen sheet with its newest item in view, and Undo works above it', async ({ page }, testInfo) => {
+  test('NO3-2: on a 390 px phone the bell opens a full-screen sheet with its newest item in view, and Undo works inside it', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
     await page.setViewportSize({ width: 390, height: 844 });
     // Newer than anything other specs write, so it heads the list.
@@ -147,10 +147,13 @@ test.describe('notifications (audit section 7)', () => {
     // Every group heading has its first item on screen; nothing ends at a bare heading.
     await expect(panel.getByRole('link', { name: new RegExp(title) })).toBeInViewport();
     await expect(panel.getByRole('link', { name: 'See notification center' })).toBeInViewport({ ratio: 1 });
-    // The dismissal toast's Undo sits above the sheet and works without closing it.
+    // The modal sheet makes the Undo toast behind it unreachable, so the sheet offers the
+    // dismissal's Undo itself, announced as a status, and it restores the notice.
     await panel.getByRole('button', { name: `Dismiss ${title}` }).click();
     await expect(panel.getByRole('link', { name: new RegExp(title) })).toHaveCount(0);
+    await expect(panel.getByRole('status').filter({ hasText: 'Notification dismissed' })).toBeVisible();
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(panel.getByTestId('bell-sheet-undo')).toHaveCount(0);
     await expect(panel).toBeVisible();
     await expect(panel.getByRole('link', { name: new RegExp(title) })).toBeVisible();
     // Following a link closes the sheet.

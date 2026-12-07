@@ -18,7 +18,7 @@ import { errorEmitter } from '@/lib/error-emitter';
 import { FirestorePermissionError } from '@/lib/errors';
 import { useReducedMotion } from "@/hooks/use-reduced-motion";
 import { swipeCursorClass, useSwipeDismiss } from "@/app/notifications/swipe-dismiss";
-import { useDismissNotifications } from "@/app/notifications/use-dismiss-notifications";
+import { DISMISS_UNDO_MS, dismissedToastText, useDismissNotifications, type DismissalUndo } from "@/app/notifications/use-dismiss-notifications";
 import { useMarkRead } from "@/app/notifications/use-mark-read";
 import { categoriesKey, notificationWindowQuery, viewableNotificationCategories } from "@/app/notifications/notification-query";
 import { useAppBadge } from "@/hooks/use-app-badge";
@@ -158,6 +158,22 @@ export function NotificationBell() {
   const [open, setOpen] = useState(false);
   // NO3-2: phones get a full-screen sheet; wider screens (the wall tablet too) the popover.
   const phone = usePhoneLayout();
+  // NO3-2: the open sheet is modal, so everything outside it, the Undo toast included, is
+  // inert until it closes. The sheet offers the latest dismissal's Undo itself, for the
+  // same window; it restores the same batch as the toast (which it also removes).
+  const [sheetUndo, setSheetUndo] = useState<DismissalUndo | null>(null);
+  useEffect(() => {
+    if (!sheetUndo) return;
+    const timer = window.setTimeout(() => setSheetUndo(null), DISMISS_UNDO_MS);
+    return () => window.clearTimeout(timer);
+  }, [sheetUndo]);
+  useEffect(() => {
+    if (!open || !phone) setSheetUndo(null);
+  }, [open, phone]);
+  const dismiss = async (ids: string[]) => {
+    const result = await dismissNotifications(ids);
+    if (result && phone) setSheetUndo(result);
+  };
   const canDismiss = Boolean(permissions['notifications.dismiss']);
   // NO-11: ages tick and Today / This week roll over on an always-on screen.
   const now = useNow();
@@ -270,7 +286,7 @@ export function NotificationBell() {
                   isRead={currentUser?.uid ? isNotificationReadBy(notification, currentUser.uid) : false}
                   canDismiss={canDismiss}
                   now={now}
-                  onDismiss={(id) => dismissNotifications([id])}
+                  onDismiss={(id) => void dismiss([id])}
                   onOpen={(opened) => {
                     if (getNotificationLink(opened) !== "#") setOpen(false);
                     void handleOpenNotification(opened);
@@ -317,7 +333,7 @@ export function NotificationBell() {
         </Button>
       )}
       {canDismiss && allActive.length > 0 && (
-        <Button variant="ghost" size="sm" onClick={() => dismissNotifications(allActive.map((notification) => notification.id))}>
+        <Button variant="ghost" size="sm" onClick={() => void dismiss(allActive.map((notification) => notification.id))}>
           <CheckCheck className="h-4 w-4" aria-hidden />
           Dismiss all
         </Button>
@@ -357,6 +373,24 @@ export function NotificationBell() {
             <div className="flex shrink-0 justify-end border-b p-2">{actions}</div>
           )}
           {list}
+          {/* Always present, so screen readers hear the dismissal when it appears. */}
+          <div role="status" aria-live="polite" className="shrink-0">
+            {sheetUndo && (
+              <div className="flex items-center justify-between gap-3 border-t bg-muted px-4 py-2" data-testid="bell-sheet-undo">
+                <p className="text-sm">{dismissedToastText(sheetUndo.count)}</p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    sheetUndo.undo();
+                    setSheetUndo(null);
+                  }}
+                >
+                  Undo
+                </Button>
+              </div>
+            )}
+          </div>
           {footer}
         </SheetContent>
       </Sheet>
