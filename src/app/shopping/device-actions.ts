@@ -14,6 +14,7 @@ import {
   undoPantryTakeFromTablet,
   takePantryItemFromTablet,
 } from '@/lib/server/device-pantry';
+import { lookupBarcodeFromTablet } from '@/lib/server/device-barcode';
 import { clientAddress, trustedProxyHopsFromEnv, UNKNOWN_CLIENT } from '@/lib/devices/client-address';
 import type { DeviceRefusal } from '@/lib/devices/action-policy';
 
@@ -88,4 +89,12 @@ export async function undoPantryRestockFromTabletAction(input: Request) {
 
 export async function saveProductToLibraryFromTabletAction(input: Request & { barcode: string; name: string; imageUrl?: string; allergens?: string[]; nutriScore?: string }) {
   return run('Tablet library save', (address) => saveProductToLibraryFromTablet(input, { clientAddress: address }));
+}
+
+// The kitchen tablet's product lookup (SH3-22): the household library, then Open Food Facts.
+// Read-only and face level: no opId, nothing written to the household. Open Food Facts being
+// down answers `source: 'unavailable'`, not a refusal. Logic: src/lib/server/device-barcode.ts.
+
+export async function lookupBarcodeFromTabletAction(input: { idToken: string; householdId: string; actorUid: string; pinSessionId?: string; barcode: string }) {
+  return run('Tablet barcode lookup', (address) => lookupBarcodeFromTablet(input, { clientAddress: address }));
 }

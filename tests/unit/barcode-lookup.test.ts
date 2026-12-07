@@ -73,7 +73,7 @@ describe('Open Food Facts request URL (CodeQL js/request-forgery)', () => {
     const url = new URL(openFoodFactsProductUrl('0012345678905')!);
     assert.equal(url.origin, 'https://world.openfoodfacts.org');
     assert.equal(url.pathname, '/api/v3/product/0012345678905.json');
-    assert.equal(url.searchParams.get('fields'), 'product_name,quantity,product_quantity,product_quantity_unit,image_front_url,allergens_tags,nutriscore_grade');
+    assert.equal(url.searchParams.get('fields'), 'product_name,quantity,product_quantity,product_quantity_unit,image_front_url,allergens_tags,nutriscore_grade,brands,categories_tags');
     assert.ok(openFoodFactsProductUrl('123456'));
     assert.ok(openFoodFactsProductUrl('1'.repeat(32)));
   });
