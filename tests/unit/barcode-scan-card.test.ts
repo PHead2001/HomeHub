@@ -1,0 +1,212 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { buildProductCard } from '../../src/lib/barcode/product-card';
+import {
+  cardCorrection,
+  cardDraft,
+  cardProblem,
+  expiryChips,
+  expiryDay,
+  highlightedAction,
+  isRealDay,
+  LAST_SHELF_KEY,
+  listInput,
+  listMatch,
+  oneMore,
+  packageHint,
+  putInput,
+  readLastShelf,
+  rememberLastShelf,
+  rememberOf,
+  withQuantity,
+  withShelf,
+} from '../../src/lib/barcode/scan-card';
+import { shoppingCandidates } from '../../src/lib/products/matching';
+
+const AISLES = ['Produce', 'Dairy', 'Pantry', 'Frozen', 'Drinks', 'Snacks', 'Other'];
+
+const milk = () => buildProductCard({
+  barcode: '0008500002012',
+  openFoodFacts: { productName: 'Horizon Organic Whole Milk, 1 gal', brands: 'Horizon Organic', rawQuantity: '1 gal', categories: ['en:dairies', 'en:milks'], allergens: ['milk'], nutriScore: 'b' },
+  householdAisles: AISLES,
+});
+const cola = () => buildProductCard({
+  barcode: '0008500002029',
+  openFoodFacts: { productName: 'Cola 6 x 330 ml', rawQuantity: '6 x 330 ml', categories: ['en:beverages', 'en:sodas'] },
+  householdAisles: AISLES,
+});
+const saved = () => buildProductCard({
+  barcode: '0008500002036',
+  library: { name: 'Our oats', packageText: '500 g', category: 'Pantry', location: 'Pantry' },
+  householdAisles: AISLES,
+});
+const nobody = () => buildProductCard({ barcode: '0008500002043' });
+
+const memoryStorage = () => {
+  const map = new Map<string, string>();
+  return { getItem: (key: string) => map.get(key) ?? null, setItem: (key: string, value: string) => void map.set(key, value) };
+};
+
+describe('scan card view-model (SH3-22, SH3-23, BL3-3)', () => {
+  test('the scan mode highlights its button; Used up highlights none', () => {
+    assert.equal(highlightedAction('restock'), 'pantry');
+    assert.equal(highlightedAction('list'), 'list');
+    assert.equal(highlightedAction('used'), null);
+  });
+
+  test('an Open Food Facts find is prefilled, remembered by default, without an expiry', () => {
+    const draft = cardDraft(milk());
+    assert.equal(draft.source, 'openfoodfacts');
+    assert.equal(draft.name, 'Whole Milk');
+    assert.equal(draft.shelf, 'Fridge');
+    assert.equal(draft.aisle, 'Dairy');
+    assert.equal(draft.packageText, '1 gal');
+    assert.equal(draft.quantity, 1);
+    assert.equal(draft.remember, true);
+    assert.deepEqual(draft.expiry, { kind: 'none' });
+  });
+
+  test('a library product is not remembered again; a product nobody knows has an empty name and the last shelf', () => {
+    assert.equal(cardDraft(saved()).remember, false);
+    const unknown = cardDraft(nobody(), { lastShelf: 'Freezer' });
+    assert.equal(unknown.source, 'unknown');
+    assert.equal(unknown.name, '');
+    assert.equal(unknown.shelf, 'Freezer');
+    assert.equal(unknown.remember, true);
+    assert.equal(unknown.aisle, null);
+    assert.equal(unknown.packageText, '');
+    assert.equal(cardDraft(nobody()).shelf, 'Pantry');
+    assert.equal(cardDraft(nobody(), { lastShelf: 'Garage' as never }).shelf, 'Pantry');
+    assert.equal(cardProblem(unknown), 'Give it a name first.');
+    assert.equal(cardProblem({ ...unknown, name: '  Tortillas ' }), null);
+  });
+
+  test('expiry chips only for the Fridge and Freezer; moving to the Pantry drops a chosen expiry', () => {
+    assert.deepEqual(expiryChips('Pantry'), []);
+    assert.deepEqual(expiryChips('Fridge').map((chip) => chip.label), ['+3 days', '+1 week', '+1 month', 'Choose date', 'No date']);
+    assert.equal(expiryChips('Freezer').length, 5);
+    const fridge = { ...cardDraft(milk()), expiry: { kind: 'days', days: 7 } as const };
+    assert.deepEqual(withShelf(fridge, 'Freezer').expiry, { kind: 'days', days: 7 });
+    assert.deepEqual(withShelf(fridge, 'Pantry').expiry, { kind: 'none' });
+  });
+
+  test('expiry days are counted from the household day; +1 month keeps to the month end', () => {
+    assert.equal(expiryDay({ kind: 'days', days: 3 }, '2026-12-30'), '2027-01-02');
+    assert.equal(expiryDay({ kind: 'days', days: 7 }, '2026-02-25'), '2026-03-04');
+    assert.equal(expiryDay({ kind: 'month' }, '2026-01-31'), '2026-02-28');
+    assert.equal(expiryDay({ kind: 'month' }, '2026-12-15'), '2027-01-15');
+    assert.equal(expiryDay({ kind: 'date', date: '2026-12-24' }, '2026-12-07'), '2026-12-24');
+    assert.equal(expiryDay({ kind: 'date', date: '2026-02-30' }, '2026-12-07'), null);
+    assert.equal(expiryDay({ kind: 'none' }, '2026-12-07'), null);
+    assert.equal(isRealDay('2028-02-29'), true);
+    assert.equal(isRealDay('2027-02-29'), false);
+  });
+
+  test('Put in pantry: one gallon is one package of 128 fl oz; two six-packs are 12 cans of 330 ml', () => {
+    const gallon = putInput({ ...cardDraft(milk()), expiry: { kind: 'days', days: 7 } }, '2026-12-07');
+    assert.deepEqual(gallon, {
+      barcode: '0008500002012',
+      name: 'Whole Milk',
+      location: 'Fridge',
+      packages: 1,
+      expiryDate: '2026-12-14',
+      packageSize: { amount: 128, unit: 'fl oz' },
+      remember: { location: 'Fridge', allergens: ['milk'], nutriScore: 'b', brand: 'Horizon Organic', packageText: '1 gal', category: 'Dairy' },
+    });
+    const twoPacks = putInput(withQuantity(cardDraft(cola()), 2), '2026-12-07');
+    assert.equal(twoPacks.packages, 12);
+    assert.deepEqual(twoPacks.packageSize, { amount: 330, unit: 'ml' });
+    assert.equal(twoPacks.expiryDate, undefined);
+  });
+
+  test('Put in pantry: no expiry on the Pantry shelf even if one was chosen; no package is counted items', () => {
+    const draft = { ...cardDraft(nobody()), name: 'Tortillas', expiry: { kind: 'days', days: 3 } as const };
+    const input = putInput(withQuantity(draft, 3), '2026-12-07');
+    assert.equal(input.location, 'Pantry');
+    assert.equal(input.expiryDate, undefined);
+    assert.equal(input.packages, 3);
+    assert.equal(input.packageSize, undefined);
+    assert.equal(input.unit, undefined);
+    assert.deepEqual(input.remember, { location: 'Pantry' });
+  });
+
+  test('Remember off sends no library product; a library product never sends one', () => {
+    assert.equal(rememberOf({ ...cardDraft(milk()), remember: false }), null);
+    assert.equal(putInput({ ...cardDraft(milk()), remember: false }, '2026-12-07').remember, undefined);
+    assert.equal(putInput(cardDraft(saved()), '2026-12-07').remember, undefined);
+    assert.deepEqual(rememberOf(cardDraft(nobody()), { imageUrl: 'https://x/y.jpg', imagePath: 'households/h/barcode-library/p.jpg' }), {
+      location: 'Pantry', imageUrl: 'https://x/y.jpg', imagePath: 'households/h/barcode-library/p.jpg',
+    });
+  });
+
+  test('a deliberate second scan raises the quantity; the quantity stays 1..99', () => {
+    const draft = cardDraft(milk());
+    assert.equal(oneMore(draft).quantity, 2);
+    assert.equal(withQuantity(draft, 0).quantity, 1);
+    assert.equal(withQuantity(draft, 500).quantity, 99);
+    assert.equal(withQuantity(draft, Number.NaN).quantity, 1);
+  });
+
+  test('the package hint says what one purchase holds', () => {
+    assert.equal(packageHint(cardDraft(milk())), 'One container of 128 fl oz');
+    assert.equal(packageHint(cardDraft(cola())), '6 containers of 330 ml');
+    assert.equal(packageHint({ ...cardDraft(nobody()), packageText: '6 cans' }), '6 cans');
+    assert.equal(packageHint({ ...cardDraft(nobody()), packageText: '1 bushel' }), 'Not understood: the pantry counts items.');
+    assert.equal(packageHint(cardDraft(nobody())), null);
+  });
+
+  test('Add to list: quantity is purchases, size only for a single container, with the barcode and aisle', () => {
+    const none = { kind: 'none' } as const;
+    assert.deepEqual(listInput(withQuantity(cardDraft(milk()), 2), 'list-1', none), {
+      listId: 'list-1', name: 'Whole Milk', quantity: 2, barcode: '0008500002012', size: 128, sizeUnit: 'fl oz', aisle: 'Dairy',
+      remember: { location: 'Fridge', allergens: ['milk'], nutriScore: 'b', brand: 'Horizon Organic', packageText: '1 gal', category: 'Dairy' },
+    });
+    const pack = listInput(cardDraft(cola()), 'list-1', none);
+    assert.equal(pack.quantity, 1);
+    assert.equal(pack.size, undefined);
+  });
+
+  test('the matcher: the same barcode is one more of it; a similar name is asked, never merged blindly', () => {
+    const items = shoppingCandidates([
+      { id: 'a', name: 'Milk', status: 'needed', quantity: 1 },
+      { id: 'b', name: 'Cola', status: 'needed', quantity: 1, barcode: '0008500002029' },
+      { id: 'c', name: 'Whole milk', status: 'purchased', quantity: 1 },
+    ], 'list-1');
+    const sameCode = listMatch(cardDraft(cola()), items);
+    assert.equal(sameCode.kind, 'same');
+    assert.equal(sameCode.kind === 'same' && sameCode.line, 'Cola is already on the list · +1');
+    assert.equal(listInput(cardDraft(cola()), 'list-1', sameCode).mergeInto, 'b');
+    assert.equal(listInput(cardDraft(cola()), 'list-1', sameCode, 'new').forceNew, true);
+
+    const similar = listMatch(cardDraft(milk()), items);
+    assert.equal(similar.kind, 'ask');
+    assert.equal(similar.kind === 'ask' && similar.line, 'Milk is already on the list · +1');
+    // Unanswered, a similar match is a new item; "+1" merges into it.
+    assert.equal(listInput(cardDraft(milk()), 'list-1', similar).forceNew, true);
+    assert.equal(listInput(cardDraft(milk()), 'list-1', similar).mergeInto, undefined);
+    assert.equal(listInput(cardDraft(milk()), 'list-1', similar, 'merge').mergeInto, 'a');
+    assert.equal(listMatch({ ...cardDraft(nobody()), name: 'Tortillas' }, items).kind, 'none');
+  });
+
+  test('a library product edited on the card is a correction; unchanged is none', () => {
+    const draft = cardDraft(saved());
+    assert.equal(cardCorrection(draft), null);
+    assert.deepEqual(cardCorrection({ ...withShelf(draft, 'Fridge'), name: 'Rolled oats', aisle: null, packageText: '1 kg' }), {
+      barcode: '0008500002036', name: 'Rolled oats', location: 'Fridge', category: null, packageText: '1 kg',
+    });
+    assert.equal(cardCorrection(cardDraft(milk())), null);
+    assert.equal(cardCorrection({ ...draft, name: '   ' }), null);
+  });
+
+  test('the last shelf is remembered on this device; blocked storage never throws', () => {
+    const storage = memoryStorage();
+    assert.equal(readLastShelf(storage), null);
+    rememberLastShelf(storage, 'Freezer');
+    assert.equal(storage.getItem(LAST_SHELF_KEY), 'Freezer');
+    assert.equal(readLastShelf(storage), 'Freezer');
+    const blocked = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } };
+    assert.equal(readLastShelf(blocked), null);
+    assert.doesNotThrow(() => rememberLastShelf(blocked, 'Pantry'));
+    assert.equal(readLastShelf(null), null);
+  });
+});

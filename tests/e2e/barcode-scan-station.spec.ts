@@ -3,9 +3,12 @@ import { getApps, initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { fixedNow } from './test-helpers';
 
-// BL-20, BL-21 (audit 17.3, D-8): the kitchen scan station on a personal account.
-// The camera is driven through the scanner's "Barcode number" field (no camera in
-// the test browser); the station keeps scanning after each code.
+// BL-20, BL-21, BL3-1, SH3-22, SH3-23, BL3-3 (audit 17.3, D-8): the kitchen scan station on a
+// personal account, with the scan card. The camera is driven through the scanner's "Barcode
+// number" field (a deliberate, typed scan) and, for the repeat policy, through the emulator-only
+// camera hook (`__homehubCameraRead`, the same path a decoded camera frame takes). Real-camera
+// scanning cannot be tested here. Open Food Facts is the deterministic fixtures in
+// src/lib/server/barcode-lookup.ts; every code below has a valid check digit.
 const projectId = 'demo-homehub-e2e';
 const householdId = 'the-foxy-residence-e2e';
 const ownerUid = 'e2e-owner-uid';
@@ -17,8 +20,24 @@ const library = household.collection('barcode-library');
 const pantry = household.collection('pantry-inventory');
 const desktopOnly = (testInfo: TestInfo) => test.skip(testInfo.project.name !== 'desktop-chromium', 'one browser is enough for data flows');
 
-const CODE = '000000000404';
+/** A product saved in the household library (not an Open Food Facts code). */
+const CODE = '008500002043';
+const CODE_ID = '0008500002043';
 const NAME = 'E2E Station Beans';
+/** Open Food Facts finds these (fixtures): a gallon of milk (Fridge, Dairy) and crackers (Pantry). */
+const MILK = '008500002012';
+const MILK_ID = '0008500002012';
+const MILK_NAME = 'E2E Card Whole Milk';
+const CRACKERS = '008500002029';
+const CRACKERS_ID = '0008500002029';
+const CRACKERS_NAME = 'E2E Card Crackers';
+/** Nobody knows this one (not in the library, not in the fixtures). */
+const UNKNOWN = '008500002036';
+const UNKNOWN_ID = '0008500002036';
+const UNKNOWN_NAME = 'E2E Card Tortillas';
+
+const ALL_CODES = [CODE, CODE_ID, MILK, MILK_ID, CRACKERS, CRACKERS_ID, UNKNOWN, UNKNOWN_ID];
+const ALL_NAMES = [NAME, MILK_NAME, CRACKERS_NAME, UNKNOWN_NAME, 'Milk'];
 
 async function scan(page: Page, code: string) {
   const station = page.getByTestId('scan-station');
@@ -26,100 +45,305 @@ async function scan(page: Page, code: string) {
   await station.getByRole('button', { name: 'Use barcode' }).click();
 }
 
+/** A decoded camera frame (emulator builds only), as the camera would report it. */
+const cameraRead = async (page: Page, code: string) => {
+  await page.waitForFunction(() => typeof (window as unknown as { __homehubCameraRead?: unknown }).__homehubCameraRead === 'function');
+  await cameraReadNow(page, code);
+};
+const cameraReadNow = (page: Page, code: string) => page.evaluate((text) => {
+  const hook = (window as unknown as { __homehubCameraRead?: (value: string) => void }).__homehubCameraRead;
+  if (!hook) throw new Error('camera hook missing');
+  hook(text);
+}, code);
+
+const card = (page: Page) => page.getByTestId('scan-card');
+
 /**
- * The Undo of one scan: several applied scans each keep their own Undo toast for 10 s, so the
+ * The Undo of one action: several applied scans each keep their own Undo toast for 10 s, so the
  * Undo is found by its toast's line, never by its place on screen.
  */
 const undoOf = (page: Page, line: string) => page.getByRole('region', { name: /Notifications/ }).getByRole('status')
   .filter({ hasText: line }).getByRole('button', { name: 'Undo', exact: true });
 
-const batches = async () => (await pantry.where('barcode', '==', CODE).get()).docs.map((entry) => entry.data().packages as number);
+const batchesOf = async (...codes: string[]) => (await pantry.where('barcode', 'in', codes).get()).docs.map((entry) => entry.data());
+const packagesOf = async (...codes: string[]) => (await batchesOf(...codes)).map((batch) => batch.packages as number);
+const saved = async (id: string) => (await library.doc(id).get()).exists;
+const onLists = async (name: string) => (await firestore.collectionGroup('items').where('name', '==', name).get()).docs
+  .filter((entry) => entry.ref.path.startsWith(`households/${householdId}/`));
+
+async function cleanUp() {
+  for (const entry of (await pantry.where('barcode', 'in', ALL_CODES).get()).docs) await entry.ref.delete();
+  for (const name of ALL_NAMES) for (const entry of await onLists(name)) await entry.ref.delete();
+  for (const id of ALL_CODES) await library.doc(id).delete();
+}
+
+async function openStation(page: Page, mode: 'used' | 'restock' | 'list', options: { freezeClock?: boolean } = {}) {
+  if (options.freezeClock !== false) await page.clock.setFixedTime(fixedNow);
+  await page.goto(`/library/scan?mode=${mode}`);
+  await expect(page.getByRole('heading', { name: 'Kitchen scan station' })).toBeVisible();
+}
 
 test.describe('kitchen scan station', () => {
   test.beforeEach(async ({}, testInfo) => {
     if (testInfo.project.name !== 'desktop-chromium') return;
-    for (const entry of (await pantry.where('barcode', '==', CODE).get()).docs) await entry.ref.delete();
-    await library.doc(CODE).set({ name: NAME, imageUrl: '', createdAt: fixedNow.toISOString(), createdByUid: ownerUid });
+    await cleanUp();
+    await library.doc(CODE_ID).set({ name: NAME, imageUrl: '', createdAt: fixedNow.toISOString(), createdByUid: ownerUid });
   });
   test.afterEach(async ({}, testInfo) => {
     if (testInfo.project.name !== 'desktop-chromium') return;
-    for (const entry of (await pantry.where('barcode', '==', CODE).get()).docs) await entry.ref.delete();
-    for (const entry of (await firestore.collectionGroup('items').where('name', '==', NAME).get()).docs) {
-      if (entry.ref.path.startsWith(`households/${householdId}/`)) await entry.ref.delete();
-    }
-    await library.doc(CODE).delete();
+    await cleanUp();
   });
 
-  test('restock, then used up one package at a time; the last one asks "Add to list?" and adds only on Add', async ({ page }, testInfo) => {
+  test('a library product is one tap: scanned several times, put in the pantry, then used up; the last asks "Add to list?"', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
-    await page.clock.setFixedTime(fixedNow);
-    await page.goto('/library/scan?mode=restock');
-    await expect(page.getByRole('heading', { name: 'Kitchen scan station' })).toBeVisible();
+    await openStation(page, 'restock');
     await expect(page.getByRole('radio', { name: 'Restock' })).toHaveAttribute('aria-checked', 'true');
 
     await scan(page, CODE);
+    await expect(card(page)).toBeVisible();
+    await expect(page.getByTestId('scan-card-source')).toContainText('From your library');
+    await expect(page.getByTestId('scan-card-name')).toHaveValue(NAME);
+    // A library product is not offered "Remember" again.
+    await expect(page.getByTestId('scan-card-remember')).toHaveCount(0);
+    await page.getByTestId('scan-card-pantry').click();
+    // Back to scanning at once; the line follows the server's answer.
+    await expect(card(page)).toHaveCount(0);
     await expect(page.getByTestId('scan-station-line')).toContainText(`${NAME} is in the pantry (1).`);
-    await expect.poll(batches, { timeout: 10_000 }).toEqual([1]);
-    // The same code again right away is a repeat of the camera's read, but a typed code always counts.
+    await expect.poll(() => packagesOf(CODE, CODE_ID), { timeout: 10_000 }).toEqual([1]);
+    // The same product again (a typed scan after the card closed): a second card, a second package.
     await scan(page, CODE);
-    await expect.poll(batches, { timeout: 10_000 }).toEqual([2]);
-    // The scan counted toward the product's favourites (BL-23).
-    await expect.poll(async () => (await library.doc(CODE).get()).data()?.scanCount ?? 0, { timeout: 10_000 }).toBeGreaterThanOrEqual(1);
+    await page.getByTestId('scan-card-pantry').click();
+    await expect.poll(() => packagesOf(CODE, CODE_ID), { timeout: 10_000 }).toEqual([2]);
+    await expect(page.getByTestId('scan-station-line')).toContainText(`${NAME}: 1 → 2 in the pantry.`);
+    // The scans counted toward the product's favourites (BL-23).
+    await expect.poll(async () => (await library.doc(CODE_ID).get()).data()?.scanCount ?? 0, { timeout: 10_000 }).toBeGreaterThanOrEqual(1);
 
+    // Used up takes a library product out at once, without a card.
     await page.getByRole('radio', { name: 'Used up' }).click();
     await scan(page, CODE);
     await expect(page.getByTestId('scan-station-line')).toContainText(`Used one ${NAME}. 1 left.`);
-    await expect.poll(batches, { timeout: 10_000 }).toEqual([1]);
+    await expect(card(page)).toHaveCount(0);
     await scan(page, CODE);
     await expect(page.getByTestId('scan-station-line')).toContainText(`Used the last ${NAME}.`);
-    await expect.poll(batches, { timeout: 10_000 }).toEqual([0]);
-
+    await expect.poll(() => packagesOf(CODE, CODE_ID), { timeout: 10_000 }).toEqual([0]);
     // D-8: nothing is on a list until Add is pressed.
     const ask = page.getByTestId('scan-station-ask');
     await expect(ask).toContainText('Add to list?');
-    const onLists = async () => (await firestore.collectionGroup('items').where('name', '==', NAME).get()).docs
-      .filter((entry) => entry.ref.path.startsWith(`households/${householdId}/`)).length;
-    expect(await onLists()).toBe(0);
-    // Where it goes is shown before Add is pressed (BL3-1), and Add never asks which list.
+    expect((await onLists(NAME)).length).toBe(0);
     await expect(page.getByTestId('scan-station-destination')).toContainText('Adding to');
     await ask.getByRole('button', { name: 'Add', exact: true }).click();
-    await expect.poll(onLists, { timeout: 15_000 }).toBe(1);
+    await expect.poll(async () => (await onLists(NAME)).length, { timeout: 15_000 }).toBe(1);
     await expect(page.getByText(`Which list for ${NAME}?`)).toHaveCount(0);
   });
 
-  test('Undo of a Restock and of a Used up is the server\'s, by the scan\'s opId (EH-23)', async ({ page }, testInfo) => {
+  test('Undo of a card action and of a Used up is the server\'s, by the opId (EH-23)', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
-    await page.clock.setFixedTime(fixedNow);
-    await page.goto('/library/scan?mode=restock');
-    await expect(page.getByRole('heading', { name: 'Kitchen scan station' })).toBeVisible();
+    await openStation(page, 'restock');
     await scan(page, CODE);
-    await expect.poll(batches, { timeout: 10_000 }).toEqual([1]);
+    await page.getByTestId('scan-card-pantry').click();
+    await expect.poll(() => packagesOf(CODE, CODE_ID), { timeout: 10_000 }).toEqual([1]);
     await scan(page, CODE);
-    await expect.poll(batches, { timeout: 10_000 }).toEqual([2]);
-    await expect(page.getByTestId('scan-station-line')).toContainText(`One more ${NAME} in the pantry.`);
-    // Undo the second Restock: the server puts the batch back to the count before it.
-    await undoOf(page, `One more ${NAME} in the pantry.`).click();
-    await expect.poll(batches, { timeout: 10_000 }).toEqual([1]);
-    // The first Restock keeps its own Undo meanwhile.
+    await page.getByTestId('scan-card-pantry').click();
+    await expect.poll(() => packagesOf(CODE, CODE_ID), { timeout: 10_000 }).toEqual([2]);
+    await undoOf(page, `${NAME}: 1 → 2 in the pantry.`).click();
+    await expect.poll(() => packagesOf(CODE, CODE_ID), { timeout: 10_000 }).toEqual([1]);
+    // The first keeps its own Undo meanwhile.
     await expect(undoOf(page, `${NAME} is in the pantry (1).`)).toBeVisible();
 
     await page.getByRole('radio', { name: 'Used up' }).click();
     await scan(page, CODE);
     await expect(page.getByTestId('scan-station-line')).toContainText(`Used the last ${NAME}.`);
-    await expect.poll(batches, { timeout: 10_000 }).toEqual([0]);
+    await expect.poll(() => packagesOf(CODE, CODE_ID), { timeout: 10_000 }).toEqual([0]);
     await undoOf(page, `Used the last ${NAME}.`).click();
-    await expect.poll(batches, { timeout: 10_000 }).toEqual([1]);
+    await expect.poll(() => packagesOf(CODE, CODE_ID), { timeout: 10_000 }).toEqual([1]);
   });
 
-  test('an unknown code says so and offers Save to library; nothing changes', async ({ page }, testInfo) => {
+  test('an Open Food Facts find is prefilled; Put in pantry with Remember on saves it, and the next scan comes from the library', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
-    await library.doc(CODE).delete();
-    await page.clock.setFixedTime(fixedNow);
-    await page.goto('/library/scan');
+    await openStation(page, 'restock');
+    await scan(page, MILK);
+    await expect(page.getByTestId('scan-card-source')).toContainText('Open Food Facts');
+    await expect(page.getByTestId('scan-card-name')).toHaveValue(MILK_NAME);
+    await expect(page.getByTestId('scan-card-package')).toHaveValue('1 gal');
+    await expect(page.getByRole('radio', { name: 'Fridge' })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('scan-card-remember')).toHaveAttribute('aria-checked', 'true');
+    // No separate "Save to library" step (BL3-3).
+    await expect(page.getByRole('button', { name: 'Save to library' })).toHaveCount(0);
+    // Expiry chips on the Fridge; none chosen by default (never invented).
+    await expect(page.getByTestId('scan-card-expiry')).toBeVisible();
+    await expect(page.getByRole('radio', { name: 'No date' })).toHaveAttribute('aria-checked', 'true');
+    await page.getByRole('radio', { name: '+1 week' }).click();
+    await page.getByTestId('scan-card-pantry').click();
+    await expect(page.getByTestId('scan-station-line')).toContainText('Remembered in the library.');
+    await expect.poll(async () => (await batchesOf(MILK, MILK_ID)).map((batch) => [batch.packages, batch.packageSize, batch.unit, batch.location, batch.expiryDate]), { timeout: 10_000 })
+      .toEqual([[1, 128, 'fl oz', 'Fridge', '2026-08-08']]);
+    const product = (await library.doc(MILK_ID).get()).data();
+    expect(product).toMatchObject({ name: MILK_NAME, createdByUid: ownerUid, location: 'Fridge', category: 'Dairy', packageText: '1 gal' });
+
+    // The next scan is instant from the library, with what was remembered.
+    await scan(page, MILK);
+    await expect(page.getByTestId('scan-card-source')).toContainText('From your library');
+    await expect(page.getByTestId('scan-card-name')).toHaveValue(MILK_NAME);
+    await expect(page.getByRole('radio', { name: 'Fridge' })).toHaveAttribute('aria-checked', 'true');
+    await page.getByTestId('scan-card-skip').click();
+    await expect(card(page)).toHaveCount(0);
+  });
+
+  test('Remember off: the stock goes in, the library is not touched', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await openStation(page, 'restock');
+    await scan(page, CRACKERS);
+    await expect(page.getByTestId('scan-card-name')).toHaveValue(CRACKERS_NAME);
+    await page.getByTestId('scan-card-remember').click();
+    await expect(page.getByTestId('scan-card-remember')).toHaveAttribute('aria-checked', 'false');
+    await page.getByTestId('scan-card-pantry').click();
+    await expect.poll(() => packagesOf(CRACKERS, CRACKERS_ID), { timeout: 10_000 }).toEqual([1]);
+    expect(await saved(CRACKERS_ID)).toBe(false);
+  });
+
+  test('expiry chips only for the Fridge and Freezer', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await openStation(page, 'restock');
+    await scan(page, CRACKERS);
+    await expect(page.getByRole('radio', { name: 'Pantry' })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('scan-card-expiry')).toHaveCount(0);
+    await page.getByRole('radio', { name: 'Freezer' }).click();
+    await expect(page.getByTestId('scan-card-expiry')).toBeVisible();
+    await page.getByRole('radio', { name: '+1 month' }).click();
+    // Back on the Pantry shelf, the chosen date goes too.
+    await page.getByRole('radio', { name: 'Pantry' }).click();
+    await expect(page.getByTestId('scan-card-expiry')).toHaveCount(0);
+    await page.getByTestId('scan-card-pantry').click();
+    await expect.poll(async () => (await batchesOf(CRACKERS, CRACKERS_ID)).map((batch) => [batch.location, batch.expiryDate ?? null]), { timeout: 10_000 })
+      .toEqual([['Pantry', null]]);
+  });
+
+  test('a product nobody knows: only a name, Add to list, and the library has it', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await openStation(page, 'list');
+    // The test browser has no camera: its message moves focus to "Barcode number" once, when it
+    // shows; wait for it so the card's own focus is what the test sees.
+    await expect(page.getByTestId('scanner-camera-error')).toBeVisible();
+    await scan(page, UNKNOWN);
+    await expect(page.getByTestId('scan-card-note')).toContainText('Nobody knows this barcode yet');
+    await expect(page.getByTestId('scan-card-name')).toHaveValue('');
+    await expect(page.getByTestId('scan-card-name')).toBeFocused();
+    // Nothing goes without a name.
+    await page.getByTestId('scan-card-list').click();
+    await expect(page.getByText('Give it a name first.')).toBeVisible();
+    await page.getByTestId('scan-card-name').fill(UNKNOWN_NAME);
+    await page.getByTestId('scan-card-list').click();
+    await expect.poll(async () => (await onLists(UNKNOWN_NAME)).map((entry) => [entry.data().quantity, entry.data().barcode]), { timeout: 15_000 })
+      .toEqual([[1, UNKNOWN_ID]]);
+    await expect.poll(() => saved(UNKNOWN_ID), { timeout: 10_000 }).toBe(true);
+    expect((await library.doc(UNKNOWN_ID).get()).data()).toMatchObject({ name: UNKNOWN_NAME, createdByUid: ownerUid });
+  });
+
+  test('the same barcode held in view is one card; a deliberate second scan makes it 2; another product waits its turn', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    // The real clock: the camera's repeat pacing and the card's after-close window are timed.
+    await openStation(page, 'restock', { freezeClock: false });
+    await cameraRead(page, CODE);
+    await expect(card(page)).toHaveCount(1);
+    await expect(page.getByTestId('scan-card-quantity')).toHaveText('1');
+    // Another product read meanwhile waits; the first one read again (it came back into view) is the same card.
+    await cameraRead(page, CRACKERS);
+    await cameraRead(page, CODE);
+    await page.waitForTimeout(500);
+    await expect(card(page)).toHaveCount(1);
+    await expect(page.getByTestId('scan-card-name')).toHaveValue(NAME);
+    await expect(page.getByTestId('scan-card-quantity')).toHaveText('1');
+    // A deliberate second scan of the same product: 2.
     await scan(page, CODE);
-    await expect(page.getByRole('alert').filter({ hasText: 'Product not found' })).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Save to library' })).toHaveAttribute('href', `/library?add=${CODE}`);
-    expect(await batches()).toEqual([]);
+    await expect(page.getByTestId('scan-card-quantity')).toHaveText('2');
+    await page.getByTestId('scan-card-pantry').click();
+    await expect.poll(() => packagesOf(CODE, CODE_ID), { timeout: 10_000 }).toEqual([2]);
+    // The product that waited opens next.
+    await expect(page.getByTestId('scan-card-name')).toHaveValue(CRACKERS_NAME);
+    await page.getByTestId('scan-card-skip').click();
+    // Right after its card closed, the camera still seeing that package opens nothing.
+    await cameraRead(page, CRACKERS);
+    await page.waitForTimeout(500);
+    await expect(card(page)).toHaveCount(0);
+  });
+
+  test('Undo of Put in pantry with Remember takes back the stock and the remembered product', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await openStation(page, 'restock');
+    await scan(page, MILK);
+    await page.getByTestId('scan-card-pantry').click();
+    await expect.poll(() => packagesOf(MILK, MILK_ID), { timeout: 10_000 }).toEqual([1]);
+    await expect.poll(() => saved(MILK_ID), { timeout: 10_000 }).toBe(true);
+    await undoOf(page, `${MILK_NAME} is in the fridge (1).`).click();
+    await expect.poll(() => packagesOf(MILK, MILK_ID), { timeout: 10_000 }).toEqual([]);
+    await expect.poll(() => saved(MILK_ID), { timeout: 10_000 }).toBe(false);
+  });
+
+  test('Undo after another member changed the same item is refused and keeps their change', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await openStation(page, 'restock');
+    await scan(page, CODE);
+    await page.getByTestId('scan-card-pantry').click();
+    await expect.poll(() => packagesOf(CODE, CODE_ID), { timeout: 10_000 }).toEqual([1]);
+    // Another member uses the batch meanwhile (a later write to it).
+    const [batch] = (await pantry.where('barcode', 'in', [CODE, CODE_ID]).get()).docs;
+    await batch.ref.update({ packages: 3, updatedByUid: 'e2e-member-uid' });
+    await undoOf(page, `${NAME} is in the pantry (1).`).click();
+    await expect(page.getByRole('region', { name: /Notifications/ })).toContainText('Not undone');
+    await expect.poll(() => packagesOf(CODE, CODE_ID), { timeout: 10_000 }).toEqual([3]);
+  });
+
+  test('offline: the card\'s action is saved on this device and reaches the server once', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await openStation(page, 'restock');
+    // The on-device library answers first, so a known product's card opens offline.
+    await expect(async () => {
+      await scan(page, CODE);
+      await expect(page.getByTestId('scan-card-source')).toContainText('From your library', { timeout: 2_000 });
+    }).toPass({ timeout: 15_000 });
+    await page.getByTestId('scan-card-skip').click();
+    await page.context().setOffline(true);
+    try {
+      await scan(page, CODE);
+      await expect(page.getByTestId('scan-card-source')).toContainText('From your library');
+      await page.getByTestId('scan-card-pantry').click();
+      await expect(page.getByTestId('scan-station-line')).toContainText('saved on this device, will sync', { timeout: 15_000 });
+      expect(await packagesOf(CODE, CODE_ID)).toEqual([]);
+    } finally {
+      await page.context().setOffline(false);
+    }
+    await expect.poll(() => packagesOf(CODE, CODE_ID), { timeout: 30_000 }).toEqual([1]);
+    await page.waitForTimeout(2_000);
+    expect(await packagesOf(CODE, CODE_ID)).toEqual([1]);
+  });
+
+  test('Add to list asks about a similar item on the list, never merging it blindly (SH3-4)', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    const WEEKLY = 'weekly-groceries';
+    const preferences = household.collection('shopping-settings').doc('preferences');
+    await preferences.set({ defaultGroceryListId: WEEKLY, updatedAt: new Date() });
+    const items = household.collection('shopping-lists').doc(WEEKLY).collection('items');
+    await items.doc('e2e-card-milk').set({ name: 'Milk', quantity: 1, status: 'needed', category: 'Dairy', createdAt: fixedNow.toISOString(), addedByUid: ownerUid });
+    try {
+      await openStation(page, 'list');
+      await expect(page.getByTestId('scan-station-destination')).toContainText('Adding to Weekly Groceries');
+      await scan(page, MILK);
+      await expect(page.getByTestId('scan-card-match')).toContainText('Milk is already on the list · +1');
+      await expect(page.getByTestId('scan-card-list')).toHaveCount(0);
+      await page.getByRole('button', { name: 'Add as a new item' }).click();
+      await expect.poll(async () => (await onLists(MILK_NAME)).length, { timeout: 15_000 }).toBe(1);
+      expect((await items.doc('e2e-card-milk').get()).data()?.quantity).toBe(1);
+
+      // The same product again: the card says it is on the list and adds one more to it.
+      await scan(page, MILK);
+      await expect(page.getByTestId('scan-card-source')).toContainText('From your library');
+      await expect(page.getByTestId('scan-card-match')).toContainText(`${MILK_NAME} is already on the list · +1`);
+      await page.getByTestId('scan-card-list').click();
+      await expect.poll(async () => (await onLists(MILK_NAME)).map((entry) => entry.data().quantity), { timeout: 15_000 }).toEqual([2]);
+    } finally {
+      await items.doc('e2e-card-milk').delete();
+      await preferences.delete();
+    }
   });
 
   test('Add to list: the destination is shown before scanning, Change is remembered with the action, and scans never ask which list (BL3-1)', async ({ page }, testInfo) => {
@@ -133,14 +357,15 @@ test.describe('kitchen scan station', () => {
     await preferences.set({ defaultGroceryListId: WEEKLY, updatedAt: new Date() });
     const onList = async (listId: string) => (await lists.doc(listId).collection('items').where('name', '==', NAME).get()).size;
     try {
-      await page.clock.setFixedTime(fixedNow);
-      await page.goto('/library/scan?mode=list');
+      await openStation(page, 'list');
       // Choosing the action on the station is what it remembers (the address alone is not).
       await page.getByRole('radio', { name: 'Add to list' }).click();
       const destination = page.getByTestId('scan-station-destination');
       await expect(destination).toContainText('Adding to Weekly Groceries');
 
       await scan(page, CODE);
+      await expect(page.getByTestId('scan-card-list')).toBeVisible();
+      await page.getByTestId('scan-card-list').click();
       await expect.poll(() => onList(WEEKLY), { timeout: 15_000 }).toBe(1);
       await expect(page.getByText(`Which list for ${NAME}?`)).toHaveCount(0);
 
@@ -149,6 +374,7 @@ test.describe('kitchen scan station', () => {
       await destination.getByRole('radio', { name: 'E2E Station Party' }).click();
       await expect(destination).toContainText('Adding to E2E Station Party');
       await scan(page, CODE);
+      await page.getByTestId('scan-card-list').click();
       await expect.poll(() => onList(second.id), { timeout: 15_000 }).toBe(1);
 
       // After a reload without ?mode, the action and the destination are still the chosen ones.
@@ -160,4 +386,19 @@ test.describe('kitchen scan station', () => {
       await preferences.delete();
     }
   });
+
+  for (const [width, height] of [[1263, 722], [1263, 818], [1263, 843], [390, 844]]) {
+    test(`the card's three buttons are on screen once it opens at ${width} × ${height}`, async ({ page }, testInfo) => {
+      desktopOnly(testInfo);
+      await page.setViewportSize({ width, height });
+      await openStation(page, 'restock');
+      await scan(page, CRACKERS);
+      await expect(card(page)).toBeVisible();
+      for (const id of ['scan-card-pantry', 'scan-card-list', 'scan-card-skip']) {
+        await expect(page.getByTestId(id)).toBeInViewport({ ratio: 1 });
+        const box = await page.getByTestId(id).boundingBox();
+        expect(box!.height).toBeGreaterThanOrEqual(56);
+      }
+    });
+  }
 });

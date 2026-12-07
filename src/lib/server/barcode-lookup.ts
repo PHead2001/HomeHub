@@ -62,6 +62,12 @@ const deterministicFixtures: Record<string, OpenFoodFactsProduct | null | 'timeo
   '009900045000': { product_name: 'E2E Yogurt Multipack', quantity: '3 x 150 g', product_quantity: 450, product_quantity_unit: 'g' },
   '007700000006': { product_name: 'E2E Odd Measure', quantity: '1 bushel' },
   '005500000551': { product_name: 'E2E Peanut Bar', quantity: '50 g', product_quantity: 50, product_quantity_unit: 'g', allergens_tags: ['en:peanuts', 'en:milk'], nutriscore_grade: 'd' },
+  // The scan card (SH3-22): codes with valid check digits (the wall tablet sends only those), keyed by
+  // the normalised 13-digit ID the lookup asks for.
+  '0008500002012': { product_name: 'E2E Card Whole Milk, 1 gal', brands: 'E2E Dairy', quantity: '1 gal', categories_tags: ['en:dairies', 'en:milks'], allergens_tags: ['en:milk'] },
+  '0008500002029': { product_name: 'E2E Card Crackers', quantity: '200 g', categories_tags: ['en:snacks', 'en:crackers'] },
+  '0008500002050': { product_name: 'E2E Tablet Card Yogurt', quantity: '500 g', categories_tags: ['en:dairies', 'en:yogurts'] },
+  '0008500002067': { product_name: 'E2E Tablet Card Rice', quantity: '1 kg', categories_tags: ['en:cereals-and-potatoes', 'en:rices'] },
   '000000000404': null,
   '000000000408': 'timeout',
   '000000000429': 'rate-limit',

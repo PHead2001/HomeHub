@@ -7,7 +7,8 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { useAuth } from '@/hooks/use-auth';
 import { db, storage } from '@/lib/firebase';
 import { collection, deleteField, doc, getDoc, onSnapshot, query, orderBy, runTransaction, type CollectionReference } from 'firebase/firestore';
-import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
+import { ref, deleteObject } from 'firebase/storage';
+import { uploadLibraryPhoto } from '@/lib/barcode/library-photo-upload';
 import { toast as globalToast, useToast } from '@/hooks/use-toast';
 import { UNDO_WINDOW_MS } from '@/lib/undo-window';
 import { Button } from '@/components/ui/button';
@@ -413,11 +414,7 @@ export function BarcodeLibraryClient() {
 
   const uploadPhoto = async (photoFile: File): Promise<ProductPhoto> => {
     if (!householdId) throw new Error("User not in a household");
-    const fileExtension = photoFile.name.split('.').pop() || 'jpg';
-    const fileName = `${crypto.randomUUID()}.${fileExtension}`;
-    const storageRef = ref(storage, `households/${householdId}/barcode-library/${fileName}`);
-    await uploadBytes(storageRef, photoFile, { contentType: photoFile.type || 'image/jpeg' });
-    return { imageUrl: await getDownloadURL(storageRef), imagePath: storageRef.fullPath };
+    return uploadLibraryPhoto(householdId, photoFile);
   };
 
   const readExisting = async (collectionRef: CollectionReference, id: string): Promise<BarcodeLibraryItem | null> => {

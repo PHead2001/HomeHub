@@ -11,7 +11,7 @@
  */
 import type { BarcodeLibraryItem } from '@/lib/types';
 import { lookupIds, normalizeGtin } from './gtin';
-import { MAX_PRODUCT_NAME_LENGTH, photoUrlAcceptedOnCreate, productName } from './library-writes';
+import { cardProductFields, MAX_PRODUCT_NAME_LENGTH, photoUrlAcceptedOnCreate, productName, type CardProductFields } from './library-writes';
 import { storedNutrition, type NutriScore } from './nutrition';
 
 export type LibraryOffer = { barcode: string; name: string; imageUrl: string; allergens?: string[]; nutriScore?: NutriScore };
@@ -31,7 +31,7 @@ export function libraryOfferFor(result: LookupLike, scanned: string, householdId
   return { barcode: normalized.id, name, imageUrl, ...(allergens.length > 0 ? { allergens } : {}), ...(nutriScore ? { nutriScore } : {}) };
 }
 
-export type LocalLibraryEntry = { name: string; imageUrl?: string; allergens?: string[]; nutriScore?: NutriScore | null };
+export type LocalLibraryEntry = { name: string; imageUrl?: string; allergens?: string[]; nutriScore?: NutriScore | null } & CardProductFields;
 
 export type LocalLookup = {
   productName: string;
@@ -54,6 +54,8 @@ export function localLibraryLookup(library: ReadonlyMap<string, LocalLibraryEntr
         libraryItem: {
           id, name: entry.name, imageUrl: entry.imageUrl ?? '', createdAt: '',
           ...(entry.allergens?.length ? { allergens: entry.allergens } : {}), ...(entry.nutriScore ? { nutriScore: entry.nutriScore } : {}),
+          // The scan card's fields (SH3-22), as the server's household answer carries them.
+          ...cardProductFields(entry as Record<string, unknown>),
         },
         source: 'household',
       };

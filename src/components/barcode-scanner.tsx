@@ -26,8 +26,17 @@ import {
   type ScanPace,
 } from '@/lib/barcode/scanner-camera';
 
+/** Where a scan came from: the camera, or the barcode number typed (always deliberate). */
+export type ScanSource = 'camera' | 'typed';
+
+/** The emulator end-to-end project only (see `__homehubCameraRead` below). */
+const E2E_CAMERA_HOOK = process.env.NEXT_PUBLIC_USE_FIREBASE_EMULATORS === 'true'
+  && process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID === 'demo-homehub-e2e'
+  && process.env.NODE_ENV !== 'production';
+
 interface BarcodeScannerProps {
-  onScan: (barcode: string) => void;
+  /** A scanned code, and whether the camera read it or it was typed (BL3-1: the scan card's repeat policy). */
+  onScan: (barcode: string, source: ScanSource) => void;
   /**
    * A registered wall tablet's camera from its device record (WT-4, BL-2): the
    * scanner starts on it and a switch is not remembered. Personal devices omit
@@ -112,30 +121,49 @@ function ScannerBody({ onScan, deviceCamera, continuous = false, feedbackOnRead 
     };
   }, []);
 
-  const accept = (code: string) => {
+  const accept = (code: string, source: ScanSource) => {
     setCameraError(null);
     setStatus(scannerStatus({ scanned: code }));
     setFlash((value) => value + 1);
     if (feedbackOnRead) playFeedback('add');
-    onScan(code);
+    onScan(code, source);
   };
+
+  // A decoded camera frame: refused when not a product barcode, dropped when it repeats the last
+  // read within 3 s (`paceScan`), else a camera scan.
+  const cameraRead = (text: string) => {
+    if (!open.current) return;
+    // The digits as read (a UPC-E stays 8 digits): lookup and Add resolve every form of it
+    // (`normalizeGtin`, `lookupIds`, BL-12), so a product saved under its UPC-E is still found.
+    const code = scannedBarcode(text);
+    if (!code) {
+      setStatus(scannerStatus({ refused: true }));
+      return;
+    }
+    const next = paceScan(pace.current, code, Date.now());
+    pace.current = next.pace;
+    if (!next.use) return;
+    accept(code, 'camera');
+  };
+  const cameraReadRef = React.useRef(cameraRead);
+  React.useEffect(() => { cameraReadRef.current = cameraRead; });
+  // End-to-end tests only (the emulator project): the test browser has no camera, so a test
+  // hands decoded text to the same path a camera frame takes. Never present in a real build.
+  React.useEffect(() => {
+    if (!E2E_CAMERA_HOOK) return;
+    const hooks = window as unknown as { __homehubCameraRead?: (text: string) => void };
+    const read = (text: string) => cameraReadRef.current(text);
+    hooks.__homehubCameraRead = read;
+    return () => {
+      if (hooks.__homehubCameraRead === read) delete hooks.__homehubCameraRead;
+    };
+  }, []);
 
   const { ref, torch } = useZxing({
     constraints,
     hints: SCAN_HINTS,
     onDecodeResult(result) {
-      if (!open.current) return;
-      // The digits as read (a UPC-E stays 8 digits): lookup and Add resolve every form of it
-      // (`normalizeGtin`, `lookupIds`, BL-12), so a product saved under its UPC-E is still found.
-      const code = scannedBarcode(result.getText());
-      if (!code) {
-        setStatus(scannerStatus({ refused: true }));
-        return;
-      }
-      const next = paceScan(pace.current, code, Date.now());
-      pace.current = next.pace;
-      if (!next.use) return;
-      accept(code);
+      cameraRead(result.getText());
     },
     onError(error) {
       if (!open.current) return;
@@ -315,7 +343,7 @@ function ScannerBody({ onScan, deviceCamera, continuous = false, feedbackOnRead 
           }
           setManualError(null);
           if (continuous) setManualBarcode('');
-          accept(code);
+          accept(code, 'typed');
         }}
       >
         <div className="min-w-0 flex-1 space-y-1">
