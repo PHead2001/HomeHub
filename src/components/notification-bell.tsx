@@ -363,7 +363,9 @@ export function NotificationBell() {
         <SheetContent
           side="bottom"
           data-testid="notification-bell-panel"
-          className="flex h-[100dvh] max-h-[100dvh] flex-col gap-0 overflow-hidden rounded-none p-0"
+          // The installed iPhone app draws under the status bar (viewportFit: 'cover'): the
+          // title bar and the shared Close button start below the top safe area.
+          className="flex h-[100dvh] max-h-[100dvh] flex-col gap-0 overflow-hidden rounded-none p-0 pt-[env(safe-area-inset-top)] [&>[data-dialog-close]]:top-[calc(1rem+env(safe-area-inset-top))]"
         >
           <div className="flex min-h-14 shrink-0 items-center border-b px-4 pr-14">
             <SheetTitle className="font-headline text-base">Notifications</SheetTitle>

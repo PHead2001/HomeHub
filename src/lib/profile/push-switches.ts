@@ -20,3 +20,31 @@ export function withPushSwitch(mutedCategories: readonly string[], category: str
   const rest = mutedCategories.filter((entry) => entry !== category);
   return on ? rest : [...rest, category];
 }
+
+/**
+ * Switches changed on this screen and not yet seen in the stored list: category to the
+ * state the member chose. Only the changed category is held, so a change another device
+ * makes to a different category shows at once.
+ */
+export type PendingSwitches = Readonly<Record<string, boolean>>;
+
+/** The opt-out list to show: the stored one with this screen's unsettled changes applied. */
+export function shownMutedCategories(stored: readonly string[], pending: PendingSwitches): string[] {
+  return Object.entries(pending).reduce<string[]>((muted, [category, on]) => withPushSwitch(muted, category, on), [...stored]);
+}
+
+/**
+ * The pending changes still unsettled: an entry leaves once the stored list shows that
+ * category in the chosen state, whatever else the stored list holds. Returns the same
+ * object when nothing settled.
+ */
+export function unsettledSwitches(stored: readonly string[], pending: PendingSwitches): PendingSwitches {
+  const left = Object.entries(pending).filter(([category, on]) => pushSwitchOn(stored, category) !== on);
+  return left.length === Object.keys(pending).length ? pending : Object.fromEntries(left);
+}
+
+/** Quiet hours that can be saved: two "HH:mm" times that differ. */
+export function validQuietTimes(start: string, end: string): boolean {
+  const time = /^([01]\d|2[0-3]):[0-5]\d$/;
+  return time.test(start) && time.test(end) && start !== end;
+}

@@ -14,14 +14,12 @@ import { Switch } from '@/components/ui/switch';
 import { notificationCategories, notificationCategoryLabels } from '@/lib/notifications';
 import { canSeeCategory } from '@functions/shared/push-audience';
 import { readPushPrefs, validatePushPrefs, type PushPrefs } from '@functions/shared/push-prefs';
-import { pushSwitchOn, withPushSwitch } from '@/lib/profile/push-switches';
+import { pushSwitchOn, shownMutedCategories, unsettledSwitches, validQuietTimes, withPushSwitch, type PendingSwitches } from '@/lib/profile/push-switches';
 import { myPushDevices, pushTurnOffMessage, readPushDevice, type MyPushDevice } from '@/lib/push-tokens';
 import { onPushRegistrationChange } from '@/lib/push-changes';
 import { deviceStorage } from '@/lib/dashboard/house-snapshot';
 import { removePushDevice, turnOffPushOnThisDevice } from '@/lib/push-registration';
 import { friendlyError } from '@/lib/friendly-error';
-
-const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((entry) => b.includes(entry));
 
 /**
  * NO-24, NO-26 and PR3-1/PR3-2: the member's own push preferences (which categories reach
@@ -77,24 +75,29 @@ export function PushCategorySwitches({ push }: { push: PushPreferences }) {
   const { permissions } = useAuth();
   const { toastError } = useToast();
   const id = useId();
-  // The opt-out list as just changed here, until the stored copy catches up.
-  const [pending, setPending] = useState<string[] | null>(null);
+  // Only the switches changed here, each until the stored copy shows it; any other
+  // category follows the stored copy (a change from another device shows at once).
+  const [pending, setPending] = useState<PendingSwitches>({});
   const [saving, setSaving] = useState(false);
   const stored = push.prefs.mutedCategories;
   useEffect(() => {
-    if (pending && sameSet(pending, stored)) setPending(null);
-  }, [pending, stored]);
-  const muted = pending ?? stored;
+    setPending((current) => unsettledSwitches(stored, current));
+  }, [stored]);
+  const muted = shownMutedCategories(stored, pending);
   const categories = notificationCategories.filter((category) => canSeeCategory(category, (permission) => Boolean(permissions[permission])));
 
   const toggle = async (category: string, on: boolean) => {
-    setPending(withPushSwitch(muted, category, on));
+    setPending((current) => ({ ...current, [category]: on }));
     setSaving(true);
     try {
       const saved = await push.update((current) => ({ ...current, mutedCategories: withPushSwitch(current.mutedCategories, category, on) }));
       if (!saved) throw new Error('invalid push preferences');
     } catch (error) {
-      setPending(null);
+      setPending((current) => {
+        const { [category]: _failed, ...rest } = current;
+        void _failed;
+        return rest;
+      });
       toastError(error, 'Could not save that change');
     } finally {
       setSaving(false);
@@ -143,10 +146,18 @@ export function QuietHoursSection({ push }: { push: PushPreferences }) {
   }, [quietOn, start, end, storedHours]);
 
   const save = async (on: boolean, message: string) => {
-    const time = /^\d{2}:\d{2}$/;
-    if (on && (!time.test(startValue) || !time.test(endValue) || startValue === endValue)) {
+    if (on && !validQuietTimes(startValue, endValue)) {
+      // Keep the editor open (or open it again) so the times can be corrected; nothing is
+      // saved until they are valid.
+      setQuietOn(true);
       toast({ variant: 'destructive', title: 'Check the quiet hours', description: 'Use two different times.' });
       return;
+    }
+    if (!on) {
+      // Turning quiet hours off drops unsaved time edits, so turning them on again starts
+      // from the saved times (or the defaults), never from a hidden invalid draft.
+      setStart(null);
+      setEnd(null);
     }
     setQuietOn(on);
     setSaving(true);
