@@ -1,28 +1,15 @@
 // Pure helpers for Home Assistant entities (docs/modules/home-automation/README.md).
 // Shared by the server (privacy filter, home status, alerts) and the /automation page
-// (grouping, labels). No server-only imports: tests/unit/automation-*.test.ts.
+// (grouping, labels). No server-only imports: tests/unit/automation-*.test.ts. The entity
+// shape and the predicates the sensor alerts use live in functions/src/shared/ha-entities.ts
+// (AU3-10: the scheduled check uses them too) and are re-exported here.
 
-/** One Home Assistant entity as HomeHub keeps it: a trimmed copy of `/api/states`. */
-export type HomeAssistantEntitySummary = {
-  entity_id: string;
-  state: string;
-  attributes: {
-    friendly_name?: string;
-    unit_of_measurement?: string;
-    device_class?: string;
-    /** Climate entities: the measured temperature (AU-15). */
-    current_temperature?: number;
-    /** Scenes: the entities the scene sets (AU-14 refuses scenes that touch anything but lights and fans). */
-    entity_id?: string[];
-  };
-  /** ISO time the state last changed (AU-3), when Home Assistant sent one. */
-  last_changed?: string;
-};
+import { batteryPercent, entityDomain, entityName, isLowBattery, isSensitiveEntity, type HomeAssistantEntitySummary } from '@functions/shared/ha-entities';
 
-export const entityDomain = (entityId: string): string => entityId.split('.')[0] || 'other';
-
-export const entityName = (entity: Pick<HomeAssistantEntitySummary, 'entity_id' | 'attributes'>): string =>
-  entity.attributes.friendly_name?.trim() || entity.entity_id;
+export {
+  LOW_BATTERY_PERCENT, SENSITIVE_DOMAINS, batteryPercent, entityDomain, entityName, isLowBattery, isSensitiveEntity,
+  type HomeAssistantEntitySummary,
+} from '@functions/shared/ha-entities';
 
 /**
  * AU-2: domains that are Home Assistant's own plumbing, hidden unless "Show all" is on.
@@ -41,24 +28,6 @@ const DIAGNOSTIC_CLASSES: ReadonlySet<string> = new Set([
   'apparent_power', 'reactive_power', 'sound_pressure', 'update', 'connectivity', 'running',
 ]);
 
-/** A low battery is worth seeing even with system items hidden (AU-3, AU-16). */
-export const LOW_BATTERY_PERCENT = 20;
-
-const numeric = (state: string): number | null => {
-  if (!/^-?\d+(\.\d+)?$/.test(state.trim())) return null;
-  const value = Number(state);
-  return Number.isFinite(value) ? value : null;
-};
-
-export const batteryPercent = (entity: HomeAssistantEntitySummary): number | null =>
-  entityDomain(entity.entity_id) === 'sensor' && entity.attributes.device_class === 'battery' ? numeric(entity.state) : null;
-
-export const isLowBattery = (entity: HomeAssistantEntitySummary): boolean => {
-  const percent = batteryPercent(entity);
-  if (percent !== null) return percent <= LOW_BATTERY_PERCENT;
-  return entityDomain(entity.entity_id) === 'binary_sensor' && entity.attributes.device_class === 'battery' && entity.state === 'on';
-};
-
 /** AU-2: hidden by default ("Show all" shows it). Low batteries always show. */
 export function isNoiseEntity(entity: HomeAssistantEntitySummary): boolean {
   const domain = entityDomain(entity.entity_id);
@@ -69,15 +38,6 @@ export function isNoiseEntity(entity: HomeAssistantEntitySummary): boolean {
   if (domain === 'sensor' && /(_rssi|_linkquality|_signal|_uptime|_last_seen)$/.test(entity.entity_id)) return true;
   return false;
 }
-
-/**
- * AU-11: entities that say who is home or watch or secure the house. Shown only to owners
- * and admins unless the household lets members see them; children and guests never.
- * Never used for alerts or the house drawing, whose notices reach every member.
- */
-export const SENSITIVE_DOMAINS: ReadonlySet<string> = new Set(['person', 'device_tracker', 'camera', 'lock']);
-
-export const isSensitiveEntity = (entityId: string): boolean => SENSITIVE_DOMAINS.has(entityDomain(entityId));
 
 /** Who may see sensitive entities (AU-11). The server applies this before anything leaves it. */
 export function maySeeSensitive(role: string | null | undefined, showToMembers: boolean): boolean {

@@ -4,17 +4,13 @@
 // (automation.manage). Pure: tests/unit/automation.test.ts.
 
 import { entityDomain, isSensitiveEntity, maySeeSensitive } from './entities';
+import { MAX_ALERT_RULES, RULE_ID, isEntityId, readAlertRule as readRule, readAlertRules, type AlertRule } from '@functions/shared/ha-alerts';
 
-/** AU-17: "tell us when <entity> has been open/on for N minutes", optionally only between two times. */
-export type AlertRule = {
-  id: string;
-  entityId: string;
-  /** Minutes the entity must stay open or on before the notice (0 = at once). */
-  minutes: number;
-  /** 'HH:mm' in the household's zone; both set or both null (all day). A range may cross midnight. */
-  from: string | null;
-  to: string | null;
-};
+// Alert rules are read by the scheduled sensor check too (AU3-10), so their shape and reader
+// live in functions/src/shared/ha-alerts.ts; re-exported here for the web app.
+export {
+  ALERT_DOMAINS, MAX_ALERT_MINUTES, MAX_ALERT_RULES, isEntityId, mayWatch, type AlertRule,
+} from '@functions/shared/ha-alerts';
 
 export type AutomationConfig = {
   /** AU-8: shown first on /automation and as tiles. */
@@ -30,20 +26,8 @@ export const EMPTY_AUTOMATION_CONFIG: AutomationConfig = { favorites: [], rooms:
 
 export const MAX_FAVORITES = 40;
 export const MAX_ROOM_LINKS = 60;
-export const MAX_ALERT_RULES = 20;
-export const MAX_ALERT_MINUTES = 24 * 60;
 
-const ENTITY_ID = /^[a-z0-9_]{1,64}\.[a-z0-9_]{1,200}$/;
-const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
-const RULE_ID = /^[A-Za-z0-9_-]{1,40}$/;
-
-export const isEntityId = (value: unknown): value is string => typeof value === 'string' && ENTITY_ID.test(value);
 const isRoomId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 200 && !value.includes('/');
-
-/** Domains an alert rule may watch: things that open or switch on. Never people, cameras or locks. */
-export const ALERT_DOMAINS: ReadonlySet<string> = new Set(['binary_sensor', 'cover', 'light', 'switch', 'fan']);
-
-export const mayWatch = (entityId: string): boolean => ALERT_DOMAINS.has(entityDomain(entityId)) && !isSensitiveEntity(entityId);
 
 /** Drawn on the house: lights, doors and windows, leak sensors (never people, cameras or locks). */
 export const HOUSE_DOMAINS: ReadonlySet<string> = new Set(['light', 'binary_sensor', 'cover']);
@@ -61,20 +45,6 @@ export function configForViewer(config: AutomationConfig, viewer: { role: string
   return { favorites, rooms: config.rooms, showSensitiveToMembers: false, alerts: [] };
 }
 
-const readRule = (value: unknown): AlertRule | null => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const rule = value as Record<string, unknown>;
-  if (typeof rule.id !== 'string' || !RULE_ID.test(rule.id)) return null;
-  if (!isEntityId(rule.entityId) || !mayWatch(rule.entityId)) return null;
-  const minutes = typeof rule.minutes === 'number' && Number.isInteger(rule.minutes) ? rule.minutes : NaN;
-  if (!(minutes >= 0 && minutes <= MAX_ALERT_MINUTES)) return null;
-  const from = rule.from ?? null;
-  const to = rule.to ?? null;
-  if ((from === null) !== (to === null)) return null;
-  if (from !== null && (typeof from !== 'string' || typeof to !== 'string' || !TIME.test(from) || !TIME.test(to) || from === to)) return null;
-  return { id: rule.id, entityId: rule.entityId, minutes, from: from as string | null, to: to as string | null };
-};
-
 /** The stored config, tolerant: anything malformed is dropped, never thrown. */
 export function readAutomationConfig(value: unknown): AutomationConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { ...EMPTY_AUTOMATION_CONFIG };
@@ -87,7 +57,7 @@ export function readAutomationConfig(value: unknown): AutomationConfig {
       if (isEntityId(entityId) && mayPlaceOnHouse(entityId) && isRoomId(roomId)) rooms[entityId] = roomId;
     }
   }
-  const alerts = Array.isArray(data.alerts) ? data.alerts.map(readRule).filter((rule): rule is AlertRule => rule !== null).slice(0, MAX_ALERT_RULES) : [];
+  const alerts = readAlertRules(data.alerts);
   return { favorites, rooms, showSensitiveToMembers: data.showSensitiveToMembers === true, alerts };
 }
 

@@ -8,6 +8,7 @@ import {
   controlHomeAssistantEntity,
   disconnectHomeAssistant,
   getHomeAssistantEntities,
+  getHomeAssistantAlertCheck,
   getHomeAssistantStatus,
   replaceHomeAssistantToken,
   addAutomationAlert,
@@ -40,6 +41,7 @@ import { cn } from '@/lib/utils';
 import { householdDayZone } from '@/lib/household-zone';
 import { arrangeEntities } from '@/lib/automation/entities';
 import { EMPTY_AUTOMATION_CONFIG, type ConfigChange } from '@/lib/automation/config';
+import { describeAlertCheck } from '@/lib/automation/alert-check';
 import { POLL_INTERVAL_MS, pollDue, updatedLabel } from '@/lib/automation/refresh';
 import { ConnectForm } from '@/components/automation/connect-form';
 import { EntityTile, type RoomOption } from '@/components/automation/entity-tile';
@@ -110,7 +112,13 @@ export function AutomationClient() {
     inFlight.current = true;
     lastAttempt.current = Date.now();
     setIsRefreshing(true);
-    const result = await getHomeAssistantEntities(ctx).catch(failure);
+    // AU3-10: the sensor check line follows the server's record while the page stays open,
+    // read on its own so it still updates when reading the devices fails.
+    const [result, check] = await Promise.all([
+      getHomeAssistantEntities(ctx).catch(failure),
+      getHomeAssistantAlertCheck(ctx).catch(failure),
+    ]);
+    if (check.ok) setStatus((current) => (current ? { ...current, alertCheck: check.data.alertCheck } : current));
     if (result.ok) {
       setList(result.data);
       setLoadError(null);
@@ -128,7 +136,7 @@ export function AutomationClient() {
     if (!ctx) return;
     const result = await getHomeAssistantStatus(ctx).catch(failure);
     if (!result.ok) {
-      setStatus({ configured: false, host: null, config: { ...EMPTY_AUTOMATION_CONFIG }, canSeeSensitive: false });
+      setStatus({ configured: false, host: null, config: { ...EMPTY_AUTOMATION_CONFIG }, canSeeSensitive: false, alertCheck: null });
       setLoadError(result.message);
       return;
     }
@@ -222,7 +230,7 @@ export function AutomationClient() {
       toast({ variant: 'destructive', title: 'Could not disconnect', description: result.message });
       return;
     }
-    setStatus((current) => (current ? { ...current, configured: false, host: null } : current));
+    setStatus((current) => (current ? { ...current, configured: false, host: null, alertCheck: null } : current));
     setList(null);
     setLoadError(null);
     toast({ title: 'Disconnected', description: 'Home Assistant is no longer connected to this household.' });
@@ -270,6 +278,8 @@ export function AutomationClient() {
 
   const entities = list?.entities ?? [];
   const updated = updatedLabel(list?.fetchedAt ?? null, now);
+  // AU3-10: the server's own sensor check, independent of this page.
+  const alertCheck = describeAlertCheck(status.alertCheck, new Date(now));
   const tile = (entity: (typeof entities)[number]) => (
     <EntityTile
       key={entity.entity_id}
@@ -320,6 +330,13 @@ export function AutomationClient() {
               From <span className="[overflow-wrap:anywhere]">{status.host || 'Home Assistant'}</span>
               {updated ? <> · <span aria-live="polite">{updated}</span></> : null}
             </CardDescription>
+            <p
+              data-testid="ha-alert-check"
+              data-tone={alertCheck.tone}
+              className={cn('mt-1 text-sm [overflow-wrap:anywhere]', alertCheck.tone === 'warning' ? 'text-warning' : 'text-muted-foreground')}
+            >
+              {alertCheck.text}
+            </p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" onClick={() => { lastAttempt.current = null; void loadEntities(); }} disabled={isRefreshing} aria-label={isRefreshing ? 'Refreshing devices' : 'Refresh devices'}>

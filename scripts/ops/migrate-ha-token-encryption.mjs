@@ -17,7 +17,7 @@
 // Output is counts only: never tokens, addresses or household ids.
 
 import { FieldValue } from 'firebase-admin/firestore';
-import * as tokenCryptoModule from '../../src/lib/automation/token-crypto.ts';
+import * as tokenCryptoModule from '../../functions/src/shared/ha-token-crypto.ts';
 import { parseOpsArgs } from './profile-privacy.mjs';
 import { opsFirestore } from './credentials.mjs';
 import { checkHaConnections, migrateHaTokens } from './ha-token-migration.mjs';

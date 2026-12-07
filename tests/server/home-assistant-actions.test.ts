@@ -3,6 +3,8 @@ import { after, before, beforeEach, describe, test } from 'node:test';
 import { adminAuth, adminDb } from '../../src/lib/server/firebase-admin';
 import {
   controlHomeAssistantEntity,
+  getHomeAssistantAlertCheck,
+  getHomeAssistantEntities,
   disconnectHomeAssistant,
   getHomeAssistantStatus,
   getHomeStatus,
@@ -232,6 +234,18 @@ describe('settings and what each person is sent', () => {
     const status = await getHomeAssistantStatus(as('member'));
     assert.ok(status.ok && status.data.configured === false);
     assert.deepEqual(await getHomeStatus(as('member')), { ok: true, data: { connected: false } });
+  });
+
+  test('AU3-10: the background check status is readable while reading devices fails', async () => {
+    await house.collection('home-automation').doc('credentials').set({ url: 'https://ha.example.test', accessTokenEnc: 'unreadable-on-purpose', updatedAt: 'v1' });
+    await house.collection('home-automation').doc('alert-check').set({ lastAttemptAt: '2026-12-03T12:00:00.000Z', lastSuccessAt: '2026-12-03T11:00:00.000Z', lastFailure: 'Home Assistant did not answer.' });
+    assert.equal((await getHomeAssistantEntities(as('member'))).ok, false);
+    assert.deepEqual(await getHomeAssistantAlertCheck(as('member')), { ok: true, data: { alertCheck: {
+      lastAttemptAt: '2026-12-03T12:00:00.000Z', lastSuccessAt: '2026-12-03T11:00:00.000Z', lastFailure: 'Home Assistant did not answer.',
+    } } });
+    await house.collection('home-automation').doc('credentials').delete();
+    assert.deepEqual(await getHomeAssistantAlertCheck(as('member')), { ok: true, data: { alertCheck: null } }, 'not connected: nothing');
+    await house.collection('home-automation').doc('alert-check').delete();
   });
 
   test('opening the status backfills the connected flag for an older connection', async () => {

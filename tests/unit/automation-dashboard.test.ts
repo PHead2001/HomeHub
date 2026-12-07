@@ -50,3 +50,17 @@ describe('AU-11 on the dashboard', () => {
     assert.deepEqual(houseDevices(list, { 'lock.front': 'kitchen' }), {});
   });
 });
+
+describe('AU3-10: no data is not "all clear"', () => {
+  it('a leak or smoke sensor with no reading is a warning, after real leaks', () => {
+    const now = new Date('2026-12-03T12:00:00Z');
+    const status = homeStatus([
+      { entity_id: 'binary_sensor.kitchen_leak', state: 'on', attributes: { device_class: 'moisture', friendly_name: 'Kitchen leak' } },
+      { entity_id: 'binary_sensor.laundry_leak', state: 'unavailable', attributes: { device_class: 'moisture', friendly_name: 'Laundry leak' } },
+      { entity_id: 'binary_sensor.hall_smoke', state: 'unknown', attributes: { device_class: 'smoke', friendly_name: 'Hall smoke' } },
+      { entity_id: 'binary_sensor.bath_leak', state: 'off', attributes: { device_class: 'moisture', friendly_name: 'Bath leak' } },
+      { entity_id: 'binary_sensor.front_door', state: 'unavailable', attributes: { device_class: 'door', friendly_name: 'Front door' } },
+    ], now);
+    assert.deepEqual(status.warnings, ['Leak: Kitchen leak', 'No data from Laundry leak', 'No data from Hall smoke']);
+  });
+});

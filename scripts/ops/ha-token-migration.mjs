@@ -4,7 +4,7 @@
 // Output is counts only: never tokens, addresses or household ids.
 
 import { FieldPath } from 'firebase-admin/firestore';
-import * as tokenCryptoModule from '../../src/lib/automation/token-crypto.ts';
+import * as tokenCryptoModule from '../../functions/src/shared/ha-token-crypto.ts';
 
 // Node loads the app's .ts as CommonJS here (no "type": "module"), so its exports arrive on
 // `default`; under tsx (the server tests) they are named. Accept both.
@@ -34,7 +34,7 @@ async function* credentialDocs(db) {
  * the configured keys (they are never touched). `deleteField` is FieldValue.delete from the
  * caller's firebase-admin copy.
  * @param {FirebaseFirestore.Firestore} db
- * @param {import('../../src/lib/automation/token-crypto.ts').TokenKeyring} keyring
+ * @param {import('../../functions/src/shared/ha-token-crypto.ts').TokenKeyring} keyring
  * @param {{ apply?: boolean, deleteField: () => unknown }} options
  */
 export async function migrateHaTokens(db, keyring, { apply = false, deleteField }) {

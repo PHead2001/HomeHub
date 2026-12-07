@@ -1300,6 +1300,16 @@ describe('Durable rate budgets (audit 3 HH-09)', () => {
     }
     await assertFails(getDocs(collection(dbFor(users.owner), 'rateBudgets')));
   });
+
+  test('no client can read or change a scheduled job\'s progress (AU3-10)', async () => {
+    for (const user of [users.owner, users.admin, users.member]) {
+      const ref = doc(dbFor(user), 'serverJobs', 'ha-alert-sweep');
+      await assertFails(getDoc(ref));
+      await assertFails(setDoc(ref, { lastStarted: householdA }));
+      await assertFails(deleteDoc(ref));
+    }
+    await assertFails(getDocs(collection(dbFor(users.owner), 'serverJobs')));
+  });
 });
 
 describe('Home Assistant credentials', () => {
