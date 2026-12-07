@@ -2538,6 +2538,12 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Scheduled jobs' own progress (audit 3 AU3-10: where the Home Assistant sensor sweep
+    // carries on, functions/src/home-assistant-alerts.ts). Server only (Admin SDK).
+    match /serverJobs/{jobId} {
+      allow read, write: if false;
+    }
+
     // ---------------------------------------------------------------------
     // Invite codes: created, revoked and redeemed only by the server, which checks
     // household.manageInvites, expiry, revocation and use count. Holders of

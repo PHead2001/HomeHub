@@ -41,7 +41,22 @@ export const ALERT_CHECK_SCHEDULE =
  */
 export const ALERT_CHECK_GAP_MS = 2 * 60 * 1000;
 /** Households checked at once. */
-const CONCURRENCY = 8;
+export const ALERT_CHECK_CONCURRENCY = 8;
+/**
+ * How long a run keeps starting new households. The function's timeout is
+ * 240 s (index.ts); a household that has started takes at most one request
+ * (8 s timeout) plus a few Firestore calls, so stopping new starts at 150 s
+ * leaves ample room for those to finish and for the cursor to be saved.
+ */
+export const ALERT_SWEEP_BUDGET_MS = 150 * 1000;
+/**
+ * Where the sweep remembers the last household it started, so the next run
+ * carries on after it instead of starting from the top again. Server-only:
+ * no client rule matches this collection, so the rules deny it.
+ */
+export const ALERT_SWEEP_CURSOR = {
+  collection: "serverJobs", doc: "ha-alert-sweep",
+};
 
 export const ALERT_CHECK_DOC = "alert-check";
 
@@ -58,6 +73,10 @@ export type AlertCheckDeps = {
   /** The Home Assistant read; tests pass a fake. */
   fetchSnapshot?: (url: string, token: string) =>
     Promise<HomeAssistantSnapshot>;
+  /** Milliseconds for the run's time budget; tests pass a fake clock. */
+  nowMs?: () => number;
+  /** Overrides ALERT_SWEEP_BUDGET_MS (tests). */
+  budgetMs?: number;
   /** Called with a failure that is not Home Assistant's answer. */
   logError?: (message: string, detail: Record<string, unknown>) => void;
 };
@@ -175,8 +194,61 @@ export const checkHouseholdAlerts = async (
   }
 };
 
+/**
+ * The households in the order this run visits them: those after the cursor
+ * (the last one the previous run started), then from the top round to it.
+ * Each run therefore starts where the last one stopped, and a run cut short
+ * never leaves the same households unvisited run after run.
+ * @param {string[]} ids Household ids.
+ * @param {string | null} cursor The last id the previous run started.
+ * @return {string[]} The visiting order.
+ */
+export const orderFromCursor = (
+  ids: readonly string[],
+  cursor: string | null,
+): string[] => {
+  const sorted = [...ids].sort();
+  if (!cursor) return sorted;
+  const next = sorted.findIndex((id) => id > cursor);
+  return next === -1 ? sorted :
+    [...sorted.slice(next), ...sorted.slice(0, next)];
+};
+
+/**
+ * Runs `task` over `ids` in order, `concurrency` at a time, starting no new
+ * one once `budgetMs` has passed (the first always starts). Waits for every
+ * started task. A task must not throw.
+ * @param {string[]} ids In visiting order.
+ * @param {Function} task One household.
+ * @param {object} options Concurrency, budget and clock.
+ * @return {Promise<{started: string[], results: T[]}>} What was started, in
+ *   order, and each one's result.
+ */
+export const runWithinBudget = async <T>(
+  ids: readonly string[],
+  task: (id: string) => Promise<T>,
+  options: {concurrency: number; budgetMs: number; nowMs: () => number},
+): Promise<{started: string[]; results: T[]}> => {
+  const begin = options.nowMs();
+  const started: string[] = [];
+  const results: T[] = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < ids.length &&
+      (started.length === 0 || options.nowMs() - begin < options.budgetMs)) {
+      const index = next++;
+      started.push(ids[index]);
+      results[index] = await task(ids[index]);
+    }
+  };
+  await Promise.all(Array.from(
+    {length: Math.max(1, Math.min(options.concurrency, ids.length))}, worker));
+  return {started, results: results.slice(0, started.length)};
+};
+
 export type AlertSweepTotals = {
   households: number;
+  started: number;
   checked: number;
   skipped: number;
   failed: number;
@@ -184,32 +256,51 @@ export type AlertSweepTotals = {
 };
 
 /**
- * Every household that says it is connected, a few at a time. One
- * household's failure never stops the others.
+ * Every household that says it is connected, a few at a time, carrying on
+ * from where the previous run stopped (orderFromCursor) and starting no new
+ * household once the run's time budget is used, so the function never times
+ * out part-way and no household is starved. One household's failure never
+ * stops the others.
  * @param {AlertCheckDeps} deps Firestore, clock, keys and the reader.
  * @return {Promise<AlertSweepTotals>} Counts for the log.
  */
 export const sweepHomeAssistantAlerts = async (
   deps: AlertCheckDeps,
 ): Promise<AlertSweepTotals> => {
-  const connected = await deps.db.collection("households")
-    .where("homeAssistant.connected", "==", true).select().get();
-  const ids = connected.docs.map((doc) => doc.id);
+  const cursorRef = deps.db.collection(ALERT_SWEEP_CURSOR.collection)
+    .doc(ALERT_SWEEP_CURSOR.doc);
+  const [connected, cursorDoc] = await Promise.all([
+    deps.db.collection("households")
+      .where("homeAssistant.connected", "==", true).select().get(),
+    cursorRef.get(),
+  ]);
+  const stored = cursorDoc.get("lastStarted");
+  const order = orderFromCursor(connected.docs.map((doc) => doc.id),
+    typeof stored === "string" ? stored : null);
+  const {started, results} = await runWithinBudget(order,
+    (id) => checkHouseholdAlerts(deps, id), {
+      concurrency: ALERT_CHECK_CONCURRENCY,
+      budgetMs: deps.budgetMs ?? ALERT_SWEEP_BUDGET_MS,
+      nowMs: deps.nowMs ?? Date.now,
+    });
+  if (started.length > 0) {
+    await cursorRef.set({
+      lastStarted: started[started.length - 1],
+      updatedAt: deps.now.toISOString(),
+    });
+  }
   const totals: AlertSweepTotals = {
-    households: ids.length, checked: 0, skipped: 0, failed: 0, created: 0,
+    households: order.length, started: started.length,
+    checked: 0, skipped: 0, failed: 0, created: 0,
   };
-  for (let index = 0; index < ids.length; index += CONCURRENCY) {
-    const outcomes = await Promise.all(ids.slice(index, index + CONCURRENCY)
-      .map((id) => checkHouseholdAlerts(deps, id)));
-    for (const outcome of outcomes) {
-      if (outcome.status === "checked") {
-        totals.checked++;
-        totals.created += outcome.created;
-      } else if (outcome.status === "skipped") {
-        totals.skipped++;
-      } else {
-        totals.failed++;
-      }
+  for (const outcome of results) {
+    if (outcome.status === "checked") {
+      totals.checked++;
+      totals.created += outcome.created;
+    } else if (outcome.status === "skipped") {
+      totals.skipped++;
+    } else {
+      totals.failed++;
     }
   }
   return totals;

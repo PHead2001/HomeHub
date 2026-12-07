@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, beforeEach, describe, test } from 'node:test';
 import { Timestamp } from 'firebase-admin/firestore';
 import { adminDb } from '../../src/lib/server/firebase-admin';
-import { checkHouseholdAlerts, sweepHomeAssistantAlerts, CHECK_FAILED, TOKEN_UNREADABLE, type AlertCheckDeps } from '../../functions/src/home-assistant-alerts';
+import { ALERT_SWEEP_CURSOR, checkHouseholdAlerts, sweepHomeAssistantAlerts, CHECK_FAILED, TOKEN_UNREADABLE, type AlertCheckDeps } from '../../functions/src/home-assistant-alerts';
 import { readTokenKeyring, storedTokenFields } from '../../functions/src/shared/ha-token-crypto';
 import { HomeAssistantError, type HomeAssistantSnapshot } from '../../functions/src/shared/ha-transport';
 import type { HomeAssistantEntitySummary } from '../../functions/src/shared/ha-entities';
@@ -12,6 +12,9 @@ import type { HomeAssistantEntitySummary } from '../../functions/src/shared/ha-e
 // transport still refuses a private address before any request.
 const HOUSE = 'ha-sweep-house';
 const OTHER = 'ha-sweep-not-connected';
+// Sorted next to each other, after a cursor of 'ha-sweep-r0'.
+const ROTATION = ['ha-sweep-r1', 'ha-sweep-r2', 'ha-sweep-r3'];
+const cursorRef = adminDb.collection(ALERT_SWEEP_CURSOR.collection).doc(ALERT_SWEEP_CURSOR.doc);
 const house = adminDb.collection('households').doc(HOUSE);
 const automation = house.collection('home-automation');
 const keyring = readTokenKeyring({ HOMEHUB_HA_TOKEN_KEY_CURRENT: 'T1', HOMEHUB_HA_TOKEN_KEY_T1: Buffer.alloc(32, 9).toString('base64') });
@@ -46,7 +49,11 @@ const status = async () => (await automation.doc('alert-check').get()).data();
 const clean = async () => {
   await adminDb.recursiveDelete(house);
   await adminDb.recursiveDelete(adminDb.collection('households').doc(OTHER));
-  for (const id of [HOUSE, OTHER]) await adminDb.collection('rateBudgets').doc(`ha-alert-check-${id}`).delete();
+  for (const id of [HOUSE, OTHER, ...ROTATION]) {
+    await adminDb.collection('rateBudgets').doc(`ha-alert-check-${id}`).delete();
+    await adminDb.recursiveDelete(adminDb.collection('households').doc(id));
+  }
+  await cursorRef.delete();
 };
 
 beforeEach(async () => {
@@ -152,5 +159,28 @@ describe('AU3-10: sensor alerts checked on a schedule, with no screen open', () 
     assert.ok(reads.includes('https://ha.example.test long-lived-token-for-tests'));
     assert.equal((await notices()).length, 2);
     assert.equal((await adminDb.collection('households').doc(OTHER).collection('home-automation').doc('alert-check').get()).exists, false);
+  });
+
+  test('a run cut short by its time budget carries on where it stopped next time', async () => {
+    for (const id of ROTATION) {
+      const ref = adminDb.collection('households').doc(id);
+      await ref.set({ name: id, ownerUid: 'o1', timeZone: 'UTC', memberEmails: [], homeAssistant: { connected: true } });
+      await ref.collection('home-automation').doc('credentials').set({
+        url: 'https://ha.example.test', ...storedTokenFields('long-lived-token-for-tests', keyring, id), updatedAt: 'v1',
+      });
+    }
+    await cursorRef.set({ lastStarted: 'ha-sweep-r0' });
+    const visited: string[] = [];
+    for (let run = 0; run < 3; run++) {
+      // A budget of 0: each run starts only its first household, as if the others would not fit.
+      const totals = await sweepHomeAssistantAlerts({ ...deps(later(run * 5)), budgetMs: 0, nowMs: () => 0 });
+      assert.equal(totals.started, 1);
+      visited.push(String((await cursorRef.get()).get('lastStarted')));
+    }
+    assert.deepEqual(visited, ROTATION, 'each run picked up the next household, never the first again');
+    for (const id of ROTATION) {
+      const check = await adminDb.collection('households').doc(id).collection('home-automation').doc('alert-check').get();
+      assert.ok(check.get('lastSuccessAt'), `${id} was checked`);
+    }
   });
 });

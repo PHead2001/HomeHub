@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { ALERT_CHECK_STALE_MINUTES, describeAlertCheck, readAlertCheck } from '../../src/lib/automation/alert-check';
 import { ALERT_CHECK_INTERVAL_MINUTES } from '../../functions/src/shared/ha-alerts';
-import { ALERT_CHECK_GAP_MS, ALERT_CHECK_SCHEDULE, isSameConnection } from '../../functions/src/home-assistant-alerts';
+import {
+  ALERT_CHECK_GAP_MS, ALERT_CHECK_SCHEDULE, ALERT_SWEEP_BUDGET_MS, isSameConnection, orderFromCursor, runWithinBudget,
+} from '../../functions/src/home-assistant-alerts';
 
 // AU3-10: the scheduled sensor check's record and how the Automation page says it. "No result
 // yet" and "failing" never read as "checked, all normal".
@@ -60,5 +62,56 @@ describe('AU3-10: a check only reports on the connection it read', () => {
     assert.equal(isSameConnection({ ...read, url: 'https://other.example.test' }, read), false, 'address changed');
     assert.equal(isSameConnection(undefined, read), false, 'disconnected');
     assert.equal(isSameConnection({ ...read }, null), false, 'nothing was read');
+  });
+});
+
+describe('AU3-10: a sweep cut short never starves the same households', () => {
+  it('carries on after the last household the previous run started, then wraps round', () => {
+    const ids = ['d', 'a', 'c', 'b'];
+    assert.deepEqual(orderFromCursor(ids, null), ['a', 'b', 'c', 'd']);
+    assert.deepEqual(orderFromCursor(ids, 'b'), ['c', 'd', 'a', 'b']);
+    assert.deepEqual(orderFromCursor(ids, 'bb'), ['c', 'd', 'a', 'b'], 'a removed household still orders the rest');
+    assert.deepEqual(orderFromCursor(ids, 'd'), ['a', 'b', 'c', 'd']);
+    assert.deepEqual(orderFromCursor([], 'a'), []);
+  });
+
+  it('starts no new household once the budget is used, and waits for those started', async () => {
+    let clock = 0;
+    const finished: string[] = [];
+    const run = await runWithinBudget(['a', 'b', 'c', 'd', 'e'], async (id) => {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      clock += 40; // each household takes 40 "ms"
+      finished.push(id);
+      return id.toUpperCase();
+    }, { concurrency: 2, budgetMs: 70, nowMs: () => clock });
+    // a and b start at 0; a ends at 40 (inside the budget: c starts); b ends at 80 (past it: no d).
+    assert.deepEqual(run.started, ['a', 'b', 'c']);
+    assert.deepEqual(run.results, ['A', 'B', 'C']);
+    assert.deepEqual([...finished].sort(), ['a', 'b', 'c'], 'every started household finished');
+  });
+
+  it('always starts at least one, so a run is never empty', async () => {
+    const run = await runWithinBudget(['a', 'b'], async (id) => id, { concurrency: 4, budgetMs: 0, nowMs: () => 0 });
+    assert.deepEqual(run.started, ['a']);
+  });
+
+  it('over several runs every household is reached, even when each run fits only one', async () => {
+    const ids = ['h1', 'h2', 'h3'];
+    let cursor: string | null = null;
+    const seen: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      let clock = 0;
+      const run: { started: string[] } = await runWithinBudget(orderFromCursor(ids, cursor), async (id: string) => {
+        clock += 1000;
+        return id;
+      }, { concurrency: 1, budgetMs: 500, nowMs: () => clock });
+      seen.push(...run.started);
+      cursor = run.started[run.started.length - 1];
+    }
+    assert.deepEqual(seen, ['h1', 'h2', 'h3']);
+  });
+
+  it('the budget leaves room inside the 240 s function timeout', () => {
+    assert.ok(ALERT_SWEEP_BUDGET_MS + 30_000 < 240_000);
   });
 });
