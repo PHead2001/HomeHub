@@ -8,6 +8,7 @@ import {
   controlHomeAssistantEntity,
   disconnectHomeAssistant,
   getHomeAssistantEntities,
+  getHomeAssistantAlertCheck,
   getHomeAssistantStatus,
   replaceHomeAssistantToken,
   addAutomationAlert,
@@ -111,15 +112,19 @@ export function AutomationClient() {
     inFlight.current = true;
     lastAttempt.current = Date.now();
     setIsRefreshing(true);
-    const result = await getHomeAssistantEntities(ctx).catch(failure);
+    // AU3-10: the sensor check line follows the server's record while the page stays open,
+    // read on its own so it still updates when reading the devices fails.
+    const [result, check] = await Promise.all([
+      getHomeAssistantEntities(ctx).catch(failure),
+      getHomeAssistantAlertCheck(ctx).catch(failure),
+    ]);
+    if (check.ok) setStatus((current) => (current ? { ...current, alertCheck: check.data.alertCheck } : current));
     if (result.ok) {
       setList(result.data);
-      // AU3-10: the sensor check line follows the server's record while the page stays open.
-      setStatus((current) => (current ? { ...current, alertCheck: result.data.alertCheck } : current));
       setLoadError(null);
     } else {
       // A failed refresh keeps the last list, marked by its "Updated … ago".
-      setList((current) => current ?? { entities: [], fetchedAt: Date.now(), total: 0, truncated: false, hiddenSensitive: 0, alertCheck: null });
+      setList((current) => current ?? { entities: [], fetchedAt: Date.now(), total: 0, truncated: false, hiddenSensitive: 0 });
       setLoadError(result.message);
     }
     inFlight.current = false;

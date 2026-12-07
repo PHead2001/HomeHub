@@ -67,6 +67,19 @@ export type AlertCheckOutcome =
   | {status: "skipped"; reason: "gone" | "not-connected" | "changed" | "busy"}
   | {status: "failed"; message: string};
 
+/**
+ * Whether stored credentials are still the connection a run read: same
+ * address and same updatedAt (written on every connect and token replacement).
+ * @param {Record<string, unknown> | undefined} stored Credentials now.
+ * @param {{url: unknown, updatedAt: unknown} | null} read What the run read.
+ * @return {boolean} True when unchanged.
+ */
+export const isSameConnection = (
+  stored: Record<string, unknown> | undefined,
+  read: {url: unknown; updatedAt: unknown} | null,
+): boolean => Boolean(stored && read && stored.url === read.url &&
+  stored.updatedAt === read.updatedAt);
+
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
@@ -89,11 +102,17 @@ export const checkHouseholdAlerts = async (
   const record = (fields: Record<string, unknown>) => statusRef.set({
     lastAttemptAt: now.toISOString(), ...fields,
   }, {merge: true});
+  // The connection this run read. A failure is recorded only while that same
+  // connection is still stored: a disconnect is never undone, and a token
+  // replaced meanwhile (whose status persistCredentials cleared) never shows
+  // the old token's failure.
+  let original: {url: unknown; updatedAt: unknown} | null = null;
   const fail = async (message: string): Promise<AlertCheckOutcome> => {
     try {
-      // Only while still connected, so a disconnect is never undone.
-      const still = await credentialsRef.get();
-      if (still.exists) await record({lastFailure: message});
+      const still = original ? await credentialsRef.get() : null;
+      if (still && isSameConnection(still.data(), original)) {
+        await record({lastFailure: message});
+      }
     } catch (error) {
       deps.logError?.("Recording the sensor check failed.", {
         householdId, error: errorText(error),
@@ -112,6 +131,7 @@ export const checkHouseholdAlerts = async (
     if (!credentials.exists || typeof data?.url !== "string") {
       return {status: "skipped", reason: "not-connected"};
     }
+    original = {url: data.url, updatedAt: data.updatedAt};
     // Read only: an older form of the token is upgraded by the web app on
     // its next use, never here.
     const token = readStoredToken(data, deps.keyring, householdId);
@@ -136,8 +156,7 @@ export const checkHouseholdAlerts = async (
     // Disconnected or given another address or token meanwhile: what was read
     // belongs to a connection that no longer exists, so nothing is written.
     const after = await credentialsRef.get();
-    if (!after.exists || after.get("url") !== data.url ||
-        after.get("updatedAt") !== data.updatedAt) {
+    if (!isSameConnection(after.data(), original)) {
       return {status: "skipped", reason: "changed"};
     }
     const created = await runHouseholdAlerts(db, householdId,

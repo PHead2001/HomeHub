@@ -114,6 +114,20 @@ describe('AU3-10: sensor alerts checked on a schedule, with no screen open', () 
     assert.equal(await status(), undefined);
   });
 
+  test('a failure from a token replaced during the read is not shown on the new connection', async () => {
+    await connect();
+    const replacedThenRejected: AlertCheckDeps['fetchSnapshot'] = async () => {
+      // An owner saves a new, tested token (which clears the status) while the old one is in flight.
+      await automation.doc('credentials').update({ updatedAt: '2026-12-03T12:00:01.000Z' });
+      throw new HomeAssistantError('Home Assistant rejected the access token. Create a new long-lived token and try again.');
+    };
+    assert.equal((await checkHouseholdAlerts(deps(NOW, replacedThenRejected), HOUSE)).status, 'failed');
+    assert.equal(await status(), undefined);
+    await automation.doc('credentials').delete();
+    await checkHouseholdAlerts(deps(later(5), fakeRead(new Error('x'))), HOUSE);
+    assert.equal(await status(), undefined, 'a disconnect is never undone');
+  });
+
   test('a household being deleted, or with no credentials, is skipped without a request', async () => {
     await connect();
     await house.update({ deletingAt: Timestamp.fromDate(NOW) });

@@ -86,13 +86,11 @@ export type HomeAssistantEntities = {
   truncated: boolean;
   /** AU-11: how many entities were withheld from this caller. */
   hiddenSensitive: number;
-  /** AU3-10: the scheduled sensor check's last outcome, refreshed with every list. */
-  alertCheck: AlertCheck | null;
 };
 
 export async function getHomeAssistantEntities(context: Context): Promise<Result<HomeAssistantEntities>> {
   return run(context, 'automation.view', async (user) => {
-    const [snapshot, config, alertCheck] = await Promise.all([householdSnapshot(user.householdId), readConfig(user.householdId), readAlertCheck(user.householdId)]);
+    const [snapshot, config] = await Promise.all([householdSnapshot(user.householdId), readConfig(user.householdId)]);
     const visible = visibleEntities(snapshot.entities, user.role, config.showSensitiveToMembers);
     return {
       entities: visible.entities,
@@ -100,8 +98,18 @@ export async function getHomeAssistantEntities(context: Context): Promise<Result
       total: snapshot.total,
       truncated: snapshot.truncated,
       hiddenSensitive: visible.hidden,
-      alertCheck,
     };
+  });
+}
+
+/**
+ * AU3-10: the scheduled sensor check's last outcome, on its own so the page can show it even
+ * while reading devices fails (the failures it exists to report). Null when not connected.
+ */
+export async function getHomeAssistantAlertCheck(context: Context): Promise<Result<{ alertCheck: AlertCheck | null }>> {
+  return run(context, 'automation.view', async (user) => {
+    const [url, alertCheck] = await Promise.all([readConnectedUrl(user.householdId), readAlertCheck(user.householdId)]);
+    return { alertCheck: url !== null ? alertCheck : null };
   });
 }
 
