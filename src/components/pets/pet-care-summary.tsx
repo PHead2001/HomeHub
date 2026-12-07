@@ -92,10 +92,11 @@ export function petAttention(care: Pick<PetCare, 'meal' | 'dues' | 'medications'
   return meal || medication ? { meal, medication } : null;
 }
 
-/** "1 of 2 today" / "2 today" / "Not fed today", with the count as a live number (H12). */
+/** "1 of 2 today" / "Fed once today" / "Not fed today", with a goal's count as a live number (H12). */
 function FeedingCount({ status }: { status: FeedingStatus }) {
   if (status.perDay) return <><NumberTicker value={status.fedToday} animateOnMount={false} /> of {status.perDay} today</>;
-  if (status.fedToday > 0) return <><NumberTicker value={status.fedToday} animateOnMount={false} /> today</>;
+  // Without a daily goal the count is what was recorded, never a target (PE3-3).
+  if (status.fedToday > 1) return <>Fed <NumberTicker value={status.fedToday} animateOnMount={false} /> times today</>;
   // An off-day of a non-daily schedule is not a missed meal (PE-18b).
   return <>{feedingCountLabel(status)}</>;
 }

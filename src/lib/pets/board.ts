@@ -3,7 +3,7 @@
  * layout a screen gets, and how the board fills the screen. Read by
  * `src/components/pets/pet-views.tsx`; unit tested.
  */
-import { feedingCountLabel, feedingHeadline, type FeedingStatus, type MedicationDue } from './care';
+import { feedingCountLabel, feedingFactLine, feedingHeadline, type FeedingStatus, type MedicationDue } from './care';
 import { mealAttention, mealCountLabel, mealHeadline, type MealStatus } from './meal-plan';
 import { medicationAttention } from './medication-course';
 
@@ -77,9 +77,13 @@ export function boardStatus(input: BoardInput): BoardStatus {
       label = meal.offDay ? 'No meals today' : 'Not due yet';
     }
   } else {
+    // The band is the state; the line under it is the fact and the detail the
+    // goal, so no line repeats the band (PE3-1): "Not fed today" / "Last fed
+    // yesterday by Sam" / "0 of 2 today"; without a goal, "Fed today" / "Fed
+    // once today, just now by Sam" / "No daily goal set" (PE3-3).
     const done = status.complete && Boolean(status.perDay);
-    line = done ? 'All fed today' : feedingHeadline(status, input.now, input.timeZone);
-    detail = feedingCountLabel(status);
+    line = done ? 'All fed today' : feedingFactLine(status, input.now, input.timeZone);
+    detail = status.perDay ? feedingCountLabel(status) : status.nonDaily ? null : 'No daily goal set';
     tone = done ? 'fed' : 'neutral';
     label = done ? 'Fed' : status.fedToday > 0 ? 'Fed today' : status.nonDaily ? 'No daily plan' : 'Not fed today';
   }

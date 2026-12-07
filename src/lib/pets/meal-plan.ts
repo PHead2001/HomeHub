@@ -46,6 +46,7 @@ import {
   formatPortion,
   petDay,
   seenFeedingDate,
+  timesFedToday,
   type FeedingEntry,
   type FeedingPlan,
   type FeedingStatus,
@@ -531,7 +532,7 @@ export function mealHeadline(status: Extract<MealStatus, { kind: 'slots' }>): st
 
 /** "1 of 2 meals today" for a slot status. */
 export function mealCountLabel(status: Extract<MealStatus, { kind: 'slots' }>): string {
-  if (status.offDay) return status.day.feedings > 0 ? `${status.day.feedings} today (no meals planned)` : 'No meals planned today';
+  if (status.offDay) return status.day.feedings > 0 ? `${timesFedToday(status.day.feedings)} (no meals planned)` : 'No meals planned today';
   return `${status.day.fedCount} of ${status.day.planned} ${status.day.planned === 1 ? 'meal' : 'meals'} today`;
 }
 
@@ -586,12 +587,20 @@ export type DayMark = {
   /** Double or extra feedings (PE-25b). */
   extra: number;
   /**
-   * `met`: every planned meal fed; `partial`: some; `missed`: none (with a plan);
-   * `off`: nothing planned that day (off-day, or a non-daily legacy plan) and
-   * nothing fed; `fed`: fed without a daily target; `today`: today, still open;
-   * `unknown`: older than the loaded history.
+   * What the logs can honestly say about the day (PE3-2). The logs record what
+   * someone entered, not what the pet ate, so a day is never judged "not fed":
+   * - `untracked`: before tracking began (before the pet's first logged
+   *   feeding, or before a pet created with meal times had them), or with no
+   *   feedings logged at all: the logs are silent, so nothing is judged;
+   * - `met`: every expected meal was logged (the goal is met);
+   * - `partial` / `not-logged`: some / none of the expected meals were logged
+   *   (someone may have fed the pet and not logged it);
+   * - `today`: today, still in progress;
+   * - `off`: nothing expected that day (an off-day, or a non-daily legacy plan)
+   *   and nothing logged; `fed`: logged without a daily goal;
+   * - `unknown`: older than the loaded history (the listener's limit).
    */
-  state: 'met' | 'partial' | 'missed' | 'off' | 'fed' | 'today' | 'unknown';
+  state: 'met' | 'partial' | 'not-logged' | 'off' | 'fed' | 'today' | 'untracked' | 'unknown';
   label: string;
 };
 
@@ -600,9 +609,13 @@ const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 /**
  * One mark per household day for the last `days` days (oldest first, today
  * last), each against the plan in force that day (PE-25a, PE-25d), from the
- * logs already loaded (PE-25c). `complete`: the logs cover every day back to
- * the first one; when they were cut at a limit, days before the oldest loaded
- * feeding are `unknown` instead of "missed".
+ * logs already loaded (PE-25c). `complete`: the logs are the pet's whole
+ * history, so a day before its oldest feeding is before tracking began
+ * (`untracked`, PE3-2; every past day when nothing is logged); when they were
+ * cut at a limit, days before the oldest loaded feeding are `unknown`. Each
+ * day uses the plan recorded for it; a pet created with meal times has no
+ * recorded plan before `effectiveFrom`, so such a day has no goal: `untracked`
+ * (or `fed` when a feeding was logged).
  */
 export function feedingWeek(pet: PlanSource, logs: FeedingEntry[], now: Date, timeZone: string | null | undefined, options: { days?: number; complete: boolean }): DayMark[] {
   const count = options.days ?? 7;
@@ -627,6 +640,18 @@ export function feedingWeek(pet: PlanSource, logs: FeedingEntry[], now: Date, ti
       marks.push({ day, weekday, plan: plan.kind, planned: null, fed: 0, extra: 0, state: 'unknown', label: `${weekday}: not loaded` });
       continue;
     }
+    // Before tracking began (the whole history is loaded and starts later, or is empty).
+    if (!isToday && (oldestLoaded === null || day < oldestLoaded)) {
+      marks.push({ day, weekday, plan: plan.kind, planned: null, fed: 0, extra: 0, state: 'untracked', label: dayMarkLabel(weekday, 'untracked', 0, null, 0) });
+      continue;
+    }
+    // A plan that did not exist yet on this day (no earlier plan was recorded) sets no goal.
+    if (beforeAnyPlan(pet, day)) {
+      const fed = feeds.length;
+      const state: DayMark['state'] = isToday ? 'today' : fed > 0 ? 'fed' : 'untracked';
+      marks.push({ day, weekday, plan: 'legacy', planned: null, fed, extra: 0, state, label: dayMarkLabel(weekday, state, fed, null, 0) });
+      continue;
+    }
     if (plan.kind === 'slots') {
       const result = slotDay(plan, feeds, isToday ? localMinutes(now, householdDayZone(timeZone)) : Number.POSITIVE_INFINITY);
       const extra = result.extraFeeds + result.slots.reduce((sum, state) => sum + state.extras, 0);
@@ -634,7 +659,7 @@ export function feedingWeek(pet: PlanSource, logs: FeedingEntry[], now: Date, ti
         ? (result.feedings > 0 ? 'fed' : 'off')
         : result.fedCount === result.planned ? 'met'
           : isToday ? 'today'
-            : result.fedCount > 0 ? 'partial' : 'missed';
+            : result.fedCount > 0 ? 'partial' : 'not-logged';
       marks.push({ day, weekday, plan: 'slots', planned: result.planned, fed: result.fedCount, extra, state, label: dayMarkLabel(weekday, state, result.fedCount, result.planned, extra) });
       continue;
     }
@@ -645,23 +670,40 @@ export function feedingWeek(pet: PlanSource, logs: FeedingEntry[], now: Date, ti
       ? (fed > 0 ? 'fed' : 'off')
       : fed >= perDay ? 'met'
         : isToday ? 'today'
-          : fed > 0 ? 'partial' : 'missed';
+          : fed > 0 ? 'partial' : 'not-logged';
     marks.push({ day, weekday, plan: 'legacy', planned: perDay, fed: perDay ? Math.min(fed, perDay) : fed, extra, state, label: dayMarkLabel(weekday, state, perDay ? Math.min(fed, perDay) : fed, perDay, extra) });
   }
   return marks;
 }
 
+/**
+ * A day's sentence for screen readers and the title. It says what was logged,
+ * never that the pet was or was not fed (PE3-2).
+ */
 function dayMarkLabel(weekday: string, state: DayMark['state'], fed: number, planned: number | null, extra: number): string {
   const extraText = extra > 0 ? `, ${extra} extra` : '';
+  const meals = (count: number | null) => `${count} ${count === 1 ? 'meal' : 'meals'}`;
   switch (state) {
-    case 'met': return `${weekday}: all ${planned} fed${extraText}`;
-    case 'partial': return `${weekday}: ${fed} of ${planned} fed${extraText}`;
-    case 'missed': return `${weekday}: none of ${planned} fed`;
+    case 'met': return `${weekday}: goal met, ${meals(planned)} logged${extraText}`;
+    case 'partial': return `${weekday}: ${fed} of ${meals(planned)} logged${extraText}`;
+    case 'not-logged': return `${weekday}: ${meals(planned)} expected, none logged`;
     case 'off': return `${weekday}: no meals planned`;
-    case 'fed': return `${weekday}: fed ${fed}${fed === 1 ? ' time' : ' times'}`;
-    case 'today': return `${weekday} (today): ${fed} of ${planned} so far${extraText}`;
+    case 'fed': return `${weekday}: ${fed === 1 ? 'logged once' : `logged ${fed} times`}, no daily goal`;
+    case 'today': return planned ? `${weekday} (today): ${fed} of ${meals(planned)} logged so far${extraText}` : `${weekday} (today): in progress, ${fed === 1 ? '1 feeding' : `${fed} feedings`} logged`;
+    case 'untracked': return `${weekday}: not tracked yet`;
     default: return `${weekday}: not loaded`;
   }
+}
+
+/**
+ * The pet has confirmed meal times that start after `day` and no record of any
+ * plan before them (a pet created with meal times): nothing was expected then.
+ * The legacy target is not used for such a day, since it was synced from the
+ * current plan and says nothing about the days before it (PE3-2).
+ */
+function beforeAnyPlan(pet: PlanSource, day: string): boolean {
+  const current = readMealPlan(pet);
+  return Boolean(current && day < current.effectiveFrom && readMealPlanHistory(pet).length === 0);
 }
 
 /** Days between two household days (for the strip's tests and history). */

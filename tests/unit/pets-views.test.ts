@@ -79,6 +79,29 @@ describe('the board status band (PE-9a/b)', () => {
     assert.deepEqual([both.tone, both.label, both.line], ['fed', 'Fed', 'All fed today']);
   });
 
+  it('shows the state once: the band is the state, the lines under it the fact and the goal (PE3-1, PE3-3)', () => {
+    const noGoal: Pet = { foodSchedule: 'flakes' };
+    const nonDaily: Pet = { foodSchedule: 'every other day' };
+    const lines = (status: ReturnType<typeof band>) => [status.label, status.line, status.detail];
+    // Never fed: the band says so once; the line is the fact.
+    assert.deepEqual(lines(band(noGoal, [], nov(14, '20:00'))), ['Not fed today', 'No feedings logged yet', 'No daily goal set']);
+    assert.deepEqual(lines(band(legacyPet, [], nov(14, '20:00'))), ['Not fed today', 'No feedings logged yet', '0 of 2 today']);
+    // Fed yesterday: when, and by whom.
+    assert.deepEqual(lines(band(noGoal, [fed('y', nov(13, '18:00'))], nov(14, '20:00'))), ['Not fed today', 'Last fed yesterday by Sam', 'No daily goal set']);
+    // Fed today without a goal: the times fed, never "1 today".
+    assert.deepEqual(lines(band(noGoal, [fed('a', nov(14, '19:59'))], nov(14, '20:00'))), ['Fed today', 'Fed once today, 1 min ago by Sam', 'No daily goal set']);
+    // A non-daily plan: its band already says there is no daily plan.
+    assert.deepEqual(lines(band(nonDaily, [], nov(14, '20:00'))), ['No daily plan', 'No feedings logged yet', null]);
+    for (const pet of [noGoal, nonDaily, legacyPet]) {
+      for (const logs of [[], [fed('y', nov(13, '18:00'))], [fed('a', nov(14, '08:00'))]]) {
+        const status = band(pet, logs, nov(14, '20:00'));
+        assert.notEqual(status.line, status.label, 'the line never repeats the band');
+        assert.notEqual(status.detail, status.label, 'the detail never repeats the band');
+        if (pet !== legacyPet) assert.doesNotMatch(`${status.line} ${status.detail ?? ''}`, /\b\d+ today\b/, 'a count without a goal is never "N today"');
+      }
+    }
+  });
+
   it('says the medication read failed and never shows an all-clear green band then (Codex P2 on #187)', () => {
     const logs = [fed('a', nov(14, '07:10'), { slotId: 'breakfast' }), fed('b', nov(14, '18:05'), { slotId: 'dinner' })];
     // Fed, and the medication listener failed (its dues were cleared): not green, and flagged for the card's notice.

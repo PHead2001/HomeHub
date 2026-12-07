@@ -13,7 +13,9 @@ import {
   feedingHistoryState,
   wantsQuickFeed,
   feedingCountLabel,
+  feedingFactLine,
   feedingHeadline,
+  feedingSummaryLine,
   feedingPlan,
   feedingStatus,
   formatAgo,
@@ -190,8 +192,24 @@ describe('feeding status', () => {
       LOCAL,
     );
     assert.equal(mixed.fedToday, 2);
-    assert.equal(feedingCountLabel(mixed), '2 today');
+    assert.equal(feedingCountLabel(mixed), 'Fed 2 times today');
     assert.equal(mixed.progress, 1);
+  });
+
+  it('without a daily goal says how many times the pet was fed, and the fact line never repeats the state (PE3-1, PE3-3)', () => {
+    const once = feedingStatus([{ date: new Date(at(2026, 8, 1, 11, 59).getTime() + 40_000), loggedByName: 'Mia Kid' }], { perDay: null }, now, LOCAL);
+    assert.equal(feedingCountLabel(once), 'Fed once today');
+    assert.equal(feedingFactLine(once, now, LOCAL), 'Fed once today, just now by Mia Kid');
+    assert.equal(feedingSummaryLine(once, now, LOCAL), 'Fed once today, just now by Mia Kid');
+    const twice = feedingStatus([{ date: at(2026, 8, 1, 9) }, { date: at(2026, 8, 1, 10), loggedByName: 'Sam' }], { perDay: null }, now, LOCAL);
+    assert.equal(feedingFactLine(twice, now, LOCAL), 'Fed 2 times today, last 2 h ago by Sam');
+    const yesterday = feedingStatus([{ date: at(2026, 7, 31, 18), loggedByName: 'Alex' }], { perDay: null }, now, LOCAL);
+    assert.equal(feedingCountLabel(yesterday), 'Not fed today');
+    assert.equal(feedingFactLine(yesterday, now, LOCAL), 'Last fed yesterday by Alex');
+    const goal = feedingStatus(logs, { perDay: 2 }, now, LOCAL);
+    assert.equal(feedingFactLine(goal, now, LOCAL), 'Fed 4 h ago by Sam');
+    assert.equal(feedingSummaryLine(goal, now, LOCAL), 'Fed 4 h ago by Sam · 1 of 2 today');
+    assert.equal(feedingFactLine(feedingStatus([], { perDay: 2 }, now, LOCAL), now, LOCAL), 'No feedings logged yet');
   });
 
   it('formats relative times', () => {

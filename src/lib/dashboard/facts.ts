@@ -11,7 +11,7 @@ import { collapseMissedRecurring } from '../chores/list';
 import { isAssignedTo, resolveAssigneeUid, type AssigneePerson } from '../../../functions/src/shared/assignee';
 import { daysUntilExpiry } from '../shopping/pantry';
 import { isUsedUpPantryDoc } from '../shopping/pantry-batches';
-import { feedingCountLabel, feedingHeadline, knownFoodType, type FeedingEntry } from '../pets/care';
+import { feedingCountLabel, feedingFactLine, feedingHeadline, knownFoodType, type FeedingEntry } from '../pets/care';
 import { feedTarget, mealCountLabel, mealHeadline, mealStatus, needsMeal } from '../pets/meal-plan';
 import { knownFromLogs, type KnownFeedings } from '../pets/feed-decision';
 import type { FoodType, PetProfile, PortionUnit } from '../pets/types';
@@ -265,10 +265,18 @@ export type PetState = {
   slots?: boolean;
   /** The meal-slot status line ("Dinner due 6:00 pm", "Next: dinner at 6:00 pm"); absent without slots. */
   mealLine?: string;
-  /** "1 of 2 today", "Not fed today" (Pets' `feedingCountLabel`), or the unavailable line. */
+  /** "1 of 2 today", "Fed once today", "Not fed today" (Pets' `feedingCountLabel`), or the unavailable line. */
   countLabel: string;
   /** "Fed 2 h ago by Sam", "No feedings logged yet" (Pets' `feedingHeadline`), or the unavailable line. */
   headline: string;
+  /**
+   * A pet with neither meal times nor a daily goal: one line with today's
+   * feedings and who logged the latest ("Fed once today, just now by Sam",
+   * "Last fed yesterday by Sam"; Pets' `feedingFactLine`), for rows that would
+   * otherwise join the count and the headline ("Fed once today · Fed just now",
+   * PE3-3). Absent otherwise.
+   */
+  factLine?: string;
   /** Set when the feeding history is stale (kept while reconnecting, or cached offline): "Reconnecting…", "Updated 9:41". */
   feedingHint?: string;
   /** The one-tap feeding's request; absent when the feeding history could not be read. */
@@ -761,6 +769,7 @@ export function computePetFacts(pets: RawDoc[], feedings: Record<string, Feeding
         countLabel: meal.kind === 'slots' ? mealCountLabel(meal) : feedingCountLabel(meal.status),
         headline: last ? feedingHeadline({ fedToday: 0, perDay: null, progress: 0, complete: false, last }, now, timeZone) : 'No feedings logged yet',
         ...(meal.kind === 'slots' ? { mealLine: mealHeadline(meal) } : {}),
+        ...(meal.kind === 'legacy' && !meal.status.perDay ? { factLine: feedingFactLine(meal.status, now, timeZone) } : {}),
         feed,
       };
     });

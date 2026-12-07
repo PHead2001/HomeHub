@@ -320,13 +320,48 @@ export function feedingHeadline(status: FeedingStatus, now: Date, timeZone?: str
 }
 
 /**
- * "1 of 2 today" / "2 today" / "Not fed today"; on a non-daily schedule an unfed
- * day reads "No feeding planned daily" (PE-18b: an off-day is not a missed meal).
+ * "1 of 2 today" against a daily goal; without one, the feedings recorded
+ * today ("Fed once today", "Fed 3 times today", PE3-3) so a count is never
+ * mistaken for a goal; "Not fed today" when none. On a non-daily schedule an
+ * unfed day reads "No feeding planned daily" (PE-18b: an off-day is not a
+ * missed meal).
  */
 export function feedingCountLabel(status: FeedingStatus): string {
   if (status.perDay) return `${status.fedToday} of ${status.perDay} today`;
-  if (status.fedToday > 0) return `${status.fedToday} today`;
+  if (status.fedToday > 0) return timesFedToday(status.fedToday);
   return status.nonDaily ? 'No feeding planned daily' : 'Not fed today';
+}
+
+/** "Fed once today" / "Fed 3 times today": feedings recorded today, with no goal implied (PE3-3). */
+export function timesFedToday(count: number): string {
+  return count === 1 ? 'Fed once today' : `Fed ${count} times today`;
+}
+
+/**
+ * The supporting fact under a pet's state (PE3-1, PE3-3): never the state
+ * again. With feedings today and no daily goal it says how many and who logged
+ * the latest ("Fed once today, just now by Sam"); with a goal, who fed last
+ * ("Fed 2 h ago by Sam"; the count is shown beside it); with none today, when
+ * the pet last ate ("Last fed yesterday by Sam"), or "No feedings logged yet".
+ */
+export function feedingFactLine(status: FeedingStatus, now: Date, timeZone?: string | null): string {
+  if (!status.last) return 'No feedings logged yet';
+  const ago = formatAgo(status.last.date, now, timeZone);
+  const by = status.last.by ? ` by ${status.last.by}` : '';
+  if (status.fedToday === 0) return `Last fed ${ago}${by}`;
+  if (status.perDay) return `Fed ${ago}${by}`;
+  return status.fedToday === 1 ? `Fed once today, ${ago}${by}` : `Fed ${status.fedToday} times today, last ${ago}${by}`;
+}
+
+/**
+ * One line for a pet without meal times where a single line carries both the
+ * count and who fed (the tablet's pet row, the F picker): "Fed 2 h ago by Sam ·
+ * 1 of 2 today" with a goal, else the fact line alone (it already holds the
+ * count), so nothing reads twice ("Fed once today · Fed just now", PE3-3).
+ */
+export function feedingSummaryLine(status: FeedingStatus, now: Date, timeZone?: string | null): string {
+  const fact = feedingFactLine(status, now, timeZone);
+  return status.perDay && status.last ? `${fact} · ${feedingCountLabel(status)}` : fact;
 }
 
 /* ------------------------------------------------------------------------- */

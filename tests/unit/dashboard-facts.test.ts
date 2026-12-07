@@ -244,6 +244,12 @@ describe('shopping, pantry, maintenance and pets', () => {
       ['Rex', false, '0 of 1 today'],
     ]);
     assert.equal(facts.pets[0].headline, 'Fed 2 h ago by Sam');
+    // With a daily goal the rows join the count and the headline; no fact line.
+    assert.equal(facts.pets[0].factLine, undefined);
+    // PE3-3: without a daily goal the count is the times fed, and one fact line carries it with who fed.
+    const nemo = computePetFacts([{ id: 'nemo', name: 'Nemo', type: 'Fish', foodSchedule: 'a pinch of flakes' }], { nemo: [{ date: now, loggedByName: 'Mia Kid' }] }, now).pets[0];
+    assert.equal(nemo.countLabel, 'Fed once today');
+    assert.equal(nemo.factLine, 'Fed once today, just now by Mia Kid');
     // D-P3 / PE-31: without confirmed meal times nothing is "waiting to be fed" (no guess shown as a need).
     assert.deepEqual(facts.pets.map((pet) => pet.needsMeal), [false, false, false]);
     assert.equal(facts.hungry, 0);
