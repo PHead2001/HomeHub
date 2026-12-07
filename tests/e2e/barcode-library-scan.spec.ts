@@ -348,18 +348,32 @@ test.describe('barcode library: save from a scan and scan to tick', () => {
   test('a scan waiting in one tab leaves its "Waiting to sync" line once another tab sends it (EH-23)', async ({ page, context }, testInfo) => {
     desktopOnly(testInfo);
     await library.doc(UNKNOWN).set({ name: 'E2E Two Tabs', imageUrl: '', createdAt: fixedNow.toISOString(), createdByUid: ownerUid });
-    // This tab cannot reach the server: its scan waits on the device (shared IndexedDB).
+    // This tab is offline (the browser says so, and its server calls could not get through
+    // anyway): it never sends, so its scan waits on the device (shared IndexedDB) unsent. Not
+    // a failed send instead: the pinned clock is shared by every tab of the context and does
+    // not move, so a failed send's 5 s backoff would never end in the other tab either.
     await page.route((url) => url.pathname === '/shopping', async (route) => {
       if (route.request().method() === 'POST') await route.abort('failed');
       else await route.continue();
     });
     await open(page, `/shopping?list=${LIST_ID}`, 'Shopping Center');
+    await page.evaluate(() => Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false }));
     await scanIntoAddItem(page, UNKNOWN);
     await expect(page.getByTestId('waiting-scans')).toContainText('E2E Two Tabs', { timeout: 15_000 });
-    // Another tab (later, past the retry's backoff) can reach the server and sends it.
+    const waitingHere = () => page.evaluate(() => new Promise<Array<{ attempts: number }>>((resolve, reject) => {
+      const request = indexedDB.open('homehub-personal');
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const all = db.transaction('queue').objectStore('queue').getAll();
+        all.onsuccess = () => { db.close(); resolve(all.result as Array<{ attempts: number }>); };
+        all.onerror = () => { db.close(); reject(all.error); };
+      };
+    }));
+    expect((await waitingHere()).map((entry) => entry.attempts)).toEqual([0]);
+    // Another tab, online, sends it when it opens.
     const other = await context.newPage();
     try {
-      await other.clock.setFixedTime(new Date(fixedNow.getTime() + 10 * 60_000));
       await other.goto(`/shopping?list=${LIST_ID}`);
       await expect.poll(async () => (await listRef.collection('items').where('name', '==', 'E2E Two Tabs').get()).size, { timeout: 20_000 }).toBe(1);
       await expect(other.getByTestId('waiting-scans')).toHaveCount(0);
