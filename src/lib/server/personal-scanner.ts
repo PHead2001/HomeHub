@@ -94,13 +94,17 @@ export type PersonalAddIntent = { listId: unknown; entries: unknown } & AddExtra
  * `shopping.add` for a person: entries onto one list (`addShoppingItemsAs`, with the
  * default same-name merge and the optional `mergeInto` / `forceNew` choices), the person as
  * `addedByUid`, the scan's barcode, photo and package size on a new item, and `categorize:
- * 'later'` for the caller's own AI categorisation of names nothing knows.
+ * 'later'` for the caller's own AI categorisation of names nothing knows (a live send only: a
+ * queued replay saves them as `fallback`).
  */
 export async function addShoppingItemsForMember(input: PersonalScanRequest & PersonalAddIntent, options: PersonalScanOptions = {}): Promise<AddResult> {
   const { ctx, householdId } = await authorize('shopping.add', input, options);
+  // A queued replay has no caller waiting to sort it (as an offline typed add): a name nothing
+  // knows is saved under Other as `fallback`, never left `pending`.
+  const replay = input.queued !== undefined && input.queued !== null;
   return plain(await addShoppingItemsAs(adminDb, householdId, {
     listId: input.listId, entries: input.entries, barcode: input.barcode, imageUrl: input.imageUrl,
-    selectedCategory: input.selectedCategory, categorize: input.categorize,
+    selectedCategory: input.selectedCategory, categorize: replay && input.categorize === 'later' ? undefined : input.categorize,
   }, ctx));
 }
 

@@ -61,9 +61,11 @@ export type QueuedScannerIntent = {
   sendState: QueueSendState;
   lastError: PersonalScanRefusal | null;
   nextAttemptAt: number | null;
+  /** Sends the server answered with `failed` (see `MAX_ANSWERED_FAILURES`). */
+  answeredFailures?: number;
 };
 
-export const SEND_FIELDS = ['attempts', 'sendState', 'lastError', 'nextAttemptAt'] as const;
+export const SEND_FIELDS = ['attempts', 'sendState', 'lastError', 'nextAttemptAt', 'answeredFailures'] as const;
 type SendFields = Pick<QueuedScannerIntent, typeof SEND_FIELDS[number]>;
 
 export const RETRY_BASE_MS = 5_000;
@@ -74,6 +76,12 @@ export const RETRY_CAP_MS = 5 * 60_000;
  * which gives a queued Undo of it R1's longer window).
  */
 export const LIVE_SEND_MS = 10_000;
+/**
+ * A server that answered `failed` (an unexpected error) this many times for one entry is not
+ * going to apply it: it is dropped with a notice rather than holding every later scan behind it.
+ * A send without an answer (a thrown call, a timeout) never counts: it may have applied.
+ */
+export const MAX_ANSWERED_FAILURES = 5;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -257,14 +265,17 @@ export async function syncScannerQueue(deps: {
       const inflight = withSendFields(stored, { attempts: stored.attempts + 1, sendState: 'inflight' });
       await deps.store.put(inflight);
       let result: SendResult;
+      let answered = true;
       try {
         result = await deps.send(inflight, { queued: sendsAsQueued(inflight, deps.now()) });
       } catch {
         // No answer: it may or may not have reached the server.
         result = { ok: false, code: 'failed' };
+        answered = false;
       }
       report.sent += 1;
-      const outcome = classifySyncResult(result);
+      const failures = answered && !result.ok && result.code === 'failed' ? (inflight.answeredFailures ?? 0) + 1 : inflight.answeredFailures ?? 0;
+      const outcome = failures >= MAX_ANSWERED_FAILURES ? 'drop' : classifySyncResult(result);
       report.results.set(inflight.opId, { entry: inflight, outcome, result });
       if (outcome === 'delete') {
         await deps.store.delete(inflight.opId);
@@ -273,6 +284,7 @@ export async function syncScannerQueue(deps: {
         report.dropped.push({ entry: inflight, code: (result as { code: PersonalScanRefusal }).code });
       } else {
         await deps.store.put(withSendFields(inflight, {
+          answeredFailures: failures,
           sendState: 'uncertain',
           lastError: (result as { code: PersonalScanRefusal }).code,
           nextAttemptAt: outcome === 'halt' ? null : deps.now() + retryDelay(inflight.attempts),

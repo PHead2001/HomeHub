@@ -3,6 +3,8 @@ import { describe, test } from 'node:test';
 import { memoryStore, withNamedLock } from '../../src/lib/devices/device-store';
 import {
   LIVE_SEND_MS,
+  MAX_ANSWERED_FAILURES,
+  RETRY_CAP_MS,
   belongsToSession,
   classifySyncResult,
   createScannerIntent,
@@ -227,6 +229,25 @@ describe('personal scanner queue: sync', () => {
     await store.put(withSendFields(add(1), { attempts: 1, sendState: 'uncertain', lastError: 'failed', nextAttemptAt: T0.getTime() + 60 * 60_000 }));
     await syncScannerQueue({ store, send: server.send, session: SAM, now: () => T0.getTime(), lock });
     assert.equal(server.sent.length, 1);
+  });
+
+  test('a server that keeps answering "failed" drops the entry after five answers; sends without an answer never count', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    await enqueueIntent(store, add(1), lock);
+    let clock = T0.getTime();
+    const thrown = async () => { throw new Error('no answer'); };
+    for (let round = 0; round < 7; round += 1) {
+      clock += RETRY_CAP_MS + 1;
+      await syncScannerQueue({ store, send: thrown, session: SAM, now: () => clock, lock });
+    }
+    assert.equal((await store.get(uuid(1)))?.answeredFailures ?? 0, 0);
+    let report;
+    for (let round = 0; round < MAX_ANSWERED_FAILURES; round += 1) {
+      clock += RETRY_CAP_MS + 1;
+      report = await syncScannerQueue({ store, send: async () => ({ ok: false, code: 'failed' }), session: SAM, now: () => clock, lock });
+    }
+    assert.equal((await store.all()).length, 0);
+    assert.deepEqual(report?.dropped.map(({ code }) => code), ['failed']);
   });
 
   test('a refused sign-in halts sync and keeps the entry for a fresh sign-in', async () => {

@@ -80,7 +80,7 @@ const ACTIONS: Record<ScannerCapability, (input: never) => Promise<ActionResult>
 const send = async (entry: QueuedScannerIntent, options: { queued: boolean }): Promise<SendResult> => {
   const user = auth.currentUser;
   // Signed out or another account meanwhile: no answer (it waits; signing out removes it).
-  if (!user || user.uid !== entry.uid) return { ok: false, code: 'failed' };
+  if (!user || user.uid !== entry.uid) throw new Error('scanner-session-changed');
   // A list this device created moments ago ("Groceries" made by the station offline) must
   // reach the server before an addition to it, or the server answers `gone`: wait for this
   // device's own Firestore writes first, for a few seconds at most.
@@ -122,17 +122,30 @@ const settleOwnWrites = async () => {
   }
 };
 
-/** Entries a caller on this page is waiting for (their answer goes to the caller, not a late notice). */
-const awaited = new Set<string>();
+/**
+ * Callers on this page waiting for an entry's answer, by record key: whichever sync on this
+ * page sends the entry (the caller's own, or the outbox's) hands the answer to the caller,
+ * not to a late notice.
+ */
+type SentAnswer = SyncReport['results'] extends Map<string, infer R> ? R : never;
+const waiting = new Map<string, (sent: SentAnswer | null) => void>();
 let currentSession: ScannerSession | null = null;
 
 const reportLate = (report: SyncReport) => {
   const notices: string[] = [];
-  const lateDrops = report.dropped.filter(({ entry }) => !awaited.has(entry.opId));
+  const handed = new Set<string>();
+  for (const [key, sent] of report.results) {
+    const resolve = waiting.get(key);
+    if (!resolve || sent.outcome === 'retry' || sent.outcome === 'halt') continue;
+    waiting.delete(key);
+    handed.add(key);
+    resolve(sent);
+  }
+  const lateDrops = report.dropped.filter(({ entry }) => !handed.has(entry.opId));
   const dropNotice = scannerDropNotice(lateDrops);
   if (dropNotice) notices.push(dropNotice);
   for (const [key, { entry, result }] of report.results) {
-    if (awaited.has(key) || !result.ok) continue;
+    if (handed.has(key) || !result.ok) continue;
     const notice = lateAnswerNotice(entry, result.data);
     if (notice) notices.push(notice);
   }
@@ -172,28 +185,36 @@ export type ScannerAnswer<T> =
  */
 export const LIVE_ANSWER_WAIT_MS = 6_000;
 
-const withinAnswerWait = async (sync: Promise<SyncReport | null>): Promise<SyncReport | null> => {
+/**
+ * Sends the queue and waits for `key`'s answer, from this sync or any other on this page, at
+ * most `LIVE_ANSWER_WAIT_MS`; null when none came (it is stored and still sent; a later
+ * answer is a late one).
+ */
+const answerOf = async (key: string, session: ScannerSession): Promise<SentAnswer | null> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const answer = new Promise<SentAnswer | null>((resolve) => {
+    waiting.set(key, resolve);
+    timer = setTimeout(() => {
+      waiting.delete(key);
+      resolve(null);
+    }, LIVE_ANSWER_WAIT_MS);
+  });
+  // Syncs on this page run one at a time: once this one is done, an entry it did not answer
+  // for (offline, a backoff, an outage ahead of it) has no answer coming now.
+  void syncScannerIntents(session).then(() => {
+    const resolve = waiting.get(key);
+    if (!resolve) return;
+    waiting.delete(key);
+    resolve(null);
+  });
   try {
-    return await Promise.race([sync, new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), LIVE_ANSWER_WAIT_MS); })]);
+    return await answer;
   } finally {
     if (timer) clearTimeout(timer);
   }
 };
 
-/** Waits for this page's sync to answer for `key`, at most `LIVE_ANSWER_WAIT_MS`; afterwards its answer is a late one. */
-const answerOf = async (key: string, session: ScannerSession): Promise<SyncReport | null> => {
-  awaited.add(key);
-  const sync = syncScannerIntents(session);
-  // Past the wait the answer is reported like any queued entry's.
-  void sync.finally(() => awaited.delete(key));
-  const report = await withinAnswerWait(sync);
-  if (!report) awaited.delete(key);
-  return report;
-};
-
-const answerFrom = <T,>(opId: string, key: string, report: SyncReport | null): ScannerAnswer<T> => {
-  const sent = report?.results.get(key);
+const answerFrom = <T,>(opId: string, sent: SentAnswer | null): ScannerAnswer<T> => {
   if (!sent) return { state: 'queued', opId };
   if (sent.outcome === 'delete') {
     return sent.result.ok ? { state: 'saved', data: sent.result.data as T, opId } : { state: 'refused', code: 'already_undone', opId };
@@ -222,7 +243,7 @@ export async function runScannerIntent<T>(input: {
   }, new Date());
   await enqueueIntent(queueStore(), entry, lock);
   emitChange();
-  return answerFrom<T>(entry.serverOpId, entry.opId, await answerOf(entry.opId, input.session));
+  return answerFrom<T>(entry.serverOpId, await answerOf(entry.opId, input.session));
 }
 
 export type UndoAnswer =
@@ -243,7 +264,7 @@ export async function undoScannerIntent(input: { session: ScannerSession; capabi
   }, new Date());
   await enqueueIntent(queueStore(), entry, lock);
   emitChange();
-  return answerFrom(entry.serverOpId, entry.opId, await answerOf(entry.opId, input.session));
+  return answerFrom(entry.serverOpId, await answerOf(entry.opId, input.session));
 }
 
 export { forgetScannerIntents, onScannerQueueChange } from './personal-store';

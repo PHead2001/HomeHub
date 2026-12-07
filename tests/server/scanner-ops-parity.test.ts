@@ -513,6 +513,13 @@ describe('personal path only', () => {
     assert.equal((await ref.get()).exists, true);
   });
 
+  test('categorize later on a queued replay: nobody waits to sort it, so an unknown name is fallback, not pending', async () => {
+    const result = await addShoppingItemsForMember({ ...personalRequest(sam, opId()), listId: LIST, entries: [{ name: 'Doenjang', quantity: 1 }], categorize: 'later', queued: { createdAt: at.toISOString() } }, personalOptions());
+    assert.ok(result.status === 'added' && result.items[0].created);
+    assert.equal('pendingCategory' in result.items[0], false);
+    assert.equal((await item(result.items[0].itemId).get()).get('categorySource'), 'fallback');
+  });
+
   test('personal and tablet ledgers never answer for each other: the same opId on both applies on each', async () => {
     await seedBatch('beans');
     const op = opId();

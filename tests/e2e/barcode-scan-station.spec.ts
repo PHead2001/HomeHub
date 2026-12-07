@@ -80,6 +80,27 @@ test.describe('kitchen scan station', () => {
     await expect(page.getByText(`Which list for ${NAME}?`)).toHaveCount(0);
   });
 
+  test('Undo of a Restock and of a Used up is the server\'s, by the scan\'s opId (EH-23)', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await page.clock.setFixedTime(fixedNow);
+    await page.goto('/library/scan?mode=restock');
+    await expect(page.getByRole('heading', { name: 'Kitchen scan station' })).toBeVisible();
+    await scan(page, CODE);
+    await expect.poll(batches, { timeout: 10_000 }).toEqual([1]);
+    await scan(page, CODE);
+    await expect.poll(batches, { timeout: 10_000 }).toEqual([2]);
+    await expect(page.getByTestId('scan-station-line')).toContainText(`One more ${NAME} in the pantry.`);
+    // Undo the second Restock: the server puts the batch back to the count before it.
+    await page.getByRole('button', { name: 'Undo', exact: true }).last().click();
+    await expect.poll(batches, { timeout: 10_000 }).toEqual([1]);
+
+    await page.getByRole('radio', { name: 'Used up' }).click();
+    await scan(page, CODE);
+    await expect.poll(batches, { timeout: 10_000 }).toEqual([0]);
+    await page.getByRole('button', { name: 'Undo', exact: true }).last().click();
+    await expect.poll(batches, { timeout: 10_000 }).toEqual([1]);
+  });
+
   test('an unknown code says so and offers Save to library; nothing changes', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
     await library.doc(CODE).delete();
