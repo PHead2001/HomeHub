@@ -15,4 +15,6 @@ test('useListScanCard keeps repeats per product and scopes the photo to its card
   assert.equal((source.match(/await cardPhoto\.forCard\(photoCard\)/g) ?? []).length, 2);
   // A repeat typed while the action gets ready goes with it.
   assert.equal((source.match(/withLaterRepeats\(draft, cardRepeats\.current - repeatsAtTap\)/g) ?? []).length, 2);
+  // Closing the scanner mid-action never lets the old action close a card opened after it.
+  assert.equal((source.match(/if \(started === generation\.current\) closeCard\(\);/g) ?? []).length, 2);
 });

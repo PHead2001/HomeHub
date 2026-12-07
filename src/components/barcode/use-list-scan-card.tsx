@@ -280,6 +280,8 @@ export function useListScanCard(options: ListScanCardOptions): {
     if (!card || !session) return;
     const { draft } = card;
     const repeatsAtTap = cardRepeats.current;
+    // The scanner this card is on (closing it mid-action resets the hook; a card opened after that is not this one).
+    const started = generation.current;
     setCardBusy(true);
     let closed = false;
     const photoCard = cardPhoto.current();
@@ -288,7 +290,8 @@ export function useListScanCard(options: ListScanCardOptions): {
       const photo = await uploadedPhoto(draft, await cardPhoto.forCard(photoCard));
       const input = putInput(withLaterRepeats(draft, cardRepeats.current - repeatsAtTap), localDay(new Date(), safeTimeZone(timeZone ?? undefined)), photo);
       sendCorrection(draft);
-      closeCard();
+      // The action still goes (it was tapped); only a card still on this scanner is closed.
+      if (started === generation.current) closeCard();
       closed = true;
       const name = input.name;
       setLine(`Putting ${name} in the pantry…`);
@@ -322,6 +325,8 @@ export function useListScanCard(options: ListScanCardOptions): {
     if (!card || !session || !list || !householdId) return;
     const { draft } = card;
     const repeatsAtTap = cardRepeats.current;
+    // The scanner this card is on (closing it mid-action resets the hook; a card opened after that is not this one).
+    const started = generation.current;
     setCardBusy(true);
     let closed = false;
     const photoCard = cardPhoto.current();
@@ -329,7 +334,8 @@ export function useListScanCard(options: ListScanCardOptions): {
       const photo = await uploadedPhoto(draft, await cardPhoto.forCard(photoCard));
       const input = withAcceptedPhoto(withLateSort(listInput(withLaterRepeats(draft, cardRepeats.current - repeatsAtTap), list.id, listMatch(draft, candidates), choice, photo), !isBrowserOffline()), householdId);
       sendCorrection(draft);
-      closeCard();
+      // The action still goes (it was tapped); only a card still on this scanner is closed.
+      if (started === generation.current) closeCard();
       closed = true;
       const name = input.name;
       setLine(`Adding ${name} to ${list.name}…`);
