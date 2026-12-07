@@ -88,7 +88,10 @@ test.describe('notifications (audit section 7)', () => {
     await page.clock.setFixedTime(fixedNow);
     await page.goto('/notifications');
     const filters = page.getByTestId('notification-filters');
-    await expect(filters.getByRole('button', { name: 'All', exact: true })).toBeVisible();
+    // The category chips appear once the member's permissions have loaded; Automation is
+    // the last one, the chip the audit saw cut off.
+    const last = filters.getByRole('button', { name: 'Automation', exact: true });
+    await expect(last).toBeVisible();
     const box = (await filters.boundingBox())!;
     const chips = filters.getByRole('button');
     const count = await chips.count();
@@ -100,7 +103,7 @@ test.describe('notifications (audit section 7)', () => {
       expect(chip.x + chip.width).toBeLessThanOrEqual(box.x + box.width + 1);
     }
     expect(await filters.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
-    await expect(filters.getByRole('button', { name: 'Automation', exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(last).toBeInViewport({ ratio: 1 });
   });
 
   test('NO3-3: a card does not repeat its title as a footer tag', async ({ page }, testInfo) => {
@@ -126,7 +129,11 @@ test.describe('notifications (audit section 7)', () => {
     await expect(panel).toBeVisible();
     await expect(panel.getByRole('heading', { name: 'Notifications' })).toBeVisible();
     const box = (await panel.boundingBox())!;
-    expect(box.width).toBeGreaterThanOrEqual(389);
+    // The whole layout width: the page keeps a stable scrollbar gutter (globals.css), which
+    // desktop Chromium draws 15 px wide; phones' overlay scrollbars take no width.
+    const layoutWidth = await page.evaluate(() => document.documentElement.clientWidth);
+    expect(box.x).toBeLessThanOrEqual(1);
+    expect(box.width).toBeGreaterThanOrEqual(layoutWidth - 1);
     expect(box.height).toBeGreaterThanOrEqual(800);
     // Every group heading has its first item on screen; nothing ends at a bare heading.
     await expect(panel.getByRole('link', { name: new RegExp(title) })).toBeInViewport();
