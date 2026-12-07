@@ -75,7 +75,9 @@ describe('package text: what one purchase holds', () => {
 
   test('missing and odd text is unknown (null), never guessed', () => {
     for (const value of [undefined, null, '', '   ', 42, '1 bushel', 'abc', 'family size', '6 x', 'x 330 ml', '0 g', '-5 g', '0 x 330 ml',
-      '6 x 330', '99999 x 330 ml', '1 gal 2 gal', 'about', '1/2 gal']) {
+      '6 x 330', '99999 x 330 ml', '1 gal 2 gal', 'about', '1/2 gal',
+      // A separator before exactly three digits: a thousand (US "1,000 g", EU "1.000 ml") or not? Never read as 1.
+      '1,000 g', '1.000 ml', '2 x 1,000 ml', '1,000.5 g']) {
       assert.equal(parsePackageText(value), null, String(value));
     }
   });
@@ -145,6 +147,20 @@ describe('aisle and shelf from Open Food Facts categories', () => {
     assert.equal(defaultAisleForTags(['en:pastas', 'en:cereals-and-potatoes']), 'Pantry');
     assert.equal(defaultAisleForTags(['EN:DAIRIES']), 'Dairy');
   });
+  test('real Open Food Facts answers (tags as the public API returned them, December 2026)', () => {
+    const cola = ['en:beverages-and-beverages-preparations', 'en:beverages', 'en:non-alcoholic-beverages', 'en:soft-drinks', 'en:carbonated-drinks', 'en:flavoured-soft-drinks', 'en:sodas', 'en:colas', 'en:caffeinated-colas', 'pt:bebidas cafeína'];
+    const nutella = ['en:breakfasts', 'en:desserts', 'en:spreads', 'en:sweet-spreads', 'fr:pates-a-tartiner', 'en:chocolate-spreads', 'en:hazelnut-spreads', 'en:cocoa-and-hazelnuts-spreads', 'en:confectionary-based-spreads'];
+    const soup = ['en:canned-foods', 'en:meals', 'en:soups', 'en:canned-meals', 'en:canned-soups'];
+    const pizza = ['en:frozen-foods', 'en:meals', 'en:pizzas-pies-and-quiches', 'en:pizzas', 'en:frozen-pizzas-and-pies', 'en:vegetarian-pizzas', 'en:cheese-pizzas', 'en:frozen-pizzas'];
+    const peaches = ['en:plant-based-foods-and-beverages', 'en:plant-based-foods', 'en:fruit-based-foods-and-beverages', 'en:fruits-and-vegetables-based-foods', 'en:canned-foods', 'en:fruit-based-foods', 'en:canned-plant-based-foods', 'en:canned-fruits'];
+    assert.deepEqual([cola, nutella, soup, pizza, peaches].map(defaultAisleForTags), ['Drinks', 'Pantry', 'Pantry', 'Frozen', 'Pantry']);
+    assert.deepEqual([cola, nutella, soup, pizza, peaches].map((tags) => shelfForTags(tags)), ['Pantry', 'Pantry', 'Pantry', 'Freezer', 'Pantry']);
+    assert.deepEqual(parsePackageText('400 g e'), { count: 1, size: size(400, 'g'), containerUnit: null });
+    assert.deepEqual(parsePackageText('18.5 oz.'), { count: 1, size: size(18.5, 'oz'), containerUnit: null });
+    assert.equal(displayName('Nutella', 'Ferrero, Nutella', '400 g e'), 'Nutella');
+    assert.equal(displayName('Ristorante Pizza Mozzarella', 'Dr. Oetker', '335 g'), 'Ristorante Pizza Mozzarella');
+  });
+
   test('no or unknown categories: no aisle', () => {
     assert.equal(defaultAisleForTags([]), null);
     assert.equal(defaultAisleForTags(undefined), null);
@@ -177,15 +193,15 @@ describe('the card', () => {
   test('from Open Food Facts: every field pre-set, the aisle in the household\'s spelling', () => {
     assert.deepEqual(buildProductCard({ barcode: '0742365006040', openFoodFacts: milk, householdAisles: aisles }), {
       barcode: '0742365006040', source: 'openfoodfacts', name: 'Whole Milk', fullName: 'Horizon Organic Whole Milk, 1 gal',
-      brand: 'Horizon Organic', package: { count: 1, size: size(128, 'fl oz'), containerUnit: null }, packageText: '1 gal',
-      aisle: 'dairy', shelf: 'Fridge', photo: 'https://images.openfoodfacts.org/milk.jpg', allergens: ['milk'], nutriScore: 'b', unknown: [],
+      brand: 'Horizon Organic', variant: null, package: { count: 1, size: size(128, 'fl oz'), containerUnit: null }, packageText: '1 gal',
+      aisle: 'dairy', shelf: 'Fridge', photo: 'https://images.openfoodfacts.org/milk.jpg', allergens: ['milk'], nutriScore: 'b', unknown: ['variant'],
     });
   });
 
   test('a library product the household edited wins over the lookup, field by field', () => {
     const card = buildProductCard({
       barcode: '0742365006040',
-      library: { name: 'Our milk', imageUrl: '', nutriScore: 'a', category: 'Drinks', location: 'Pantry' },
+      library: { name: 'Our milk', variant: 'Whole', imageUrl: '', nutriScore: 'a', category: 'Drinks', location: 'Pantry' },
       openFoodFacts: milk,
       householdAisles: aisles,
     });
@@ -193,6 +209,7 @@ describe('the card', () => {
     assert.equal(card.name, 'Our milk');
     assert.equal(card.fullName, 'Our milk');
     assert.equal(card.nutriScore, 'a');
+    assert.equal(card.variant, 'Whole');
     assert.equal(card.aisle, 'Drinks');
     assert.equal(card.shelf, 'Pantry');
     // What the household never set still comes from the lookup.
@@ -205,18 +222,18 @@ describe('the card', () => {
   test('a library product alone: its name as saved; the rest unknown, nothing invented', () => {
     const card = buildProductCard({ barcode: '4006381333931', library: { name: 'Stabilo pens 6 pack', imageUrl: 'https://x/p.jpg' }, householdAisles: aisles });
     assert.deepEqual(card, {
-      barcode: '4006381333931', source: 'library', name: 'Stabilo pens 6 pack', fullName: 'Stabilo pens 6 pack', brand: null,
+      barcode: '4006381333931', source: 'library', name: 'Stabilo pens 6 pack', fullName: 'Stabilo pens 6 pack', brand: null, variant: null,
       package: null, packageText: null, aisle: null, shelf: null, photo: 'https://x/p.jpg', allergens: null, nutriScore: null,
-      unknown: ['brand', 'package', 'aisle', 'shelf', 'allergens', 'nutriScore'],
+      unknown: ['brand', 'variant', 'package', 'aisle', 'shelf', 'allergens', 'nutriScore'],
     });
   });
 
   test('nothing known: an empty, editable card (no name, no expiry, no guesses)', () => {
     const card = buildProductCard({ barcode: '0000000000017', householdAisles: aisles });
     assert.deepEqual(card, {
-      barcode: '0000000000017', source: 'unknown', name: '', fullName: null, brand: null, package: null, packageText: null,
+      barcode: '0000000000017', source: 'unknown', name: '', fullName: null, brand: null, variant: null, package: null, packageText: null,
       aisle: null, shelf: null, photo: null, allergens: null, nutriScore: null,
-      unknown: ['name', 'brand', 'package', 'aisle', 'shelf', 'photo', 'allergens', 'nutriScore'],
+      unknown: ['name', 'brand', 'variant', 'package', 'aisle', 'shelf', 'photo', 'allergens', 'nutriScore'],
     });
     assert.ok(!('expiryDate' in card));
     // An Open Food Facts answer without a name is no product.

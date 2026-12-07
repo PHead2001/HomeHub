@@ -38,7 +38,7 @@ export type PackageInfo = {
   containerUnit: CountUnit | null;
 };
 
-export type ProductCardField = 'name' | 'brand' | 'package' | 'aisle' | 'shelf' | 'photo' | 'allergens' | 'nutriScore';
+export type ProductCardField = 'name' | 'brand' | 'variant' | 'package' | 'aisle' | 'shelf' | 'photo' | 'allergens' | 'nutriScore';
 
 export type ProductCardPrefill = {
   barcode: string;
@@ -48,6 +48,11 @@ export type ProductCardPrefill = {
   /** The name as the source gave it (variants and all), or null. */
   fullName: string | null;
   brand: string | null;
+  /**
+   * The product variant ("Zero Sugar", "2%") as the household saved it, or null. Never guessed from
+   * Open Food Facts' name: there the variant stays in `name` and `fullName`.
+   */
+  variant: string | null;
   /** What one purchase holds, or null when unknown. */
   package: PackageInfo | null;
   /** The package text as given ("6 x 330 ml"), kept for the person to check, or null. */
@@ -74,6 +79,7 @@ export type CardLibraryProduct = {
   allergens?: unknown;
   nutriScore?: unknown;
   brand?: unknown;
+  variant?: unknown;
   packageText?: unknown;
   category?: unknown;
   location?: unknown;
@@ -200,6 +206,9 @@ const PACK_PHRASE = /(?:\b(\d{1,4})\s*-?\s*(?:pack|pk|packs|count pack)\b|\bpack
  */
 export function parsePackageText(raw: unknown): PackageInfo | null {
   if (typeof raw !== 'string') return null;
+  // "1,000 g" (US) and "1.000 ml" (EU) are a thousand; "1,5 l" is one and a half. A separator
+  // before exactly three digits is ambiguous, so the text is not understood rather than read as 1.
+  if (/\d[.,]\d{3}(?!\d)/.test(raw)) return null;
   const full = normalisePackageText(raw.slice(0, 120));
   if (!full) return null;
   // A bracketed alternative ("1 gal (3.78 l)", "4 x 125 g (500 g)"): the main text first, then the brackets.
@@ -390,6 +399,7 @@ export function buildProductCard(input: {
     name,
     fullName,
     brand,
+    variant: text(library?.variant, 80) || null,
     package: pkg,
     packageText,
     aisle,
@@ -401,6 +411,7 @@ export function buildProductCard(input: {
   const unknown: ProductCardField[] = [];
   if (!card.name) unknown.push('name');
   if (!card.brand) unknown.push('brand');
+  if (!card.variant) unknown.push('variant');
   if (!card.package) unknown.push('package');
   if (!card.aisle) unknown.push('aisle');
   if (!card.shelf) unknown.push('shelf');

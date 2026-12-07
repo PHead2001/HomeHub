@@ -4,7 +4,7 @@ import { adminAuth, adminDb } from '../../src/lib/server/firebase-admin';
 import { DeviceActionError } from '../../src/lib/server/device-gate';
 import { removeDevice, updateDeviceSettings } from '../../src/lib/server/device-management';
 import { RATE_BUDGET_COLLECTION } from '../../src/lib/server/rate-budget';
-import { requestOpenFoodFacts, type OpenFoodFactsFetcher } from '../../src/lib/server/barcode-lookup';
+import { lookupBarcodeForHousehold, requestOpenFoodFacts, type OpenFoodFactsFetcher } from '../../src/lib/server/barcode-lookup';
 import { DEVICE_LOOKUP_BUDGETS, deviceLookupBudgets, lookupBarcodeFromTablet, type DeviceLookupOptions } from '../../src/lib/server/device-barcode';
 import { deleteDeviceUsers, personToken, seedHousehold, type Person } from './device-test-helpers';
 import { clock, house, pairTablet, type Tablet } from './device-actor-helpers';
@@ -203,6 +203,24 @@ describe('barcode.lookup: Open Food Facts down', () => {
     assert.equal((await lookup(EAN, { fetchProduct: replying(async () => { throw new TypeError('fetch failed'); }) })).result.unavailableReason, 'error');
     assert.equal((await lookup(EAN, { fetchProduct: replying(async () => { throw Object.assign(new Error('aborted'), { name: 'AbortError' }); }) })).result.unavailableReason, 'timeout');
     assert.equal((await lookup(EAN, { fetchProduct: replying(async () => new Response('', { status: 429 })) })).result.unavailableReason, 'rate_limited');
+  });
+});
+
+describe("the phone's lookup after the move to src/lib/server/barcode-lookup.ts (no options: the default fetcher)", () => {
+  // This suite runs with the emulator-only deterministic fixtures (scripts/e2e/environment.mjs), so
+  // the default fetcher answers from them, never the network. The phone path sends any 6 to 32
+  // digit code out (no check-digit requirement), as before.
+  test('a fixture product (bad check digit, still asked), its size; an outage; an unknown code', async () => {
+    const juice = await lookupBarcodeForHousehold(H, '008500001280');
+    assert.equal(juice.source, 'open_food_facts');
+    assert.equal(juice.productName, 'E2E Family Juice');
+    assert.equal(juice.quantity, 128);
+    assert.equal(juice.unit, 'fl oz');
+    assert.equal(juice.rawQuantity, '128 fl oz');
+    assert.deepEqual(await lookupBarcodeForHousehold(H, '000000000408'), { productName: null, libraryItem: null, source: 'unavailable', unavailableReason: 'timeout' });
+    assert.equal((await lookupBarcodeForHousehold(H, '000000000404')).source, 'none');
+    // No budget is involved on the phone's path.
+    for (const doc of await budgetDocs()) assert.equal(doc.exists, false, doc.id);
   });
 });
 
