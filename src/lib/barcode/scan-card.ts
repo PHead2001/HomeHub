@@ -22,7 +22,7 @@
 import type { CardListInput, CardPutInput, CardRemember, CardShelf, LibraryCorrection } from '@/lib/scanner/card-intents';
 import { matchProducts, type ProductCandidate } from '@/lib/products/matching';
 import { typingLine } from '@/lib/products/suggestion';
-import { packCountOf } from '@/lib/shopping/scan';
+import { MAX_PACKAGE_SIZE, packCountOf } from '@/lib/shopping/scan';
 import { pantryAmount, parsePackageText, type PackageInfo, type ProductCardPrefill, type ProductCardSource } from './product-card';
 
 export const CARD_SHELVES: readonly CardShelf[] = ['Pantry', 'Fridge', 'Freezer'];
@@ -183,8 +183,26 @@ const cleanName = (value: string) => value.replace(/\s+/g, ' ').trim().slice(0, 
 const cleanText = (value: string, max = 80) => value.replace(/\s+/g, ' ').trim().slice(0, max).trim();
 
 /** The card's one problem, or null: only a name is required. */
-export function cardProblem(draft: ScanCardDraft): string | null {
-  return cleanName(draft.name) ? null : 'Give it a name first.';
+/** The most packages one Put in pantry may send (the server's bound for a batch). */
+export const MAX_PUT_PACKAGES = 10_000;
+
+/**
+ * Why the card cannot be sent yet, or null. Checked before the tap is taken, so a value the server
+ * would refuse never closes the card and loses the person's edits:
+ * - a name is required (both actions);
+ * - a package one container of which is above the size a row or batch keeps (`MAX_PACKAGE_SIZE`);
+ * - Put in pantry only: a picked use-by day that is not a real day (Fridge and Freezer; the Pantry
+ *   keeps no expiry), and more than `MAX_PUT_PACKAGES` packages (containers per purchase × How many).
+ */
+export function cardProblem(draft: ScanCardDraft, action: CardAction = 'list'): string | null {
+  if (!cleanName(draft.name)) return 'Give it a name first.';
+  const info = cardPackage(draft);
+  if (info?.size && !(info.size.amount > 0 && info.size.amount <= MAX_PACKAGE_SIZE)) return 'That package size is too big to keep: check the package.';
+  if (action !== 'pantry') return null;
+  if (draft.shelf !== 'Pantry' && draft.expiry.kind === 'date' && !isRealDay(draft.expiry.date)) return 'Pick a real use-by date, or No date.';
+  const packages = info ? info.count * draft.quantity : draft.quantity;
+  if (packages > MAX_PUT_PACKAGES) return `That is more than ${MAX_PUT_PACKAGES.toLocaleString('en-US')} packages at once: check How many and the package.`;
+  return null;
 }
 
 /** The package the text describes, or null when it is empty or not understood. */

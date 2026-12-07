@@ -84,6 +84,25 @@ describe('scan card view-model (SH3-22, SH3-23, BL3-3)', () => {
     assert.equal(cardProblem({ ...unknown, name: '  Tortillas ' }), null);
   });
 
+  test('a value the server would refuse is caught before the tap closes the card', () => {
+    const tin = { ...cardDraft(nobody()), name: 'Tortillas' };
+    // A picked use-by day that is not a real day: only Put in pantry keeps an expiry, and only off the Pantry.
+    const fridge = { ...tin, shelf: 'Fridge' as const, expiry: { kind: 'date' as const, date: '2026-02-30' } };
+    assert.match(cardProblem(fridge, 'pantry') ?? '', /real use-by date/);
+    assert.equal(cardProblem(fridge, 'list'), null);
+    assert.equal(cardProblem({ ...fridge, expiry: { kind: 'date', date: '2026-02-28' } }, 'pantry'), null);
+    // More packages than one batch takes (containers per purchase × How many).
+    const crates = { ...tin, packageText: '1000 x 330 ml', quantity: 11 };
+    assert.match(cardProblem(crates, 'pantry') ?? '', /more than 10,000 packages/);
+    assert.equal(cardProblem(crates, 'list'), null);
+    assert.equal(cardProblem({ ...crates, quantity: 10 }, 'pantry'), null);
+    // One container bigger than a row or batch keeps.
+    assert.match(cardProblem({ ...tin, packageText: '200000 g' }, 'list') ?? '', /too big/);
+    assert.equal(cardProblem({ ...tin, packageText: '100000 g' }, 'pantry'), null);
+    // The name comes first.
+    assert.equal(cardProblem({ ...crates, name: ' ' }, 'pantry'), 'Give it a name first.');
+  });
+
   test('expiry chips only for the Fridge and Freezer; moving to the Pantry drops a chosen expiry', () => {
     assert.deepEqual(expiryChips('Pantry'), []);
     assert.deepEqual(expiryChips('Fridge').map((chip) => chip.label), ['+3 days', '+1 week', '+1 month', 'Choose date', 'No date']);

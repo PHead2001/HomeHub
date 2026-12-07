@@ -302,10 +302,35 @@ test.describe('kitchen scan station', () => {
     await page.route('http://127.0.0.1:9199/**', slowUpload);
     await page.getByTestId('scan-card-pantry').click();
     await expect(card(page)).toBeVisible();
+    // The card is read-only meanwhile: an edit now would be shown and never sent.
+    await expect(page.getByRole('button', { name: 'One more' })).toBeDisabled();
+    await expect(page.getByTestId('scan-card-package')).toBeDisabled();
+    await expect(page.getByTestId('scan-card-shelf-fridge')).toBeDisabled();
+    await expect(page.getByTestId('scan-card-name')).not.toBeEditable();
     await scan(page, UNKNOWN);
     await expect.poll(() => packagesOf(UNKNOWN, UNKNOWN_ID), { timeout: 15_000 }).toEqual([2]);
     await expect(card(page)).toHaveCount(0);
     await page.unroute('http://127.0.0.1:9199/**', slowUpload);
+  });
+
+  test('a card the server would refuse stays open and says what to check (SH3-22)', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await openStation(page, 'restock');
+    await expect(page.getByTestId('scanner-camera-error')).toBeVisible();
+    await scan(page, UNKNOWN);
+    await page.getByTestId('scan-card-name').fill(UNKNOWN_NAME);
+    // 1000 cans a purchase, 11 purchases: more than one batch takes.
+    await page.getByTestId('scan-card-package').fill('1000 x 330 ml');
+    for (let i = 0; i < 10; i += 1) await page.getByRole('button', { name: 'One more' }).click();
+    await expect(page.getByTestId('scan-card-quantity')).toHaveText('11');
+    await page.getByTestId('scan-card-pantry').click();
+    await expect(page.getByTestId('scan-card-problem')).toContainText('more than 10,000 packages');
+    await expect(card(page)).toBeVisible();
+    // Fixed on the card, it goes.
+    await page.getByRole('button', { name: 'One fewer' }).click();
+    await expect(page.getByTestId('scan-card-problem')).toHaveCount(0);
+    await page.getByTestId('scan-card-pantry').click();
+    await expect.poll(() => packagesOf(UNKNOWN, UNKNOWN_ID), { timeout: 15_000 }).toEqual([10_000]);
   });
 
   test('the same barcode held in view is one card; a deliberate second scan makes it 2; another product waits its turn', async ({ page }, testInfo) => {
