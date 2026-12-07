@@ -10,6 +10,7 @@ import type { AddResult, ShoppingUndoResult } from '../../src/lib/server/shoppin
 import type { PantryRestockResult, PantryUndoResult } from '../../src/lib/server/pantry-operations';
 import type { LibraryUpdateResult } from '../../src/lib/server/library-operations';
 import { pantryBatchFields } from '../../src/lib/shopping/pantry-batches';
+import { lookupBarcodeForHousehold } from '../../src/lib/server/barcode-lookup';
 import {
   addShoppingItemsForMember,
   putInPantryForMember,
@@ -288,6 +289,10 @@ for (const surface of [personal, device]) {
       const made = await surface.put(sam, op, milkPut({ remember: MILK_CARD }));
       assert.ok(made.status === 'restocked');
       assert.deepEqual(made.library, { status: 'exists', productId: EAN });
+      // The next lookup (phone or tablet) answers the household's own product, correction included.
+      const looked = await lookupBarcodeForHousehold(H, EAN);
+      assert.equal(looked.source, 'household');
+      assert.deepEqual([looked.libraryItem?.name, looked.libraryItem?.brand], ['Our milk', 'Store brand']);
       const kept = (await product(EAN).get()).data()!;
       assert.deepEqual([kept.name, kept.brand, kept.createdByUid, kept.category], ['Our milk', 'Store brand', max.uid, undefined]);
       assert.deepEqual(await surface.undoPut(sam, op), { status: 'undone' });

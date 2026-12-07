@@ -33,7 +33,8 @@ export type NewProductData = CardProductFields & {
 /**
  * What the scan card adds to a product (SH3-22): the household's own brand, variant, package
  * text ("1 gal", "6 x 330 ml"), shopping aisle (`category`) and pantry shelf (`location`). The
- * card reads them back first (the scan card's prefill, SH3-22), so a
+ * card reads them back first (`buildProductCard`, src/lib/barcode/product-card.ts, through the
+ * household lookup), so a
  * household's correction survives later lookups. Each is optional; the rules bound them
  * (`validBarcodeItemFields`).
  */

@@ -70,8 +70,9 @@ export type ProductCardPrefill = {
 };
 
 /**
- * A saved library product. Today the library stores the name, photo, allergens and Nutri-Score;
- * the other fields are read when present, so a household correction of them wins too.
+ * A saved library product: the name, photo, allergens and Nutri-Score, and the card fields the
+ * scan card's "Remember" and corrections save (src/lib/server/library-operations.ts), so a
+ * household correction of them wins too.
  */
 export type CardLibraryProduct = {
   name?: unknown;
