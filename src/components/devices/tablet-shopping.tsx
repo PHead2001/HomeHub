@@ -44,7 +44,8 @@ import { readStationMode, rememberStationMode, stationChangeConfirmed, type Stat
 import { normalizeGtin } from '@/lib/barcode/gtin';
 import { buildProductCard } from '@/lib/barcode/product-card';
 import { cardCorrection, cardDraft, highlightedAction, listInput, listMatch, oneMore, putInput, readLastShelf, rememberLastShelf, type ScanCardDraft } from '@/lib/barcode/scan-card';
-import { cardClosed, cardOpened, decideScan, morePending, NO_CARD, pendingFor, type PendingMore, type RepeatState } from '@/lib/barcode/scan-repeat';
+import { cardClosed, cardOpened, decideScan, morePending, NO_CARD, pendingFor, queueWaiting, type PendingMore, type RepeatState, type WaitingScan } from '@/lib/barcode/scan-repeat';
+import { formOpAfter } from '@/lib/devices/device-action-answers';
 import { cardProductFields, photoUrlAcceptedOnCreate } from '@/lib/barcode/library-writes';
 import { storedNutrition } from '@/lib/barcode/nutrition';
 import { cardListIntent, cardPantryIntent, libraryCorrectionIntent } from '@/lib/scanner/card-intents';
@@ -223,6 +224,14 @@ const scanKey = (code: string) => {
 
 type TabletCard = { draft: ScanCardDraft; note: string | null };
 
+/**
+ * A product scanned while another product's card is open, waiting its turn (`queueWaiting`): the
+ * action chosen when it was scanned, its deliberate repeats, and `asCard` for a repeat of the card
+ * being sent (it opens a card whatever the action: in Used up it must not take out what was just put in).
+ */
+type TabletWaiting = WaitingScan & { mode: StationMode; asCard: boolean };
+type Carried = Pick<TabletWaiting, 'more' | 'mode' | 'asCard'>;
+
 function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
   list: KitchenList;
   library: ReadonlyMap<string, LocalLibraryEntry> | null;
@@ -246,7 +255,7 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
   const queue = useRef<Promise<void>>(Promise.resolve());
   const scans = useRef(0);
   const repeat = useRef<RepeatState>(NO_CARD);
-  const waitingCodes = useRef<string[]>([]);
+  const waitingCodes = useRef<TabletWaiting[]>([]);
   // Deliberate second scans of the product being handled before its card is up, or while its
   // cardless Used up is sent: kept for that product only (`morePending`).
   const pendingMore = useRef<PendingMore>(null);
@@ -254,14 +263,20 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
   // The card's action is on its way (its input is already built): a deliberate repeat of the
   // product now is another one, after this card (a new card), never a count this card loses.
   const cardSending = useRef(false);
-  // Such a repeat opens a card, whatever the mode (in Used up it must not take out what was just put in).
-  const repeatCards = useRef(new Set<string>());
+  // One opId per card and action, kept across retries until the action is applied or saved on the
+  // tablet (`formOpAfter`, as `useTabletSubmit`): a retry after a lost answer replays on the
+  // server, never a second restock or addition.
+  const cardOps = useRef<Partial<Record<'pantry.restock' | 'shopping.add', string>>>({});
+  const cardOp = (capability: 'pantry.restock' | 'shopping.add') => (cardOps.current[capability] ??= crypto.randomUUID());
+  // An open card holds the tablet's unsaved-input mark: the idle return to the start page never
+  // drops a card someone is checking (cleared once it is sent or skipped).
+  useUnsavedInput(card !== null);
   const takeMore = (code: string) => {
     const count = pendingFor(pendingMore.current, code);
     pendingMore.current = null;
     return count;
   };
-  const handleScanRef = useRef<(code: string, source: ScanSource) => void>(() => undefined);
+  const handleScanRef = useRef<(code: string, source: ScanSource, carried?: Carried) => void>(() => undefined);
   // The latest library, for scans queued before it arrived (a scan waits up to 10 s for it).
   const libraryRef = useRef(library);
   useEffect(() => { libraryRef.current = library; }, [library]);
@@ -287,11 +302,12 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
 
   const drainWaiting = () => {
     const next = waitingCodes.current.shift();
-    if (next) setTimeout(() => handleScanRef.current(next, 'typed'), 0);
+    if (next) setTimeout(() => handleScanRef.current(next.code, 'typed', { more: next.more, mode: next.mode, asCard: next.asCard }), 0);
   };
   const closeCard = () => {
     cardShown.current = false;
     cardSending.current = false;
+    cardOps.current = {};
     repeat.current = cardClosed(repeat.current, Date.now());
     setCard(null);
     setCardBusy(false);
@@ -350,13 +366,15 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
     if (outcome.ok && result?.askAddToList) setAskAdd({ name, scan });
   };
 
-  const openFor = async (code: string, action: StationMode, scan: number) => {
+  // `carried`: what a product that waited brings (its repeats; a card whatever the action).
+  const openFor = async (code: string, action: StationMode, scan: number, carried?: Carried) => {
     setAskAdd(null);
     const current = await loadedLibrary();
     const local = current ? localLibraryLookup(current, code) : null;
-    const asCard = repeatCards.current.delete(scanKey(code));
-    if (local && action === 'used' && !asCard) {
+    const extra = carried?.more ?? 0;
+    if (local && action === 'used' && !carried?.asCard) {
       await sendUsedUp(local, scan);
+      for (let i = 0; i < extra; i += 1) await sendUsedUp(local, (scans.current += 1));
       // A deliberate repeat typed while it was sent is one more Used up each, never a card's quantity.
       for (let more = takeMore(scanKey(code)); more > 0; more = takeMore(scanKey(code))) {
         for (let i = 0; i < more; i += 1) await sendUsedUp(local, (scans.current += 1));
@@ -381,7 +399,7 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
     }
     const prefill = buildProductCard({ barcode: (library?.id as string | undefined) ?? scanKey(code), library, openFoodFacts, householdAisles: aisles });
     let draft = cardDraft(prefill, { lastShelf: readLastShelf(browserStorage()) });
-    for (let more = takeMore(scanKey(code)); more > 0; more -= 1) draft = oneMore(draft);
+    for (let more = extra + takeMore(scanKey(code)); more > 0; more -= 1) draft = oneMore(draft);
     cardShown.current = true;
     const note = failed
       ? 'The product lookup could not answer: name it yourself.'
@@ -393,7 +411,8 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
     return true;
   };
 
-  const onScan = (code: string, source: ScanSource = 'typed') => {
+  // `carried`: a product that waited, with the action it was scanned in and its repeats.
+  const onScan = (code: string, source: ScanSource = 'typed', carried?: Carried) => {
     const key = scanKey(code);
     const decision = decideScan(repeat.current, { code: key, source, now: Date.now() });
     if (decision === 'ignore') return;
@@ -401,26 +420,26 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
       // Before its card is up (or during its cardless Used up) it is kept for that product.
       if (cardShown.current && cardSending.current) {
         // Its card's action is being sent: this repeat is the next card's (one more on it if it waits already).
-        if (waitingCodes.current.some((entry) => scanKey(entry) === key)) pendingMore.current = morePending(pendingMore.current, key);
-        else {
-          waitingCodes.current.push(code);
-          repeatCards.current.add(key);
+        waitingCodes.current = queueWaiting(waitingCodes.current, { code, key, more: carried?.more ?? 0, mode: modeRef.current, asCard: true }, 'typed');
+      } else {
+        for (let more = 1 + (carried?.more ?? 0); more > 0; more -= 1) {
+          if (cardShown.current) setCard((current) => (current ? { ...current, draft: oneMore(current.draft) } : current));
+          else pendingMore.current = morePending(pendingMore.current, key);
         }
-      } else if (cardShown.current) setCard((current) => (current ? { ...current, draft: oneMore(current.draft) } : current));
-      else pendingMore.current = morePending(pendingMore.current, key);
+      }
       return;
     }
     if (decision === 'wait') {
-      if (!waitingCodes.current.some((entry) => scanKey(entry) === key)) waitingCodes.current.push(code);
+      waitingCodes.current = queueWaiting(waitingCodes.current, { code, key, more: carried?.more ?? 0, mode: carried?.mode ?? modeRef.current, asCard: carried?.asCard ?? false }, source);
       return;
     }
     repeat.current = cardOpened(repeat.current, key);
-    const action = modeRef.current;
+    const action = carried?.mode ?? modeRef.current;
     const scan = (scans.current += 1);
     queue.current = queue.current.then(async () => {
       let opened = false;
       try {
-        opened = await openFor(code, action, scan);
+        opened = await openFor(code, action, scan, carried);
       } finally {
         if (!opened) {
           // Nothing is left pending for a product whose scan is over.
@@ -447,7 +466,8 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
     cardSending.current = true;
     rememberLastShelf(browserStorage(), draft.shelf);
     const input = putInput(draft, localDay(new Date(), timeZone));
-    const outcome = await runAction({ capability: 'pantry.restock', label: input.name, intent: { card: true, ...cardPantryIntent(input) } });
+    const outcome = await runAction({ capability: 'pantry.restock', label: input.name, opId: cardOp('pantry.restock'), intent: { card: true, ...cardPantryIntent(input) } });
+    if (formOpAfter(outcome) === 'renew') delete cardOps.current['pantry.restock'];
     if (!outcome.ok && !outcome.queued) {
       // Not done (no one chosen, or refused): the card stays for another try or Skip.
       cardSending.current = false;
@@ -473,7 +493,8 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
     const { imageUrl: _refused, ...withoutPhoto } = built;
     void _refused;
     const input = built.imageUrl && !photoUrlAcceptedOnCreate(householdId, built.imageUrl) ? withoutPhoto : built;
-    const outcome = await runAction({ capability: 'shopping.add', label: `Add ${input.name}`, intent: cardListIntent(input) });
+    const outcome = await runAction({ capability: 'shopping.add', label: `Add ${input.name}`, opId: cardOp('shopping.add'), intent: cardListIntent(input) });
+    if (formOpAfter(outcome) === 'renew') delete cardOps.current['shopping.add'];
     if (!outcome.ok && !outcome.queued) {
       cardSending.current = false;
       setCardBusy(false);

@@ -231,6 +231,59 @@ test('scan card: a repeat typed while the card\'s add is being sent opens the ne
   }
 });
 
+test('scan card: a product typed twice while another card is open keeps both scans and the action it was scanned in (BL3-1)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  await libraryDoc(TIN_ID).set({ name: 'E2E Tablet Tin', imageUrl: '', createdAt: new Date().toISOString(), createdByUid: OWNER_UID });
+  await libraryDoc(NOBODY_ID).set({ name: 'E2E Tablet Jar', imageUrl: '', createdAt: new Date().toISOString(), createdByUid: OWNER_UID });
+  try {
+    await forget(page);
+    await openKitchen(page);
+    const panel = await openScan(page, 'restock');
+    await typeCode(page, TIN);
+    await expect(panel.getByTestId('scan-card-name')).toHaveValue('E2E Tablet Tin');
+    // Typed twice while the tin's card is open: it waits once, with its second scan.
+    await typeCode(page, NOBODY);
+    await typeCode(page, NOBODY);
+    // The action changes before it opens: it was scanned in Restock, so it opens a card (no Used up).
+    await panel.getByTestId('tablet-scan-mode-used').click();
+    await panel.getByTestId('scan-card-skip').click();
+    await expect(panel.getByTestId('scan-card-name')).toHaveValue('E2E Tablet Jar');
+    await expect(panel.getByTestId('scan-card-quantity')).toHaveText('2');
+    await expect(page.getByTestId('who-is-here')).toHaveCount(0);
+    await closeScan(page);
+    expect(await batchesOf(NOBODY, NOBODY_ID)).toHaveLength(0);
+  } finally {
+    await libraryDoc(TIN_ID).delete();
+    await libraryDoc(NOBODY_ID).delete();
+  }
+});
+
+test('scan card: an open card keeps the tablet from returning to its start page; once skipped, the idle return is back', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  const device = householdRef.collection('devices').doc(tablet!.deviceId);
+  await libraryDoc(TIN_ID).set({ name: 'E2E Tablet Tin', imageUrl: '', createdAt: new Date().toISOString(), createdByUid: OWNER_UID });
+  await device.update({ startPage: { kind: 'home' } });
+  try {
+    await forget(page);
+    await openKitchen(page);
+    const panel = await openScan(page, 'restock');
+    await typeCode(page, TIN);
+    await expect(panel.getByTestId('scan-card-name')).toHaveValue('E2E Tablet Tin');
+    await panel.getByTestId('scan-card-name').fill('E2E Tablet Tin, checked');
+    await page.clock.fastForward('02:05');
+    await expect(page.getByTestId('tablet-view-shopping')).toBeVisible();
+    await expect(panel.getByTestId('scan-card-name')).toHaveValue('E2E Tablet Tin, checked');
+    await panel.getByTestId('scan-card-skip').click();
+    await expect(panel.getByTestId('scan-card')).toHaveCount(0);
+    await page.clock.fastForward('02:05');
+    await expect(page.getByTestId('tablet-view-home')).toBeVisible();
+  } finally {
+    await libraryDoc(TIN_ID).delete();
+  }
+});
+
 test('scan card: an Open Food Facts find, put in the Fridge with Remember on; Undo takes back the stock and the product (SH3-22, BL3-3)', async ({}, testInfo) => {
   desktopOnly(testInfo);
   const page = tabletPage();
