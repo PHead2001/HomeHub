@@ -267,15 +267,22 @@ export function KitchenScanStation() {
     return normalized.ok ? normalized.id : code;
   };
 
-  // The card closed (an action, Skip): back to scanning, and the next product that waited opens.
-  const closeCard = useCallback(() => {
-    repeat.current = cardClosed(repeat.current, Date.now());
-    setCard(null);
-    setPhotoFile(null);
-    setPhotoError(null);
+  // The next product that waited while a card was open (or while a scan was looked up).
+  const drainWaiting = useCallback(() => {
     const next = waitingCodes.current.shift();
     if (next) setTimeout(() => handleScanRef.current(next.code, next.source), 0);
   }, []);
+
+  // The card closed (an action, Skip): back to scanning (the next card's buttons are free at once,
+  // whatever this one's answer still takes), and the next product that waited opens.
+  const closeCard = useCallback(() => {
+    repeat.current = cardClosed(repeat.current, Date.now());
+    setCard(null);
+    setCardBusy(false);
+    setPhotoFile(null);
+    setPhotoError(null);
+    drainWaiting();
+  }, [drainWaiting]);
 
   const openCard = useCallback((draft: ScanCardDraft, note: string | null) => {
     const more = extra.current;
@@ -283,7 +290,8 @@ export function KitchenScanStation() {
     let next = draft;
     for (let i = 0; i < more; i += 1) next = oneMore(next);
     setCard({ draft: next, note });
-    // BL3-1: the opt-in sound and buzz say the scan was read and the card is up.
+    // BL3-1: the opt-in sound and buzz say the scan was read and the card is up (once: not again
+    // when its action is confirmed).
     playFeedback('add');
   }, []);
 
@@ -340,11 +348,14 @@ export function KitchenScanStation() {
     } catch (error) {
       toastError(error, 'Could not finish that scan');
     } finally {
-      // Not opened (Used up, or a failure): the scan is done, back to scanning.
-      if (!opened) repeat.current = cardClosed(repeat.current, Date.now());
+      // Not opened (Used up, or a failure): the scan is done, back to scanning, and the next waits no more.
+      if (!opened) {
+        repeat.current = cardClosed(repeat.current, Date.now());
+        drainWaiting();
+      }
       setBusy(false);
     }
-  }, [householdId, canEdit, library, apply, mode, toastError, aisles, openCard]);
+  }, [householdId, canEdit, library, apply, mode, toastError, aisles, openCard, drainWaiting]);
 
   const handleScan = useCallback((barcode: string, source: ScanSource = 'typed') => {
     const key = scanKey(barcode);
@@ -384,7 +395,11 @@ export function KitchenScanStation() {
     setPhotoFile(result.file);
   }, []);
   const uploadedPhoto = useCallback(async (draft: ScanCardDraft, picked: File | null) => {
-    if (!picked || !householdId || !draft.remember || draft.source === 'library' || isBrowserOffline()) return null;
+    if (!picked || !householdId || !draft.remember || draft.source === 'library') return null;
+    if (isBrowserOffline()) {
+      toast({ title: 'Photo not saved', description: `${draft.name.trim()} is saved without its photo (offline). Add one on the Library page.` });
+      return null;
+    }
     try {
       return await uploadLibraryPhoto(householdId, picked);
     } catch {
@@ -406,6 +421,7 @@ export function KitchenScanStation() {
     if (!card || !context) return;
     const { draft } = card;
     setCardBusy(true);
+    let closed = false;
     const picked = photoFile;
     try {
       rememberLastShelf(browserStorage(), draft.shelf);
@@ -414,6 +430,7 @@ export function KitchenScanStation() {
       const input = putInput(draft, today, photo);
       sendCorrection(draft);
       closeCard();
+      closed = true;
       const name = input.name;
       setLine({ tone: 'ok', text: `Putting ${name} in the pantry…` });
       const answer = await putInPantryFromCard({ session: context.session, card: input });
@@ -433,13 +450,13 @@ export function KitchenScanStation() {
       const where = input.location ?? 'Pantry';
       const text = (data.created ? `${data.name} is in the ${where.toLowerCase()} (${input.packages ?? 1}).` : `${data.name}: ${data.before} → ${data.after} in the ${where.toLowerCase()}.`)
         + (data.library?.status === 'saved' ? ' Remembered in the library.' : '');
-      if (stationChangeConfirmed(answer.state)) playFeedback('add');
       setLine({ tone: 'ok', text });
       offerUndo(`Put ${data.name} in the pantry`, text, 'saved', 'card.pantry', answer.opId);
     } catch (error) {
       toastError(error, 'Could not put it in the pantry');
     } finally {
-      setCardBusy(false);
+      // A card already closed has handed its buttons to the next card.
+      if (!closed) setCardBusy(false);
     }
   }, [card, context, photoFile, uploadedPhoto, timeZone, sendCorrection, closeCard, sayRefused, offerUndo, toastError]);
 
@@ -447,6 +464,7 @@ export function KitchenScanStation() {
     if (!card || !context) return;
     const { draft } = card;
     setCardBusy(true);
+    let closed = false;
     const picked = photoFile;
     try {
       const target = await chooseList(context, list ?? destinationList ?? undefined);
@@ -461,6 +479,7 @@ export function KitchenScanStation() {
       const input = listInput(draft, target.list.id, currentMatch, choice, photo);
       sendCorrection(draft);
       closeCard();
+      closed = true;
       const name = input.name;
       setLine({ tone: 'ok', text: `Adding ${name} to ${target.list.name}…` });
       const answer = await addToListFromCard({ session: context.session, card: input });
@@ -470,7 +489,6 @@ export function KitchenScanStation() {
       const remembered = answer.state === 'saved' && answer.data.status === 'added' && answer.data.library?.status === 'saved';
       const description = remembered ? `${copy.description} Remembered in the library.` : copy.description;
       const added = answer.state === 'saved' && answer.data.status === 'added';
-      if (added && stationChangeConfirmed(answer.state)) playFeedback('add');
       const warn = (answer.state === 'saved' && !added) || (answer.state === 'queued' && !storedOnDevice(answer));
       setLine({ tone: warn ? 'warn' : 'ok', text: description });
       if (added || answer.state === 'queued') offerUndo(copy.title, description, answer.state === 'queued' ? 'queued' : 'saved', 'card.list', answer.opId);
@@ -478,7 +496,7 @@ export function KitchenScanStation() {
     } catch (error) {
       toastError(error, 'Could not add to the shopping list');
     } finally {
-      setCardBusy(false);
+      if (!closed) setCardBusy(false);
     }
   }, [card, context, photoFile, destinationList, uploadedPhoto, candidates, sendCorrection, closeCard, sayRefused, offerUndo, toast, toastError]);
 

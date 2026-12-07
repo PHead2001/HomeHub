@@ -110,6 +110,8 @@ test.describe('kitchen scan station', () => {
     await expect(card(page)).toHaveCount(0);
     await expect(page.getByTestId('scan-station-line')).toContainText(`${NAME} is in the pantry (1).`);
     await expect.poll(() => packagesOf(CODE, CODE_ID), { timeout: 10_000 }).toEqual([1]);
+    // An unedited tap corrects nothing: the product saved without a shelf keeps none.
+    expect((await library.doc(CODE_ID).get()).data()?.location).toBeUndefined();
     // The same product again (a typed scan after the card closed): a second card, a second package.
     await scan(page, CODE);
     await page.getByTestId('scan-card-pantry').click();

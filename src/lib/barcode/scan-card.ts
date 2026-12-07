@@ -101,7 +101,10 @@ export function expiryDay(choice: ExpiryChoice, today: string): string | null {
 export type ScanCardDraft = {
   barcode: string;
   source: ProductCardSource;
-  /** The library product's own values, kept to tell a correction from no change (null: not saved). */
+  /**
+   * A library product's values as the card opened (the shelf as shown, so a product saved without
+   * one is not "corrected" by an unedited tap), to tell a person's edit from no change (null: not saved).
+   */
   saved: { name: string; shelf: CardShelf | null; aisle: string | null; packageText: string | null } | null;
   name: string;
   shelf: CardShelf;
@@ -136,7 +139,7 @@ export function cardDraft(prefill: ProductCardPrefill, options: { lastShelf?: Ca
     barcode: prefill.barcode,
     source: prefill.source,
     saved: prefill.source === 'library'
-      ? { name: prefill.name, shelf: prefill.shelf, aisle: prefill.aisle, packageText: prefill.packageText }
+      ? { name: prefill.name, shelf, aisle: prefill.aisle, packageText: prefill.packageText }
       : null,
     name: prefill.name,
     shelf,

@@ -196,6 +196,11 @@ describe('scan card view-model (SH3-22, SH3-23, BL3-3)', () => {
     });
     assert.equal(cardCorrection(cardDraft(milk())), null);
     assert.equal(cardCorrection({ ...draft, name: '   ' }), null);
+    // A product saved before the card had a shelf: the shelf shown (the last one used) is not an edit.
+    const older = cardDraft(buildProductCard({ barcode: '0008500002043', library: { name: 'Beans' } }), { lastShelf: 'Freezer' });
+    assert.equal(older.shelf, 'Freezer');
+    assert.equal(cardCorrection(older), null);
+    assert.deepEqual(cardCorrection(withShelf(older, 'Pantry')), { barcode: '0008500002043', location: 'Pantry' });
   });
 
   test('the last shelf is remembered on this device; blocked storage never throws', () => {
