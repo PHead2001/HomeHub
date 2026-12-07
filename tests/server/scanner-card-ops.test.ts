@@ -247,6 +247,18 @@ for (const surface of [personal, device]) {
       assert.equal((await product(EAN).get()).exists, false);
     });
 
+    test('an unknown product needs only a name: Put in pantry with Remember and nothing else saves it', async () => {
+      const made = await surface.put(sam, opId(), { barcode: EAN, name: 'Corner Shop Crackers', remember: {} });
+      assert.ok(made.status === 'restocked' && made.created);
+      assert.deepEqual(made.library, { status: 'saved', productId: EAN });
+      const saved = await product(EAN).get();
+      assert.equal(saved.get('name'), 'Corner Shop Crackers');
+      assert.equal(saved.get('imageUrl'), '');
+      for (const field of ['brand', 'variant', 'packageText', 'category', 'location', 'allergens', 'nutriScore']) assert.equal(saved.get(field), undefined, field);
+      const stock = await batch(made.itemId).get();
+      assert.deepEqual([stock.get('location'), stock.get('packages'), stock.get('expiryDate') ?? null], ['Pantry', 1, null]);
+    });
+
     test('Add to list with an aisle and Remember; Remember off saves nothing; Undo takes back both', async () => {
       const off = await surface.add(sam, opId(), { entries: [{ name: 'Oat drink', quantity: 1 }], barcode: UPC, selectedCategory: 'Beverages' });
       assert.ok(off.status === 'added');
