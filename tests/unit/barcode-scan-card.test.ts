@@ -20,6 +20,7 @@ import {
   rememberOf,
   pendingSortItems,
   withLateSort,
+  withAcceptedPhoto,
   withLaterRepeats,
   withQuantity,
   withShelf,
@@ -235,6 +236,16 @@ describe('scan card view-model (SH3-22, SH3-23, BL3-3)', () => {
     assert.equal(readLastShelf(blocked), null);
     assert.doesNotThrow(() => rememberLastShelf(blocked, 'Pantry'));
     assert.equal(readLastShelf(null), null);
+  });
+});
+
+describe('withAcceptedPhoto (EH-23)', () => {
+  test('drops a photo the server would refuse and keeps an Open Food Facts one', () => {
+    const base = { listId: 'l1', name: 'Tin', quantity: 1, barcode: '0008500002036' };
+    assert.deepEqual(withAcceptedPhoto({ ...base, imageUrl: 'https://example.com/old.jpg' }, 'h1'), base);
+    const off = { ...base, imageUrl: 'https://images.openfoodfacts.org/images/products/1.jpg' };
+    assert.deepEqual(withAcceptedPhoto(off, 'h1'), off);
+    assert.deepEqual(withAcceptedPhoto(base, 'h1'), base);
   });
 });
 

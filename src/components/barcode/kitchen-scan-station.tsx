@@ -17,7 +17,7 @@ import { lookupErrorMiss } from '@/lib/barcode/lookup-outcome';
 import { chooseList, type ListTarget } from '@/lib/barcode/product-stock';
 import { normalizeGtin } from '@/lib/barcode/gtin';
 import { buildProductCard } from '@/lib/barcode/product-card';
-import { cardCorrection, cardDraft, highlightedAction, listInput, listMatch, oneMore, pendingSortItems, putInput, readLastShelf, rememberLastShelf, withLaterRepeats, withLateSort, type ScanCardDraft } from '@/lib/barcode/scan-card';
+import { cardCorrection, cardDraft, highlightedAction, listInput, listMatch, oneMore, pendingSortItems, putInput, readLastShelf, rememberLastShelf, withAcceptedPhoto, withLaterRepeats, withLateSort, type ScanCardDraft } from '@/lib/barcode/scan-card';
 import { cardClosed, cardOpened, decideScan, morePending, NO_CARD, pendingFor, type PendingMore, type RepeatState } from '@/lib/barcode/scan-repeat';
 import { createCardPhoto, NO_CARD_PHOTO, type CardPhotoState } from '@/lib/barcode/card-photo';
 import { uploadLibraryPhoto } from '@/lib/barcode/library-photo-upload';
@@ -490,7 +490,7 @@ export function KitchenScanStation() {
       if (target.created) setDestinationAttempt((value) => value + 1);
       const photo = await uploadedPhoto(draft, await cardPhoto.forCard(photoCard));
       const currentMatch = target.list.id === destinationList?.id ? listMatch(draft, candidates) : ({ kind: 'none' } as const);
-      const input = withLateSort(listInput(withLaterRepeats(draft, cardRepeats.current - repeatsAtTap), target.list.id, currentMatch, choice, photo), !isBrowserOffline());
+      const input = withAcceptedPhoto(withLateSort(listInput(withLaterRepeats(draft, cardRepeats.current - repeatsAtTap), target.list.id, currentMatch, choice, photo), !isBrowserOffline()), context.householdId);
       sendCorrection(draft);
       closeCard();
       closed = true;

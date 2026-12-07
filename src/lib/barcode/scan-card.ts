@@ -23,6 +23,7 @@ import type { CardListInput, CardPutInput, CardRemember, CardShelf, LibraryCorre
 import { matchProducts, type ProductCandidate } from '@/lib/products/matching';
 import { typingLine } from '@/lib/products/suggestion';
 import { MAX_PACKAGE_SIZE, packCountOf } from '@/lib/shopping/scan';
+import { photoUrlAcceptedOnCreate } from './library-writes';
 import { pantryAmount, parsePackageText, type PackageInfo, type ProductCardPrefill, type ProductCardSource } from './product-card';
 
 export const CARD_SHELVES: readonly CardShelf[] = ['Pantry', 'Fridge', 'Freezer'];
@@ -301,8 +302,8 @@ export function listInput(
   choice?: 'merge' | 'new',
   photo?: { imageUrl: string; imagePath?: string } | null,
 ): CardListInput {
-  const info = cardPackage(draft);
   const input: CardListInput = { listId, name: cleanName(draft.name), quantity: draft.quantity, barcode: draft.barcode };
+  const info = cardPackage(draft);
   if (info && info.size && (info.count === 1 || packCountOf(info.count))) {
     input.size = info.size.amount;
     input.sizeUnit = info.size.unit;
@@ -335,6 +336,17 @@ export function pendingSortItems(data: unknown): Array<{ itemId: string; name: s
   return (items as Array<{ itemId?: unknown; name?: unknown; created?: unknown; pendingCategory?: unknown }>)
     .filter((item) => item.created === true && item.pendingCategory === true && typeof item.itemId === 'string' && typeof item.name === 'string')
     .map((item) => ({ itemId: item.itemId as string, name: item.name as string }));
+}
+
+/**
+ * The list addition without a photo the server would refuse (a saved product's photo from an
+ * older source, EH-23): the item is added without it rather than not at all.
+ */
+export function withAcceptedPhoto(input: CardListInput, householdId: string): CardListInput {
+  if (!input.imageUrl || photoUrlAcceptedOnCreate(householdId, input.imageUrl)) return input;
+  const { imageUrl: _dropped, ...rest } = input;
+  void _dropped;
+  return rest;
 }
 
 /**

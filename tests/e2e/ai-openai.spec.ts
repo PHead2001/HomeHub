@@ -112,7 +112,7 @@ test.describe('OpenAI migration workflows', () => {
     await expect(page.getByRole('checkbox', { name: /E2E AI milk/ })).toBeVisible();
   });
 
-  test('a barcode scan adds one package with its size as a note, and a second scan adds 1 (BL-1)', async ({ page }) => {
+  test('a barcode scan adds one package with its size as a note (a multipack as 3 × 150 g), and a second scan adds 1 (BL-1, SH3-22)', async ({ page }) => {
     await openAuthenticated(page, '/shopping', 'Shopping Center');
     await page.getByRole('button', { name: 'Open List: Weekly Groceries' }).click();
     const scanInto = async () => {
@@ -122,12 +122,24 @@ test.describe('OpenAI migration workflows', () => {
       const scanner = page.getByRole('dialog', { name: 'Scan Barcode' });
       await scanner.getByLabel('Barcode number').fill('009900045000');
       await scanner.getByRole('button', { name: 'Use barcode' }).click();
+      // The scan card (SH3-22): one package bought, its size a note; Remember off keeps the library as seeded.
+      await expect(scanner.getByTestId('scan-card-name')).toHaveValue('E2E Yogurt Multipack');
+      const remember = scanner.getByTestId('scan-card-remember');
+      if ((await remember.count()) > 0 && (await remember.getAttribute('aria-checked')) === 'true') await remember.click();
+      await scanner.getByTestId('scan-card-list').click();
+      await expect(scanner.getByTestId('scan-card')).toHaveCount(0);
+      // Close the scanner, then Add Item (each Escape closes the top dialog).
+      await expect(async () => {
+        if ((await page.getByRole('dialog').count()) > 0) await page.keyboard.press('Escape');
+        await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 1_000 });
+      }).toPass({ timeout: 10_000 });
     };
     await scanInto();
     await expect.poll(async () => (await groceryItems.where('name', '==', 'E2E Yogurt Multipack').get()).docs
-      .map((document) => [document.data().quantity, document.data().size, document.data().sizeUnit]), { timeout: 15_000 })
-      .toEqual([[1, 450, 'g']]);
-    await expect(page.getByText('450 g')).toBeVisible();
+      .map((document) => [document.data().quantity, document.data().size, document.data().sizeUnit, document.data().packCount]), { timeout: 15_000 })
+      .toEqual([[1, 150, 'g', 3]]);
+    // The package keeps its structure: 3 of 150 g, never collapsed to 450 g or read as 3 bought.
+    await expect(page.getByText('3 × 150 g')).toBeVisible();
     await scanInto();
     await expect.poll(async () => (await groceryItems.where('name', '==', 'E2E Yogurt Multipack').get()).docs
       .map((document) => document.data().quantity), { timeout: 15_000 })
