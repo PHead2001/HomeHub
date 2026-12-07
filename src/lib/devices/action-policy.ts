@@ -196,7 +196,7 @@ export const DEVICE_ACTION_POLICY = {
   'barcode.lookup': { section: 'shopping', levelClass: 'face', permissions: ['shopping.view'], readOnly: true },
   // Correcting a product saved in the library (SH3-22): editing an existing product stays PIN
   // level on a tablet (the scan card's own actions, and the product their "Remember" saves, are
-  // face level through pantry.restock and shopping.add). No Undo; no tablet screen offers it yet.
+  // face level through pantry.restock and shopping.add). No Undo; the scan card sends it after its action.
   'library.update': pin('shopping', SHOP_EDIT),
 
   // --- Maintenance (M8a; supersedes D-T8, which kept maintenance off tablets) -----

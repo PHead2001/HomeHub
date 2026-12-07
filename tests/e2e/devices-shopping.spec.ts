@@ -125,45 +125,204 @@ test('quick add: credited to the face chosen (no points PIN), the tablet recorde
   await expect.poll(async () => (await itemsNamed('milk')).length + (await itemsNamed('bread')).length, { timeout: 15_000 }).toBe(0);
 });
 
-test('scan: a saved product goes on the list for the face chosen, from the tablet camera; an unknown code says to save it from a phone (BL-20)', async ({}, testInfo) => {
+// The scan card on the tablet (SH3-22, SH3-23, BL3-3): codes with valid check digits; Open Food
+// Facts is the deterministic fixtures (src/lib/server/barcode-lookup.ts), within the tablet's
+// lookup budgets (one or two lookups here).
+const TIN = '008500002074';
+const TIN_ID = '0008500002074';
+const YOGURT = '008500002050';
+const YOGURT_ID = '0008500002050';
+const NOBODY = '008500002081';
+const NOBODY_ID = '0008500002081';
+const libraryDoc = (id: string) => householdRef.collection('barcode-library').doc(id);
+const batchesOf = async (...codes: string[]) => (await householdRef.collection('pantry-inventory').where('barcode', 'in', codes).get()).docs;
+const typeCode = async (page: Page, code: string) => {
+  const panel = page.getByTestId('tablet-scan-panel');
+  await panel.getByLabel('Barcode number').fill(code);
+  await panel.getByRole('button', { name: 'Use barcode' }).click();
+};
+const openScan = async (page: Page, mode: 'used' | 'restock' | 'list') => {
+  await page.getByTestId('tablet-shopping-scan').click();
+  const panel = page.getByTestId('tablet-scan-panel');
+  await expect(panel).toBeVisible();
+  await panel.getByTestId(`tablet-scan-mode-${mode}`).click();
+  await expect(panel.getByTestId(`tablet-scan-mode-${mode}`)).toHaveAttribute('aria-checked', 'true');
+  return panel;
+};
+const closeScan = async (page: Page) => {
+  const panel = page.getByTestId('tablet-scan-panel');
+  if (await panel.getByTestId('scan-card-skip').isVisible().catch(() => false)) await panel.getByTestId('scan-card-skip').click();
+  await panel.getByRole('button', { name: 'Done scanning' }).click();
+  await expect(panel).toHaveCount(0);
+};
+
+test('scan card: a saved product is one tap onto the list for the face chosen; the chosen action is kept (BL-20, SH3-22, BL3-1)', async ({}, testInfo) => {
   desktopOnly(testInfo);
   const page = tabletPage();
-  const code = '000000000404';
-  const product = householdRef.collection('barcode-library').doc(code);
-  await product.set({ name: 'E2E Tablet Tin', imageUrl: '', createdAt: new Date().toISOString(), createdByUid: OWNER_UID });
+  await libraryDoc(TIN_ID).set({ name: 'E2E Tablet Tin', imageUrl: '', createdAt: new Date().toISOString(), createdByUid: OWNER_UID });
   try {
     await forget(page);
     await openKitchen(page);
-    await page.getByTestId('tablet-shopping-scan').click();
-    const panel = page.getByTestId('tablet-scan-panel');
-    await expect(panel).toBeVisible();
-    await panel.getByTestId('tablet-scan-mode-list').click();
+    const panel = await openScan(page, 'list');
     // The test browser has no camera: the typed number is the scanner's other way in.
-    await panel.getByLabel('Barcode number').fill(code);
-    await panel.getByRole('button', { name: 'Use barcode' }).click();
+    await typeCode(page, TIN);
+    await expect(panel.getByTestId('scan-card-source')).toContainText('From your library');
+    await expect(panel.getByTestId('scan-card-name')).toHaveValue('E2E Tablet Tin');
+    await expect(panel.getByTestId('scan-card-remember')).toHaveCount(0);
+    await panel.getByTestId('scan-card-list').click();
     await pick(page, OWNER_UID);
     await expect(page.getByTestId('pin-pad')).toHaveCount(0);
     await expect.poll(async () => (await itemsNamed('e2e tablet tin')).length, { timeout: 15_000 }).toBe(1);
     const [tin] = await itemsNamed('e2e tablet tin');
     expect(tin.get('quantity')).toBe(1);
+    expect(tin.get('barcode')).toBe(TIN_ID);
     expect(tin.get('deviceAttribution')).toMatchObject({ deviceId: tablet!.deviceId, actorUid: OWNER_UID, level: 'face' });
     await expect(panel.getByTestId('tablet-scan-line')).toContainText('E2E Tablet Tin is on');
-
-    await panel.getByLabel('Barcode number').fill('000000000408');
-    await panel.getByRole('button', { name: 'Use barcode' }).click();
-    await expect(panel.getByTestId('tablet-scan-line')).toContainText('not in the household library yet');
-    await panel.getByRole('button', { name: 'Done scanning' }).click();
-    await expect(panel).toHaveCount(0);
+    await expect(panel.getByTestId('scan-card')).toHaveCount(0);
+    // An unedited tap corrects nothing (no PIN asked, the product keeps no shelf).
+    expect((await libraryDoc(TIN_ID).get()).get('location')).toBeUndefined();
+    await closeScan(page);
+    // BL3-1: the action stays chosen when the scanner opens again.
+    await page.getByTestId('tablet-shopping-scan').click();
+    await expect(page.getByTestId('tablet-scan-mode-list')).toHaveAttribute('aria-checked', 'true');
+    await closeScan(page);
   } finally {
-    await product.delete();
+    await libraryDoc(TIN_ID).delete();
     for (const doc of await itemsNamed('e2e tablet tin')) await doc.ref.delete();
+  }
+});
+
+test('scan card: an Open Food Facts find, put in the Fridge with Remember on; Undo takes back the stock and the product (SH3-22, BL3-3)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  try {
+    await forget(page);
+    await openKitchen(page);
+    const panel = await openScan(page, 'restock');
+    await typeCode(page, YOGURT);
+    // The lookup is the face's (Who's here?), then the card is prefilled.
+    await pick(page, OWNER_UID);
+    await expect(panel.getByTestId('scan-card-source')).toContainText('Open Food Facts');
+    await expect(panel.getByTestId('scan-card-name')).toHaveValue('E2E Tablet Card Yogurt');
+    await expect(panel.getByRole('radio', { name: 'Fridge' })).toHaveAttribute('aria-checked', 'true');
+    await expect(panel.getByTestId('scan-card-remember')).toHaveAttribute('aria-checked', 'true');
+    // Name only on the tablet for now: no photo button.
+    await expect(panel.getByRole('button', { name: /Add photo/ })).toHaveCount(0);
+    await expect(panel.getByTestId('scan-card-expiry')).toBeVisible();
+    // Every control on the card is a 48 px touch target at least.
+    for (const control of await panel.getByTestId('scan-card').locator('button:not([role="switch"]), input, select').all()) {
+      if (!(await control.isVisible())) continue;
+      const box = (await control.boundingBox())!;
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(47.5);
+    }
+    await panel.getByRole('radio', { name: '+3 days' }).click();
+    await panel.getByTestId('scan-card-pantry').click();
+    await expect.poll(async () => (await batchesOf(YOGURT, YOGURT_ID)).map((doc) => [doc.get('packages'), doc.get('location'), typeof doc.get('expiryDate')]), { timeout: 15_000 })
+      .toEqual([[1, 'Fridge', 'string']]);
+    await expect.poll(async () => (await libraryDoc(YOGURT_ID).get()).exists, { timeout: 10_000 }).toBe(true);
+    expect((await libraryDoc(YOGURT_ID).get()).get('createdByUid')).toBe(OWNER_UID);
+    await expect(panel.getByTestId('tablet-scan-line')).toContainText('Remembered in the library.');
+    await page.getByTestId('tablet-undo').first().click();
+    await expect.poll(async () => (await batchesOf(YOGURT, YOGURT_ID)).length, { timeout: 15_000 }).toBe(0);
+    await expect.poll(async () => (await libraryDoc(YOGURT_ID).get()).exists, { timeout: 10_000 }).toBe(false);
+    await closeScan(page);
+  } finally {
+    for (const doc of await batchesOf(YOGURT, YOGURT_ID)) await doc.ref.delete();
+    await libraryDoc(YOGURT_ID).delete();
+  }
+});
+
+test('scan card: a product nobody knows is named on the spot, added to the list and remembered; one card while it stays in view (SH3-23, BL3-4)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  try {
+    await forget(page);
+    await openKitchen(page);
+    const panel = await openScan(page, 'list');
+    await page.waitForFunction(() => typeof (window as unknown as { __homehubCameraRead?: unknown }).__homehubCameraRead === 'function');
+    const cameraRead = (code: string) => page.evaluate((text) => (window as unknown as { __homehubCameraRead: (value: string) => void }).__homehubCameraRead(text), code);
+    await cameraRead(NOBODY);
+    await pick(page, OWNER_UID);
+    await expect(panel.getByTestId('scan-card-note')).toContainText('Nobody knows this barcode yet');
+    // The package comes back into view while the card is open: still one card.
+    await cameraRead(TIN);
+    await cameraRead(NOBODY);
+    await expect(panel.getByTestId('scan-card')).toHaveCount(1);
+    await expect(panel.getByText('Saved by name; add a photo on a phone in the Library.')).toBeVisible();
+    await panel.getByTestId('scan-card-name').fill('E2E Tablet Tortillas');
+    await panel.getByTestId('scan-card-list').click();
+    await expect.poll(async () => (await itemsNamed('e2e tablet tortillas')).length, { timeout: 15_000 }).toBe(1);
+    await expect.poll(async () => (await libraryDoc(NOBODY_ID).get()).get('name'), { timeout: 10_000 }).toBe('E2E Tablet Tortillas');
+    // The product that waited (TIN, not in the library here) opens next.
+    await expect(panel.getByTestId('scan-card')).toHaveCount(1);
+    await panel.getByTestId('scan-card-skip').click();
+    await closeScan(page);
+  } finally {
+    await libraryDoc(NOBODY_ID).delete();
+    for (const doc of await itemsNamed('e2e tablet tortillas')) await doc.ref.delete();
+  }
+});
+
+test('scan card: offline, a card action is saved on the tablet and reaches the server once', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  await libraryDoc(TIN_ID).set({ name: 'E2E Tablet Tin', imageUrl: '', createdAt: new Date().toISOString(), createdByUid: OWNER_UID });
+  try {
+    await forget(page);
+    await openKitchen(page);
+    const panel = await openScan(page, 'restock');
+    await expect(async () => {
+      await typeCode(page, TIN);
+      await expect(panel.getByTestId('scan-card-source')).toContainText('From your library', { timeout: 2_000 });
+    }).toPass({ timeout: 15_000 });
+    await tablet!.context.setOffline(true);
+    try {
+      await panel.getByTestId('scan-card-pantry').click();
+      await pick(page, OWNER_UID);
+      await expect(panel.getByTestId('tablet-scan-line')).toContainText('Saved on this tablet', { timeout: 15_000 });
+      expect((await batchesOf(TIN, TIN_ID)).length).toBe(0);
+    } finally {
+      await tablet!.context.setOffline(false);
+    }
+    await expect.poll(async () => (await batchesOf(TIN, TIN_ID)).map((doc) => doc.get('packages')), { timeout: 45_000 }).toEqual([1]);
+    await page.waitForTimeout(2_000);
+    expect((await batchesOf(TIN, TIN_ID)).map((doc) => doc.get('packages'))).toEqual([1]);
+    await closeScan(page);
+  } finally {
+    await libraryDoc(TIN_ID).delete();
+    for (const doc of await batchesOf(TIN, TIN_ID)) await doc.ref.delete();
+  }
+});
+
+test('scan card: the three buttons are on screen at every wall size', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  await libraryDoc(TIN_ID).set({ name: 'E2E Tablet Tin', imageUrl: '', createdAt: new Date().toISOString(), createdByUid: OWNER_UID });
+  try {
+    await forget(page);
+    await openKitchen(page);
+    const panel = await openScan(page, 'restock');
+    await typeCode(page, TIN);
+    await expect(panel.getByTestId('scan-card')).toBeVisible();
+    for (const viewport of TABLET_VIEWPORTS) {
+      await page.setViewportSize(viewport);
+      for (const id of ['scan-card-pantry', 'scan-card-list', 'scan-card-skip']) {
+        await panel.getByTestId('scan-card').scrollIntoViewIfNeeded();
+        await expect(panel.getByTestId(id)).toBeInViewport({ ratio: 1 });
+        expect((await panel.getByTestId(id).boundingBox())!.height).toBeGreaterThanOrEqual(56);
+      }
+    }
+    await closeScan(page);
+  } finally {
+    await page.setViewportSize(TABLET_VIEWPORTS[0]);
+    await libraryDoc(TIN_ID).delete();
   }
 });
 
 test('scan: Used up takes one package for the face chosen, with Undo; the last one asks "Add to list?" and adds only on Add (BL-20, BL-21)', async ({}, testInfo) => {
   desktopOnly(testInfo);
   const page = tabletPage();
-  const code = '000000000404';
+  const code = TIN_ID;
   const product = householdRef.collection('barcode-library').doc(code);
   const stock = householdRef.collection('pantry-inventory').doc('e2e-tablet-beans');
   await product.set({ name: 'E2E Tablet Beans', imageUrl: '', createdAt: new Date().toISOString(), createdByUid: OWNER_UID });
@@ -179,9 +338,8 @@ test('scan: Used up takes one package for the face chosen, with Undo; the last o
   try {
     await forget(page);
     await openKitchen(page);
-    await page.getByTestId('tablet-shopping-scan').click();
-    const panel = page.getByTestId('tablet-scan-panel');
-    await expect(panel.getByTestId('tablet-scan-mode-used')).toHaveAttribute('aria-checked', 'true');
+    // A library product in Used up is taken out at once, without a card.
+    const panel = await openScan(page, 'used');
     await scan();
     await pick(page, OWNER_UID);
     await expect(page.getByTestId('pin-pad')).toHaveCount(0);

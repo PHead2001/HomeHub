@@ -35,10 +35,21 @@ import { DEFAULT_SHOPPING_CATEGORIES } from '@/lib/shopping-items';
 import { localDay, safeTimeZone } from '@functions/shared/calendar';
 import { cn } from '@/lib/utils';
 import { useTablet } from './tablet-context';
-import { BarcodeScanner } from '../barcode-scanner';
+import { BarcodeScanner, type ScanSource } from '../barcode-scanner';
+import { ScanCard } from '../barcode/scan-card';
 import { localLibraryLookup, type LocalLibraryEntry } from '@/lib/barcode/library-fill';
 import { playFeedback } from '@/lib/feedback';
-import { stationChangeConfirmed } from '@/lib/barcode/station';
+import { readStationMode, rememberStationMode, stationChangeConfirmed, type StationMode } from '@/lib/barcode/station';
+import { normalizeGtin } from '@/lib/barcode/gtin';
+import { buildProductCard } from '@/lib/barcode/product-card';
+import { cardCorrection, cardDraft, highlightedAction, listInput, listMatch, oneMore, putInput, readLastShelf, rememberLastShelf, type ScanCardDraft } from '@/lib/barcode/scan-card';
+import { cardClosed, cardOpened, decideScan, NO_CARD, type RepeatState } from '@/lib/barcode/scan-repeat';
+import { cardProductFields } from '@/lib/barcode/library-writes';
+import { storedNutrition } from '@/lib/barcode/nutrition';
+import { cardListIntent, cardPantryIntent, libraryCorrectionIntent } from '@/lib/scanner/card-intents';
+import { shoppingCandidates } from '@/lib/products/matching';
+import { browserStorage } from '@/lib/shopping/overview';
+import { lookupBarcodeFromTabletAction } from '@/app/shopping/device-actions';
 
 /** How long the kitchen view waits for the lists' use before treating unheard lists as unused. */
 const KITCHEN_ACTIVITY_GRACE_MS = 3_000;
@@ -183,36 +194,67 @@ function KitchenQuickAdd({ list }: { list: KitchenList }) {
 }
 
 /**
- * Scanning on the kitchen tablet (BL-20, BL-21): the camera from the device record (front by
- * default, WT-4) scans continuously, and each product saved in the household library (read
- * on the tablet, the rules let it) gets the selected action as a device action for the
- * person chosen in "Who's here?" (a face tap, with its Undo): **Add to list** (`shopping.add`,
- * one item on this list), **Used up** (`pantry.useUp`, one package out of the pantry; at zero
- * "Add to list?" with Add and Not now, D-8) or **Restock** (`pantry.restock`, one package in).
- * Anything else says to save it from a phone; nothing here asks Open Food Facts or writes
- * the library.
+ * Scanning on the kitchen tablet (BL-20, BL-21, SH3-22, SH3-23): the camera from the device record
+ * (front by default, WT-4) scans continuously. The chosen action (Used up, Restock, Add to list) is
+ * kept on this tablet until someone changes it (BL3-1). Used up takes one package of a product the
+ * household library holds at once (`pantry.useUp`, a face tap, with its Undo; at zero "Add to
+ * list?", D-8). Everything else opens the scan card (`ScanCard`, see the barcode-library README,
+ * "The scan card"): a library product from the tablet's own copy of the library, else the tablet's
+ * `barcode.lookup` (face level, never queued: Open Food Facts within the tablet's budgets), else,
+ * offline or when the lookup cannot answer, an empty card to name by hand. Its Put in pantry is
+ * `pantry.restock` with `card: true` and its Add to list `shopping.add` (with the SH3-4
+ * matcher's answer), both face level with their Undo toast and "Remember this barcode" in the same
+ * operation; an edit to a saved product is `library.update` afterwards, at PIN level (a cancelled
+ * PIN leaves the action done). No photo on the tablet yet: a product is remembered by name.
  */
-type TabletScanMode = 'list' | 'used' | 'restock';
-const TABLET_SCAN_MODES: readonly { id: TabletScanMode; label: string }[] = [
+const TABLET_SCAN_MODES: readonly { id: StationMode; label: string }[] = [
   { id: 'used', label: 'Used up' },
   { id: 'restock', label: 'Restock' },
   { id: 'list', label: 'Add to list' },
 ];
 
-function KitchenScanPanel({ list, library, onClose }: { list: KitchenList; library: ReadonlyMap<string, LocalLibraryEntry> | null; onClose: () => void }) {
-  const { settings, runAction } = useTablet();
-  const [mode, setMode] = useState<TabletScanMode>('used');
+const scanKey = (code: string) => {
+  const normalized = normalizeGtin(code);
+  return normalized.ok ? normalized.id : code;
+};
+
+type TabletCard = { draft: ScanCardDraft; note: string | null };
+
+function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
+  list: KitchenList;
+  library: ReadonlyMap<string, LocalLibraryEntry> | null;
+  items: readonly KitchenItem[];
+  aisles: readonly string[];
+  timeZone: string;
+  onClose: () => void;
+}) {
+  const { settings, runAction, householdId, idToken } = useTablet();
+  // BL3-1: the action chosen on this tablet stays until someone changes it.
+  const [mode, setModeState] = useState<StationMode>(() => (typeof window === 'undefined' ? 'used' : readStationMode(browserStorage()) ?? 'used'));
+  const setMode = (next: StationMode) => {
+    setModeState(next);
+    rememberStationMode(browserStorage(), next);
+  };
   const [line, setLine] = useState<string | null>(null);
   // The last-package question (D-8), tied to the scan that asked it: that scan's Undo withdraws it, a newer scan's stays.
   const [askAdd, setAskAdd] = useState<{ name: string; scan: number } | null>(null);
+  const [card, setCard] = useState<TabletCard | null>(null);
+  const [cardBusy, setCardBusy] = useState(false);
   const queue = useRef<Promise<void>>(Promise.resolve());
   const scans = useRef(0);
+  const repeat = useRef<RepeatState>(NO_CARD);
+  const waitingCodes = useRef<string[]>([]);
+  const extra = useRef(0);
+  const handleScanRef = useRef<(code: string, source: ScanSource) => void>(() => undefined);
   // The latest library, for scans queued before it arrived (a scan waits up to 10 s for it).
   const libraryRef = useRef(library);
   useEffect(() => { libraryRef.current = library; }, [library]);
   // The mode as the scanner reads it: each scan keeps the mode selected when it was scanned.
   const modeRef = useRef(mode);
   useEffect(() => { modeRef.current = mode; }, [mode]);
+  const candidates = useMemo(() => shoppingCandidates(items, list.id), [items, list.id]);
+  const match = useMemo(() => (card ? listMatch(card.draft, candidates) : ({ kind: 'none' } as const)), [card, candidates]);
+
   const loadedLibrary = async () => {
     for (let waited = 0; !libraryRef.current && waited < 10_000; waited += 250) {
       setLine('Loading the household library…');
@@ -226,47 +268,181 @@ function KitchenScanPanel({ list, library, onClose }: { list: KitchenList; libra
     // BL3-1: the success sound and buzz follow the applied add, never the read itself.
     if (stationChangeConfirmed(outcome)) playFeedback('add');
   };
-  const onScan = (code: string) => {
-    const action = modeRef.current;
-    const scan = (scans.current += 1);
-    queue.current = queue.current.then(async () => {
-      setAskAdd(null);
-      const current = await loadedLibrary();
-      if (!current) {
-        setLine("The household library couldn't be loaded right now. Try again in a moment.");
-        return;
-      }
-      const found = localLibraryLookup(current, code);
-      if (!found) {
-        setLine(`${code} is not in the household library yet. Save it from a phone, then scan again.`);
-        return;
-      }
-      const name = found.productName;
-      if (action === 'list') {
-        await addToList(name);
-        return;
-      }
-      const capability = action === 'used' ? 'pantry.useUp' : 'pantry.restock';
+
+  const drainWaiting = () => {
+    const next = waitingCodes.current.shift();
+    if (next) setTimeout(() => handleScanRef.current(next, 'typed'), 0);
+  };
+  const closeCard = () => {
+    repeat.current = cardClosed(repeat.current, Date.now());
+    setCard(null);
+    setCardBusy(false);
+    drainWaiting();
+  };
+
+  /**
+   * The tablet's product lookup (`barcode.lookup`, face level, never queued): the person chosen in
+   * "Who's here?" (asked when no face is active). Null when it cannot answer (offline, a budget
+   * spent, Open Food Facts down): the card is then named by hand.
+   */
+  const lookUp = async (code: string): Promise<{ answer: Record<string, unknown> | null; failed: boolean }> => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return { answer: null, failed: true };
+    let answer: Record<string, unknown> | null = null;
+    let failed = false;
+    const outcome = await runAction({
+      capability: 'barcode.lookup',
+      label: 'Look up a product',
+      execute: async (actor) => {
+        const reply = await lookupBarcodeFromTabletAction({ idToken: await idToken(), householdId, actorUid: actor.actorUid, ...(actor.pinSessionId ? { pinSessionId: actor.pinSessionId } : {}), barcode: code })
+          .catch(() => ({ ok: false as const, code: 'failed' as const }));
+        if (reply.ok) {
+          answer = (reply.data as { result?: Record<string, unknown> }).result ?? null;
+          return { ok: true };
+        }
+        // A budget spent or an outage is not the person's problem: the card is named by hand.
+        if (reply.code === 'rate_limited' || reply.code === 'unavailable' || reply.code === 'failed' || reply.code === 'invalid_input') {
+          failed = true;
+          return { ok: true };
+        }
+        return reply;
+      },
+    });
+    if (!outcome.ok) return { answer: null, failed: true };
+    return { answer, failed };
+  };
+
+  const openFor = async (code: string, action: StationMode, scan: number) => {
+    setAskAdd(null);
+    const current = await loadedLibrary();
+    const local = current ? localLibraryLookup(current, code) : null;
+    if (local && action === 'used') {
+      const name = local.productName;
       const outcome = await runAction({
-        capability,
+        capability: 'pantry.useUp',
         label: name,
-        intent: { barcode: found.libraryItem.id, name },
+        intent: { barcode: local.libraryItem.id, name },
         // Undone: the package is back, so this scan's "Add to list?" no longer applies.
-        onReverted: () => setAskAdd((current) => (current?.scan === scan ? null : current)),
+        onReverted: () => setAskAdd((asked) => (asked?.scan === scan ? null : asked)),
       });
       const result = ((outcome.data ?? {}) as { result?: { status?: string; remaining?: number; askAddToList?: boolean } }).result;
       if (outcome.queued) setLine(`Saved on this tablet: ${name} syncs when the connection is back.`);
       else if (!outcome.ok) setLine(result?.status === 'not_stocked' ? `${name} is not in the pantry.` : `${name} was not changed.`);
-      else if (action === 'restock') setLine(`${name} restocked.`);
       else setLine(result?.remaining === 0 ? `Used the last ${name}.` : `Used one ${name}.${typeof result?.remaining === 'number' ? ` ${result.remaining} left.` : ''}`);
       // BL3-1: the success sound and buzz follow the applied change, never the read itself.
       if (stationChangeConfirmed(outcome)) playFeedback('add');
       // D-8: at zero, ask; nothing goes on the list without the tap.
       if (outcome.ok && result?.askAddToList) setAskAdd({ name, scan });
+      return false;
+    }
+    let library: Record<string, unknown> | null = local ? local.libraryItem as unknown as Record<string, unknown> : null;
+    let openFoodFacts: Record<string, unknown> | null = null;
+    let failed = false;
+    if (!local) {
+      setLine('Looking it up…');
+      const looked = await lookUp(code);
+      failed = looked.failed;
+      const answer = looked.answer;
+      if (answer?.source === 'household' && answer.libraryItem) library = answer.libraryItem as Record<string, unknown>;
+      else if (answer?.source === 'open_food_facts') openFoodFacts = answer;
+      else if (answer?.source === 'unavailable') failed = true;
+    }
+    const prefill = buildProductCard({ barcode: (library?.id as string | undefined) ?? scanKey(code), library, openFoodFacts, householdAisles: aisles });
+    let draft = cardDraft(prefill, { lastShelf: readLastShelf(browserStorage()) });
+    for (let more = extra.current; more > 0; more -= 1) draft = oneMore(draft);
+    extra.current = 0;
+    const note = failed
+      ? 'The product lookup could not answer: name it yourself.'
+      : library || openFoodFacts ? null : 'Nobody knows this barcode yet: give it a name.';
+    setCard({ draft, note });
+    setLine(null);
+    // BL3-1: the opt-in sound and buzz say the scan was read and the card is up (once).
+    playFeedback('add');
+    return true;
+  };
+
+  const onScan = (code: string, source: ScanSource = 'typed') => {
+    const key = scanKey(code);
+    const decision = decideScan(repeat.current, { code: key, source, now: Date.now() });
+    if (decision === 'ignore') return;
+    if (decision === 'more') {
+      setCard((current) => {
+        if (current) return { ...current, draft: oneMore(current.draft) };
+        extra.current += 1;
+        return current;
+      });
+      return;
+    }
+    if (decision === 'wait') {
+      if (!waitingCodes.current.some((entry) => scanKey(entry) === key)) waitingCodes.current.push(code);
+      return;
+    }
+    repeat.current = cardOpened(repeat.current, key);
+    const action = modeRef.current;
+    const scan = (scans.current += 1);
+    queue.current = queue.current.then(async () => {
+      let opened = false;
+      try {
+        opened = await openFor(code, action, scan);
+      } finally {
+        if (!opened) {
+          repeat.current = cardClosed(repeat.current, Date.now());
+          drainWaiting();
+        }
+      }
     });
   };
+  useEffect(() => { handleScanRef.current = onScan; });
+
+  // An edit to a saved product, after the action: PIN level on a tablet (cancelled: the action stands).
+  const correct = async (draft: ScanCardDraft) => {
+    const correction = cardCorrection(draft);
+    if (!correction) return;
+    await runAction({ capability: 'library.update', label: `Update ${correction.name ?? draft.name.trim()} in the library`, intent: libraryCorrectionIntent(correction) });
+  };
+
+  const putFromCard = async () => {
+    if (!card) return;
+    const { draft } = card;
+    setCardBusy(true);
+    rememberLastShelf(browserStorage(), draft.shelf);
+    const input = putInput(draft, localDay(new Date(), timeZone));
+    const outcome = await runAction({ capability: 'pantry.restock', label: input.name, intent: { card: true, ...cardPantryIntent(input) } });
+    if (!outcome.ok && !outcome.queued) {
+      // Not done (no one chosen, or refused): the card stays for another try or Skip.
+      setCardBusy(false);
+      return;
+    }
+    closeCard();
+    const result = ((outcome.data ?? {}) as { result?: { status?: string; created?: boolean; before?: number; after?: number; library?: { status?: string } } }).result;
+    const where = (input.location ?? 'Pantry').toLowerCase();
+    if (outcome.queued) setLine(`Saved on this tablet: ${input.name} syncs when the connection is back.`);
+    else if (result?.status !== 'restocked') setLine(`${input.name} was not changed.`);
+    else setLine((result.created ? `${input.name} is in the ${where} (${input.packages ?? 1}).` : `${input.name}: ${result.before} → ${result.after} in the ${where}.`) + (result.library?.status === 'saved' ? ' Remembered in the library.' : ''));
+    await correct(draft);
+  };
+
+  const listFromCard = async (choice?: 'merge' | 'new') => {
+    if (!card) return;
+    const { draft } = card;
+    setCardBusy(true);
+    const input = listInput(draft, list.id, listMatch(draft, candidates), choice);
+    const outcome = await runAction({ capability: 'shopping.add', label: `Add ${input.name}`, intent: cardListIntent(input) });
+    if (!outcome.ok && !outcome.queued) {
+      setCardBusy(false);
+      return;
+    }
+    closeCard();
+    const result = ((outcome.data ?? {}) as { result?: { status?: string; items?: Array<{ created?: boolean }>; library?: { status?: string } } }).result;
+    if (outcome.queued) setLine(`Saved on this tablet: ${input.name} syncs when the connection is back.`);
+    else if (result?.status === 'added') {
+      const merged = result.items?.[0]?.created === false;
+      setLine((merged ? `${input.name} was already on ${list.name}; it now needs more.` : `${input.name} is on ${list.name}.`) + (result.library?.status === 'saved' ? ' Remembered in the library.' : ''));
+    } else setLine(`${input.name} was not added.`);
+    await correct(draft);
+  };
+
   return (
-    <section className="grid gap-4 rounded-xl border bg-card p-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]" aria-label="Scan" data-testid="tablet-scan-panel">
+    <section className="grid gap-4 rounded-xl border bg-card p-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]" aria-label="Scan" data-testid="tablet-scan-panel">
       <BarcodeScanner onScan={onScan} deviceCamera={settings.camera} continuous feedbackOnRead={false} />
       <div className="space-y-3">
         <div role="radiogroup" aria-label="What a scan does" className="grid grid-cols-3 gap-2">
@@ -277,7 +453,7 @@ function KitchenScanPanel({ list, library, onClose }: { list: KitchenList; libra
               role="radio"
               aria-checked={mode === option.id}
               onClick={() => setMode(option.id)}
-              className={cn('min-h-16 rounded-xl border-2 px-2 text-lg font-semibold', mode === option.id ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background')}
+              className={cn('min-h-14 rounded-xl border-2 px-2 text-lg font-semibold', mode === option.id ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background')}
               data-testid={`tablet-scan-mode-${option.id}`}
             >
               {option.label}
@@ -285,6 +461,24 @@ function KitchenScanPanel({ list, library, onClose }: { list: KitchenList; libra
           ))}
         </div>
         <p aria-live="polite" className="min-h-8 text-lg" data-testid="tablet-scan-line">{line}</p>
+        {card && (
+          <div className="space-y-2">
+            {card.note && <p className="text-base font-medium" data-testid="scan-card-note">{card.note}</p>}
+            <ScanCard
+              draft={card.draft}
+              onChange={(draft) => setCard((current) => (current ? { ...current, draft } : current))}
+              highlighted={highlightedAction(mode)}
+              aisles={aisles}
+              match={match}
+              listName={list.name}
+              busy={cardBusy}
+              onPantry={() => void putFromCard()}
+              onList={(choice) => void listFromCard(choice)}
+              onSkip={() => { setLine(`Skipped ${card.draft.name.trim() || card.draft.barcode}.`); closeCard(); }}
+              rememberNote="Saved by name; add a photo on a phone in the Library."
+            />
+          </div>
+        )}
         {askAdd && (
           <div role="alert" className="space-y-2 rounded-xl border p-3" data-testid="tablet-scan-ask">
             <p className="text-lg font-medium">That was the last {askAdd.name}. Add to {list.name}?</p>
@@ -294,9 +488,11 @@ function KitchenScanPanel({ list, library, onClose }: { list: KitchenList; libra
             </div>
           </div>
         )}
-        <button type="button" onClick={onClose} className="inline-flex min-h-14 items-center gap-2 rounded-xl border px-5 text-lg">
-          <X aria-hidden className="h-5 w-5" /> Done scanning
-        </button>
+        {!card && (
+          <button type="button" onClick={onClose} className="inline-flex min-h-14 items-center gap-2 rounded-xl border px-5 text-lg">
+            <X aria-hidden className="h-5 w-5" /> Done scanning
+          </button>
+        )}
       </div>
     </section>
   );
@@ -405,7 +601,12 @@ export function TabletShoppingView({ listId }: { listId?: string }) {
     const map = new Map<string, LocalLibraryEntry>();
     for (const doc of (snapshot as QuerySnapshot).docs) {
       const name = doc.get('name');
-      if (typeof name === 'string') map.set(doc.id, { name });
+      if (typeof name !== 'string') continue;
+      // The scan card's prefill (SH3-22): the photo, allergens, Nutri-Score and the household's
+      // brand, package text, aisle and shelf, as the personal on-device library holds them.
+      const imageUrl = doc.get('imageUrl');
+      const { allergens, nutriScore } = storedNutrition({ allergens: doc.get('allergens'), nutriScore: doc.get('nutriScore') });
+      map.set(doc.id, { name, imageUrl: typeof imageUrl === 'string' ? imageUrl : '', allergens, nutriScore, ...cardProductFields(doc.data()) });
     }
     return map;
   });
@@ -453,7 +654,17 @@ export function TabletShoppingView({ listId }: { listId?: string }) {
                 </button>
               )}
             </div>
-            {scanning && <KitchenScanPanel key={list.id} list={list} library={library?.value ?? null} onClose={() => setScanning(false)} />}
+            {scanning && (
+              <KitchenScanPanel
+                key={list.id}
+                list={list}
+                library={library?.value ?? null}
+                items={liveItems ?? []}
+                aisles={config?.value?.list ?? []}
+                timeZone={timeZone}
+                onClose={() => setScanning(false)}
+              />
+            )}
             {activity && (
               <p role="status" className="rounded-lg bg-success/10 px-3 py-1.5 text-base font-medium text-success" data-testid="tablet-shopping-activity">
                 <ShoppingBasket aria-hidden className="mr-1.5 inline h-5 w-5 align-[-0.2em]" />
