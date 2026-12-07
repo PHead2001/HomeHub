@@ -11,6 +11,7 @@ import { photoUrlAcceptedOnCreate } from '@/lib/barcode/library-writes';
 import { isLedgerEntry, undoPlan, type OperationContext, type OperationUndoContext } from '@/lib/server/operation-context';
 import { OperationError } from '@/lib/server/operation-errors';
 import { createdByOperation, type OpLedgerEntry } from '@/lib/server/op-ledger';
+import { rememberOf, rememberRead, rememberUndo, rememberWrite, rememberedRefOf, type RememberOutcome } from '@/lib/server/library-operations';
 
 // Shopping item writes as an actor, on the server (docs/modules/shopping/README.md, "Wall
 // tablets" and "Server operations"; docs/modules/devices/README.md, "Device actions: shopping";
@@ -63,7 +64,8 @@ export type AddedItem =
   | { itemId: string; name: string; quantity: number; created: false; before: number; after: number };
 
 export type AddResult =
-  | { status: 'added'; listId: string; items: AddedItem[] }
+  /** `library`: only with the scan card's "Remember this barcode" on (SH3-22): saved by this add, or already saved. */
+  | { status: 'added'; listId: string; items: AddedItem[]; library?: RememberOutcome }
   /** The list was deleted meanwhile: nothing was written. */
   | { status: 'gone'; listId: string }
   /**
@@ -90,6 +92,13 @@ export type AddExtras = {
    * (no AI, as on a tablet).
    */
   categorize?: unknown;
+  /**
+   * The scan card's "Remember this barcode" (SH3-22): on, the product's fields besides its
+   * barcode and name (`RememberInput`); the product is saved to the household library in this
+   * add's transaction under the scanned `barcode` (required, 6 to 32 digits) with the name of
+   * the single entry, create-only. Off: absent, null or false.
+   */
+  remember?: unknown;
 };
 
 const extrasOf = (householdId: string, input: AddExtras) => {
@@ -128,6 +137,10 @@ export async function addShoppingItemsAs(
   const entries = entriesOf(input?.entries);
   const extras = extrasOf(householdId, input ?? {});
   const listRef = listRefOf(db, householdId, listId);
+  // The card adds one product: remembering needs exactly one entry and the scanned barcode.
+  const remembering = input?.remember !== undefined && input.remember !== null && input.remember !== false;
+  if (remembering && (entries.length !== 1 || extras.barcode === undefined)) throw new ShoppingOperationError();
+  const rememberProduct = remembering ? rememberOf(householdId, input.remember, extras.barcode, entries[0].name) : null;
   return db.runTransaction(async (tx): Promise<AddResult> => {
     await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
@@ -135,10 +148,11 @@ export async function addShoppingItemsAs(
       if (replay.targetPath !== listRef.path) throw new OperationError('conflict');
       return replay.summary.result as AddResult;
     }
-    const [list, config, itemsSnapshot] = await Promise.all([
+    const [list, config, itemsSnapshot, saved] = await Promise.all([
       tx.get(listRef),
       tx.get(listRef.collection('config').doc('categories')),
       tx.get(listRef.collection('items')),
+      rememberRead(tx, db, householdId, rememberProduct),
     ]);
     if (!list.exists) {
       const result: AddResult = { status: 'gone', listId };
@@ -205,7 +219,9 @@ export async function addShoppingItemsAs(
       // mergedAt: the addition counts as the list's use (SH3-15), as a phone's merge.
       tx.update(listRef.collection('items').doc(merged.itemId), { quantity: merged.after, mergedAt: FieldValue.serverTimestamp() });
     }
-    const result: AddResult = { status: 'added', listId, items };
+    // Remembered only when the add itself writes (a `gone` or `target_changed` add saves nothing).
+    const library = rememberWrite(tx, db, householdId, rememberProduct, saved, ctx);
+    const result: AddResult = { status: 'added', listId, items, ...(library ? { library } : {}) };
     ctx.hooks?.finalize(tx, { targetPath: listRef.path, summary: { result }, targetName: typeof list.get('name') === 'string' ? list.get('name') as string : null });
     return result;
   });
@@ -277,7 +293,8 @@ export async function tickShoppingItemAs(
 /* -------------------------------------------------------------------------- */
 
 export type ShoppingUndoResult =
-  | { status: 'undone' }
+  /** `library` (an add that saved the product to the library, SH3-22): `removed` with the items, or `kept` because it was used or corrected meanwhile. */
+  | { status: 'undone'; library?: 'removed' | 'kept' }
   /** Undone before, or the action changed nothing (a no-op): nothing to take back. */
   | { status: 'already' }
   /** The action never arrived: a tombstone now holds its opId, so it is refused if it comes later. */
@@ -341,6 +358,8 @@ export async function undoShoppingAddAs(db: Firestore, householdId: string, ctx:
     const ledger = await tx.get(ctx.undo.ledgerRef);
     const addedAt = ledger.exists ? ledger.createTime : undefined;
     const snapshots = refs.length > 0 ? await tx.getAll(...refs) : [];
+    const libraryRef = rememberedRefOf(db, householdId, stored as Record<string, unknown>);
+    const product = libraryRef ? await tx.get(libraryRef) : null;
     const unchanged = added.every((entry, index) => {
       const snapshot = snapshots[index];
       if (!snapshot?.exists) return false;
@@ -353,7 +372,9 @@ export async function undoShoppingAddAs(db: Firestore, householdId: string, ctx:
       if (entry.created) tx.delete(refs[index]);
       else tx.update(refs[index], { quantity: entry.before });
     });
-    const result: ShoppingUndoResult = { status: 'undone' };
+    // A product the card saved with this add: removed while still untouched, else kept.
+    const library = rememberUndo(tx, product, ledger, ctx.actor.uid);
+    const result: ShoppingUndoResult = library ? { status: 'undone', library } : { status: 'undone' };
     ctx.hooks!.finalize(tx, { targetPath: listRef.path, summary: { result }, undo: 'reversed' });
     return result;
   });

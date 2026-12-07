@@ -1968,8 +1968,17 @@ service cloud.firestore {
     // nutriScore (a to e) come from Open Food Facts (BL-22).
     // scanCount and lastScannedAt count scans that found the product (BL-23): a create
     // (an Undo restore) may carry them; an update only adds exactly 1 at the server's time.
+    // brand, variant, packageText, category (the shopping aisle) and location (the pantry
+    // shelf) are the scan card's fields (SH3-22): the server's card actions store them, and a
+    // phone's Undo restore of a deleted product carries them back.
     function validBarcodeItemFields(householdId, data, keys) {
-      return keys.hasOnly(['name', 'imageUrl', 'imagePath', 'createdAt', 'createdByUid', 'allergens', 'nutriScore', 'scanCount', 'lastScannedAt']) &&
+      return keys.hasOnly(['name', 'imageUrl', 'imagePath', 'createdAt', 'createdByUid', 'allergens', 'nutriScore', 'scanCount', 'lastScannedAt',
+          'brand', 'variant', 'packageText', 'category', 'location']) &&
+        (!('brand' in keys) || nonEmptyString(data.brand, 80)) &&
+        (!('variant' in keys) || nonEmptyString(data.variant, 80)) &&
+        (!('packageText' in keys) || nonEmptyString(data.packageText, 80)) &&
+        (!('category' in keys) || nonEmptyString(data.category, 100)) &&
+        (!('location' in keys) || data.location in ['Pantry', 'Fridge', 'Freezer']) &&
         (!('scanCount' in keys) || (data.scanCount is int &&
           (resource == null
             ? (data.scanCount >= 0 && data.scanCount <= 1000000)

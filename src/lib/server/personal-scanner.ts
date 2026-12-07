@@ -10,16 +10,25 @@ import { assertQueuedFresh, personalLedger } from '@/lib/server/personal-ops';
 import type { DeviceCapability } from '@/lib/devices/action-policy';
 import { addShoppingItemsAs, undoShoppingAddAs, type AddExtras, type AddResult, type ShoppingUndoResult } from '@/lib/server/shopping-item-operations';
 import {
+  putInPantryAs,
   restockPantryItemAs,
   takePantryItemAs,
   undoPantryRestockAs,
   undoPantryTakeAs,
+  type PantryPutInput,
   type PantryRestockResult,
   type PantryScanInput,
   type PantryUndoResult,
   type PantryUseResult,
 } from '@/lib/server/pantry-operations';
-import { saveProductToLibraryAs, type LibrarySaveInput, type LibrarySaveResult } from '@/lib/server/library-operations';
+import {
+  saveProductToLibraryAs,
+  updateLibraryProductAs,
+  type LibrarySaveInput,
+  type LibrarySaveResult,
+  type LibraryUpdateInput,
+  type LibraryUpdateResult,
+} from '@/lib/server/library-operations';
 
 // A person's scanner writes, on the server (docs/modules/shopping/README.md, "Server
 // operations"; audit 3 EH-23, EH-10, HH-03, HH-04). The personal counterpart of a wall tablet's
@@ -93,9 +102,11 @@ export type PersonalAddIntent = { listId: unknown; entries: unknown } & AddExtra
 /**
  * `shopping.add` for a person: entries onto one list (`addShoppingItemsAs`, with the
  * default same-name merge and the optional `mergeInto` / `forceNew` choices), the person as
- * `addedByUid`, the scan's barcode, photo and package size on a new item, and `categorize:
- * 'later'` for the caller's own AI categorisation of names nothing knows (a live send only: a
- * queued replay saves them as `fallback`).
+ * `addedByUid`, the scan's barcode, photo and package size on a new item, the aisle the person
+ * chose (`selectedCategory`), and `categorize: 'later'` for the caller's own AI categorisation
+ * of names nothing knows (a live send only: a queued replay saves them as `fallback`). The
+ * scan card's Add to list (SH3-22) is this add with one entry and, with "Remember this
+ * barcode" on, `remember`: the product saved to the library in the same transaction.
  */
 export async function addShoppingItemsForMember(input: PersonalScanRequest & PersonalAddIntent, options: PersonalScanOptions = {}): Promise<AddResult> {
   const { ctx, householdId } = await authorize('shopping.add', input, options);
@@ -105,6 +116,7 @@ export async function addShoppingItemsForMember(input: PersonalScanRequest & Per
   return plain(await addShoppingItemsAs(adminDb, householdId, {
     listId: input.listId, entries: input.entries, barcode: input.barcode, imageUrl: input.imageUrl,
     selectedCategory: input.selectedCategory, categorize: replay && input.categorize === 'later' ? undefined : input.categorize,
+    remember: input.remember,
   }, ctx));
 }
 
@@ -134,6 +146,20 @@ export async function restockPantryItemForMember(input: PersonalScanRequest & Pa
   return plain(await restockPantryItemAs(adminDb, householdId, scanOf(input), ctx));
 }
 
+/**
+ * The scan card's Put in pantry (SH3-22), recorded as `pantry.restock` (its Undo is
+ * `undoPantryRestockForMember`): the batch the card describes (shelf, expiry on the Fridge or
+ * Freezer, package count, one package's size), merged as the Pantry page merges, and with
+ * "Remember this barcode" on the product saved to the library in the same transaction.
+ */
+export async function putInPantryForMember(input: PersonalScanRequest & PantryPutInput, options: PersonalScanOptions = {}): Promise<PantryRestockResult> {
+  const { ctx, householdId } = await authorize('pantry.restock', input, options);
+  return plain(await putInPantryAs(adminDb, householdId, {
+    barcode: input.barcode, name: input.name, location: input.location, expiryDate: input.expiryDate, packages: input.packages,
+    packageSize: input.packageSize, unit: input.unit, remember: input.remember,
+  }, ctx));
+}
+
 /** `pantry.restock.undo`: by the original's opId only; `changed_since` when the batch changed since. */
 export async function undoPantryRestockForMember(input: PersonalScanRequest, options: PersonalScanOptions = {}): Promise<PantryUndoResult> {
   const { ctx, householdId } = await authorize('pantry.restock.undo', input, options);
@@ -145,5 +171,19 @@ export async function saveProductToLibraryForMember(input: PersonalScanRequest &
   const { ctx, householdId } = await authorize('library.save', input, options);
   return plain(await saveProductToLibraryAs(adminDb, householdId, {
     barcode: input.barcode, name: input.name, imageUrl: input.imageUrl, allergens: input.allergens, nutriScore: input.nutriScore,
+  }, ctx));
+}
+
+/**
+ * `library.update` (SH3-22): a correction to a product saved in the library (name, brand,
+ * variant, package text, aisle, shelf, allergens, Nutri-Score), with the permission the Library
+ * page's own edit needs (shopping.edit). Only the fields given; never re-creates a deleted
+ * product. No Undo.
+ */
+export async function updateLibraryProductForMember(input: PersonalScanRequest & LibraryUpdateInput, options: PersonalScanOptions = {}): Promise<LibraryUpdateResult> {
+  const { ctx, householdId } = await authorize('library.update', input, options);
+  return plain(await updateLibraryProductAs(adminDb, householdId, {
+    barcode: input.barcode, name: input.name, brand: input.brand, variant: input.variant, packageText: input.packageText,
+    category: input.category, location: input.location, allergens: input.allergens, nutriScore: input.nutriScore,
   }, ctx));
 }

@@ -12,10 +12,11 @@
  */
 import { storedNutrition, type NutriScore } from './nutrition';
 import { escapeRegExp } from '../regexp';
+import type { PantryItemLocation } from '../types';
 
 export type ProductPhoto = { imageUrl: string; imagePath?: string };
 
-export type NewProductData = {
+export type NewProductData = CardProductFields & {
   name: string;
   imageUrl: string;
   imagePath?: string;
@@ -28,6 +29,55 @@ export type NewProductData = {
   scanCount?: number;
   lastScannedAt?: unknown;
 };
+
+/**
+ * What the scan card adds to a product (SH3-22): the household's own brand, variant, package
+ * text ("1 gal", "6 x 330 ml"), shopping aisle (`category`) and pantry shelf (`location`). The
+ * card reads them back first (the scan card's prefill, SH3-22), so a
+ * household's correction survives later lookups. Each is optional; the rules bound them
+ * (`validBarcodeItemFields`).
+ */
+export type CardProductFields = { brand?: string; variant?: string; packageText?: string; category?: string; location?: PantryItemLocation };
+
+export const CARD_TEXT_LIMITS = { brand: 80, variant: 80, packageText: 80, category: 100 } as const;
+export const PRODUCT_LOCATIONS: readonly PantryItemLocation[] = ['Pantry', 'Fridge', 'Freezer'];
+const CARD_TEXT_KEYS = Object.keys(CARD_TEXT_LIMITS) as Array<keyof typeof CARD_TEXT_LIMITS>;
+
+const cardText = (value: string) => value.replace(/\s+/g, ' ').trim();
+
+/**
+ * The card fields of an input, strictly (the server's allow-list): absent, null or empty is
+ * "not given"; a string is collapsed and trimmed and must fit its limit; a shelf must be
+ * Pantry, Fridge or Freezer. Null when any field is out of shape.
+ */
+export function parseCardProductFields(input: Record<string, unknown> | null | undefined): CardProductFields | null {
+  const fields: CardProductFields = {};
+  for (const key of CARD_TEXT_KEYS) {
+    const value = input?.[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== 'string') return null;
+    const text = cardText(value);
+    if (text.length > CARD_TEXT_LIMITS[key]) return null;
+    if (text) fields[key] = text;
+  }
+  const location = input?.location;
+  if (location !== undefined && location !== null && location !== '') {
+    if (!(PRODUCT_LOCATIONS as readonly unknown[]).includes(location)) return null;
+    fields.location = location as PantryItemLocation;
+  }
+  return fields;
+}
+
+/** The card fields as stored, only those present and in shape (kept by an Undo restore). */
+export function cardProductFields(data: Record<string, unknown> | null | undefined): CardProductFields {
+  const fields: CardProductFields = {};
+  for (const key of CARD_TEXT_KEYS) {
+    const value = data?.[key];
+    if (typeof value === 'string' && value && value.length <= CARD_TEXT_LIMITS[key]) fields[key] = value;
+  }
+  if ((PRODUCT_LOCATIONS as readonly unknown[]).includes(data?.location)) fields.location = data!.location as PantryItemLocation;
+  return fields;
+}
 
 /** Library name limit (the rules allow 200; the form keeps 120). */
 export const MAX_PRODUCT_NAME_LENGTH = 120;
@@ -65,7 +115,7 @@ export function photoUrlAcceptedOnCreate(householdId: string, url: string): bool
 }
 
 /** Whether a create would accept this `imagePath` (the household's barcode-library folder). */
-function photoPathAcceptedOnCreate(householdId: string, path: string): boolean {
+export function photoPathAcceptedOnCreate(householdId: string, path: string): boolean {
   return path.length <= 512 && new RegExp(`^households/${escapeRegExp(householdId)}/barcode-library/[^/]+$`).test(path);
 }
 
@@ -85,7 +135,7 @@ const MAX_STORED_NAME_LENGTH = 200;
  * on edits), so the caller can say the photo was not restored.
  */
 export function restoredProductData(
-  item: { name: string; imageUrl?: string; imagePath?: string; createdAt?: string; allergens?: string[]; nutriScore?: NutriScore; scanCount?: number; lastScannedAt?: unknown },
+  item: { name: string; imageUrl?: string; imagePath?: string; createdAt?: string; allergens?: string[]; nutriScore?: NutriScore; scanCount?: number; lastScannedAt?: unknown } & CardProductFields,
   { householdId, uid, now, photoGone = false }: { householdId: string; uid: string; now: Date; photoGone?: boolean },
 ): { data: NewProductData; photo: RestoredPhoto } {
   const createdAt = typeof item.createdAt === 'string' && item.createdAt && item.createdAt.length <= 40 ? item.createdAt : now.toISOString();
@@ -104,6 +154,7 @@ export function restoredProductData(
       createdByUid: uid,
       ...nutritionFields(item),
       ...scanFields(item),
+      ...cardProductFields(item),
     },
     photo,
   };
@@ -136,11 +187,12 @@ function scanFields(data: { scanCount?: unknown; lastScannedAt?: unknown }): { s
 export function capturedProduct(id: string, data: Record<string, unknown> | null | undefined): {
   id: string; name: string; imageUrl: string; imagePath?: string; createdAt?: string; allergens?: string[]; nutriScore?: NutriScore;
   scanCount?: number; lastScannedAt?: unknown;
-} | null {
+} & CardProductFields | null {
   if (!data) return null;
   return {
     ...nutritionFields(data),
     ...scanFields(data),
+    ...cardProductFields(data),
     id,
     name: typeof data.name === 'string' && data.name ? data.name : 'Saved product',
     imageUrl: typeof data.imageUrl === 'string' ? data.imageUrl : '',

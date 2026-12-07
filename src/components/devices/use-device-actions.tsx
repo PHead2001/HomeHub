@@ -87,6 +87,7 @@ import {
 } from '@/app/maintenance/device-actions';
 import {
   addShoppingItemsFromTabletAction,
+  putInPantryFromTabletAction,
   restockPantryItemFromTabletAction,
   tickShoppingItemFromTabletAction,
   undoPantryRestockFromTabletAction,
@@ -94,7 +95,9 @@ import {
   takePantryItemFromTabletAction,
   undoShoppingAddFromTabletAction,
   undoShoppingTickFromTabletAction,
+  updateLibraryProductFromTabletAction,
 } from '@/app/shopping/device-actions';
+import type { CardPutInput, LibraryCorrection } from '@/lib/scanner/card-intents';
 import type { TabletActor } from './tablet-context';
 
 type Answer = { ok: true; data: unknown } | { ok: false; code: DeviceRefusal; retryAfterSec?: number };
@@ -151,7 +154,17 @@ const SENDERS: Partial<Record<DeviceCapability, (base: Base, intent: Readonly<Re
   'maintenance.record.delete': (base, intent) => deleteRecordFromTabletAction({ ...base, targetType: intent.targetType === 'vehicle' ? 'vehicle' : 'home_asset', targetId: String(intent.targetId ?? '') }),
   // Shopping: the kitchen view's quick add and rows, and the dashboard's Shopping tile (tick).
   // An Undo that finds the item changed since is refused `changed_since` by the server.
-  'shopping.add': (base, intent) => addShoppingItemsFromTabletAction({ ...base, listId: String(intent.listId ?? ''), entries: Array.isArray(intent.entries) ? intent.entries as Array<{ name: string; quantity: number }> : [] }),
+  // The scan card's Add to list (SH3-22) is a shopping add with the barcode, photo, aisle and
+  // "Remember this barcode" (cardListIntent's fields); the quick add sends none of them.
+  'shopping.add': (base, intent) => addShoppingItemsFromTabletAction({
+    ...base,
+    listId: String(intent.listId ?? ''),
+    entries: Array.isArray(intent.entries) ? intent.entries as Array<{ name: string; quantity: number }> : [],
+    ...(typeof intent.barcode === 'string' ? { barcode: intent.barcode } : {}),
+    ...(typeof intent.imageUrl === 'string' ? { imageUrl: intent.imageUrl } : {}),
+    ...(typeof intent.selectedCategory === 'string' ? { selectedCategory: intent.selectedCategory } : {}),
+    ...(intent.remember && typeof intent.remember === 'object' ? { remember: intent.remember as NonNullable<CardPutInput['remember']> } : {}),
+  }),
   'shopping.add.undo': (base) => undoShoppingAddFromTabletAction(base),
   'shopping.tick': (base, intent) => tickShoppingItemFromTabletAction({ ...base, listId: String(intent.listId ?? ''), itemId: String(intent.itemId ?? '') }),
   'shopping.tick.undo': (base) => undoShoppingTickFromTabletAction(base),
@@ -159,7 +172,13 @@ const SENDERS: Partial<Record<DeviceCapability, (base: Base, intent: Readonly<Re
   // finds the batch changed since is refused `changed_since` by the server.
   'pantry.useUp': (base, intent) => takePantryItemFromTabletAction({ ...base, barcode: String(intent.barcode ?? ''), name: String(intent.name ?? '') }),
   'pantry.useUp.undo': (base) => undoPantryTakeFromTabletAction(base),
-  'pantry.restock': (base, intent) => restockPantryItemFromTabletAction({ ...base, barcode: String(intent.barcode ?? ''), name: String(intent.name ?? '') }),
+  // A scan's Restock (one package), or the scan card's Put in pantry (SH3-22, `card: true` with
+  // cardPantryIntent's fields), both recorded as pantry.restock with the same Undo.
+  'pantry.restock': (base, intent) => (intent.card === true
+    ? putInPantryFromTabletAction({ ...(intentFields(intent) as unknown as CardPutInput), ...base })
+    : restockPantryItemFromTabletAction({ ...base, barcode: String(intent.barcode ?? ''), name: String(intent.name ?? '') })),
+  // A correction to a saved library product (SH3-22, PIN level); no tablet screen offers it yet.
+  'library.update': (base, intent) => updateLibraryProductFromTabletAction({ ...(intentFields(intent) as unknown as LibraryCorrection), ...base }),
   'pantry.restock.undo': (base) => undoPantryRestockFromTabletAction(base),
 };
 

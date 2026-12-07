@@ -16,7 +16,14 @@ import {
   type ShoppingUndoResult,
   type TickResult,
 } from '@/lib/server/shopping-item-operations';
-import { saveProductToLibraryAs, type LibrarySaveInput, type LibrarySaveResult } from '@/lib/server/library-operations';
+import {
+  saveProductToLibraryAs,
+  updateLibraryProductAs,
+  type LibrarySaveInput,
+  type LibrarySaveResult,
+  type LibraryUpdateInput,
+  type LibraryUpdateResult,
+} from '@/lib/server/library-operations';
 
 // Shopping from a registered wall tablet (docs/modules/devices/README.md, "Device actions:
 // shopping"; audit HP-33, HP-36, SH-11, SH-28; WT-6a, WT-11c, WT-18c, WT-20). Each passes the
@@ -62,7 +69,13 @@ const levelOf = (authority: DeviceAuthority): 'face' | 'pin' => (authority.level
 /** Plain objects without emails (WT-10e). */
 const answer = <T,>(value: T): T => withoutEmails(JSON.parse(JSON.stringify(value)) as T);
 
-export type AddIntent = { listId: unknown; entries: unknown };
+/**
+ * The quick add's list and entries; the scan card's Add to list (SH3-22) also sends the scanned
+ * `barcode`, its photo (`imageUrl`), the aisle chosen on the card (`selectedCategory`) and,
+ * with "Remember this barcode" on, `remember` (the product saved to the library in the same
+ * transaction). No AI categorisation on a tablet.
+ */
+export type AddIntent = { listId: unknown; entries: unknown; barcode?: unknown; imageUrl?: unknown; selectedCategory?: unknown; remember?: unknown };
 export type DeviceAddResult = { result: AddResult; level: 'face' | 'pin' };
 
 /**
@@ -73,7 +86,10 @@ export type DeviceAddResult = { result: AddResult; level: 'face' | 'pin' };
 export async function addShoppingItemsFromTablet(input: DeviceShoppingRequest & AddIntent, options: DeviceShoppingOptions = {}): Promise<DeviceAddResult> {
   sized(input);
   const authority = await authorize('shopping.add', input, options);
-  const result = await addShoppingItemsAs(adminDb, authority.householdId, { listId: input.listId, entries: input.entries }, deviceOperationContext(authority)).catch(asDeviceError);
+  const result = await addShoppingItemsAs(adminDb, authority.householdId, {
+    listId: input.listId, entries: input.entries, barcode: input.barcode, imageUrl: input.imageUrl,
+    selectedCategory: input.selectedCategory, remember: input.remember,
+  }, deviceOperationContext(authority)).catch(asDeviceError);
   return { result: answer(result), level: levelOf(authority) };
 }
 
@@ -120,6 +136,24 @@ export async function saveProductToLibraryFromTablet(input: DeviceShoppingReques
   const authority = await authorize('library.save', input, options);
   const result = await saveProductToLibraryAs(adminDb, authority.householdId, {
     barcode: input.barcode, name: input.name, imageUrl: input.imageUrl, allergens: input.allergens, nutriScore: input.nutriScore,
+  }, deviceOperationContext(authority)).catch(asDeviceError);
+  return { result: answer(result), level: levelOf(authority) };
+}
+
+export type LibraryUpdateIntent = LibraryUpdateInput;
+
+/**
+ * `library.update` (SH3-22): a correction to a product saved in the library, PIN level (editing
+ * or deleting a saved product stays PIN level on a tablet; the scan card's own actions and
+ * their "Remember" are face level), credited to the selected person in the tablet's op ledger.
+ * The same operation as a person's correction (src/lib/server/library-operations.ts).
+ */
+export async function updateLibraryProductFromTablet(input: DeviceShoppingRequest & LibraryUpdateIntent, options: DeviceShoppingOptions = {}): Promise<{ result: LibraryUpdateResult; level: 'face' | 'pin' }> {
+  sized(input);
+  const authority = await authorize('library.update', input, options);
+  const result = await updateLibraryProductAs(adminDb, authority.householdId, {
+    barcode: input.barcode, name: input.name, brand: input.brand, variant: input.variant, packageText: input.packageText,
+    category: input.category, location: input.location, allergens: input.allergens, nutriScore: input.nutriScore,
   }, deviceOperationContext(authority)).catch(asDeviceError);
   return { result: answer(result), level: levelOf(authority) };
 }

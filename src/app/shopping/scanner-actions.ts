@@ -6,18 +6,22 @@ import { OperationError } from '@/lib/server/operation-errors';
 import {
   PersonalScanError,
   addShoppingItemsForMember,
+  putInPantryForMember,
   restockPantryItemForMember,
   saveProductToLibraryForMember,
   takePantryItemForMember,
   undoPantryRestockForMember,
   undoPantryTakeForMember,
   undoShoppingAddForMember,
+  updateLibraryProductForMember,
 } from '@/lib/server/personal-scanner';
 import type { PersonalScanRefusal } from '@/lib/scanner/refusals';
+import type { CardPutInput, CardRemember, LibraryCorrection } from '@/lib/scanner/card-intents';
 
 // A person's scanner writes (docs/modules/shopping/README.md, "Server operations"; audit 3
 // EH-23): the kitchen scan station's Used up, Restock and Add to list, the shopping list's
-// scan add, and "Save to library". Each authorizes the person (`authorizeMember`, revocation
+// scan add, "Save to library", and the scan card's Put in pantry, Add to list and library
+// correction (SH3-22). Each authorizes the person (`authorizeMember`, revocation
 // aware) and runs the shared operation a wall tablet runs, with the personal op ledger.
 // Answers carry a refusal code the client's queue and screens act on (`PersonalScanRefusal`).
 // Logic: src/lib/server/personal-scanner.ts. Each call logs one timing line (PF-7,
@@ -42,7 +46,7 @@ const run = <T>(action: string, label: string, work: () => Promise<T>): Promise<
 
 type AddEntry = { name: string; quantity: number; size?: number; sizeUnit?: string; mergeInto?: string; forceNew?: true };
 
-export async function addScannedItemsAction(input: Request & { listId: string; entries: AddEntry[]; barcode?: string; imageUrl?: string; selectedCategory?: string; categorize?: 'later' }) {
+export async function addScannedItemsAction(input: Request & { listId: string; entries: AddEntry[]; barcode?: string; imageUrl?: string; selectedCategory?: string; categorize?: 'later'; remember?: CardRemember | null }) {
   return run('addScannedItems', 'Scanner shopping add', () => addShoppingItemsForMember(input));
 }
 
@@ -68,4 +72,15 @@ export async function undoPantryRestockAction(input: Request) {
 
 export async function saveProductToLibraryAction(input: Request & { barcode: string; name: string; imageUrl?: string; allergens?: string[]; nutriScore?: string }) {
   return run('saveProductToLibrary', 'Scanner library save', () => saveProductToLibraryForMember(input));
+}
+
+// The scan card (SH3-22): Put in pantry is recorded as `pantry.restock` (its Undo is
+// undoPantryRestockAction); Add to list is addScannedItemsAction with `remember`.
+
+export async function putScannedInPantryAction(input: Request & CardPutInput) {
+  return run('putScannedInPantry', 'Scanner put in pantry', () => putInPantryForMember(input));
+}
+
+export async function updateLibraryProductAction(input: Request & LibraryCorrection) {
+  return run('updateLibraryProduct', 'Scanner library correction', () => updateLibraryProductForMember(input));
 }

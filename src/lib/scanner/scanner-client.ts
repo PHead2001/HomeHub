@@ -15,13 +15,19 @@ import { isBrowserOffline } from '@/lib/firestore-offline';
 import { emitScannerQueueChange, queueLock, queueStore, scannerSends, syncLock } from './personal-store';
 import {
   addScannedItemsAction,
+  putScannedInPantryAction,
   restockPantryItemAction,
   saveProductToLibraryAction,
   undoPantryRestockAction,
   undoPantryUseAction,
   undoScannedAddAction,
+  updateLibraryProductAction,
   usePantryItemAction,
 } from '@/app/shopping/scanner-actions';
+import { cardListIntent, cardPantryIntent, libraryCorrectionIntent, type CardListInput, type CardPutInput, type LibraryCorrection } from './card-intents';
+import type { PantryRestockResult } from '@/lib/server/pantry-operations';
+import type { AddResult } from '@/lib/server/shopping-item-operations';
+import type { LibraryUpdateResult } from '@/lib/server/library-operations';
 import {
   SCANNER_UNDO_OF,
   createScannerIntent,
@@ -76,6 +82,10 @@ const ACTIONS: Record<ScannerCapability, (input: never) => Promise<ActionResult>
   'pantry.restock': restockPantryItemAction as (input: never) => Promise<ActionResult>,
   'pantry.restock.undo': undoPantryRestockAction as (input: never) => Promise<ActionResult>,
   'library.save': saveProductToLibraryAction as (input: never) => Promise<ActionResult>,
+  // The scan card (SH3-22): its own server actions, recorded as pantry.restock and shopping.add.
+  'card.pantry': putScannedInPantryAction as (input: never) => Promise<ActionResult>,
+  'card.list': addScannedItemsAction as (input: never) => Promise<ActionResult>,
+  'library.update': updateLibraryProductAction as (input: never) => Promise<ActionResult>,
 };
 
 /**
@@ -322,6 +332,29 @@ export async function undoScannerIntent(input: { session: ScannerSession; capabi
     opId: input.opId, kind: 'undo', uid: input.session.uid, householdId: input.session.householdId, capability: undoCapability,
   }, new Date());
   return storeAndAnswer(entry, input.session);
+}
+
+// ---------------------------------------------------------------------------
+// The scan card (SH3-22, SH3-23): one queued intent per tap
+// ---------------------------------------------------------------------------
+
+/**
+ * The card's Put in pantry: one intent (`card.pantry`) with "Remember this barcode" in it, so
+ * the action and the library save are one server operation under one opId. Undo it with
+ * `undoScannerIntent({ capability: 'card.pantry', opId })`.
+ */
+export function putInPantryFromCard(input: { session: ScannerSession; card: CardPutInput; opId?: string }): Promise<ScannerAnswer<PantryRestockResult>> {
+  return runScannerIntent<PantryRestockResult>({ session: input.session, capability: 'card.pantry', intent: cardPantryIntent(input.card), opId: input.opId });
+}
+
+/** The card's Add to list: one intent (`card.list`); Undo with `undoScannerIntent({ capability: 'card.list', opId })`. */
+export function addToListFromCard(input: { session: ScannerSession; card: CardListInput; opId?: string }): Promise<ScannerAnswer<AddResult>> {
+  return runScannerIntent<AddResult>({ session: input.session, capability: 'card.list', intent: cardListIntent(input.card), opId: input.opId });
+}
+
+/** A correction to a saved library product (`library.update`; no Undo). */
+export function correctLibraryProduct(input: { session: ScannerSession; correction: LibraryCorrection; opId?: string }): Promise<ScannerAnswer<LibraryUpdateResult>> {
+  return runScannerIntent<LibraryUpdateResult>({ session: input.session, capability: 'library.update', intent: libraryCorrectionIntent(input.correction), opId: input.opId });
 }
 
 export { forgetScannerIntents, onScannerQueueChange } from './personal-store';

@@ -578,6 +578,12 @@ export type BarcodeLibraryItem = {
   scanCount?: number;
   /** BL-23: the latest counted scan, as an ISO string (the page converts the stored timestamp). */
   lastScannedAt?: string;
+  /** SH3-22: the scan card's product fields, when a card saved or corrected them. */
+  brand?: string;
+  variant?: string;
+  packageText?: string;
+  category?: string;
+  location?: 'Pantry' | 'Fridge' | 'Freezer';
 };
 
 
