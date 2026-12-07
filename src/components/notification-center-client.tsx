@@ -33,7 +33,7 @@ import {
   matchesNotificationFilter,
   notificationDestination,
   notificationFilterOptions,
-  notificationSourceLabel,
+  cardSourceLabel,
   type NotificationFilter,
   unreadNotificationIds,
 } from "@/lib/dashboard/notification-display";
@@ -87,7 +87,8 @@ function NotificationCenterItem({
   // NO-11: dismissal is per person, so only the viewer's own is shown.
   const resolvedName = getActionName(notification.resolvedBy);
   const hasDeepLink = getNotificationLink(notification) !== "#";
-  const sourceLabel = notificationSourceLabel(notification.sourceType);
+  // NO3-3: no footer tag that only repeats the title.
+  const sourceLabel = cardSourceLabel(notification.title, notification.sourceType);
 
   const destination = notificationDestination(getNotificationLink(notification));
   // Peek (H26): the exact time and where the link goes, beyond the card's relative time.
@@ -368,9 +369,11 @@ export function NotificationCenterClient() {
         </div>
       </div>
 
-      {/* NO-16: the chips stay in reach while scrolling, and a fade shows there are more to the side. */}
+      {/* NO-16: the chips stay in reach while scrolling; on phones they scroll sideways with a
+          fade that shows there are more. NO3-1: from 640 px up they wrap onto a second row
+          instead, so no chip is ever cut off by the column. */}
       <div
-        className="sticky top-0 z-10 -mx-4 mb-5 flex gap-2 overflow-x-auto bg-background/95 px-4 pb-2 pt-1 backdrop-blur [mask-image:linear-gradient(to_right,black_calc(100%-2rem),transparent)] sm:[mask-image:none]"
+        className="sticky top-0 z-10 -mx-4 mb-5 flex gap-2 overflow-x-auto bg-background/95 px-4 pb-2 pt-1 backdrop-blur [mask-image:linear-gradient(to_right,black_calc(100%-2rem),transparent)] sm:flex-wrap sm:overflow-visible sm:[mask-image:none]"
         role="group"
         aria-label="Filter notifications"
         data-testid="notification-filters"

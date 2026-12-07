@@ -7,6 +7,8 @@ import { formatDistance } from "date-fns";
 import { collection, doc, onSnapshot, updateDoc } from "firebase/firestore";
 import { Button } from "./ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { usePhoneLayout } from "@/hooks/use-phone-layout";
 import type { Notification } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/hooks/use-auth";
@@ -154,6 +156,8 @@ export function NotificationBell() {
   const markRead = useMarkRead();
   // Controlled, so following a link closes it: the header persists across navigation (NO-20).
   const [open, setOpen] = useState(false);
+  // NO3-2: phones get a full-screen sheet; wider screens (the wall tablet too) the popover.
+  const phone = usePhoneLayout();
   const canDismiss = Boolean(permissions['notifications.dismiss']);
   // NO-11: ages tick and Today / This week roll over on an always-on screen.
   const now = useNow();
@@ -285,53 +289,92 @@ export function NotificationBell() {
     );
   }
 
+  const trigger = (
+    <Button variant="ghost" size="icon" className="relative" aria-label={bellLabel} data-testid="notification-bell">
+      <span key={`bell-${ringKey}`} aria-hidden className={cn("flex", ringKey > 0 && styles.ring)}>
+        {unreadCount > 0 ? <BellDot className="h-5 w-5" /> : <Bell className="h-5 w-5" />}
+      </span>
+      {unreadCount > 0 && (
+        <span
+          key={`badge-${ringKey}`}
+          aria-hidden
+          className={cn("absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-destructive px-1 text-xs font-semibold text-destructive-foreground", ringKey > 0 && styles.pop)}
+        >
+          {/* Ticks to a new count (H12); the button's label carries the number. */}
+          {unreadCount > 9 ? "9+" : <NumberTicker value={unreadCount} animateOnMount={false} />}
+        </span>
+      )}
+    </Button>
+  );
+
+  const actions = (
+    <div className="flex gap-1">
+      {unread.length > 0 && (
+        // NO-14: every unread one in the seven-day window (the bell reads all of it).
+        <Button variant="ghost" size="sm" onClick={() => void markRead(unread.map((n) => n.id))}>
+          <MailCheck className="h-4 w-4" aria-hidden />
+          Mark all read
+        </Button>
+      )}
+      {canDismiss && allActive.length > 0 && (
+        <Button variant="ghost" size="sm" onClick={() => dismissNotifications(allActive.map((notification) => notification.id))}>
+          <CheckCheck className="h-4 w-4" aria-hidden />
+          Dismiss all
+        </Button>
+      )}
+    </div>
+  );
+
+  const list = <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{body}</div>;
+
+  const footer = (
+    <div className="shrink-0 border-t pb-[env(safe-area-inset-bottom)]">
+      <Link href="/notifications" onClick={() => setOpen(false)} className="flex min-h-[var(--target-min)] w-full items-center justify-center gap-2 py-2 text-sm hover:bg-accent">
+        See notification center
+        <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+      </Link>
+    </div>
+  );
+
+  if (phone) {
+    // NO3-2: on a phone the bell opens a full-screen sheet rather than a small popover,
+    // so the list has the whole screen and its edges (header and footer bars) show where
+    // it scrolls.
+    return (
+      <Sheet open={open} onOpenChange={setOpen}>
+        <span aria-live="polite" className="sr-only">{announcement}</span>
+        <SheetTrigger asChild>{trigger}</SheetTrigger>
+        <SheetContent
+          side="bottom"
+          data-testid="notification-bell-panel"
+          className="flex h-[100dvh] max-h-[100dvh] flex-col gap-0 overflow-hidden rounded-none p-0"
+        >
+          <div className="flex min-h-14 shrink-0 items-center border-b px-4 pr-14">
+            <SheetTitle className="font-headline text-base">Notifications</SheetTitle>
+          </div>
+          <SheetDescription className="sr-only">Your notifications from the last 7 days.</SheetDescription>
+          {(unread.length > 0 || (canDismiss && allActive.length > 0)) && (
+            <div className="flex shrink-0 justify-end border-b p-2">{actions}</div>
+          )}
+          {list}
+          {footer}
+        </SheetContent>
+      </Sheet>
+    );
+  }
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <span aria-live="polite" className="sr-only">{announcement}</span>
-      <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon" className="relative" aria-label={bellLabel} data-testid="notification-bell">
-          <span key={`bell-${ringKey}`} aria-hidden className={cn("flex", ringKey > 0 && styles.ring)}>
-            {unreadCount > 0 ? <BellDot className="h-5 w-5" /> : <Bell className="h-5 w-5" />}
-          </span>
-          {unreadCount > 0 && (
-            <span
-              key={`badge-${ringKey}`}
-              aria-hidden
-              className={cn("absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-destructive px-1 text-xs font-semibold text-destructive-foreground", ringKey > 0 && styles.pop)}
-            >
-              {/* Ticks to a new count (H12); the button's label carries the number. */}
-              {unreadCount > 9 ? "9+" : <NumberTicker value={unreadCount} animateOnMount={false} />}
-            </span>
-          )}
-        </Button>
-      </PopoverTrigger>
+      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       {/* NO-16: sized to the screen, not a fixed 320 x 256 box. */}
       <PopoverContent align="end" className="flex max-h-[min(80dvh,40rem)] w-[min(26rem,calc(100vw-1rem))] flex-col p-0" data-testid="notification-bell-panel">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b p-2">
           <h2 className="px-2 font-headline text-sm font-semibold">Notifications</h2>
-          <div className="flex gap-1">
-            {unread.length > 0 && (
-              // NO-14: every unread one in the seven-day window (the bell reads all of it).
-              <Button variant="ghost" size="sm" onClick={() => void markRead(unread.map((n) => n.id))}>
-                <MailCheck className="h-4 w-4" aria-hidden />
-                Mark all read
-              </Button>
-            )}
-            {canDismiss && allActive.length > 0 && (
-              <Button variant="ghost" size="sm" onClick={() => dismissNotifications(allActive.map((notification) => notification.id))}>
-                <CheckCheck className="h-4 w-4" aria-hidden />
-                Dismiss all
-              </Button>
-            )}
-          </div>
+          {actions}
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{body}</div>
-        <div className="border-t">
-          <Link href="/notifications" onClick={() => setOpen(false)} className="flex min-h-[var(--target-min)] w-full items-center justify-center gap-2 py-2 text-sm hover:bg-accent">
-            See notification center
-            <ExternalLink className="h-3.5 w-3.5" aria-hidden />
-          </Link>
-        </div>
+        {list}
+        {footer}
       </PopoverContent>
     </Popover>
   );

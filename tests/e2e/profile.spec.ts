@@ -3,10 +3,13 @@ import { getApps, initializeApp } from 'firebase-admin/app';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 
 // Audit section 9 (Profile): honest saves, the Notifications card, sign out with a
-// confirmation and the high-contrast pair. One browser covers each contract.
+// confirmation and the high-contrast pair. One browser covers each contract. Audit 3: one
+// Notifications card with positive push switches (PR3-1, PR3-2) and clearly labelled name
+// fields with a greeting preview (PR3-3).
 const adminApp = getApps().find((app) => app.name === 'profile-e2e')
   || initializeApp({ projectId: 'demo-homehub-e2e' }, 'profile-e2e');
 const ownerProfile = getFirestore(adminApp).collection('users').doc('alex.e2e@example.test');
+const ownerPush = ownerProfile.collection('private').doc('push');
 
 test.describe('profile', () => {
   test.beforeEach(({}, testInfo) => {
@@ -17,7 +20,7 @@ test.describe('profile', () => {
     await page.goto('/profile');
     const save = page.getByRole('button', { name: 'Save Changes' });
     await expect(save).toBeDisabled();
-    const name = page.getByLabel('Display Name');
+    const name = page.getByLabel('Display name');
     const original = await name.inputValue();
     await name.fill(`${original} X`);
     await expect(save).toBeEnabled();
@@ -72,5 +75,42 @@ test.describe('profile', () => {
     } finally {
       await ownerProfile.update({ theme: original ?? FieldValue.delete() });
     }
+  });
+
+  test('PR3-1, PR3-2: one Notifications card; push switches keep an earlier opt-out off', async ({ page }) => {
+    const before = await ownerPush.get();
+    try {
+      await ownerPush.set({ fcmTokens: before.data()?.fcmTokens ?? [], prefs: { mutedCategories: ['shopping'], quietHours: null } }, { merge: true });
+      await page.goto('/profile');
+      const card = page.getByTestId('notification-settings');
+      await expect(card.getByText('Push to my phone')).toBeVisible();
+      await expect(card.getByRole('heading', { name: 'Daily chore reminder' })).toBeVisible();
+      await expect(card.getByRole('heading', { name: 'Quiet hours' })).toBeVisible();
+      await expect(card.getByRole('heading', { name: 'My devices' })).toBeVisible();
+      // No second notification settings card elsewhere on the page.
+      await expect(page.getByText('Notification settings', { exact: true })).toHaveCount(0);
+      const shopping = card.getByRole('switch', { name: 'Shopping', exact: true });
+      const chores = card.getByRole('switch', { name: 'Chores', exact: true });
+      await expect(shopping).not.toBeChecked();
+      await expect(chores).toBeChecked();
+      await chores.click();
+      await expect(chores).not.toBeChecked();
+      await expect.poll(async () => [...((await ownerPush.get()).data()?.prefs?.mutedCategories ?? [])].sort()).toEqual(['chores', 'shopping']);
+      await expect(shopping).not.toBeChecked();
+    } finally {
+      if (before.exists) await ownerPush.set(before.data()!);
+      else await ownerPush.delete();
+    }
+  });
+
+  test('PR3-3: display name and personal greeting are labelled apart, with a preview', async ({ page }) => {
+    await page.goto('/profile');
+    await expect(page.getByText('Visible to your household.')).toBeVisible();
+    const greeting = page.getByLabel('Personal greeting (optional)');
+    await expect(page.getByText(/Used only in your personal HomeHub greeting/)).toBeVisible();
+    const original = await greeting.inputValue();
+    await greeting.fill('Sunny');
+    await expect(page.getByTestId('greeting-preview')).toContainText(/(Hello|Good (morning|afternoon|evening)), Sunny\./);
+    await greeting.fill(original);
   });
 });
