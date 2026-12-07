@@ -142,14 +142,24 @@ describe('kitchen mode on the tablet (SH-11)', () => {
     assert.deepEqual(lists.map((list) => [list.id, list.storeId]), [['costco', 'costco-store'], ['hardware', null], ['weekly', null]]);
   });
 
-  it('shows the list in the address, else the household default Grocery list, else the first Grocery list, else any list', () => {
+  it('shows the list in the address, else the shared destination order: the household default, then the Grocery list used most recently (SH3-15)', () => {
     assert.equal(kitchenListChoice({ lists, pickedId: 'hardware', defaultListId: 'weekly', defaultKnown: true }).list?.id, 'hardware');
-    assert.equal(kitchenListChoice({ lists, pickedId: null, defaultListId: 'weekly', defaultKnown: true }).list?.id, 'weekly');
-    assert.equal(kitchenListChoice({ lists, pickedId: 'gone', defaultListId: null, defaultKnown: true }).list?.id, 'costco');
-    assert.deepEqual(kitchenListChoice({ lists, pickedId: null, defaultListId: null, defaultKnown: false }), { list: null, waiting: true });
+    assert.deepEqual(kitchenListChoice({ lists, pickedId: null, defaultListId: 'weekly', defaultKnown: true }), { list: lists[2], waiting: false, needsActivity: false });
+    // No default: the lists' use decides, so the view waits for it rather than show the first by name.
+    assert.deepEqual(kitchenListChoice({ lists, pickedId: 'gone', defaultListId: null, defaultKnown: true }), { list: null, waiting: true, needsActivity: true });
+    assert.equal(kitchenListChoice({ lists, pickedId: null, defaultListId: null, defaultKnown: true, activity: { costco: 1_000, weekly: 5_000 }, activityKnown: true }).list?.id, 'weekly');
+    // Nothing known about any of them: the resolver's own tie-break, the first by name.
+    assert.equal(kitchenListChoice({ lists, pickedId: null, defaultListId: null, defaultKnown: true, activity: {}, activityKnown: true }).list?.id, 'costco');
+    assert.deepEqual(kitchenListChoice({ lists, pickedId: null, defaultListId: null, defaultKnown: false }), { list: null, waiting: true, needsActivity: false });
+  });
+
+  it('with no Grocery list, the only list, else the list of any kind used most recently', () => {
     const noGrocery = kitchenLists([{ id: 'hardware', name: 'Hardware', type: 'Hardware' }]);
     assert.equal(kitchenListChoice({ lists: noGrocery, pickedId: null, defaultListId: null, defaultKnown: false }).list?.id, 'hardware');
-    assert.deepEqual(kitchenListChoice({ lists: [], pickedId: null, defaultListId: null, defaultKnown: true }), { list: null, waiting: false });
+    const two = kitchenLists([{ id: 'hardware', name: 'Hardware', type: 'Hardware' }, { id: 'party', name: 'Party', type: 'Other' }]);
+    assert.equal(kitchenListChoice({ lists: two, pickedId: null, defaultListId: null, defaultKnown: true }).waiting, true);
+    assert.equal(kitchenListChoice({ lists: two, pickedId: null, defaultListId: null, defaultKnown: true, activity: { party: 9 }, activityKnown: true }).list?.id, 'party');
+    assert.deepEqual(kitchenListChoice({ lists: [], pickedId: null, defaultListId: null, defaultKnown: true }), { list: null, waiting: false, needsActivity: false });
   });
 });
 
@@ -209,8 +219,9 @@ describe('the tablet shell and dashboard', () => {
     assert.match(read('src/components/dashboard/bento-grid.tsx'), /permissions\['shopping\.edit'\] && scopeKind !== 'device'/);
   });
 
-  it('the kitchen view writes only through device actions and reads only through the tablet listener', () => {
+  it('the kitchen view writes only through device actions and reads through the tablet listener (plus the one-time read of the lists\' use)', () => {
     const view = read('src/components/devices/tablet-shopping.tsx');
+    assert.match(view, /readListActivity\(householdId/);
     assert.doesNotMatch(view, /\b(setDoc|updateDoc|addDoc|deleteDoc|runTransaction|writeBatch)\b/);
     assert.doesNotMatch(view, /@\/lib\/shopping\/(add-items|tick|tick-firestore|item-transactions|item-writes|live)'/);
     assert.match(view, /runAction\(\{ capability: 'shopping\.tick'/);

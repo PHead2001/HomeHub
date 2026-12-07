@@ -13,6 +13,7 @@ import type { FoodType, PortionUnit, PetProfile } from '../pets/types';
 import { parseQuickAdd as parseShoppingEntries, type QuickAddEntry } from '../shopping/items';
 import { readMileage } from './quick-add-numbers';
 import { escapeRegExp } from '../regexp';
+import { resolveListDestination } from '../shopping/destination';
 
 /** Matches `value` only as whole words (a letter or digit on either side does not count). */
 const wholeToken = (value: string) => new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(value.toLowerCase())}(?![\\p{L}\\p{N}])`, 'u');
@@ -428,10 +429,9 @@ export function findList(phrase: string, lists: QuickAddList[]): QuickAddList | 
   return null;
 }
 
-/** The list an add with no list named goes to: the resolved destination (QA3-3) while it still exists, else the first Grocery list, else the first list. */
+/** The list an add with no list named goes to: the resolved destination (QA3-3) while it still exists, else the shared resolver's own order (`resolveListDestination`). */
 export const defaultList = (lists: readonly QuickAddList[], destinationId?: string | null): QuickAddList | null =>
-  (destinationId ? lists.find((list) => list.id === destinationId) : undefined)
-  ?? lists.find((list) => list.type === 'Grocery') ?? lists[0] ?? null;
+  resolveListDestination({ lists, explicitId: destinationId }).list;
 
 /**
  * Splits "2 milk, eggs and bread x3" into items. The whole words "and", "&" and "+"

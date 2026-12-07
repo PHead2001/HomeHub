@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { readStationList, readStationMode, rememberStationList, rememberStationMode, restockLine, STATION_MEMORY_KEY, stationModeFrom, stationProduct, usedUpLine } from '../../src/lib/barcode/station';
+import { readStationList, readStationMode, rememberStationList, rememberStationMode, restockLine, stationChangeConfirmed, STATION_MEMORY_KEY, stationModeFrom, stationProduct, usedUpLine } from '../../src/lib/barcode/station';
 
 describe('kitchen scan station (BL-20, BL-21)', () => {
   test('the mode comes from the address; Used up by default', () => {
@@ -71,5 +72,27 @@ describe('what the scan station remembers (BL3-1)', () => {
     storage.data.set(STATION_MEMORY_KEY, '{not json');
     assert.equal(readStationList(storage, 'house-a'), null);
     assert.equal(readStationList(null, 'house-a'), null);
+  });
+});
+
+describe('the station sounds only after a change succeeds (BL3-1)', () => {
+  test('a personal write the server saved, or a tablet action the server applied', () => {
+    assert.equal(stationChangeConfirmed('saved'), true);
+    for (const state of ['queued', 'stored-locally', 'pending']) assert.equal(stationChangeConfirmed(state), false);
+    assert.equal(stationChangeConfirmed({ ok: true }), true);
+    assert.equal(stationChangeConfirmed({ ok: true, queued: true }), false);
+    assert.equal(stationChangeConfirmed({ ok: false }), false);
+  });
+
+  test('both stations turn off the sound on read and play it after the confirmed change', () => {
+    const read = (path: string) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+    const scanner = read('src/components/barcode-scanner.tsx');
+    assert.match(scanner, /if \(feedbackOnRead\) playFeedback\('add'\)/);
+    for (const path of ['src/components/barcode/kitchen-scan-station.tsx', 'src/components/devices/tablet-shopping.tsx']) {
+      const source = read(path);
+      assert.match(source, /<BarcodeScanner [^>]*feedbackOnRead=\{false\}/, path);
+      assert.match(source, /if \(stationChangeConfirmed\([^)]*\)\) playFeedback\('add'\)/, path);
+      assert.doesNotMatch(source, /playFeedback\('add'\);?\s*\n\s*onScan/, path);
+    }
   });
 });

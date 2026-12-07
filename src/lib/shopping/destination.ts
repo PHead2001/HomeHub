@@ -22,6 +22,9 @@ export type DestinationList = { id: string; name: string; type?: string };
 
 export type DestinationSource = 'explicit' | 'station' | 'default' | 'only' | 'recent' | 'first' | 'none';
 
+const byName = (a: DestinationList, b: DestinationList) =>
+  String(a.name ?? '').localeCompare(String(b.name ?? '')) || a.id.localeCompare(b.id);
+
 export type DestinationChoice<T> = {
   /** Where an addition goes, or null (no Grocery list, or still deciding). */
   list: T | null;
@@ -35,9 +38,21 @@ export type DestinationChoice<T> = {
 
 /** The household's Grocery lists, by name (then id, so equal names keep one order). */
 export const eligibleGroceryLists = <T extends DestinationList>(lists: readonly T[]): T[] =>
-  lists
-    .filter((list) => list.type === 'Grocery')
-    .sort((a, b) => String(a.name ?? '').localeCompare(String(b.name ?? '')) || a.id.localeCompare(b.id));
+  lists.filter((list) => list.type === 'Grocery').sort(byName);
+
+/** The list (of those given, already by name) used most recently, or null when none has known use. */
+function mostRecent<T extends DestinationList>(lists: readonly T[], activity: Readonly<Record<string, number | null | undefined>> | undefined): T | null {
+  let recent: T | null = null;
+  let recentAt = -Infinity;
+  for (const list of lists) {
+    const at = activity?.[list.id];
+    if (typeof at === 'number' && Number.isFinite(at) && at > recentAt) {
+      recent = list;
+      recentAt = at;
+    }
+  }
+  return recent;
+}
 
 type ActivityFields = { createdAt?: unknown; purchasedAt?: unknown; editedAt?: unknown; restoredAt?: unknown };
 
@@ -101,15 +116,28 @@ export function resolveGroceryDestination<T extends DestinationList>({
   const fallbackDefault = find(defaultListId);
   if (fallbackDefault) return { list: fallbackDefault, source: 'default', groceries, waiting: false };
   if (!activityKnown) return { list: null, source: 'none', groceries, waiting: true };
-  let recent: T | null = null;
-  let recentAt = -Infinity;
-  for (const list of groceries) {
-    const at = activity?.[list.id];
-    if (typeof at === 'number' && Number.isFinite(at) && at > recentAt) {
-      recent = list;
-      recentAt = at;
-    }
-  }
+  const recent = mostRecent(groceries, activity);
   if (recent) return { list: recent, source: 'recent', groceries, waiting: false };
   return { list: groceries[0], source: 'first', groceries, waiting: false };
+}
+
+/**
+ * The same order for a surface that may add to a list of any kind (the command
+ * palette, the wall tablet's kitchen view): the Grocery destination above; with no
+ * Grocery list at all, the list of any kind used most recently, else the first by
+ * name. A list chosen explicitly wins whatever its kind. `groceries` stays the Grocery lists.
+ */
+export function resolveListDestination<T extends DestinationList>(options: Parameters<typeof resolveGroceryDestination<T>>[0]): DestinationChoice<T> {
+  // A list named explicitly wins whatever its kind.
+  const named = options.explicitId ? options.lists.find((list) => list.id === options.explicitId) : undefined;
+  if (named) return { list: named, source: 'explicit', groceries: eligibleGroceryLists(options.lists), waiting: false };
+  const grocery = resolveGroceryDestination(options);
+  if (grocery.source !== 'none' || grocery.waiting) return grocery;
+  const all = [...options.lists].sort(byName);
+  if (all.length === 0) return grocery;
+  if (all.length === 1) return { list: all[0], source: 'only', groceries: [], waiting: false };
+  if (options.activityKnown === false) return { list: null, source: 'none', groceries: [], waiting: true };
+  const recent = mostRecent(all, options.activity);
+  if (recent) return { list: recent, source: 'recent', groceries: [], waiting: false };
+  return { list: all[0], source: 'first', groceries: [], waiting: false };
 }

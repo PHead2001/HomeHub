@@ -14,6 +14,7 @@ import type { ParseCommandInput, ParseCommandOutput } from '@/ai/tasks/parse-com
 import { containsEmail, redactPersonal } from '@/ai/redact';
 import { dayKey, startOfLocalDay } from './dates';
 import {
+  defaultList,
   firstDateForRepeat,
   normalizeRepeat,
   type QuickAddContext,
@@ -154,9 +155,7 @@ export function intentFromAiParse(output: ParseCommandOutput, refs: AiParseRefs,
   }
   if (output.kind === 'shopping' && output.shopping) {
     const list = (output.shopping.listRef && refs.lists.get(output.shopping.listRef))
-      || context.lists.find((candidate) => candidate.type === 'Grocery')
-      || context.lists[0]
-      || null;
+      || defaultList(context.lists, context.shoppingDestinationId);
     return {
       kind: 'shopping',
       items: output.shopping.items.map((item) => ({ name: capitalize(item.name.trim()), quantity: item.quantity })),

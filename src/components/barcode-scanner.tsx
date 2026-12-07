@@ -36,6 +36,11 @@ interface BarcodeScannerProps {
   deviceCamera?: 'front' | 'rear';
   /** Keep scanning after a read (the kitchen scan station); a repeat of the same code within 3 s is ignored. */
   continuous?: boolean;
+  /**
+   * Sound and buzz (`playFeedback('add')`, opt-in) when a code is read. The scan
+   * stations pass false and play it themselves once the change succeeded (BL3-1).
+   */
+  feedbackOnRead?: boolean;
 }
 
 // Only retail product formats (BL-7): fewer formats decode faster on slow tablets.
@@ -78,7 +83,7 @@ export function BarcodeScanner(props: BarcodeScannerProps) {
   return <ScannerBody key={attempt} {...props} onRetry={() => setAttempt((value) => value + 1)} />;
 }
 
-function ScannerBody({ onScan, deviceCamera, continuous = false, onRetry }: BarcodeScannerProps & { onRetry: () => void }) {
+function ScannerBody({ onScan, deviceCamera, continuous = false, feedbackOnRead = true, onRetry }: BarcodeScannerProps & { onRetry: () => void }) {
   const manualRef = React.useRef<HTMLInputElement>(null);
   const [manualBarcode, setManualBarcode] = React.useState('');
   const [manualError, setManualError] = React.useState<string | null>(null);
@@ -111,7 +116,7 @@ function ScannerBody({ onScan, deviceCamera, continuous = false, onRetry }: Barc
     setCameraError(null);
     setStatus(scannerStatus({ scanned: code }));
     setFlash((value) => value + 1);
-    playFeedback('add');
+    if (feedbackOnRead) playFeedback('add');
     onScan(code);
   };
 

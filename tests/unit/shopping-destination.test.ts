@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { eligibleGroceryLists, itemActivityMillis, listActivityMillis, resolveGroceryDestination } from '../../src/lib/shopping/destination';
+import { eligibleGroceryLists, itemActivityMillis, listActivityMillis, resolveGroceryDestination, resolveListDestination } from '../../src/lib/shopping/destination';
+import { defaultList } from '../../src/lib/dashboard/quick-add';
+import { groceryListChoice } from '../../src/lib/shopping/pantry-batches';
+import { quickAddDecision } from '../../src/lib/shopping/live-state';
 import { addedRaisedCopy } from '../../src/lib/shopping/items';
 import { itemModeLists } from '../../src/lib/dashboard/palette-mode';
 
@@ -71,8 +74,8 @@ describe('the shared destination order (SH3-15, QA3-3, BL3-1)', () => {
 
   test('the palette\'s Item mode preselects the resolved destination when it offers it', () => {
     assert.equal(itemModeLists(lists, 'weekly').initial?.id, 'weekly');
-    assert.equal(itemModeLists(lists, 'hardware').initial?.id, 'weekly', 'not offered: the first offered list');
-    assert.equal(itemModeLists(lists).initial?.id, 'weekly');
+    assert.equal(itemModeLists(lists, 'hardware').initial?.id, 'costco', 'not offered: the resolver\'s tie-break, the first Grocery list by name');
+    assert.equal(itemModeLists(lists).initial?.id, 'costco');
   });
 });
 
@@ -81,5 +84,28 @@ describe('the add toast counts new items and raised quantities apart (SH3-5)', (
     assert.deepEqual(addedRaisedCopy(3, 0), { title: '3 items added' });
     assert.deepEqual(addedRaisedCopy(0, 3), { title: 'Quantities raised', description: 'Raised 3 items already on the list.' });
     assert.deepEqual(addedRaisedCopy(1, 2), { title: 'Added 1, raised 2', description: '1 new item added; 2 items already on the list had the quantity raised.' });
+  });
+});
+
+describe('every surface that adds without a named list uses the resolver (SH3-15, QA3-3)', () => {
+  const other = { id: 'other', name: 'Another', type: 'Other' };
+  test('with no Grocery list, an explicit list, else the one used most recently, else the first by name', () => {
+    assert.equal(resolveListDestination({ lists: [hardware, other], explicitId: 'hardware' }).list, hardware);
+    assert.equal(resolveListDestination({ lists: [hardware, other], activity: { hardware: 5 } }).list, hardware);
+    assert.deepEqual(resolveListDestination({ lists: [hardware, other] }).source, 'first');
+    assert.equal(resolveListDestination({ lists: [hardware, other] }).list, other);
+    assert.equal(resolveListDestination({ lists: [hardware, other], activityKnown: false }).waiting, true);
+    assert.equal(resolveListDestination({ lists: [] }).list, null);
+  });
+
+  test('Grocery lists keep the Grocery order whatever order the surface holds them in', () => {
+    assert.equal(resolveListDestination({ lists: [hardware, weekly, costco] }).list, costco);
+    assert.equal(defaultList([hardware, weekly, costco]), costco);
+    assert.equal(defaultList([hardware, weekly, costco], 'weekly'), weekly);
+    assert.equal(defaultList([hardware, other]), other);
+    assert.deepEqual(groceryListChoice([weekly, costco, hardware]), { kind: 'pick', lists: [costco, weekly], preselectId: 'costco' });
+    assert.deepEqual(groceryListChoice([weekly, costco], 'weekly'), { kind: 'pick', lists: [costco, weekly], preselectId: 'weekly' });
+    assert.deepEqual(quickAddDecision({ requested: true, confirmed: true, canEdit: true, lists: [weekly, hardware, costco] }), { kind: 'open', listId: 'costco' });
+    assert.deepEqual(quickAddDecision({ requested: true, confirmed: true, canEdit: true, lists: [weekly, hardware, costco], destinationId: 'weekly' }), { kind: 'open', listId: 'weekly' });
   });
 });

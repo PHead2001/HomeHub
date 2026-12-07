@@ -185,7 +185,8 @@ describe('QA-15: mode permissions and states', () => {
     assert.equal(ready.status, 'ready');
     if (ready.status !== 'ready') return;
     assert.deepEqual(ready.choices.map((list) => list.id), ['groceries', 'costco']);
-    assert.equal(ready.initial?.id, 'groceries');
+    // No destination given: the shared resolver's tie-break, the first Grocery list by name.
+    assert.equal(ready.initial?.id, 'costco');
   });
 
   it('Item lists: every list when there is no Grocery list; none when there are no lists', () => {

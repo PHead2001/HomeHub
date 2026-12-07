@@ -9,7 +9,8 @@
 import { toDateValue } from '@/lib/dashboard/dates';
 import { MAX_ITEM_QUANTITY, MAX_QUICK_ADD_ITEMS, itemNameKey, normalizeItemName } from '@/lib/shopping/items';
 import { attributionLabel } from '@/lib/shopping/attribution';
-import { chooseOverviewList, shoppingActivity, type ShoppingActivity } from '@/lib/shopping/overview';
+import { shoppingActivity, type ShoppingActivity } from '@/lib/shopping/overview';
+import { resolveListDestination } from '@/lib/shopping/destination';
 import type { ShoppingList, ShoppingListItem } from '@/lib/types';
 
 export type TabletShoppingItem = { id: string; name: string; quantity: number };
@@ -65,22 +66,28 @@ export const kitchenLists = (docs: ReadonlyArray<{ id: string } & Record<string,
   .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 
 /**
- * Which list the kitchen view shows (SH-11): the one in the address (`/shopping?list=`, the
- * tablet's start page or the switcher), else what the personal overview shows
- * (`chooseOverviewList`: the household's default Grocery list, else the only or first Grocery
- * list), else the first list of any kind. `waiting` while the household default is unknown.
+ * Which list the kitchen view shows, and so where its quick add and scans add (SH-11, SH3-15):
+ * the one in the address (`/shopping?list=`, the tablet's start page or the switcher), else the
+ * shared destination order (`resolveListDestination`, as the personal overview): the household's
+ * default Grocery list, the only one, the Grocery list anyone used most recently, the first by
+ * name; with no Grocery list, the list of any kind used most recently, else the first by name.
+ * `waiting` while the household default or (when it decides) the lists' use is unknown;
+ * `needsActivity` says the lists' use decides, so the view reads it.
  */
-export function kitchenListChoice({ lists, pickedId, defaultListId, defaultKnown }: {
+export function kitchenListChoice({ lists, pickedId, defaultListId, defaultKnown, activity, activityKnown = false }: {
   lists: readonly KitchenList[];
   pickedId: string | null | undefined;
   defaultListId: string | null;
   defaultKnown: boolean;
-}): { list: KitchenList | null; waiting: boolean } {
+  /** Each list's latest use (ms; null: none known). */
+  activity?: Readonly<Record<string, number | null | undefined>>;
+  activityKnown?: boolean;
+}): { list: KitchenList | null; waiting: boolean; needsActivity: boolean } {
   const picked = pickedId ? lists.find((list) => list.id === pickedId) ?? null : null;
-  if (picked) return { list: picked, waiting: false };
-  const choice = chooseOverviewList({ lists, defaultListId, defaultKnown });
-  if (choice.list || choice.waiting) return { list: choice.list, waiting: choice.waiting };
-  return { list: lists[0] ?? null, waiting: false };
+  if (picked) return { list: picked, waiting: false, needsActivity: false };
+  const choice = resolveListDestination({ lists, defaultListId, defaultKnown, activity, activityKnown });
+  // Waiting with the default known: only the lists' use is missing.
+  return { list: choice.list, waiting: choice.waiting, needsActivity: defaultKnown && (choice.waiting || choice.source === 'recent' || choice.source === 'first') };
 }
 
 /** One item as the kitchen view reads it (the fields its rows, groups and the activity line use). */

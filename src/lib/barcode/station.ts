@@ -126,3 +126,12 @@ export function usedUpLine(answer: UsedUpAnswer, scannedName: string): string {
 export function restockLine(name: string, merged: boolean): string {
   return merged ? `One more ${name} in the pantry.` : `${name} is in the pantry (1).`;
 }
+
+/**
+ * Whether a station scan's change is confirmed, so its success sound and buzz may
+ * play (BL3-1; never on the read itself): a personal write the server saved
+ * (`'saved'`; not one only stored on this device or still sending), or a wall
+ * tablet action the server applied (not one only queued on the tablet).
+ */
+export const stationChangeConfirmed = (outcome: string | { ok: boolean; queued?: boolean }): boolean =>
+  typeof outcome === 'string' ? outcome === 'saved' : outcome.ok && !outcome.queued;

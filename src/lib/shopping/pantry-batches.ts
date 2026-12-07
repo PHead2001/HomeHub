@@ -21,6 +21,7 @@ import { addDays, diffDays, isDayString, localDay, localMinutes, safeTimeZone, t
 import type { PantryItemLocation, PantryItemUnit } from '@/lib/types';
 import { pantryItemUnitCategories } from '../types';
 import { itemNameKey } from './items';
+import { eligibleGroceryLists, resolveGroceryDestination } from './destination';
 import type { SaveState } from './save-status';
 
 export const PANTRY_SCHEMA_VERSION = 2;
@@ -659,17 +660,17 @@ export type GroceryListChoice<T> =
  * Where "Put on a shopping list" (SH-6) and the zero prompt's Add go.
  * `preferredId` is the shared destination resolver's answer (the household
  * default, else the Grocery list used most recently by anyone); the picker opens
- * on it, or on the first Grocery list by name when it is not one of them.
+ * on it, else on the resolver's own tie-break (the first by name).
  */
 export function groceryListChoice<T extends { id: string; name: string; type?: string }>(
   lists: readonly T[],
   preferredId?: string | null,
 ): GroceryListChoice<T> {
-  const grocery = lists.filter((list) => list.type === 'Grocery').sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  const grocery = eligibleGroceryLists(lists);
   if (grocery.length === 0) return { kind: 'create' };
   if (grocery.length === 1) return { kind: 'direct', list: grocery[0] };
-  const preferred = preferredId ? grocery.find((list) => list.id === preferredId) : undefined;
-  return { kind: 'pick', lists: grocery, preselectId: (preferred ?? grocery[0]).id };
+  const preselect = resolveGroceryDestination({ lists: grocery, explicitId: preferredId }).list ?? grocery[0];
+  return { kind: 'pick', lists: grocery, preselectId: preselect.id };
 }
 
 // --- Write shapes (no Firebase types; the writer adds increments and server time) ---

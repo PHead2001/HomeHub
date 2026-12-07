@@ -10,13 +10,14 @@ import { ToastAction } from '@/components/ui/toast';
 import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { isBrowserOffline } from '@/lib/firestore-offline';
+import { playFeedback } from '@/lib/feedback';
 import { useLibraryPhotos } from '@/lib/barcode/use-library-photos';
 import { libraryOfferFor, localLibraryLookup } from '@/lib/barcode/library-fill';
 import { countLibraryScan } from '@/lib/barcode/library-save';
 import { lookupErrorMiss, lookupMissCopy, type LookupMiss } from '@/lib/barcode/lookup-outcome';
 import { saveToLibraryHref } from '@/lib/barcode/library-writes';
 import { onListCopy, putOnList, restockOne, takeOneOf, undoPackageChanges, type ListTarget, type PackageDelta } from '@/lib/barcode/product-stock';
-import { readStationList, readStationMode, rememberStationList, rememberStationMode, restockLine, STATION_MODES, stationModeFrom, stationProduct, usedUpLine, type StationMode, type StationProduct } from '@/lib/barcode/station';
+import { readStationList, readStationMode, rememberStationList, rememberStationMode, restockLine, stationChangeConfirmed, STATION_MODES, stationModeFrom, stationProduct, usedUpLine, type StationMode, type StationProduct } from '@/lib/barcode/station';
 import { readGroceryDestination } from '@/lib/shopping/destination-reads';
 import { browserStorage } from '@/lib/shopping/overview';
 import { readShoppingLists } from '@/lib/shopping/pantry-batch-writes';
@@ -136,6 +137,8 @@ export function KitchenScanStation() {
       return;
     }
     setPick(null);
+    // BL3-1: the success sound and buzz follow a confirmed add (or raised quantity), never the read.
+    if (stationChangeConfirmed(answer.result.state)) playFeedback('add');
     const copy = onListCopy(name, answer.result);
     toast(copy);
     setLine({ tone: 'ok', text: copy.description });
@@ -150,6 +153,7 @@ export function KitchenScanStation() {
     if (action === 'restock') {
       const result = await restockOne({ barcode: product.barcode, name: product.name }, context);
       const text = restockLine(result.name, result.merged);
+      if (stationChangeConfirmed(result.outcome)) playFeedback('add');
       setLine({ tone: 'ok', text });
       offerUndo(`Restocked ${result.name}`, text, result.outcome, result.changes, result.undoable);
       return;
@@ -161,6 +165,7 @@ export function KitchenScanStation() {
       if (used.kind === 'not-stocked') setNotStocked(product);
       return;
     }
+    if (stationChangeConfirmed(used.outcome)) playFeedback('add');
     setLine({ tone: 'ok', text });
     offerUndo(`Used one ${used.name}`, text, used.outcome, used.changes, used.undoable);
     // D-8: ask, never add by itself.
@@ -210,7 +215,7 @@ export function KitchenScanStation() {
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]" data-testid="scan-station">
       <div className="space-y-3">
-        <BarcodeScanner onScan={handleScan} continuous />
+        <BarcodeScanner onScan={handleScan} continuous feedbackOnRead={false} />
       </div>
       <div className="space-y-4">
         <div role="radiogroup" aria-label="What a scan does" className="grid grid-cols-3 gap-2">

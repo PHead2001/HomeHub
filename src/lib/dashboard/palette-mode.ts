@@ -19,6 +19,7 @@ import {
   type QuickAddPet,
   type ShoppingIntent,
 } from './quick-add';
+import { resolveListDestination } from '../shopping/destination';
 
 export type PaletteMode = 'feeding' | 'item' | 'chore';
 
@@ -78,13 +79,13 @@ export function bareVerbOffer(
 
 /**
  * The lists Item mode offers: the Grocery lists, or every list when there is none.
- * Preselected: the shared destination (`destinationId`, SH3-15) when offered, else the first.
+ * Preselected: the shared destination (`destinationId`, SH3-15) when offered, else the
+ * shared resolver's own order (`resolveListDestination`).
  */
 export function itemModeLists(lists: readonly QuickAddList[], destinationId?: string | null): { choices: QuickAddList[]; initial: QuickAddList | null } {
   const grocery = lists.filter((list) => list.type === 'Grocery');
   const choices = grocery.length > 0 ? grocery : [...lists];
-  const destination = destinationId ? choices.find((list) => list.id === destinationId) : undefined;
-  return { choices, initial: destination ?? choices[0] ?? null };
+  return { choices, initial: resolveListDestination({ lists: choices, explicitId: destinationId }).list };
 }
 
 /**

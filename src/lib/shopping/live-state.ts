@@ -4,6 +4,7 @@
  * retry delay after a listener fails, and when a list on screen counts as deleted.
  * No Firebase imports, so they are unit-tested under Node.
  */
+import { resolveGroceryDestination } from './destination';
 
 type Unsubscribe = () => void;
 
@@ -205,7 +206,7 @@ export const quickAddDecision = ({
   requested: boolean;
   confirmed: boolean;
   canEdit: boolean;
-  lists: ReadonlyArray<{ id: string; type?: unknown }>;
+  lists: ReadonlyArray<{ id: string; name?: string; type?: unknown }>;
   /** The shared destination (`resolveGroceryDestination`, SH3-15): the Grocery list opened when there are several. */
   destinationId?: string | null;
   /** The destination is not known yet (the household default or the lists' use still loading). */
@@ -217,7 +218,10 @@ export const quickAddDecision = ({
   if (lists.length !== 1 && destinationWaiting) return { kind: 'wait' };
   const target = lists.length === 1
     ? lists[0]
-    : lists.find((list) => list.id === destinationId && list.type === 'Grocery') ?? lists.find((list) => list.type === 'Grocery');
+    : resolveGroceryDestination({
+      lists: lists.map((list) => ({ id: list.id, name: String(list.name ?? ''), type: typeof list.type === 'string' ? list.type : undefined })),
+      explicitId: destinationId,
+    }).list;
   if (target) return { kind: 'open', listId: target.id };
   return lists.length > 0 ? { kind: 'choose' } : { kind: 'empty' };
 };
