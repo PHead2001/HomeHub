@@ -257,7 +257,7 @@ export function addedRaisedCopy(added: number, raised: number): { title: string;
 }
 
 /** Fields a restore never writes back: stamps that only the writer of the moment may set (rules: request.time, own uid). */
-const RESTORE_DROPS = ['purchasedByUid', 'purchasedAt', 'editedByUid', 'editedAt', 'undoOpId', 'restoreOpId', 'restoredAt', 'pantryCreditedAt', 'creditTripId', 'deviceAttribution', 'purchaseDeviceAttribution'] as const;
+const RESTORE_DROPS = ['purchasedByUid', 'purchasedAt', 'editedByUid', 'editedAt', 'undoOpId', 'restoreOpId', 'restoredAt', 'mergedAt', 'pantryCreditedAt', 'creditTripId', 'deviceAttribution', 'purchaseDeviceAttribution'] as const;
 
 /**
  * The document an Undo-after-delete writes back: the item as it was read,

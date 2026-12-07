@@ -4,10 +4,13 @@ import { deleteField, increment, runTransaction, serverTimestamp, type DocumentR
  * The update that merges `add` more of an item into an existing shopping-list
  * item. Always an atomic `increment()`, never a total computed from a local read:
  * two members (or a device with a stale list) adding the same item both count,
- * and the increment queues offline like any other write.
+ * and the increment queues offline like any other write. `mergedAt` (the
+ * server's time; the rules accept only request.time on an update) records the
+ * addition as the list's use, so a merge counts for the "used most recently"
+ * destination fallback (SH3-15) like a new item's `createdAt`.
  */
 export function quantityIncrement(add: number) {
-  return { quantity: increment(add) };
+  return { quantity: increment(add), mergedAt: serverTimestamp() };
 }
 
 /**

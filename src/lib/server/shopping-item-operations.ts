@@ -115,7 +115,8 @@ export async function addShoppingItemsAs(
       if (target) {
         const before = target.quantity;
         const after = Math.min(QUANTITY_CEILING, before + entry.quantity);
-        tx.update(listRef.collection('items').doc(target.id), { quantity: after });
+        // mergedAt: the addition counts as the list's use (SH3-15), as a phone's merge.
+        tx.update(listRef.collection('items').doc(target.id), { quantity: after, mergedAt: FieldValue.serverTimestamp() });
         items.push({ itemId: target.id, name: target.name || entry.name, quantity: entry.quantity, created: false, before, after });
         continue;
       }

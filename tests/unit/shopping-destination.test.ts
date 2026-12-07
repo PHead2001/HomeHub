@@ -117,7 +117,7 @@ describe('every surface that adds without a named list uses the resolver (SH3-15
 describe('both activity readers see the same use (SH3-15)', () => {
   const read = (path: string) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
   test('every activity field counts, a restore by Undo included', () => {
-    assert.deepEqual([...ITEM_ACTIVITY_FIELDS], ['createdAt', 'purchasedAt', 'editedAt', 'restoredAt']);
+    assert.deepEqual([...ITEM_ACTIVITY_FIELDS], ['createdAt', 'purchasedAt', 'editedAt', 'restoredAt', 'mergedAt']);
     for (const field of ITEM_ACTIVITY_FIELDS) assert.equal(itemActivityMillis({ createdAt: ts(1), [field]: ts(50) }), 50, field);
   });
 
@@ -166,5 +166,23 @@ describe('the palette reads what the order needs, for any kind of list (QA3-3)',
   test('the command index resolves through it', () => {
     const source = readFileSync('src/components/command/use-command-index.ts', 'utf8');
     assert.match(source, /await readListDestination\(householdId, quickLists\)/);
+  });
+});
+
+describe('a merged addition counts as the list\'s use (SH3-15)', () => {
+  test('a raised quantity makes its list the most recent, for the live and the one-time readers alike', () => {
+    // List A got an older new item but a newer merge; list B a newer new item than A's.
+    const a = listActivityMillis([{ createdAt: ts(10), mergedAt: ts(90) }]);
+    const b = listActivityMillis([{ createdAt: ts(50) }]);
+    assert.equal(resolveGroceryDestination({ lists: [weekly, costco], activity: { weekly: a, costco: b } }).list, weekly);
+  });
+
+  test('every merge writes mergedAt: the phone\'s transaction and the tablet\'s server merge', () => {
+    const read = (path: string) => readFileSync(path, 'utf8');
+    assert.match(read('src/lib/shopping/item-writes.ts'), /quantity: increment\(add\), mergedAt: serverTimestamp\(\)/);
+    assert.match(read('src/lib/server/shopping-item-operations.ts'), /\{ quantity: after, mergedAt: FieldValue\.serverTimestamp\(\) \}/);
+    const rules = read('firestore.rules');
+    assert.match(rules, /'editedByUid', 'editedAt', 'mergedAt'\]\)/);
+    assert.match(rules, /\(!\('mergedAt' in keys\) \|\| shoppingMergedAtValid\(data\)\)/);
   });
 });

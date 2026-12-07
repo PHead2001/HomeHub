@@ -34,7 +34,7 @@ import {
 import { isListTint, listTint, listTintIndex, resolveListIconName } from '../../src/lib/shopping/list-style';
 import { parseShoppingUrlState, shoppingHref } from '../../src/lib/shopping/url-state';
 import { quantityIncrement } from '../../src/lib/shopping/item-writes';
-import { increment } from 'firebase/firestore';
+import { increment, serverTimestamp } from 'firebase/firestore';
 
 describe('item names and duplicates', () => {
   test('normalizes spacing and capitalises all-lower-case names only', () => {
@@ -174,8 +174,10 @@ describe('pantry handoff is concurrency-safe', () => {
 describe('shopping quantity merges are atomic', () => {
   test('a merge writes increment(added), never a locally computed total', () => {
     const update = quantityIncrement(2);
-    assert.deepEqual(Object.keys(update), ['quantity']);
+    // mergedAt: the server's time, so the addition counts as the list's use (SH3-15).
+    assert.deepEqual(Object.keys(update), ['quantity', 'mergedAt']);
     assert.ok(update.quantity.isEqual(increment(2)));
+    assert.ok(update.mergedAt.isEqual(serverTimestamp()));
   });
 
   test('no shopping code writes a quantity total computed from a read', () => {

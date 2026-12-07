@@ -10,7 +10,8 @@
  *   3. the household default (`shopping-settings/preferences` `defaultGroceryListId`);
  *   4. the only Grocery list;
  *   5. the Grocery list anyone in the household added to or ticked on most recently
- *      (from its items' `createdAt`, `purchasedAt`, `editedAt` and `restoredAt`);
+ *      (from its items' `createdAt`, `purchasedAt`, `editedAt`, `restoredAt` and
+ *      `mergedAt`, `ITEM_ACTIVITY_FIELDS`);
  *   6. the first Grocery list by name (nothing known about any of them).
  * An addition on one surface never changes another surface's explicit or
  * remembered choice; only the household-wide fallback (5) follows use.
@@ -56,10 +57,10 @@ function mostRecent<T extends DestinationList>(lists: readonly T[], activity: Re
 
 /**
  * The item fields whose latest value says when a list was last used: added,
- * ticked, edited, restored by Undo. The live listeners read them from every item;
+ * ticked, edited, restored by Undo, or an addition merged into it (a raised quantity). The live listeners read them from every item;
  * `readListActivity` queries the newest item by each, so both see the same use.
  */
-export const ITEM_ACTIVITY_FIELDS = ['createdAt', 'purchasedAt', 'editedAt', 'restoredAt'] as const;
+export const ITEM_ACTIVITY_FIELDS = ['createdAt', 'purchasedAt', 'editedAt', 'restoredAt', 'mergedAt'] as const;
 
 type ActivityFields = Partial<Record<(typeof ITEM_ACTIVITY_FIELDS)[number], unknown>>;
 
