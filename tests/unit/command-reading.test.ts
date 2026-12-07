@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { choreAnswer, choreWork, contentWords, nextHouseholdDay, readCommand, shoppingAnswer, type ReadingContext } from '../../src/lib/dashboard/command-reading';
+import { choreAnswer, choreWork, CHORES_UNREADABLE, contentWords, nextHouseholdDay, readCommand, shoppingAnswer, type ReadingContext } from '../../src/lib/dashboard/command-reading';
 import { householdToday } from '../../src/lib/household-day';
+import { allReadable } from '../../src/lib/dashboard/quick-add-preview';
 import { parseQuickAdd, parseQuickAddClauses, petsOfKind, type QuickAddContext } from '../../src/lib/dashboard/quick-add';
 import type { ChoreEntry } from '../../src/lib/dashboard/facts';
 
@@ -210,5 +211,37 @@ describe('"tomorrow" is the household\'s next calendar day (QA3-1)', () => {
     const due = (day: 'today' | 'tomorrow') => choreWork(source, viewer, at, zone, day).filter((entry) => entry.due === 'today').map((entry) => entry.task);
     assert.deepEqual(due('today'), ['Water plants']);
     assert.deepEqual(due('tomorrow'), ['Take bins out']);
+  });
+});
+
+describe('shopping wording decides before feeding words (QA3-1)', () => {
+  const withDogFood: ReadingContext = { members, pets, lists: [...lists, { id: 'dog-food', name: 'Dog Food', type: 'Pets' }] };
+  const topicOf = (text: string, context = withDogFood) => {
+    const read = readCommand(text, context);
+    return read.kind === 'question' ? { topic: read.topic, list: read.list?.id ?? null } : read.kind;
+  };
+  it('reads a named list, even one whose name holds a feeding word, as that list', () => {
+    assert.deepEqual(topicOf("What's on the dog food list?"), { topic: 'shopping', list: 'dog-food' });
+    assert.deepEqual(topicOf('what is on dog food'), { topic: 'shopping', list: 'dog-food' });
+  });
+  it('reads shopping wording with a feeding word as shopping', () => {
+    assert.deepEqual(topicOf('do we need dog food?', reading), { topic: 'shopping', list: null });
+    assert.deepEqual(topicOf("what's on the list for dinner?", reading), { topic: 'shopping', list: null });
+  });
+  it('still reads feeding questions as feedings', () => {
+    assert.deepEqual(topicOf('Did anyone feed the dogs?'), { topic: 'feeding', list: null });
+    assert.deepEqual(topicOf('when did Maple eat dinner?'), { topic: 'feeding', list: null });
+  });
+});
+
+describe('chores answered only from reads that are known (QA3-1)', () => {
+  const snap = (empty: boolean, fromCache: boolean) => ({ empty, metadata: { fromCache } });
+  it('treats a failed read or an empty offline cache as unknown', () => {
+    assert.equal(allReadable([snap(false, false), snap(true, false), snap(false, true)]), true);
+    assert.equal(allReadable([snap(false, false), snap(true, true)]), false);
+    assert.equal(allReadable([snap(false, false), null]), false);
+  });
+  it('says the chores could not be read rather than "Nothing due"', () => {
+    assert.deepEqual(CHORES_UNREADABLE, { title: "Couldn't read the chores", detail: 'Open Chores to see what is due' });
   });
 });

@@ -126,14 +126,16 @@ function question(text: string, context: ReadingContext): CommandReading {
   const search = contentWords(text);
   const day: QuestionDay = /\btomorrow\b/.test(text) ? 'tomorrow' : /\b(?:overdue|late|missed)\b/.test(text) ? 'overdue' : 'today';
   const base = { kind: 'question' as const, day, who: null, pets: [] as QuickAddPet[], list: null, search };
+  // A list named outright, or shopping wording ("list", "buy", "do we need"), decides
+  // before the broad feeding words: "what's on the dog food list?" is about a list.
+  const list = context.lists.find((candidate) => wholeName(candidate.name, text)) ?? null;
+  if (list || SHOPPING_WORDS.test(text)) return { ...base, topic: 'shopping', list };
   if (FEED_WORDS.test(text) && context.pets.length > 0) {
     const named = namedPets(text, context.pets);
     const byKind = named.length === 0 ? petsOfKind(text, context.pets) : [];
     const pets = named.length > 0 ? named : byKind.length > 0 ? byKind : [...context.pets];
     return { ...base, topic: 'feeding', pets };
   }
-  const list = context.lists.find((candidate) => wholeName(candidate.name, text)) ?? null;
-  if (list || SHOPPING_WORDS.test(text)) return { ...base, topic: 'shopping', list };
   if (CHORE_WORDS.test(text) || DAY_WORDS.test(text)) return { ...base, topic: 'chores', who: whoseChores(text, context.members) };
   return { ...base, topic: 'other' };
 }
@@ -179,6 +181,9 @@ export function choreAnswer(work: readonly ChoreEntry[], question: ChoreQuestion
   if (due.length === 0) return { title: `Nothing due ${dayWord}${forWhom}${late}`, ...(late ? { detail: `Overdue: ${listNames(overdue)}` } : {}) };
   return { title: `${count(due.length, 'chore', 'chores')} due ${dayWord}${forWhom}${late}`, detail: listNames(due) };
 }
+
+/** The answer when the chores could not be read: unknown, never "Nothing due". */
+export const CHORES_UNREADABLE: ReadingAnswer = { title: "Couldn't read the chores", detail: 'Open Chores to see what is due' };
 
 /** The raw chore records the palette index holds, for answering chores questions. */
 export type ChoreSource = { chores: RawDoc[]; rooms: RawDoc[]; templates: RawDoc[]; members: RawDoc[] };

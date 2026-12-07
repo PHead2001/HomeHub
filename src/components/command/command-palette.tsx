@@ -79,7 +79,7 @@ import { scanLookupErrorMessage, scanLookupOutcome } from '@/lib/dashboard/quick
 import { VOICE_DISCLOSURE, voiceAutoPreview } from '@/lib/dashboard/voice';
 import { ChoreMode, FeedingMode, ItemMode } from './palette-modes';
 import { bareVerbOffer, feedingModeState, itemModeState, modeBlocker, MODE_PERMISSION, type PaletteMode } from '@/lib/dashboard/palette-mode';
-import { choreAnswer, choreWork, readCommand, shoppingAnswer } from '@/lib/dashboard/command-reading';
+import { choreAnswer, choreWork, CHORES_UNREADABLE, readCommand, shoppingAnswer } from '@/lib/dashboard/command-reading';
 import { MAINTENANCE_LOGS_HREF, shoppingListHref } from '@/lib/dashboard/links';
 
 // The camera scanner loads only when the Scan button is pressed (QA-24).
@@ -448,9 +448,10 @@ export function CommandPalette({
     if (reading.kind === 'question' && !index.loading) {
       const answer = (id: string, title: string, detail: string | undefined, href: string, icon: LucideIcon = MessageCircleQuestion) =>
         answers.push({ id: `answer-${id}`, group: 'Answer', label: title, detail, icon, run: () => navigate(href) });
-      if (reading.topic === 'chores' && index.choreSource && currentUser) {
-        const work = choreWork(index.choreSource, { uid: currentUser.uid, email: currentUser.email }, new Date(), household?.timeZone, reading.day);
-        const reply = choreAnswer(work, reading);
+      if (reading.topic === 'chores' && currentUser && permissions['chores.view']) {
+        const reply = index.choreSource
+          ? choreAnswer(choreWork(index.choreSource, { uid: currentUser.uid, email: currentUser.email }, new Date(), household?.timeZone, reading.day), reading)
+          : CHORES_UNREADABLE;
         answer('chores', reply.title, reply.detail, '/chores', CheckSquare);
       } else if (reading.topic === 'feeding') {
         for (const pet of reading.pets.slice(0, FEEDING_ANSWERS)) {

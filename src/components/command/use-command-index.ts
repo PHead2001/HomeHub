@@ -16,7 +16,7 @@ import { householdCollectionQuery } from '@/lib/household/listed-members';
 import { getDocsOfflineAware } from '@/lib/firestore-offline';
 import { useAuth } from '@/hooks/use-auth';
 import type { QuickAddAsset, QuickAddList, QuickAddMember, QuickAddPet, QuickAddRoom, QuickAddVehicle } from '@/lib/dashboard/quick-add';
-import { INDEX_SECTIONS, sectionUnreadable, type IndexSection } from '@/lib/dashboard/quick-add-preview';
+import { allReadable, INDEX_SECTIONS, sectionUnreadable, type IndexSection } from '@/lib/dashboard/quick-add-preview';
 import { choresRoomHref, PANTRY_HREF, shoppingListHref } from '@/lib/dashboard/links';
 import { feedingPlan } from '@/lib/pets/care';
 import type { PetProfile } from '@/lib/pets/types';
@@ -48,7 +48,8 @@ export type CommandIndex = {
   /**
    * The open chores, rooms, chore templates and members as read, so a question ("what's
    * due today?") is answered with the dashboard's own chore facts (QA3-1). Null without
-   * `chores.view` or when one of those reads failed.
+   * `chores.view`, or when one of those reads failed or came back empty from the offline
+   * cache (then the answer says the chores could not be read).
    */
   choreSource: ChoreSource | null;
   /**
@@ -218,7 +219,8 @@ export function useCommandIndex(open: boolean): CommandIndex {
         assets: assets
           ? rows(assets).filter((asset) => asset.status !== 'retired').map((asset) => ({ id: asset.id, name: str(asset.name, 'Home asset') }))
           : [],
-        choreSource: chores && rooms && templates && members
+        // Only when all four are known: an empty offline cache cannot prove "nothing due".
+        choreSource: chores && rooms && templates && members && allReadable([chores, rooms, templates, members])
           ? { chores: rows(chores), rooms: roomRows, templates: rows(templates), members: rows(members) }
           : null,
         unreadItemLists,
@@ -227,7 +229,7 @@ export function useCommandIndex(open: boolean): CommandIndex {
       };
       // Pantry is search only and templates and list items only answer questions, but a
       // failed read of any of them still keeps the index out of the cache.
-      if (failed.length === 0 && unreadItemLists.length === 0 && (!permissions['shopping.view'] || pantry) && (!permissions['chores.view'] || templates) && cacheKey) cache = { key: cacheKey, at: Date.now(), value };
+      if (failed.length === 0 && unreadItemLists.length === 0 && (!permissions['shopping.view'] || pantry) && (!permissions['chores.view'] || allReadable([chores, templates])) && cacheKey) cache = { key: cacheKey, at: Date.now(), value };
       setIndex(value);
       setLoaded(true);
     })().catch(() => {
