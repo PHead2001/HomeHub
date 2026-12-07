@@ -1,38 +1,52 @@
-// "Last updated N days ago" for a vehicle's odometer (MA-19, MA-6e), pure.
+// How current a vehicle's odometer is (MA-19, MA-6e, MA3-3): "48,750 mi · Updated 12 days ago",
+// "48,750 mi · Date unknown" or "Mileage not recorded". Pure.
 import { differenceInCalendarDays, isValid, parseISO } from 'date-fns';
 import type { Vehicle } from '../types';
 import { mileageWarningMessage } from './action-call';
 import { mileageWarning } from './operations';
 
-/** A reading older than this many days gets a nudge to update it. */
+/** A reading older than this many days is stale: shown with emphasis, and mileage countdowns say how old it is. */
 export const MILEAGE_STALE_DAYS = 30;
 
+/**
+ * `label` is the date part alone ("Updated today", "Date unknown"), for a place that already
+ * shows the mileage; `message` is the whole line. A vehicle can have a known mileage without a
+ * known reading day (saved before the day was recorded): that is `unknown`, never "not recorded".
+ */
 export type MileageFreshness =
-  | { state: 'missing'; message: string }
-  | { state: 'unknown'; message: string }
-  | { state: 'fresh' | 'stale'; days: number; message: string };
+  | { state: 'missing'; label: null; message: string }
+  | { state: 'unknown'; label: string; message: string }
+  | { state: 'fresh' | 'stale'; days: number; label: string; message: string };
 
-const daysLabel = (days: number) => (days <= 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`);
+/** "today", "yesterday", "45 days ago". */
+export const readingAgeLabel = (days: number) => (days <= 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`);
 
 /**
- * How current the odometer is, in household days: no mileage at all is `missing` (mileage
- * reminders cannot start), no `mileageUpdatedAt` (set before M1) is `unknown`, older than
- * MILEAGE_STALE_DAYS is `stale`.
+ * Household days since the odometer reading on `mileageUpdatedAt` (a day or an ISO time), or
+ * null when that day is missing or unreadable. Never negative.
+ */
+export const mileageReadingAge = (mileageUpdatedAt: unknown, today: string): number | null => {
+  if (typeof mileageUpdatedAt !== 'string' || !mileageUpdatedAt.trim()) return null;
+  const updated = parseISO(mileageUpdatedAt);
+  const now = parseISO(today);
+  if (!isValid(updated) || !isValid(now)) return null;
+  return Math.max(0, differenceInCalendarDays(now, updated));
+};
+
+/**
+ * How current the odometer is, in household days: no mileage at all is `missing` ("Mileage not
+ * recorded"), a mileage without a readable `mileageUpdatedAt` is `unknown` ("Date unknown"),
+ * older than MILEAGE_STALE_DAYS is `stale`.
  */
 export const mileageFreshness = (vehicle: Pick<Vehicle, 'currentMileage' | 'mileageUpdatedAt'>, today: string): MileageFreshness => {
   if (typeof vehicle.currentMileage !== 'number') {
-    return { state: 'missing', message: 'Add the current mileage so mileage reminders can start.' };
+    return { state: 'missing', label: null, message: 'Mileage not recorded' };
   }
-  const updated = vehicle.mileageUpdatedAt ? parseISO(vehicle.mileageUpdatedAt) : null;
-  const now = parseISO(today);
-  if (!updated || !isValid(updated) || !isValid(now)) {
-    return { state: 'unknown', message: 'Mileage last updated: not recorded. Update it to keep reminders accurate.' };
-  }
-  const days = Math.max(0, differenceInCalendarDays(now, updated));
-  if (days > MILEAGE_STALE_DAYS) {
-    return { state: 'stale', days, message: `Mileage last updated ${daysLabel(days)}. Update it to keep reminders accurate.` };
-  }
-  return { state: 'fresh', days, message: `Mileage updated ${daysLabel(days)}.` };
+  const miles = `${vehicle.currentMileage.toLocaleString('en-US')} mi`;
+  const days = mileageReadingAge(vehicle.mileageUpdatedAt, today);
+  if (days === null) return { state: 'unknown', label: 'Date unknown', message: `${miles} · Date unknown` };
+  const label = `Updated ${readingAgeLabel(days)}`;
+  return { state: days > MILEAGE_STALE_DAYS ? 'stale' : 'fresh', days, label, message: `${miles} · ${label}` };
 };
 
 /** The Update mileage form's check of what was typed (a whole number 0 to 2,000,000). */

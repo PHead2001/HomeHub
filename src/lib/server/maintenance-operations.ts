@@ -18,6 +18,7 @@ import {
   applyPatch,
   compareAndRevert,
   mileagePatch,
+  readingDayOf,
   planMileageUpdate,
   planUndoMileage,
   parseCycle,
@@ -1276,7 +1277,7 @@ export async function saveMaintenanceLogAs(
     // by compare-and-revert (undoMaintenanceLogAs, M8a).
     let vehicleChange: { id: string; before: FieldValues; after: FieldValues } | null = null;
     if (options.applyVehicleReading && readingSaved && mergedType === 'vehicle' && typeof merged.mileage === 'number' && target?.exists) {
-      const patch = mileagePatch({ currentMileage: target.get('currentMileage') }, merged.mileage, today);
+      const patch = mileagePatch({ currentMileage: target.get('currentMileage'), mileageUpdatedAt: target.get('mileageUpdatedAt') }, merged.mileage, readingDayOf(merged.date, today));
       if (Object.keys(patch).length > 0) {
         tx.update(target.ref, patch as { [field: string]: number | string });
         if (!plan) {

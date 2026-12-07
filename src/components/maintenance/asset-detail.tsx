@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { costSummary } from '@/lib/maintenance/costs';
 import type { HealthResult } from '@/lib/maintenance/health';
 import { serviceHistoryLine } from '@/lib/maintenance/history-line';
+import { formatInterval } from '@/lib/maintenance/interval';
 import { scheduleRef, type StoredSchedule } from '@/lib/maintenance/operations';
 import { getAssetScheduleMode, scheduleKeyFor, type ScheduleCompletionTarget } from '@/lib/maintenance/schedules';
 import { warrantyClaimChecklist } from '@/lib/maintenance/warranty-claim';
@@ -112,7 +113,7 @@ export const AssetDetail = React.memo(function AssetDetail({
                   name={name}
                   checklist={checklist}
                   dueLine={schedule.nextDueDate ? `Next due ${formatDate(schedule.nextDueDate)}` : 'Next date will be set when completed'}
-                  repeatLine={schedule.frequencyType && schedule.intervalValue ? `Every ${schedule.intervalValue} ${schedule.frequencyType}` : undefined}
+                  repeatLine={formatInterval(schedule.intervalValue, schedule.frequencyType) ?? undefined}
                   historyLine={serviceHistoryLine(logs, target, { today, timeZone, scheduleName: name, scheduleIds: ids })}
                   onComplete={canComplete && !checklist
                     ? () => openScheduleCompletionDialog({ targetType: 'home_asset', asset, scheduleIndex: index, schedule })

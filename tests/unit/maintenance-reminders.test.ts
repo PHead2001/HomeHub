@@ -72,9 +72,27 @@ describe('reminder copy (D16)', () => {
     assert.equal(filter, 'Due Jul 1, 2026 · 4 weeks ago');
     assert.doesNotMatch(filter, /overdue/i);
     assert.equal(reminderDueDetail(find('Warranty'), TODAY), 'Expired Jul 20, 2026 · 12 days ago');
-    assert.equal(reminderDueDetail(find('Tire rotation'), TODAY), 'Due Aug 15, 2026 · in 2 weeks or At 49,000 mi · 250 mi to go');
+    // The fixture's mileage has no reading day: the countdown says so (MA3-3).
+    assert.equal(reminderDueDetail(find('Tire rotation'), TODAY), 'Due Aug 15, 2026 · in 2 weeks or At 49,000 mi · 250 mi to go by the last reading, date unknown');
     assert.equal(reminderDueDetail({ group: 'scheduled', status: 'due_today', dueDate: TODAY }, TODAY), 'Due Aug 1, 2026');
     assert.equal(reminderDueDetail({ group: 'vehicle_service', status: 'overdue', dueMileage: 49_000, currentMileage: 50_000 }, TODAY), 'At 49,000 mi · 1,000 mi over');
+  });
+
+  it('a mileage countdown from an old or undated reading says so (MA3-3)', () => {
+    const due = { group: 'vehicle_service' as const, status: 'due_soon' as const, dueMileage: 49_000, currentMileage: 48_500 };
+    assert.equal(reminderDueDetail({ ...due, mileageUpdatedAt: '2026-07-20' }, TODAY), 'At 49,000 mi · 500 mi to go');
+    assert.equal(reminderDueDetail({ ...due, mileageUpdatedAt: '2026-07-02' }, TODAY), 'At 49,000 mi · 500 mi to go');
+    assert.equal(reminderDueDetail({ ...due, mileageUpdatedAt: '2026-06-17' }, TODAY), 'At 49,000 mi · 500 mi to go by the last reading, 45 days ago');
+    assert.equal(reminderDueDetail({ ...due, mileageUpdatedAt: '2026-06-17T15:00:00.000Z' }, TODAY), 'At 49,000 mi · 500 mi to go by the last reading, 45 days ago');
+    assert.equal(reminderDueDetail(due, TODAY), 'At 49,000 mi · 500 mi to go by the last reading, date unknown');
+    // Over is over, however old the reading: the odometer only goes up.
+    assert.equal(reminderDueDetail({ ...due, status: 'overdue', currentMileage: 49_100, mileageUpdatedAt: '2026-01-01' }, TODAY), 'At 49,000 mi · 100 mi over');
+    // The builder carries the reading day, never into the reminder's identity.
+    const dated = buildMaintenanceReminders([], [{ ...suv, mileageUpdatedAt: '2026-06-17' }], TODAY, TZ).find((item) => item.title === 'Tire rotation')!;
+    assert.equal(dated.mileageUpdatedAt, '2026-06-17');
+    assert.equal(dated.stateKey, find('Tire rotation').stateKey);
+    assert.equal(dated.id, find('Tire rotation').id);
+    assert.equal('mileageUpdatedAt' in find('Tire rotation'), false);
   });
 
   it('spans read at a glance', () => {

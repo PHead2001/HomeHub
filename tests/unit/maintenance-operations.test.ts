@@ -15,6 +15,7 @@ import {
   planUndoSnooze,
   planRenewal,
   planUndoRenewal,
+  readingDayOf,
   sameCycle,
   sameValue,
   scheduleRef,
@@ -134,6 +135,36 @@ describe('completion plan', () => {
     assert.equal('currentMileage' in plan.record.after, false);
     assert.deepEqual(mileagePatch({ currentMileage: 49000 }, 49000, '2026-03-01'), { mileageUpdatedAt: '2026-03-01' });
     assert.deepEqual(mileagePatch({}, 10, '2026-03-01'), { currentMileage: 10, mileageUpdatedAt: '2026-03-01' });
+  });
+
+  test('a reading counts on its own day; an older one entered later never overwrites a newer one (MA3-3)', () => {
+    const vehicle = { currentMileage: 48750, mileageUpdatedAt: '2026-02-20' };
+    // Higher and newer: the mileage and its day.
+    assert.deepEqual(mileagePatch(vehicle, 49000, '2026-02-25'), { currentMileage: 49000, mileageUpdatedAt: '2026-02-25' });
+    // Same mileage, later day: only the day moves; same day: nothing.
+    assert.deepEqual(mileagePatch(vehicle, 48750, '2026-02-25'), { mileageUpdatedAt: '2026-02-25' });
+    assert.deepEqual(mileagePatch(vehicle, 48750, '2026-02-20'), {});
+    // Older than the stored reading's day: nothing, higher or not.
+    assert.deepEqual(mileagePatch(vehicle, 49000, '2026-02-10'), {});
+    assert.deepEqual(mileagePatch(vehicle, 48750, '2026-02-10'), {});
+    // A stored time counts by its day.
+    assert.deepEqual(mileagePatch({ currentMileage: 48750, mileageUpdatedAt: '2026-02-20T15:00:00.000Z' }, 49000, '2026-02-19'), {});
+    // A known mileage with an unknown day takes a dated reading at least as high, with its day.
+    assert.deepEqual(mileagePatch({ currentMileage: 48750 }, 48750, '2026-01-05'), { mileageUpdatedAt: '2026-01-05' });
+    assert.deepEqual(mileagePatch({ currentMileage: 48750, mileageUpdatedAt: 'garbage' }, 49000, '2026-01-05'), { currentMileage: 49000, mileageUpdatedAt: '2026-01-05' });
+    assert.deepEqual(mileagePatch({ currentMileage: 48750 }, 47620, '2026-01-05'), {});
+    // The reading's day: its own, never after today, today when unreadable.
+    assert.equal(readingDayOf('2026-02-10', '2026-03-01'), '2026-02-10');
+    assert.equal(readingDayOf('2026-03-05', '2026-03-01'), '2026-03-01');
+    assert.equal(readingDayOf(undefined, '2026-03-01'), '2026-03-01');
+    assert.equal(readingDayOf('2026-02-30', '2026-03-01'), '2026-03-01');
+    // A backdated completion stamps its own day, and only when no newer reading is stored.
+    const backdated = planCompletion({ ownerType: 'vehicle', schedule: oil(), seen: { nextDueDate: '2026-06-01', nextDueMileage: 50000 }, values: { completedDate: '2026-02-25', mileage: 49500 }, today: '2026-03-01', completion: who('op1'), vehicle: { currentMileage: 49000, mileageUpdatedAt: '2026-02-20' } });
+    assert.ok(backdated.kind === 'apply');
+    assert.deepEqual(backdated.vehiclePatch, { currentMileage: 49500, mileageUpdatedAt: '2026-02-25' });
+    const older = planCompletion({ ownerType: 'vehicle', schedule: oil(), seen: { nextDueDate: '2026-06-01', nextDueMileage: 50000 }, values: { completedDate: '2026-02-10', mileage: 49500 }, today: '2026-03-01', completion: who('op1'), vehicle: { currentMileage: 49000, mileageUpdatedAt: '2026-02-20' } });
+    assert.ok(older.kind === 'apply');
+    assert.deepEqual(older.vehiclePatch, {});
   });
 
   test('mileage warnings: lower, or more than 20,000 above', () => {

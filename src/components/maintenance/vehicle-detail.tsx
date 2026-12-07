@@ -8,6 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { costSummary } from '@/lib/maintenance/costs';
 import type { HealthResult } from '@/lib/maintenance/health';
 import { serviceHistoryLine } from '@/lib/maintenance/history-line';
+import { formatVehicleInterval } from '@/lib/maintenance/interval';
 import { scheduleRef, type RenewableDocument, type StoredSchedule } from '@/lib/maintenance/operations';
 import { getVehicleScheduleMode, scheduleKeyFor, type ScheduleCompletionTarget } from '@/lib/maintenance/schedules';
 import type { MaintenanceAttachment, MaintenanceAttachmentCategory, MaintenanceAttachmentTargetType } from '@/lib/types';
@@ -69,8 +70,11 @@ export const VehicleDetail = React.memo(function VehicleDetail({
 }: VehicleDetailProps) {
   const target = React.useMemo(() => ({ type: 'vehicle' as const, id: vehicle.id }), [vehicle.id]);
   const fields = vehicleFields(vehicle);
-  // Registration and inspection have their own block (with Renewed), so the grid leaves them out.
-  const gridFields = fields.filter((field) => field.label !== 'Registration Expires' && field.label !== 'Inspection Expires');
+  // Registration and inspection have their own block (with Renewed), so the grid leaves them out;
+  // so is the mileage of an active vehicle, shown with its reading day in the Mileage section (MA3-3).
+  const active = vehicle.status !== 'sold' && vehicle.status !== 'retired';
+  const gridFields = fields.filter((field) => field.label !== 'Registration Expires' && field.label !== 'Inspection Expires'
+    && !(active && field.label === 'Mileage'));
   const history = React.useMemo(() => serviceHistoryLine(logs, target, { today, timeZone }), [logs, target, today, timeZone]);
   const costs = React.useMemo(() => costSummary(vehicle, 'vehicle', logs, timeZone), [vehicle, logs, timeZone]);
   const schedules = vehicle.serviceSchedules ?? [];
@@ -92,7 +96,7 @@ export const VehicleDetail = React.memo(function VehicleDetail({
       </CardHeader>
       <CardContent className="space-y-5">
         <DetailGrid fields={gridFields} />
-        {vehicle.status !== 'sold' && vehicle.status !== 'retired' && (
+        {active && (
           <DetailSection title="Mileage" testId="vehicle-mileage">
             <UpdateMileageButton vehicle={vehicle} today={today} showFreshness />
           </DetailSection>
@@ -151,10 +155,7 @@ export const VehicleDetail = React.memo(function VehicleDetail({
               const due = schedule.nextDueDate
                 ? `Next due ${formatDate(schedule.nextDueDate)}${mileage ? ` or at ${mileage}` : ''}`
                 : mileage ? `Next due at ${mileage}` : 'No next date set';
-              const repeat = [
-                schedule.intervalMiles ? `Every ${schedule.intervalMiles.toLocaleString('en-US')} miles` : '',
-                schedule.intervalMonths ? `Every ${schedule.intervalMonths} months` : '',
-              ].filter(Boolean).join(' or ');
+              const repeat = formatVehicleInterval(schedule.intervalMiles, schedule.intervalMonths);
               return (
                 <ScheduleRow
                   key={`${schedule.id ?? schedule.serviceName}-${index}`}
@@ -164,7 +165,7 @@ export const VehicleDetail = React.memo(function VehicleDetail({
                   name={name}
                   checklist={checklist}
                   dueLine={due}
-                  repeatLine={repeat || undefined}
+                  repeatLine={repeat ?? undefined}
                   historyLine={serviceHistoryLine(logs, target, { today, timeZone, scheduleName: name, scheduleIds: ids })}
                   onComplete={canComplete && !checklist
                     ? () => openScheduleCompletionDialog({ targetType: 'vehicle', vehicle, scheduleIndex: index, schedule })

@@ -1,6 +1,6 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { getApps, initializeApp } from 'firebase-admin/app';
-import { getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 import { fixedNow } from './test-helpers';
 
@@ -255,6 +255,44 @@ test.describe('maintenance forms, receipts and deletes (M5/M6)', () => {
       await expect.poll(async () => (await suv.get()).get('currentMileage')).toBe(before.currentMileage);
     } finally {
       await suv.update({ currentMileage: before.currentMileage, mileageUpdatedAt: before.mileageUpdatedAt ?? null });
+    }
+  });
+
+  test('MA3-3, MA3-4: a known mileage with an unknown reading day, a dated and an old reading, and plain intervals', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    const suv = household.collection('vehicles').doc('family-suv');
+    const before = (await suv.get()).data()!;
+    try {
+      // As seeded: 48,750 mi with no reading day (the newest log's 47,620 is lower).
+      await suv.update({ currentMileage: 48_750, mileageUpdatedAt: FieldValue.delete() });
+      await open(page, '/maintenance?vehicle=family-suv');
+      const detailNote = page.getByTestId('vehicle-mileage').getByTestId('mileage-freshness');
+      await expect(detailNote).toHaveText('48,750 mi · Date unknown');
+      // The card shows the odometer, so the line under it gives only the day.
+      await expect(page.getByTestId('vehicle-card-wrap-family-suv').getByTestId('mileage-freshness')).toHaveText('Date unknown');
+      await expect(page.getByTestId('vehicle-card-wrap-family-suv').getByText(/not recorded/i)).toHaveCount(0);
+      await expect(page.getByTestId('vehicle-detail').getByText(/not recorded/i)).toHaveCount(0);
+      // One interval formatter (MA3-4).
+      await expect(page.getByTestId('vehicle-schedule-tire-rotation-e2e')).toContainText('Every 6,000 miles');
+      await expect(page.getByTestId('vehicle-schedule-brake-fluid-e2e')).toContainText('Every 24 months');
+
+      // Read today (fixed clock: Aug 1, 2026), then 45 days ago: the line follows live.
+      await suv.update({ mileageUpdatedAt: '2026-08-01' });
+      await expect(detailNote).toHaveText('48,750 mi · Updated today');
+      await suv.update({ mileageUpdatedAt: '2026-06-17' });
+      await expect(detailNote).toHaveText('48,750 mi · Updated 45 days ago');
+
+      // A mileage countdown from that old reading says how old it is.
+      await open(page, '/maintenance?tab=reminders');
+      const tires = page.getByTestId('reminders-list').getByRole('listitem').filter({ hasText: 'Tire rotation' });
+      await expect(tires).toContainText('At 49,000 mi · 250 mi to go by the last reading, 45 days ago');
+
+      // A schedule every one month reads "Every month".
+      await open(page, '/maintenance?asset=dishwasher');
+      await expect(page.getByTestId('asset-schedule-dishwasher-filter-e2e')).toContainText('Every month');
+      await expect(page.getByText(/Every 1 months/)).toHaveCount(0);
+    } finally {
+      await suv.update({ currentMileage: before.currentMileage, mileageUpdatedAt: before.mileageUpdatedAt ?? FieldValue.delete() });
     }
   });
 });

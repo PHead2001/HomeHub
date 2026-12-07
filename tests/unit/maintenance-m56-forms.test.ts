@@ -203,17 +203,29 @@ describe('stored AI summaries (MA-11d)', () => {
   });
 });
 
-describe('mileage freshness (MA-19)', () => {
+describe('mileage freshness (MA-19, MA3-3)', () => {
   test('missing, unknown, fresh and stale', () => {
     assert.equal(mileageFreshness({}, '2026-11-24').state, 'missing');
     assert.equal(mileageFreshness({ currentMileage: 100 }, '2026-11-24').state, 'unknown');
     const fresh = mileageFreshness({ currentMileage: 100, mileageUpdatedAt: '2026-11-12' }, '2026-11-24');
     assert.ok(fresh.state === 'fresh' && fresh.days === 12);
-    assert.equal(fresh.message, 'Mileage updated 12 days ago.');
+    assert.equal(fresh.message, '100 mi · Updated 12 days ago');
     assert.equal(mileageFreshness({ currentMileage: 100, mileageUpdatedAt: '2026-10-25' }, '2026-11-24').state, 'fresh');
     const stale = mileageFreshness({ currentMileage: 100, mileageUpdatedAt: '2026-10-24' }, '2026-11-24');
     assert.ok(stale.state === 'stale' && stale.days === 31);
-    assert.equal(mileageFreshness({ currentMileage: 100, mileageUpdatedAt: '2026-11-24' }, '2026-11-24').message, 'Mileage updated today.');
+    assert.equal(mileageFreshness({ currentMileage: 100, mileageUpdatedAt: '2026-11-24' }, '2026-11-24').message, '100 mi · Updated today');
+  });
+  test('the four lines: a known mileage with an unknown reading day is never "not recorded"', () => {
+    const today = '2026-11-24';
+    assert.equal(mileageFreshness({ currentMileage: 48_750, mileageUpdatedAt: today }, today).message, '48,750 mi · Updated today');
+    assert.equal(mileageFreshness({ currentMileage: 48_750, mileageUpdatedAt: '2026-11-23' }, today).message, '48,750 mi · Updated yesterday');
+    assert.equal(mileageFreshness({ currentMileage: 48_750, mileageUpdatedAt: '2026-10-10' }, today).message, '48,750 mi · Updated 45 days ago');
+    const unknown = mileageFreshness({ currentMileage: 48_750 }, today);
+    assert.deepEqual(unknown, { state: 'unknown', label: 'Date unknown', message: '48,750 mi · Date unknown' });
+    assert.equal(mileageFreshness({ currentMileage: 48_750, mileageUpdatedAt: 'not a day' }, today).state, 'unknown');
+    assert.deepEqual(mileageFreshness({}, today), { state: 'missing', label: null, message: 'Mileage not recorded' });
+    // An ISO time counts by its day.
+    assert.equal(mileageFreshness({ currentMileage: 0, mileageUpdatedAt: '2026-11-24T15:00:00.000Z' }, today).message, '0 mi · Updated today');
   });
   test('Save asks once for a lower or jumping reading, then sends; a lower one as a correction', () => {
     assert.deepEqual(planMileageSave(48_800, 48_750, null), { kind: 'send', correction: false });
