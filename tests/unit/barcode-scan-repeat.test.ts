@@ -62,6 +62,15 @@ describe('deliberate repeats before the card is up, kept per product (BL3-1)', (
     assert.doesNotMatch(source, /const picked = photoFile/);
     assert.match(source, /await cardPhoto\.forCard\(photoCard\)/);
     // A repeat typed while the action gets ready goes with it (never lost when the card closes).
-    assert.equal((source.match(/withLaterRepeats\(draft, cardRepeats\.current - repeatsAtTap\)/g) ?? []).length, 2);
+    assert.equal((source.match(/withLaterRepeats\(draft, repeats\.count - repeatsAtTap\)/g) ?? []).length, 2);
+    assert.equal((source.match(/const repeats = cardRepeats\.current;/g) ?? []).length, 2);
+    // A waiting product keeps the action it was scanned in and its typed repeats.
+    assert.match(source, /queueWaiting\(waitingCodes\.current, \{ code: barcode, key, more: carried\?\.more \?\? 0, mode: carried\?\.mode \?\? mode \}, source\)/);
+    assert.match(source, /handleOne\(barcode, action\)/);
+    // Add to list matches against the list it goes to (read at the tap when it is not the loaded
+    // destination), and a similar item is asked about before anything is sent.
+    assert.match(source, /target\.list\.id === destinationList\?\.id && listItems\.status === 'ready'/);
+    assert.match(source, /readListItems\(context\.householdId, target\.list\.id\)/);
+    assert.match(source, /if \(currentMatch\.kind === 'ask' && !choice\) \{\r?\n\s*setAskedMatch\(currentMatch\);/);
   });
 });

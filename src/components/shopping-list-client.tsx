@@ -857,6 +857,7 @@ export function ShoppingListClient({
     timeZone: household?.timeZone ?? null,
     list: selectedList ? { id: selectedList.id, name: selectedList.name } : null,
     items: listItems,
+    itemsReady: itemsState.status === 'ready',
     aisles: categories,
     library: libraryPhotos,
   });

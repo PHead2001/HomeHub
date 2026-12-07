@@ -361,6 +361,32 @@ test.describe('kitchen scan station', () => {
     await expect(card(page)).toHaveCount(0);
   });
 
+  test('a product typed twice while another card is open keeps both scans and the action it was scanned in (BL3-1)', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await openStation(page, 'restock');
+    await scan(page, MILK);
+    await expect(page.getByTestId('scan-card-name')).toHaveValue(MILK_NAME);
+    // Typed twice while the milk's card is open: it waits once, with its second scan.
+    await scan(page, CODE);
+    await scan(page, CODE);
+    // The action changes before it opens: it was scanned in Restock, so it still opens a card.
+    await page.getByRole('radio', { name: 'Used up' }).click();
+    await page.getByTestId('scan-card-skip').click();
+    await expect(page.getByTestId('scan-card-name')).toHaveValue(NAME);
+    await expect(page.getByTestId('scan-card-quantity')).toHaveText('2');
+    await page.getByTestId('scan-card-pantry').click();
+    await expect.poll(() => packagesOf(CODE, CODE_ID), { timeout: 10_000 }).toEqual([2]);
+
+    // In Used up, the same: two scans that waited are two Used ups.
+    await scan(page, UNKNOWN);
+    await expect(page.getByTestId('scan-card-note')).toContainText('Nobody knows this barcode yet');
+    await scan(page, CODE);
+    await scan(page, CODE);
+    await page.getByTestId('scan-card-skip').click();
+    await expect.poll(() => packagesOf(CODE, CODE_ID), { timeout: 15_000 }).toEqual([0]);
+    await expect(card(page)).toHaveCount(0);
+  });
+
   test('Undo of Put in pantry with Remember takes back the stock and the remembered product', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
     await openStation(page, 'restock');

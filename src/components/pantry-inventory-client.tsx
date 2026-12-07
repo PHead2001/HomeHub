@@ -207,6 +207,7 @@ function PantryItemDialog({
     timeZone: timeZone ?? null,
     list: scanList,
     items: scanListItems.status === 'ready' ? scanListItems.value : NO_SCAN_ITEMS,
+    itemsReady: scanListItems.status === 'ready',
     aisles: scanListConfig.status === 'ready' ? scanListConfig.value.list : NO_SCAN_AISLES,
     library,
     highlighted: 'pantry',

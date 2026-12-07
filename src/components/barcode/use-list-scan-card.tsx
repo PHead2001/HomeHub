@@ -13,9 +13,10 @@ import { countLibraryScan } from '@/lib/barcode/library-save';
 import { lookupErrorMiss } from '@/lib/barcode/lookup-outcome';
 import { normalizeGtin } from '@/lib/barcode/gtin';
 import { buildProductCard } from '@/lib/barcode/product-card';
-import { cardCorrection, cardDraft, listInput, listMatch, oneMore, pendingSortItems, putInput, readLastShelf, rememberLastShelf, withAcceptedPhoto, withLaterRepeats, withLateSort, type ScanCardDraft } from '@/lib/barcode/scan-card';
-import { cardClosed, cardOpened, decideScan, morePending, NO_CARD, pendingFor, type PendingMore, type RepeatState } from '@/lib/barcode/scan-repeat';
+import { cardCorrection, cardDraft, listInput, listMatch, oneMore, type ListMatch, pendingSortItems, putInput, readLastShelf, rememberLastShelf, withAcceptedPhoto, withLaterRepeats, withLateSort, type ScanCardDraft } from '@/lib/barcode/scan-card';
+import { cardClosed, cardOpened, decideScan, morePending, NO_CARD, pendingFor, queueWaiting, type PendingMore, type RepeatState, type WaitingScan } from '@/lib/barcode/scan-repeat';
 import { createCardPhoto, NO_CARD_PHOTO, type CardPhotoState } from '@/lib/barcode/card-photo';
+import { readListItems } from '@/lib/barcode/product-stock';
 import { uploadLibraryPhoto } from '@/lib/barcode/library-photo-upload';
 import { addAnswerCopy, restockAnswerLine, type StationAddAnswer } from '@/lib/barcode/station';
 import { downscaleErrorCopy, downscaleImage, PRODUCT_PHOTO_MAX_BYTES } from '@/lib/images/downscale';
@@ -44,6 +45,8 @@ export type ListScanCardOptions = {
   /** The button drawn as the primary one: Add to list on the shopping list, Put in pantry on the pantry form. */
   highlighted?: 'pantry' | 'list';
   items: readonly ShoppingListItem[];
+  /** False while `items` is still loading: Add to list then reads the list's items before it sends (never "no match" by default). */
+  itemsReady?: boolean;
   aisles: readonly string[];
   library: ReadonlyMap<string, LocalLibraryEntry> | null;
   /** Before any lookup: true when the host dealt with the scan itself (Scan to tick's tick). */
@@ -81,34 +84,42 @@ export function useListScanCard(options: ListScanCardOptions): {
   const [photoState, setPhotoState] = useState<CardPhotoState>(NO_CARD_PHOTO);
   const cardPhoto = useMemo(() => createCardPhoto(setPhotoState), []);
   const repeat = useRef<RepeatState>(NO_CARD);
-  const waitingCodes = useRef<string[]>([]);
+  // Products scanned while a card is open, each once with its deliberate repeats (`queueWaiting`).
+  const waitingCodes = useRef<WaitingScan[]>([]);
   // Deliberate second scans of the product being looked up before its card is up: kept for that
   // product only (`morePending`), never handed to the next product's card.
   const pendingMore = useRef<PendingMore>(null);
   const cardShown = useRef(false);
   // Deliberate repeats on the open card, counted as they come: an action still getting ready (its
-  // photo shrinking or uploading) sends the ones after its tap too (`withLaterRepeats`).
-  const cardRepeats = useRef(0);
+  // photo shrinking or uploading) sends the ones after its tap too (`withLaterRepeats`). One counter
+  // per card (a new one when a card opens or the scanner closes): a later card's repeats never
+  // change an earlier card's action.
+  const cardRepeats = useRef({ count: 0 });
+  // The matcher's question for an Add to list whose list was read only at the tap (its items were
+  // still loading): asked on the card before anything is sent.
+  const [askedMatch, setAskedMatch] = useState<ListMatch | null>(null);
   const queue = useRef<Promise<void>>(Promise.resolve());
   const generation = useRef(0);
-  const handleScanRef = useRef<(code: string, source: ScanSource) => void>(() => undefined);
+  const handleScanRef = useRef<(code: string, source: ScanSource, carried?: number) => void>(() => undefined);
   // The host's latest callbacks and data (a lookup takes a moment; the list may change meanwhile).
   const latest = useRef(options);
   useEffect(() => { latest.current = options; });
 
   const session = useMemo(() => (householdId && uid ? { uid, householdId } : null), [householdId, uid]);
   const candidates = useMemo(() => shoppingCandidates(items, list?.id), [items, list?.id]);
-  const match = useMemo(() => (card ? listMatch(card.draft, candidates) : ({ kind: 'none' } as const)), [card, candidates]);
+  const liveMatch = useMemo(() => (card ? listMatch(card.draft, candidates) : ({ kind: 'none' } as const)), [card, candidates]);
+  const match = askedMatch ?? liveMatch;
 
   const drainWaiting = useCallback(() => {
     const next = waitingCodes.current.shift();
-    if (next) setTimeout(() => handleScanRef.current(next, 'typed'), 0);
+    if (next) setTimeout(() => handleScanRef.current(next.code, 'typed', next.more), 0);
   }, []);
   const closeCard = useCallback(() => {
     repeat.current = cardClosed(repeat.current, Date.now());
     cardShown.current = false;
     cardPhoto.next();
     setCard(null);
+    setAskedMatch(null);
     setCardBusy(false);
     drainWaiting();
   }, [drainWaiting, cardPhoto]);
@@ -119,8 +130,10 @@ export function useListScanCard(options: ListScanCardOptions): {
     waitingCodes.current = [];
     pendingMore.current = null;
     cardShown.current = false;
+    cardRepeats.current = { count: 0 };
     cardPhoto.next();
     setCard(null);
+    setAskedMatch(null);
     setCardBusy(false);
     setLooking(false);
     setLine(null);
@@ -164,7 +177,9 @@ export function useListScanCard(options: ListScanCardOptions): {
       for (let more = pendingFor(pendingMore.current, scanKey(barcode)); more > 0; more -= 1) draft = oneMore(draft);
       pendingMore.current = null;
       cardShown.current = true;
+      cardRepeats.current = { count: 0 };
       cardPhoto.next();
+      setAskedMatch(null);
       const note = lookupFailed
         ? 'Open Food Facts could not answer: name it yourself.'
         : fromLibrary || fromOpenFoodFacts ? null : 'Nobody knows this barcode yet: give it a name.';
@@ -186,24 +201,28 @@ export function useListScanCard(options: ListScanCardOptions): {
     }
   }, [toastError, drainWaiting, cardPhoto]);
 
-  const onScan = useCallback((barcode: string, source: ScanSource = 'typed') => {
+  // `carried`: deliberate repeats a waiting product brought with it (`queueWaiting`).
+  const onScan = useCallback((barcode: string, source: ScanSource = 'typed', carried = 0) => {
     const key = scanKey(barcode);
     const decision = decideScan(repeat.current, { code: key, source, now: Date.now() });
     if (decision === 'ignore') return;
     if (decision === 'more') {
       // Before its card is up it is kept for that product.
-      if (cardShown.current) {
-        cardRepeats.current += 1;
-        setCard((current) => (current ? { ...current, draft: oneMore(current.draft) } : current));
+      for (let more = 1 + carried; more > 0; more -= 1) {
+        if (cardShown.current) {
+          cardRepeats.current.count += 1;
+          setCard((current) => (current ? { ...current, draft: oneMore(current.draft) } : current));
+        } else pendingMore.current = morePending(pendingMore.current, key);
       }
-      else pendingMore.current = morePending(pendingMore.current, key);
       return;
     }
     if (decision === 'wait') {
-      if (!waitingCodes.current.some((entry) => scanKey(entry) === key)) waitingCodes.current.push(barcode);
+      waitingCodes.current = queueWaiting(waitingCodes.current, { code: barcode, key, more: carried }, source);
       return;
     }
     repeat.current = cardOpened(repeat.current, key);
+    // The repeats it waited with are its card's (or more Used ups).
+    if (carried > 0) pendingMore.current = { code: key, count: carried };
     queue.current = queue.current.then(() => handleOne(barcode));
   }, [handleOne]);
   useEffect(() => { handleScanRef.current = onScan; }, [onScan]);
@@ -279,7 +298,9 @@ export function useListScanCard(options: ListScanCardOptions): {
   const putFromCard = useCallback(async () => {
     if (!card || !session) return;
     const { draft } = card;
-    const repeatsAtTap = cardRepeats.current;
+    // This card's own repeat counter (a later card has its own).
+    const repeats = cardRepeats.current;
+    const repeatsAtTap = repeats.count;
     // The scanner this card is on (closing it mid-action resets the hook; a card opened after that is not this one).
     const started = generation.current;
     setCardBusy(true);
@@ -288,7 +309,7 @@ export function useListScanCard(options: ListScanCardOptions): {
     try {
       rememberLastShelf(browserStorage(), draft.shelf);
       const photo = await uploadedPhoto(draft, await cardPhoto.forCard(photoCard));
-      const input = putInput(withLaterRepeats(draft, cardRepeats.current - repeatsAtTap), localDay(new Date(), safeTimeZone(timeZone ?? undefined)), photo);
+      const input = putInput(withLaterRepeats(draft, repeats.count - repeatsAtTap), localDay(new Date(), safeTimeZone(timeZone ?? undefined)), photo);
       sendCorrection(draft);
       // The action still goes (it was tapped); only a card still on this scanner is closed.
       if (started === generation.current) closeCard();
@@ -324,15 +345,25 @@ export function useListScanCard(options: ListScanCardOptions): {
   const listFromCard = useCallback(async (choice?: 'merge' | 'new') => {
     if (!card || !session || !list || !householdId) return;
     const { draft } = card;
-    const repeatsAtTap = cardRepeats.current;
+    const repeats = cardRepeats.current;
+    const repeatsAtTap = repeats.count;
     // The scanner this card is on (closing it mid-action resets the hook; a card opened after that is not this one).
     const started = generation.current;
     setCardBusy(true);
     let closed = false;
     const photoCard = cardPhoto.current();
     try {
+      // The list's items still loading: read them now, so a similar item is asked about, never
+      // merged by name alone on the server.
+      const currentMatch = latest.current.itemsReady === false
+        ? listMatch(draft, shoppingCandidates(await readListItems(householdId, list.id), list.id))
+        : listMatch(draft, candidates);
+      if (currentMatch.kind === 'ask' && !choice) {
+        if (started === generation.current) setAskedMatch(currentMatch);
+        return;
+      }
       const photo = await uploadedPhoto(draft, await cardPhoto.forCard(photoCard));
-      const input = withAcceptedPhoto(withLateSort(listInput(withLaterRepeats(draft, cardRepeats.current - repeatsAtTap), list.id, listMatch(draft, candidates), choice, photo), !isBrowserOffline()), householdId);
+      const input = withAcceptedPhoto(withLateSort(listInput(withLaterRepeats(draft, repeats.count - repeatsAtTap), list.id, currentMatch, choice, photo), !isBrowserOffline()), householdId);
       sendCorrection(draft);
       // The action still goes (it was tapped); only a card still on this scanner is closed.
       if (started === generation.current) closeCard();

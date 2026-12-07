@@ -12,7 +12,8 @@
 import { collection } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { getDocsOfflineAware } from '@/lib/firestore-offline';
-import type { ShoppingList } from '@/lib/types';
+import type { ShoppingList, ShoppingListItem } from '@/lib/types';
+import { docsToRecords } from '@/lib/shopping/live-state';
 import {
   addToGroceryList,
   changePackagesTogether,
@@ -33,6 +34,15 @@ type Context = {
   timeZone?: string | null;
   onLateError: (error: unknown) => void;
 };
+
+/**
+ * One list's items, read once (offline: from the cache): the scan card's matcher candidates for a
+ * list no live listener holds yet (a list just picked, or one whose items are still loading).
+ */
+export async function readListItems(householdId: string, listId: string): Promise<ShoppingListItem[]> {
+  const snapshot = await getDocsOfflineAware(collection(db, 'households', householdId, 'shopping-lists', listId, 'items'));
+  return docsToRecords<ShoppingListItem>(snapshot.docs);
+}
 
 /** The household's pantry batches (offline: from the cache). */
 export async function readPantryBatches(householdId: string, timeZone?: string | null): Promise<PantryBatch[]> {
