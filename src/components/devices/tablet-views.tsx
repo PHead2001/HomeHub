@@ -12,7 +12,7 @@
 
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Bell, CalendarDays, Check, CheckSquare, Clock, Hand, HeartPulse, PawPrint, UtensilsCrossed } from 'lucide-react';
+import { Bell, CalendarDays, Check, CheckSquare, Clock, Flame, Hand, HeartPulse, PawPrint, Star, UtensilsCrossed } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -29,13 +29,19 @@ import type { PetState } from '@/lib/dashboard/facts';
 import { DashboardLoading } from '@/components/dashboard/dashboard-loading';
 import { cn } from '@/lib/utils';
 import {
-  calendarSection,
+  calendarTimeline,
+  choresFinished,
   choresSection,
   petsSection,
+  type TimelineEntry,
 } from '@/lib/devices/tablet-sections';
 import { useTablet } from './tablet-context';
 import { PersonDoneMoment } from '@/components/chores/person-done-moment';
-import { clearedAssignees, houseCleanShown, markHouseCleanShown, personDoneStorageKey, personDoneTitle } from '@/lib/chores/house-clean';
+import { HouseCleanMoment } from '@/components/chores/house-clean-moment';
+import { cleanHouseRooms, clearedAssignees, houseCleanShown, houseCleanStorageKey, markHouseCleanShown, personDoneStorageKey, personDoneTitle, type CleanRoom } from '@/lib/chores/house-clean';
+import { houseCleanReady } from '@/lib/dashboard/celebration';
+import { GENERAL_ROOM_ID, UNKNOWN_ROOM_ID, type ChoreFacts } from '@/lib/dashboard/facts';
+import type { SectionState } from '@/lib/dashboard/dashboard-store';
 import { householdToday } from '@/lib/household-day';
 import { TabletMaintenanceView } from './tablet-maintenance';
 import { TabletShoppingView } from './tablet-shopping';
@@ -144,6 +150,91 @@ function usePersonDoneOnTablet(list: ReadonlyArray<{ assigneeKey?: string; assig
   return <PersonDoneMoment title={title} onDone={close} />;
 }
 
+/**
+ * CH3-2: "House is clean" on the tablet's Chores view, only on the change from work left
+ * to none (a tap here or a phone finishing the last chore), never because the view was
+ * opened on an already finished day. Shared once-per-household-day key with Home and the
+ * Chores page, and the same gate (live data, nothing overdue or missed), so the moment is
+ * never repeated or shown for a cached list.
+ */
+function useHouseCleanOnTablet(open: number | null, chores: ChoreFacts | undefined, state: SectionState | undefined) {
+  const { householdId, household } = useTablet();
+  const previous = useRef<number | null>(null);
+  const [rooms, setRooms] = useState<CleanRoom[] | null>(null);
+  useEffect(() => {
+    const before = previous.current;
+    previous.current = open;
+    if (before === null || open === null || before === 0 || open > 0 || !chores || !houseCleanReady(state, chores)) return;
+    const key = houseCleanStorageKey(householdId, householdToday(household?.timeZone));
+    if (houseCleanShown(key)) return;
+    markHouseCleanShown(key);
+    const real = chores.rooms.filter((room) => room.id !== GENERAL_ROOM_ID && room.id !== UNKNOWN_ROOM_ID);
+    const worked = new Set(real.filter((room) => room.doneToday > 0).map((room) => room.id));
+    setRooms(cleanHouseRooms(real.map((room) => ({ id: room.id, name: room.name, icon: room.icon })), worked));
+    playFeedback('celebrate');
+  }, [open, chores, state, householdId, household?.timeZone]);
+  const close = useCallback(() => setRooms(null), []);
+  return <HouseCleanMoment open={rooms !== null} rooms={rooms ?? []} onDone={close} />;
+}
+
+const Stat = ({ icon: Icon, label, testId }: { icon: typeof Bell; label: string; testId: string }) => (
+  <li className="flex items-center gap-2 rounded-full border border-border bg-card px-4 py-2 text-lg font-medium" data-testid={testId}>
+    <Icon aria-hidden className="h-5 w-5 text-primary" />
+    {label}
+  </li>
+);
+
+/**
+ * CH3-2: the tablet's Chores once nothing is left for today. With chores done today: "All
+ * done for today", the count, the points and the household's streak (while the leaderboard
+ * is shown), who did what, and what comes next. With nothing scheduled today: the plain
+ * sentence and what comes next, with no celebration and no streak.
+ */
+function ChoresFinishedView() {
+  const { data } = useTablet();
+  const finished = choresFinished(data.sectionFacts ?? {});
+  if (!finished) return null;
+  const celebrate = finished.scheduled && finished.completed > 0;
+  return (
+    <div className="space-y-6" data-testid="tablet-chores-finished">
+      {celebrate ? (
+        <div className="space-y-4">
+          <p className="font-headline text-3xl font-bold" data-testid="tablet-chores-all-done">
+            All done for today <span aria-hidden>🎉</span>
+          </p>
+          <ul className="flex flex-wrap gap-2" aria-label="Today">
+            <Stat icon={Check} label={`${finished.completed} ${finished.completed === 1 ? 'chore' : 'chores'} done`} testId="tablet-chores-done-count" />
+            {finished.points !== null && finished.points > 0 && <Stat icon={Star} label={`${finished.points} ${finished.points === 1 ? 'point' : 'points'} earned`} testId="tablet-chores-points" />}
+            {finished.streak !== null && <Stat icon={Flame} label={`${finished.streak}-day streak`} testId="tablet-chores-streak" />}
+          </ul>
+          {finished.doneToday.length > 0 && (
+            <section aria-labelledby="tablet-done-today-title" className="space-y-2">
+              <h2 id="tablet-done-today-title" className="text-xl font-semibold">Done today</h2>
+              <ul className="space-y-2" data-testid="tablet-chores-done-today">
+                {finished.doneToday.map((entry) => (
+                  <Row key={entry.id} title={entry.task} detail={[entry.by, entry.room].filter(Boolean).join(' · ')} tone="ok" />
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
+      ) : (
+        <p className="text-lg text-muted-foreground">Nothing is due today.</p>
+      )}
+      {finished.next.length > 0 && (
+        <section aria-labelledby="tablet-next-title" className="space-y-2">
+          <h2 id="tablet-next-title" className="text-xl font-semibold">{finished.nextLabel}</h2>
+          <ul className="space-y-2" data-testid="tablet-chores-next">
+            {finished.next.map((chore) => (
+              <Row key={chore.id} title={chore.task} detail={[chore.room, chore.assignee, chore.dueLabel].filter(Boolean).join(' · ')} />
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}
+
 function ChoresView({ roomId }: { roomId?: string }) {
   const { data } = useTablet();
   const section = choresSection(data.sectionFacts ?? {}, roomId);
@@ -154,9 +245,11 @@ function ChoresView({ roomId }: { roomId?: string }) {
   // Whole-household work even in a room view: finishing the garage is not "your chores are done".
   const household = choresSection(data.sectionFacts ?? {});
   const personDone = usePersonDoneOnTablet(household?.kind === 'today' ? household.work : null);
+  const houseClean = useHouseCleanOnTablet(household?.kind === 'today' ? household.work.length : null, data.sectionFacts?.chores, data.sections.chores);
   return (
     <Section title={room ? `Chores: ${room.name}` : "Today's chores"} icon={CheckSquare} testId="tablet-view-chores" empty={status}>
       {personDone}
+      {houseClean}
       {room ? (
         room.chores.length === 0 ? <p className="text-lg text-muted-foreground">Nothing due in {room.name}.</p> : (
           <ul className="space-y-2">
@@ -164,7 +257,7 @@ function ChoresView({ roomId }: { roomId?: string }) {
           </ul>
         )
       ) : work.length === 0 ? (
-        <p className="text-lg text-muted-foreground">Nothing is due today.</p>
+        <ChoresFinishedView />
       ) : (
         <ul className="space-y-2">
           {work.map((chore) => (
@@ -384,21 +477,32 @@ function PetsView() {
   );
 }
 
-/** Calendar has no data of its own: upcoming chores and maintenance from the sections that are on. */
+const TimelineRow = ({ entry }: { entry: TimelineEntry }) => (entry.kind === 'chore'
+  ? (entry.chore.due === 'overdue' || entry.chore.due === 'today'
+    // Done (and Take) on what is due, through the device action ("Who's here?" first, CA-8, WT-6);
+    // a later chore cannot be completed yet (CH-2), so it stays a plain row.
+    ? <ChoreRow chore={entry.chore} detail={[entry.chore.room, entry.chore.assignee ?? (entry.chore.assigneeKey ? null : 'Unassigned'), entry.chore.dueLabel].filter(Boolean).join(' · ')} />
+    : <Row title={entry.chore.task} detail={[entry.chore.room, entry.chore.dueLabel].filter(Boolean).join(' · ')} tone={entry.chore.overdue ? 'warn' : null} testId={`tablet-calendar-chore-${entry.chore.id}`} />)
+  : <Row title={entry.item.label} detail={entry.item.snoozed ? `${entry.item.detail} · Snoozed` : entry.item.detail} tone={entry.item.overdue ? 'warn' : null} testId="tablet-calendar-maintenance" />);
+
+/**
+ * Calendar has no data of its own: upcoming chores and maintenance from the sections that
+ * are on, as one timeline sorted by the date each row shows (CA3-1, `calendarTimeline`).
+ */
 function CalendarView() {
   const { data, settings } = useTablet();
-  const { chores, maintenance } = calendarSection(data.sectionFacts ?? {}, settings.sections);
-  const empty = chores.length === 0 && maintenance.length === 0 ? 'Nothing coming up.' : null;
+  const groups = calendarTimeline(data.sectionFacts ?? {}, settings.sections);
+  const empty = groups.length === 0 ? 'Nothing coming up.' : null;
   return (
     <Section title="Coming up" icon={CalendarDays} testId="tablet-view-calendar" empty={empty}>
-      <ul className="space-y-2">
-        {chores.map((chore) => (chore.due === 'overdue' || chore.due === 'today'
-          // Done (and Take) on what is due, through the device action ("Who's here?" first, CA-8, WT-6);
-          // a later chore cannot be completed yet (CH-2), so it stays a plain row.
-          ? <ChoreRow key={`c-${chore.id}`} chore={chore} detail={[chore.room, chore.assignee ?? (chore.assigneeKey ? null : 'Unassigned'), chore.dueLabel].filter(Boolean).join(' · ')} />
-          : <Row key={`c-${chore.id}`} title={chore.task} detail={[chore.room, chore.dueLabel].filter(Boolean).join(' · ')} tone={chore.overdue ? 'warn' : null} />))}
-        {maintenance.map((item, index) => <Row key={`m-${index}`} title={item.label} detail={item.detail} tone={item.overdue ? 'warn' : null} />)}
-      </ul>
+      {groups.map((group) => (
+        <section key={group.key} aria-labelledby={`tablet-calendar-${group.key}`} className="space-y-2" data-testid={`tablet-calendar-group-${group.key}`}>
+          <h2 id={`tablet-calendar-${group.key}`} className="text-xl font-semibold">{group.label}</h2>
+          <ul className="space-y-2">
+            {group.entries.map((entry) => <TimelineRow key={entry.key} entry={entry} />)}
+          </ul>
+        </section>
+      ))}
     </Section>
   );
 }

@@ -55,7 +55,8 @@ export function Dashboard() {
         <div className={cn(styles.lead, 'mb-4 min-w-0')}>
           {/* HP-12c: visually hidden on wide landscape screens, kept for screen readers. */}
           <h1 className={cn(styles.wideSrOnly, 'font-headline text-3xl font-bold tracking-tight')}>Welcome Home</h1>
-          <DashboardSubtitle householdName={scope.householdName ?? undefined} timeZone={timeZone} />
+          {/* HP3-1: on a wall tablet the top bar is the one clock; the subtitle is the name alone. */}
+          <DashboardSubtitle householdName={scope.householdName ?? undefined} timeZone={timeZone} nameOnly={tablet} />
         </div>
         <LivingHouse facts={facts} title={scope.householdName || 'Your home'} golden={golden} now={now} rooms={sections.chores} outline={houseOutline} timeZone={timeZone} onRetry={retry} devices={homeStatus?.rooms} />
       </div>

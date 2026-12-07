@@ -48,7 +48,8 @@ describe('room view (CH-13)', () => {
     const ribbon = readFileSync(resolve(process.cwd(), 'src/components/chores/leaderboard-ribbon.tsx'), 'utf8');
     // sr-only is position: absolute; the scrolling list must be their containing block.
     assert.match(ribbon, /<ul className="relative flex min-w-0 flex-1 gap-1 overflow-x-auto">/);
-    assert.match(ribbon, /className="sr-only"/);
+    // CH3-3: the spoken copies are not selectable, so copied text is only what is on screen.
+    assert.match(ribbon, /className="sr-only select-none"/);
   });
 
   it('is on for one room or Around the house, off for All Rooms', () => {
