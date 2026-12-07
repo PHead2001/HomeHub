@@ -69,7 +69,14 @@ export type AlertCheckDeps = {
   db: Firestore;
   Timestamp: AlertTimestamps;
   keyring: TokenKeyring;
+  /** When the sweep started; the time used when no clock is given (tests). */
   now: Date;
+  /**
+   * The current time, sampled for each household when its states have been
+   * read, so rule windows and durations are judged at that instant, not at
+   * the start of a sweep that may have run for minutes. Defaults to `now`.
+   */
+  clock?: () => Date;
   /** The Home Assistant read; tests pass a fake. */
   fetchSnapshot?: (url: string, token: string) =>
     Promise<HomeAssistantSnapshot>;
@@ -113,14 +120,17 @@ export const checkHouseholdAlerts = async (
   deps: AlertCheckDeps,
   householdId: string,
 ): Promise<AlertCheckOutcome> => {
-  const {db, now} = deps;
+  const {db} = deps;
+  const clock = deps.clock ?? (() => deps.now);
+  const attemptAt = clock();
   const house = db.collection("households").doc(householdId);
   const automation = house.collection("home-automation");
   const credentialsRef = automation.doc("credentials");
   const statusRef = automation.doc(ALERT_CHECK_DOC);
-  const record = (fields: Record<string, unknown>) => statusRef.set({
-    lastAttemptAt: now.toISOString(), ...fields,
-  }, {merge: true});
+  const record = (fields: Record<string, unknown>, at = attemptAt) =>
+    statusRef.set({
+      lastAttemptAt: at.toISOString(), ...fields,
+    }, {merge: true});
   // The connection this run read. A failure is recorded only while that same
   // connection is still stored: a disconnect is never undone, and a token
   // replaced meanwhile (whose status persistCredentials cleared) never shows
@@ -130,7 +140,7 @@ export const checkHouseholdAlerts = async (
     try {
       const still = original ? await credentialsRef.get() : null;
       if (still && isSameConnection(still.data(), original)) {
-        await record({lastFailure: message});
+        await record({lastFailure: message}, clock());
       }
     } catch (error) {
       deps.logError?.("Recording the sensor check failed.", {
@@ -159,7 +169,7 @@ export const checkHouseholdAlerts = async (
       key: `ha-alert-check-${householdId}`,
       limit: 1,
       windowMs: ALERT_CHECK_GAP_MS,
-    }], now.getTime(), deps.Timestamp);
+    }], attemptAt.getTime(), deps.Timestamp);
     if (!allowed) return {status: "skipped", reason: "busy"};
     let snapshot: HomeAssistantSnapshot;
     try {
@@ -172,6 +182,9 @@ export const checkHouseholdAlerts = async (
       });
       return fail(CHECK_FAILED);
     }
+    // The instant these states describe: rule windows, durations and the
+    // month of a battery notice are judged now, not when the sweep began.
+    const readAt = clock();
     // Disconnected or given another address or token meanwhile: what was read
     // belongs to a connection that no longer exists, so nothing is written.
     const after = await credentialsRef.get();
@@ -179,12 +192,12 @@ export const checkHouseholdAlerts = async (
       return {status: "skipped", reason: "changed"};
     }
     const created = await runHouseholdAlerts(db, householdId,
-      snapshot.entities, now, deps.Timestamp);
+      snapshot.entities, readAt, deps.Timestamp);
     await record({
-      lastSuccessAt: now.toISOString(),
+      lastSuccessAt: readAt.toISOString(),
       lastFailure: null,
       entityCount: snapshot.entities.length,
-    });
+    }, readAt);
     return {status: "checked", created, entities: snapshot.entities.length};
   } catch (error) {
     deps.logError?.("Sensor check failed.", {
@@ -286,7 +299,7 @@ export const sweepHomeAssistantAlerts = async (
   if (started.length > 0) {
     await cursorRef.set({
       lastStarted: started[started.length - 1],
-      updatedAt: deps.now.toISOString(),
+      updatedAt: (deps.clock ?? (() => deps.now))().toISOString(),
     });
   }
   const totals: AlertSweepTotals = {

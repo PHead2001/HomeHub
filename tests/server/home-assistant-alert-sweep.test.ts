@@ -161,6 +161,34 @@ describe('AU3-10: sensor alerts checked on a schedule, with no screen open', () 
     assert.equal((await adminDb.collection('households').doc(OTHER).collection('home-automation').doc('alert-check').get()).exists, false);
   });
 
+  test('alerts are judged at the moment the states were read, not when the sweep began', async () => {
+    await connect();
+    // Garage open since 11:55; an alert after 10 minutes, only until 12:07 UTC.
+    await automation.doc('config').set({ favorites: [], rooms: {}, showSensitiveToMembers: false,
+      alerts: [{ id: 'garage', entityId: 'cover.garage', minutes: 10, from: '06:00', to: '12:07' }] });
+    await house.update({ timeZone: 'UTC' });
+    const garage: HomeAssistantSnapshot = { total: 1, truncated: false,
+      entities: [entity('cover.garage', 'open', { device_class: 'garage', friendly_name: 'Garage' }, '2026-12-03T11:55:00Z')] };
+    // The sweep began at 12:00 (5 min open: too early by the stale clock); this household's
+    // states arrive at 12:06 (11 min: due, still inside the window).
+    const times = [NOW, later(6)];
+    const clock = () => times.shift() ?? later(6);
+    const outcome = await checkHouseholdAlerts({ ...deps(NOW, fakeRead(garage)), clock }, HOUSE);
+    assert.deepEqual(outcome, { status: 'checked', created: 1, entities: 1 });
+    const [notice] = (await house.collection('notifications').get()).docs.map((d) => d.data());
+    assert.match(String(notice.message), /open for 11 min/);
+    assert.equal(notice.createdAt.toDate().toISOString(), later(6).toISOString());
+    assert.equal((await status())?.lastSuccessAt, later(6).toISOString());
+
+    // A sweep that began at 12:06 (inside the window) but read these states at 12:08 (after
+    // it): nothing is sent, where the sweep's start time would still have sent it.
+    await house.collection('notifications').doc(`ha-rule-garage-${Date.parse('2026-12-03T11:55:00Z')}`).delete();
+    await adminDb.collection('rateBudgets').doc(`ha-alert-check-${HOUSE}`).delete();
+    const late = [later(6), later(8)];
+    const outcomeLate = await checkHouseholdAlerts({ ...deps(later(6), fakeRead(garage)), clock: () => late.shift() ?? later(8) }, HOUSE);
+    assert.deepEqual(outcomeLate, { status: 'checked', created: 0, entities: 1 });
+  });
+
   test('a run cut short by its time budget carries on where it stopped next time', async () => {
     for (const id of ROTATION) {
       const ref = adminDb.collection('households').doc(id);

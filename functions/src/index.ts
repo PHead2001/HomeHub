@@ -561,6 +561,8 @@ export const homeAssistantAlerts = onSchedule(
     }
     const totals = await sweepHomeAssistantAlerts({
       db, Timestamp, keyring, now: new Date(),
+      // Sampled per household after its states are read (AU3-10).
+      clock: () => new Date(),
       logError: (message, detail) => logger.error(message, detail),
     });
     logger.info("Home Assistant sensor check finished.", totals);
