@@ -1,6 +1,7 @@
 'use server';
 
 import { serverNow } from '@/lib/server/clock';
+import { timeServerAction } from '@/lib/server/action-timing';
 import type { HouseholdPermission } from '@/lib/types';
 import { authorizeHouseholdAction, type AuthorizedHouseholdUser } from '@/ai/action-auth';
 import { exceedsPayloadBudget } from '@/lib/payload-budget';
@@ -119,37 +120,37 @@ const EDIT: readonly HouseholdPermission[] = ['maintenance.edit'];
 
 /** Completes one schedule cycle (needs maintenance.edit and maintenance.createLogs). */
 export async function completeMaintenanceSchedule(input: Context & { completion: CompleteInput }): Promise<MaintenanceActionResult<CompleteResult>> {
-  return run(input, input?.completion, () => COMPLETE, user => completeMaintenanceScheduleAs(adminDb, user.householdId, input.completion, contextOf(user)));
+  return timeServerAction('maintenance.completeMaintenanceSchedule', () => run(input, input?.completion, () => COMPLETE, user => completeMaintenanceScheduleAs(adminDb, user.householdId, input.completion, contextOf(user))));
 }
 
 /** Undoes the caller's own completion within the Undo window. */
 export async function undoMaintenanceCompletion(input: Context & { opId: string }): Promise<MaintenanceActionResult<UndoResult>> {
-  return run(input, { opId: input?.opId }, () => COMPLETE, user => undoMaintenanceCompletionAs(adminDb, user.householdId, { opId: input.opId }, contextOf(user)));
+  return timeServerAction('maintenance.undoMaintenanceCompletion', () => run(input, { opId: input?.opId }, () => COMPLETE, user => undoMaintenanceCompletionAs(adminDb, user.householdId, { opId: input.opId }, contextOf(user))));
 }
 
 /** Snoozes one schedule cycle by a week (needs maintenance.edit). */
 export async function snoozeMaintenanceSchedule(input: Context & { snooze: SnoozeInput }): Promise<MaintenanceActionResult<SnoozeResult>> {
-  return run(input, input?.snooze, () => EDIT, user => snoozeMaintenanceScheduleAs(adminDb, user.householdId, input.snooze, contextOf(user)));
+  return timeServerAction('maintenance.snoozeMaintenanceSchedule', () => run(input, input?.snooze, () => EDIT, user => snoozeMaintenanceScheduleAs(adminDb, user.householdId, input.snooze, contextOf(user))));
 }
 
 /** Undoes the caller's own snooze within the Undo window. */
 export async function undoMaintenanceSnooze(input: Context & { opId: string }): Promise<MaintenanceActionResult<UndoResult>> {
-  return run(input, { opId: input?.opId }, () => EDIT, user => undoMaintenanceSnoozeAs(adminDb, user.householdId, { opId: input.opId }, contextOf(user)));
+  return timeServerAction('maintenance.undoMaintenanceSnooze', () => run(input, { opId: input?.opId }, () => EDIT, user => undoMaintenanceSnoozeAs(adminDb, user.householdId, { opId: input.opId }, contextOf(user))));
 }
 
 /** "Renewed (+1 year)" for a vehicle's registration or inspection (needs maintenance.edit). */
 export async function renewVehicleDocument(input: Context & { renew: RenewInput }): Promise<MaintenanceActionResult<RenewResult>> {
-  return run(input, input?.renew, () => EDIT, user => renewVehicleDocumentAs(adminDb, user.householdId, input.renew, contextOf(user)));
+  return timeServerAction('maintenance.renewVehicleDocument', () => run(input, input?.renew, () => EDIT, user => renewVehicleDocumentAs(adminDb, user.householdId, input.renew, contextOf(user))));
 }
 
 /** Undoes the caller's own renewal within the Undo window. */
 export async function undoVehicleRenewal(input: Context & { opId: string }): Promise<MaintenanceActionResult<UndoResult>> {
-  return run(input, { opId: input?.opId }, () => EDIT, user => undoVehicleRenewalAs(adminDb, user.householdId, { opId: input.opId }, contextOf(user)));
+  return timeServerAction('maintenance.undoVehicleRenewal', () => run(input, { opId: input?.opId }, () => EDIT, user => undoVehicleRenewalAs(adminDb, user.householdId, { opId: input.opId }, contextOf(user))));
 }
 
 /** Creates (maintenance.createLogs) or edits (maintenance.edit) a maintenance log. */
 export async function saveMaintenanceLog(input: Context & { save: SaveInput }): Promise<MaintenanceActionResult<SaveResult>> {
-  return run(
+  return timeServerAction('maintenance.saveMaintenanceLog', () => run(
     input,
     input?.save,
     save => ((save as SaveInput).id ? EDIT : ['maintenance.createLogs']),
@@ -161,32 +162,32 @@ export async function saveMaintenanceLog(input: Context & { save: SaveInput }): 
       const checked = applyVehicleReading ? { ...user, recheck: (tx: FirebaseFirestore.Transaction, also: readonly HouseholdPermission[] = []) => user.recheck(tx, ['maintenance.edit', ...also]) } : user;
       return saveMaintenanceLogAs(adminDb, user.householdId, input.save, contextOf(checked), { applyVehicleReading });
     },
-  );
+  ));
 }
 
 /** Undoes the caller's own new log within the Undo window (maintenance.createLogs, as creating it). */
 export async function undoMaintenanceLog(input: Context & { opId: string }): Promise<MaintenanceActionResult<LogUndoResult>> {
-  return run(input, { opId: input?.opId }, () => ['maintenance.createLogs'], user => undoMaintenanceLogAs(adminDb, user.householdId, { opId: input.opId }, contextOf(user)));
+  return timeServerAction('maintenance.undoMaintenanceLog', () => run(input, { opId: input?.opId }, () => ['maintenance.createLogs'], user => undoMaintenanceLogAs(adminDb, user.householdId, { opId: input.opId }, contextOf(user))));
 }
 
 /** Creates or edits a home asset (maintenance.edit). */
 export async function saveHomeAsset(input: Context & { save: SaveInput }): Promise<MaintenanceActionResult<SaveResult>> {
-  return run(input, input?.save, () => EDIT, user => saveHomeAssetAs(adminDb, user.householdId, input.save, contextOf(user)));
+  return timeServerAction('maintenance.saveHomeAsset', () => run(input, input?.save, () => EDIT, user => saveHomeAssetAs(adminDb, user.householdId, input.save, contextOf(user))));
 }
 
 /** Creates or edits a vehicle (maintenance.edit). */
 export async function saveVehicle(input: Context & { save: SaveInput }): Promise<MaintenanceActionResult<SaveResult>> {
-  return run(input, input?.save, () => EDIT, user => saveVehicleAs(adminDb, user.householdId, input.save, contextOf(user)));
+  return timeServerAction('maintenance.saveVehicle', () => run(input, input?.save, () => EDIT, user => saveVehicleAs(adminDb, user.householdId, input.save, contextOf(user))));
 }
 
 /** "Update mileage": an explicit odometer reading (maintenance.edit; a lower one only as a correction). */
 export async function updateVehicleMileage(input: Context & { mileage: MileageInput }): Promise<MaintenanceActionResult<MileageResult>> {
-  return run(input, input?.mileage, () => EDIT, user => updateVehicleMileageAs(adminDb, user.householdId, input.mileage, contextOf(user)));
+  return timeServerAction('maintenance.updateVehicleMileage', () => run(input, input?.mileage, () => EDIT, user => updateVehicleMileageAs(adminDb, user.householdId, input.mileage, contextOf(user))));
 }
 
 /** Undoes the caller's own mileage update within the Undo window. */
 export async function undoVehicleMileage(input: Context & { opId: string }): Promise<MaintenanceActionResult<UndoResult>> {
-  return run(input, { opId: input?.opId }, () => EDIT, user => undoVehicleMileageAs(adminDb, user.householdId, { opId: input.opId }, contextOf(user)));
+  return timeServerAction('maintenance.undoVehicleMileage', () => run(input, { opId: input?.opId }, () => EDIT, user => undoVehicleMileageAs(adminDb, user.householdId, { opId: input.opId }, contextOf(user))));
 }
 
 export type DeleteRecordResult = {
@@ -211,7 +212,7 @@ const DELETE_TARGETS: readonly MaintenanceDeleteTargetType[] = ['home_asset', 'v
 export async function deleteMaintenanceRecord(
   input: Context & { target: { targetType: MaintenanceDeleteTargetType; targetId: string } },
 ): Promise<MaintenanceActionResult<DeleteRecordResult>> {
-  return run(input, input?.target, () => ['maintenance.delete'], async user => {
+  return timeServerAction('maintenance.deleteMaintenanceRecord', () => run(input, input?.target, () => ['maintenance.delete'], async user => {
     const target = input.target;
     if (!DELETE_TARGETS.includes(target?.targetType) || typeof target.targetId !== 'string'
       || !target.targetId || target.targetId.length > 1500 || target.targetId.includes('/')) {
@@ -237,7 +238,7 @@ export async function deleteMaintenanceRecord(
       }
       throw error;
     }
-  });
+  }));
 }
 
 /**
@@ -245,14 +246,16 @@ export async function deleteMaintenanceRecord(
  * members who may upload but not delete. See src/lib/server/maintenance-files.ts.
  */
 export async function cleanupMaintenanceUpload(input: Context & { paths: string[] }): Promise<MaintenanceActionResult<CleanupResult>> {
-  try {
-    if (!Array.isArray(input?.paths) || exceedsPayloadBudget(input.paths, 8 * 1024)) return failure('invalid');
-    const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, ['maintenance.edit', 'maintenance.createLogs']);
-    const result = await cleanupOrphanUploadsAs(adminDb, adminStorageBucket() as unknown as CleanupBucket | null, user.householdId, input.paths, user.uid);
-    return { ok: true, data: result };
-  } catch (error) {
-    if (error instanceof HomeHubAiError) return failure(error.code === 'unauthenticated' ? 'unauthenticated' : error.code === 'forbidden' ? 'forbidden' : 'failed');
-    console.error('Maintenance upload cleanup failed', error);
-    return failure('failed');
-  }
+  return timeServerAction('maintenance.cleanupMaintenanceUpload', async () => {
+    try {
+      if (!Array.isArray(input?.paths) || exceedsPayloadBudget(input.paths, 8 * 1024)) return failure('invalid');
+      const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, ['maintenance.edit', 'maintenance.createLogs']);
+      const result = await cleanupOrphanUploadsAs(adminDb, adminStorageBucket() as unknown as CleanupBucket | null, user.householdId, input.paths, user.uid);
+      return { ok: true, data: result };
+    } catch (error) {
+      if (error instanceof HomeHubAiError) return failure(error.code === 'unauthenticated' ? 'unauthenticated' : error.code === 'forbidden' ? 'forbidden' : 'failed');
+      console.error('Maintenance upload cleanup failed', error);
+      return failure('failed');
+    }
+  });
 }
