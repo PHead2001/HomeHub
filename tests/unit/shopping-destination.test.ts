@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { eligibleGroceryLists, itemActivityMillis, listActivityMillis, resolveGroceryDestination, resolveListDestination } from '../../src/lib/shopping/destination';
-import { defaultList } from '../../src/lib/dashboard/quick-add';
+import { defaultList, findList } from '../../src/lib/dashboard/quick-add';
 import { groceryListChoice } from '../../src/lib/shopping/pantry-batches';
 import { quickAddDecision } from '../../src/lib/shopping/live-state';
 import { addedRaisedCopy } from '../../src/lib/shopping/items';
@@ -103,6 +103,9 @@ describe('every surface that adds without a named list uses the resolver (SH3-15
     assert.equal(defaultList([hardware, weekly, costco]), costco);
     assert.equal(defaultList([hardware, weekly, costco], 'weekly'), weekly);
     assert.equal(defaultList([hardware, other]), other);
+    // "to the food list" names the Grocery type, not one list: the destination, else the tie-break.
+    assert.equal(findList('food', [weekly, hardware, costco], 'weekly'), weekly);
+    assert.equal(findList('food', [weekly, hardware, costco]), costco);
     assert.deepEqual(groceryListChoice([weekly, costco, hardware]), { kind: 'pick', lists: [costco, weekly], preselectId: 'costco' });
     assert.deepEqual(groceryListChoice([weekly, costco], 'weekly'), { kind: 'pick', lists: [costco, weekly], preselectId: 'weekly' });
     assert.deepEqual(quickAddDecision({ requested: true, confirmed: true, canEdit: true, lists: [weekly, hardware, costco] }), { kind: 'open', listId: 'costco' });

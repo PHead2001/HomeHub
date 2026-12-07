@@ -13,7 +13,7 @@ import type { FoodType, PortionUnit, PetProfile } from '../pets/types';
 import { parseQuickAdd as parseShoppingEntries, type QuickAddEntry } from '../shopping/items';
 import { readMileage } from './quick-add-numbers';
 import { escapeRegExp } from '../regexp';
-import { resolveListDestination } from '../shopping/destination';
+import { resolveGroceryDestination, resolveListDestination } from '../shopping/destination';
 
 /** Matches `value` only as whole words (a letter or digit on either side does not count). */
 const wholeToken = (value: string) => new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(value.toLowerCase())}(?![\\p{L}\\p{N}])`, 'u');
@@ -45,7 +45,7 @@ export type QuickAddContext = {
   members: QuickAddMember[];
   pets: QuickAddPet[];
   lists: QuickAddList[];
-  /** Where an add with no list named goes (the shared destination resolver, SH3-15); absent or stale: the first Grocery list. */
+  /** Where an add with no list named goes (the shared destination resolver, SH3-15); absent or stale: the resolver's own order (`defaultList`). */
   shoppingDestinationId?: string | null;
   rooms?: QuickAddRoom[];
   vehicles?: QuickAddVehicle[];
@@ -412,7 +412,7 @@ const LIST_TYPE_WORDS: Array<[RegExp, string]> = [
   [/^(pet|pets|pet store|pet supplies)$/, 'Pets'],
 ];
 
-export function findList(phrase: string, lists: QuickAddList[]): QuickAddList | null {
+export function findList(phrase: string, lists: QuickAddList[], destinationId?: string | null): QuickAddList | null {
   const target = normalize(phrase.replace(/\b(the|my|our|list)\b/gi, ''));
   if (!target) return null;
   // Whole tokens only: "groceries" finds "Weekly Groceries"; "hard" finds nothing.
@@ -424,7 +424,10 @@ export function findList(phrase: string, lists: QuickAddList[]): QuickAddList | 
     });
   if (byName) return byName;
   for (const [pattern, type] of LIST_TYPE_WORDS) {
-    if (pattern.test(target)) return lists.find((list) => list.type === type) ?? null;
+    if (!pattern.test(target)) continue;
+    // "the groceries" with several Grocery lists: the shared destination order (SH3-15), not whichever comes first.
+    if (type === 'Grocery') return resolveGroceryDestination({ lists, explicitId: destinationId }).list;
+    return lists.find((list) => list.type === type) ?? null;
   }
   return null;
 }
@@ -619,7 +622,7 @@ function readShopping(text: string, context: QuickAddContext): { intent: Shoppin
     // "to the list", "on my shopping list": the default list, and the words never
     // stay in the item's name (QA-3).
     const generic = /^(?:the\s+|my\s+|our\s+)?(?:shopping\s+)?list$|^shopping$/i.test(target[1].trim());
-    const found = generic ? defaultList(context.lists, context.shoppingDestinationId) : findList(target[1], context.lists);
+    const found = generic ? defaultList(context.lists, context.shoppingDestinationId) : findList(target[1], context.lists, context.shoppingDestinationId);
     if (found) {
       list = found;
       explicitList = true;

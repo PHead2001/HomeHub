@@ -499,7 +499,7 @@ export function ShoppingListClient({
   }, [linkMissing, onSelectList, toast]);
 
   // The home-screen shortcut "Add to shopping" opens /shopping?quickAdd=1: open
-  // the add-item dialog on the only list, or else on the first Grocery list.
+  // the add-item dialog on the only list, or else on the overview's destination.
   // The request comes from the URL on every render (useSearchParams), so it works
   // for a fresh load and for in-app navigation alike; handling it removes it.
   // Cached lists are drawn at once, but the one-shot choice waits for lists the

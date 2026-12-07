@@ -188,9 +188,8 @@ export type QuickAddDecision =
 /**
  * What the `?quickAdd=1` shortcut does with the lists: wait for confirmed lists;
  * then open the add dialog on the only list, or else the shared destination (the
- * Grocery list the overview shows, SH3-15; waiting while it is unknown), or else the
- * first Grocery list; ask
- * the member to choose when there are lists but no such target. A household
+ * Grocery list the overview shows, SH3-15; waiting while it is unknown; else the
+ * resolver's own tie-break, the first Grocery list by name); ask the member to choose when there are lists but no such target. A household
  * with no lists is `empty` (the screen explains and offers a Groceries list,
  * SH-10h) and a member who cannot edit is `read-only` (the screen says so):
  * the shortcut is never a silent no-op.

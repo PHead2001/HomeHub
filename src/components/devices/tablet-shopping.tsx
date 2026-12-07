@@ -322,13 +322,14 @@ export function TabletShoppingView({ listId }: { listId?: string }) {
     defaultListId: preferences?.value ?? null,
   });
   // No list in the address and no household default: the list anyone used most recently
-  // decides (SH3-15), read once per set of lists, so a tick elsewhere never swaps the view
-  // mid-visit. A read that has not answered after a few seconds counts as nothing known.
+  // decides (SH3-15), read once (again only when the chosen list is gone), so a tick
+  // elsewhere never swaps the view mid-visit. A read that has not answered after a few
+  // seconds counts as nothing known.
   const listIds = (lists?.value ?? []).map((entry) => entry.id).join(',');
   const activityKey = `${householdId}:${listIds}`;
   const [activityRead, setActivityRead] = useState<{ key: string; value: Record<string, number | null> } | null>(null);
   const activityKnown = activityRead?.key === activityKey;
-  const choice = kitchenListChoice({
+  const resolved = kitchenListChoice({
     lists: lists?.value ?? [],
     pickedId: listId,
     defaultListId: preferences?.value ?? null,
@@ -336,7 +337,18 @@ export function TabletShoppingView({ listId }: { listId?: string }) {
     activity: activityKnown ? activityRead.value : undefined,
     activityKnown,
   });
-  const readActivity = Boolean(lists?.value) && choice.needsActivity && !activityKnown;
+  // A list chosen by use stays for this visit while it exists, so a list made or removed
+  // elsewhere never blanks the view (and its typed quick add or open scanner) to re-read.
+  const [latched, setLatched] = useState<{ householdId: string; listId: string } | null>(null);
+  const latchedList = resolved.needsActivity && latched?.householdId === householdId
+    ? (lists?.value ?? []).find((entry) => entry.id === latched.listId) ?? null
+    : null;
+  const choice = latchedList ? { list: latchedList, waiting: false } : resolved;
+  const toLatch = !latchedList && resolved.needsActivity && resolved.list ? resolved.list.id : null;
+  useEffect(() => {
+    if (toLatch) setLatched({ householdId, listId: toLatch });
+  }, [toLatch, householdId]);
+  const readActivity = Boolean(lists?.value) && resolved.needsActivity && !activityKnown && !latchedList;
   useEffect(() => {
     if (!readActivity) return;
     let done = false;

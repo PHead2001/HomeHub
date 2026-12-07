@@ -9,7 +9,7 @@ import { lookupErrorMiss, lookupMiss, lookupMissCopy, type LookupSummary } from 
 
 /**
  * The preview for a scanned product's name, on the shared destination (`destinationId`,
- * QA3-3) while it exists, else the first Grocery list, else the first list; null
+ * QA3-3) while it exists, else the resolver's own order (`defaultList`); null
  * without a name or a list.
  */
 export function scannedShoppingIntent(productName: string | null | undefined, lists: readonly QuickAddList[], destinationId?: string | null): ShoppingIntent | null {

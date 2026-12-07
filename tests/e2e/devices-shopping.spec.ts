@@ -55,8 +55,12 @@ const pick = async (page: Page, uid: string) => {
 const openKitchen = async (page: Page) => {
   await page.getByTestId('tablet-rail-shopping').click();
   await expect(page.getByTestId('tablet-view-shopping')).toBeVisible();
-  const chip = page.getByTestId(`tablet-shopping-list-${LIST_ID}`);
-  if (await chip.isVisible().catch(() => false)) await chip.click();
+  // Wait until the view has chosen a list (without a default it may be another Grocery
+  // list used more recently, SH3-15), then switch to this spec's list if it is not shown.
+  await expect(page.getByTestId('tablet-shopping-add-input')).toBeVisible({ timeout: 20_000 });
+  if (!(await page.getByRole('heading', { name: LIST_NAME }).isVisible().catch(() => false))) {
+    await page.getByTestId(`tablet-shopping-list-${LIST_ID}`).click();
+  }
   await expect(page.getByRole('heading', { name: LIST_NAME })).toBeVisible({ timeout: 20_000 });
 };
 
@@ -264,6 +268,9 @@ test('without a household default the kitchen view opens the Grocery list used m
       createdAt: Timestamp.now(),
     });
     await forget(page);
+    // A fresh visit: the kitchen view keeps a list chosen by use for as long as it is open.
+    await page.getByTestId('tablet-rail-home').click();
+    await expect(page.getByTestId('tablet-view-home')).toBeVisible();
     await page.getByTestId('tablet-rail-shopping').click();
     await expect(page.getByTestId('tablet-view-shopping')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'zz Tablet recent E2E' })).toBeVisible({ timeout: 20_000 });
