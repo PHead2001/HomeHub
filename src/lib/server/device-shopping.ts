@@ -16,6 +16,7 @@ import {
   type ShoppingUndoResult,
   type TickResult,
 } from '@/lib/server/shopping-item-operations';
+import { saveProductToLibraryAs, type LibrarySaveInput, type LibrarySaveResult } from '@/lib/server/library-operations';
 
 // Shopping from a registered wall tablet (docs/modules/devices/README.md, "Device actions:
 // shopping"; audit HP-33, HP-36, SH-11, SH-28; WT-6a, WT-11c, WT-18c, WT-20). Each passes the
@@ -103,4 +104,22 @@ export async function undoShoppingTickFromTablet(input: DeviceShoppingRequest, o
   sized(input);
   const authority = await authorize('shopping.tick.undo', input, options);
   return answer(await undoShoppingTickAs(adminDb, authority.householdId, deviceUndoContext(authority)).catch(asDeviceError));
+}
+
+export type LibrarySaveIntent = LibrarySaveInput;
+
+/**
+ * `library.save` (audit 3 EH-23): a scanned product into the household library, create-only
+ * under its normalised barcode, credited to the selected person (`createdByUid`), the tablet
+ * recorded in its op ledger (a product stores no device field). The same operation a phone's
+ * "Save to library" runs (src/lib/server/library-operations.ts). PIN level (no Undo); no tablet
+ * screen offers it yet.
+ */
+export async function saveProductToLibraryFromTablet(input: DeviceShoppingRequest & LibrarySaveIntent, options: DeviceShoppingOptions = {}): Promise<{ result: LibrarySaveResult; level: 'face' | 'pin' }> {
+  sized(input);
+  const authority = await authorize('library.save', input, options);
+  const result = await saveProductToLibraryAs(adminDb, authority.householdId, {
+    barcode: input.barcode, name: input.name, imageUrl: input.imageUrl, allergens: input.allergens, nutriScore: input.nutriScore,
+  }, deviceOperationContext(authority)).catch(asDeviceError);
+  return { result: answer(result), level: levelOf(authority) };
 }

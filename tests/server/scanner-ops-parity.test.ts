@@ -1,0 +1,501 @@
+import assert from 'node:assert/strict';
+import { after, before, beforeEach, describe, test } from 'node:test';
+import { Timestamp } from 'firebase-admin/firestore';
+import { adminAuth, adminDb } from '../../src/lib/server/firebase-admin';
+import { AuthorizationError, authorizeMember } from '../../src/lib/server/auth';
+import { DeviceActionError, authorizeDeviceAction } from '../../src/lib/server/device-gate';
+import { OperationError, type OperationErrorCode } from '../../src/lib/server/operation-errors';
+import { deviceOperationContext, personalOperationContext } from '../../src/lib/server/operation-context';
+import { personalLedger, personalOpRef } from '../../src/lib/server/personal-ops';
+import { addShoppingItemsAs, type AddResult, type ShoppingUndoResult } from '../../src/lib/server/shopping-item-operations';
+import { restockPantryItemAs, type PantryRestockResult, type PantryUndoResult, type PantryUseResult } from '../../src/lib/server/pantry-operations';
+import type { LibrarySaveResult } from '../../src/lib/server/library-operations';
+import {
+  PersonalScanError,
+  addShoppingItemsForMember,
+  restockPantryItemForMember,
+  saveProductToLibraryForMember,
+  takePantryItemForMember,
+  undoPantryRestockForMember,
+  undoPantryTakeForMember,
+  undoShoppingAddForMember,
+  type PersonalScanRequest,
+} from '../../src/lib/server/personal-scanner';
+import {
+  addShoppingItemsFromTablet,
+  saveProductToLibraryFromTablet,
+  undoShoppingAddFromTablet,
+  type DeviceShoppingRequest,
+} from '../../src/lib/server/device-shopping';
+import {
+  restockPantryItemFromTablet,
+  takePantryItemFromTablet,
+  undoPantryRestockFromTablet,
+  undoPantryTakeFromTablet,
+} from '../../src/lib/server/device-pantry';
+import { setMyPin, verifyDevicePin } from '../../src/lib/server/pins';
+import { deleteDeviceUsers, personToken, seedHousehold, type Person } from './device-test-helpers';
+import { clock, house, opId, pairTablet, tokenGeneration, type Tablet } from './device-actor-helpers';
+
+// EH-23: one implementation per scanner write, shared by a person and a wall tablet. Every
+// scenario below runs twice, through the personal path (the personal scanner wrappers:
+// `authorizeMember`, the in-transaction re-check, the personal op ledger) and through the
+// device path (the device action gate and its op ledger), and must behave the same: add (new,
+// same-name merge, explicit merge, forced new item), Restock, Used up and library save; a
+// replay of the same opId; Undo, refused after another member changed the record and for
+// another person; a member removed mid-request; another household. Plus the owner's
+// scenarios: two people on the same list at once, the same product scanned several times,
+// purchases made offline (queued replays) and conflicting inventory edits.
+
+const H = 'scanner-parity-house';
+const H2 = 'scanner-parity-other';
+const owner: Person = { uid: 'sp-owner', email: 'sp.owner@example.test', displayName: 'Olive Stone', role: 'owner' };
+const sam: Person = { uid: 'sp-sam', email: 'sp.sam@example.test', displayName: 'Sam', role: 'member' };
+const max: Person = { uid: 'sp-max', email: 'sp.max@example.test', displayName: 'Max', role: 'member' };
+const noEdit: Person = { uid: 'sp-noedit', email: 'sp.noedit@example.test', displayName: 'Nell', role: 'member', permissions: { 'shopping.edit': false } };
+const otherOwner: Person = { uid: 'sp-other-owner', email: 'sp.other@example.test', displayName: 'Ola', role: 'owner' };
+const LIST = 'groceries';
+const EAN = '4006381333931';
+const PINS: Record<string, string> = { [sam.uid]: '2580', [max.uid]: '1470' };
+const created = new Set<string>();
+const time = clock(Date.parse('2026-11-22T15:00:00Z'));
+const tokens: Record<string, string> = {};
+let tablet: Tablet;
+
+let at: Date;
+const later = (ms: number) => new Date(at.getTime() + ms);
+
+const list = () => house(H).collection('shopping-lists').doc(LIST);
+const item = (id: string) => list().collection('items').doc(id);
+const itemsNamed = async (name: string) => (await list().collection('items').where('name', '==', name).get()).docs;
+const pantry = () => house(H).collection('pantry-inventory');
+const batch = (id: string) => pantry().doc(id);
+const packagesOf = async (id: string) => (await batch(id).get()).get('packages') as number | undefined;
+const product = (id: string) => house(H).collection('barcode-library').doc(id);
+
+const seedItem = (id: string, fields: Record<string, unknown> = {}) => item(id).set({
+  name: 'Milk', nameKey: 'milk', quantity: 1, category: 'Dairy', status: 'needed',
+  createdAt: Timestamp.fromDate(new Date('2026-11-18T10:00:00Z')), addedByUid: owner.uid, ...fields,
+});
+const seedBatch = (id: string, fields: Record<string, unknown> = {}) => batch(id).set({
+  name: 'Beans', nameKey: 'beans', location: 'Pantry', unit: 'items', packages: 3, packageSize: null, expiryDate: null, quantity: 3,
+  schemaVersion: 2, barcode: EAN, addedByUid: owner.uid, ...fields,
+});
+
+type Scan = { barcode?: string; name?: string };
+type Product = { barcode: string; name: string; imageUrl?: string; allergens?: string[]; nutriScore?: string };
+type AddInput = { listId?: string; entries: unknown[] };
+type Options = { when?: Date; queuedAgoMs?: number; householdId?: string };
+
+/**
+ * One surface: the same operation through a person's path or a tablet's. Every call takes the
+ * person who acts (on a tablet: the person chosen in "Who's here?") and the opId.
+ */
+type Surface = {
+  name: 'personal' | 'device';
+  add(who: Person, op: string, input: AddInput, options?: Options): Promise<AddResult>;
+  undoAdd(who: Person, op: string, options?: Options): Promise<ShoppingUndoResult>;
+  use(who: Person, op: string, scan?: Scan, options?: Options): Promise<PantryUseResult>;
+  undoUse(who: Person, op: string, options?: Options): Promise<PantryUndoResult>;
+  restock(who: Person, op: string, scan?: Scan, options?: Options): Promise<PantryRestockResult>;
+  undoRestock(who: Person, op: string, options?: Options): Promise<PantryUndoResult>;
+  save(who: Person, op: string, input: Product, options?: Options): Promise<LibrarySaveResult>;
+  /** The surface's refusal for a neutral operation code (or an authorization refusal). */
+  refused(promise: Promise<unknown>, code: OperationErrorCode | 'member_removed' | 'other_household'): Promise<void>;
+  /** The ledger entry the surface records for this opId. */
+  ledger(op: string): FirebaseFirestore.DocumentReference;
+  /** Whether a created item carries the tablet's attribution. */
+  device: boolean;
+};
+
+const personalRequest = (who: Person, op: string, options: Options = {}): PersonalScanRequest => ({
+  idToken: tokens[who.uid], householdId: options.householdId ?? H, uid: who.uid, opId: op,
+  ...(options.queuedAgoMs !== undefined ? { queued: { createdAt: new Date((options.when ?? at).getTime() - options.queuedAgoMs).toISOString() } } : {}),
+});
+const personalOptions = (options: Options = {}) => ({ clock: () => options.when ?? at });
+
+const personal: Surface = {
+  name: 'personal',
+  device: false,
+  add: (who, op, input, options) => addShoppingItemsForMember({ ...personalRequest(who, op, options), listId: input.listId ?? LIST, entries: input.entries }, personalOptions(options)),
+  undoAdd: (who, op, options = { when: later(2000) }) => undoShoppingAddForMember(personalRequest(who, op, options), personalOptions(options)),
+  use: (who, op, scan = {}, options) => takePantryItemForMember({ ...personalRequest(who, op, options), barcode: scan.barcode ?? EAN, name: scan.name ?? 'Beans' }, personalOptions(options)),
+  undoUse: (who, op, options = { when: later(2000) }) => undoPantryTakeForMember(personalRequest(who, op, options), personalOptions(options)),
+  restock: (who, op, scan = {}, options) => restockPantryItemForMember({ ...personalRequest(who, op, options), barcode: scan.barcode ?? EAN, name: scan.name ?? 'Beans' }, personalOptions(options)),
+  undoRestock: (who, op, options = { when: later(2000) }) => undoPantryRestockForMember(personalRequest(who, op, options), personalOptions(options)),
+  save: (who, op, input, options) => saveProductToLibraryForMember({ ...personalRequest(who, op, options), ...input }, personalOptions(options)),
+  refused: async (promise, code) => {
+    await assert.rejects(promise, (error: unknown) => {
+      if (code === 'member_removed' || code === 'other_household' || code === 'forbidden' && error instanceof AuthorizationError) {
+        assert.ok(error instanceof AuthorizationError, `expected AuthorizationError, got ${String(error)}`);
+        assert.equal(error.code, 'forbidden');
+        return true;
+      }
+      assert.ok(error instanceof OperationError, `expected OperationError(${code}), got ${String(error)}`);
+      assert.equal(error.code, code);
+      return true;
+    });
+  },
+  ledger: (op) => personalOpRef(adminDb, H, op),
+};
+
+const deviceRequest = (who: Person, op: string, options: Options = {}): DeviceShoppingRequest => ({
+  idToken: tablet.idToken, householdId: options.householdId ?? H, actorUid: who.uid, opId: op,
+  ...(options.queuedAgoMs !== undefined ? { queued: { createdAt: new Date((options.when ?? at).getTime() - options.queuedAgoMs).toISOString(), generation: tokenGeneration(tablet.idToken) } } : {}),
+});
+const deviceOptions = (options: Options = {}) => ({ clock: () => options.when ?? at });
+const DEVICE_CODES: Record<string, string> = { invalid: 'invalid_input', member_removed: 'actor_not_member', other_household: 'wrong_household' };
+
+const device: Surface = {
+  name: 'device',
+  device: true,
+  add: async (who, op, input, options) => (await addShoppingItemsFromTablet({ ...deviceRequest(who, op, options), listId: input.listId ?? LIST, entries: input.entries }, deviceOptions(options))).result,
+  undoAdd: (who, op, options = { when: later(2000) }) => undoShoppingAddFromTablet(deviceRequest(who, op, options), deviceOptions(options)),
+  use: async (who, op, scan = {}, options) => (await takePantryItemFromTablet({ ...deviceRequest(who, op, options), barcode: scan.barcode ?? EAN, name: scan.name ?? 'Beans' }, deviceOptions(options))).result,
+  undoUse: (who, op, options = { when: later(2000) }) => undoPantryTakeFromTablet(deviceRequest(who, op, options), deviceOptions(options)),
+  restock: async (who, op, scan = {}, options) => (await restockPantryItemFromTablet({ ...deviceRequest(who, op, options), barcode: scan.barcode ?? EAN, name: scan.name ?? 'Beans' }, deviceOptions(options))).result,
+  undoRestock: (who, op, options = { when: later(2000) }) => undoPantryRestockFromTablet(deviceRequest(who, op, options), deviceOptions(options)),
+  // library.save is PIN level on a tablet: the person enters their PIN first.
+  save: async (who, op, input, options) => {
+    const { pinSessionId } = await verifyDevicePin({ idToken: tablet.idToken, householdId: H, actorUid: who.uid, pin: PINS[who.uid] });
+    return (await saveProductToLibraryFromTablet({ ...deviceRequest(who, op, options), pinSessionId, ...input }, deviceOptions(options))).result;
+  },
+  refused: async (promise, code) => {
+    await assert.rejects(promise, (error: unknown) => {
+      assert.ok(error instanceof DeviceActionError, `expected DeviceActionError(${code}), got ${String(error)}`);
+      assert.equal(error.code, DEVICE_CODES[code] ?? code);
+      return true;
+    });
+  },
+  ledger: (op) => house(H).collection('devices').doc(tablet.deviceId).collection('ops').doc(op),
+};
+
+before(async () => {
+  await seedHousehold(H, [owner, sam, max, noEdit], { timeZone: 'America/Chicago' });
+  await seedHousehold(H2, [otherOwner], { timeZone: 'America/Chicago' });
+  tablet = await pairTablet(H, owner, created, 'Kitchen tablet');
+  for (const person of [sam, max, noEdit]) tokens[person.uid] = await personToken(person);
+  await setMyPin(sam, { householdId: H, pin: PINS[sam.uid] });
+  await setMyPin(max, { householdId: H, pin: PINS[max.uid] });
+});
+
+beforeEach(async () => {
+  // A fresh minute for each test keeps every call inside the per-tablet rate windows.
+  at = time.advance(61_000);
+  await adminDb.recursiveDelete(list());
+  await adminDb.recursiveDelete(pantry());
+  await adminDb.recursiveDelete(house(H).collection('barcode-library'));
+  await list().set({ name: 'Groceries', type: 'Grocery' });
+});
+
+after(async () => {
+  await deleteDeviceUsers([...created]);
+  await adminDb.recursiveDelete(house(H));
+  await adminDb.recursiveDelete(house(H2));
+  const codes = await adminDb.collection('deviceCodes').where('householdId', '==', H).get();
+  await Promise.all(codes.docs.map(d => d.ref.delete()));
+  for (const person of [sam, max, noEdit]) await adminAuth.deleteUser(person.uid).catch(() => undefined);
+});
+
+for (const surface of [personal, device]) {
+  describe(`${surface.name} path`, () => {
+    test('add new: the person is the adder, the category is local, the surface records the opId', async () => {
+      const op = opId();
+      const result = await surface.add(sam, op, { entries: [{ name: 'oat milk', quantity: 2 }] });
+      assert.equal(result.status, 'added');
+      assert.ok(result.status === 'added');
+      assert.deepEqual(result.items.map((entry) => [entry.name, entry.quantity, entry.created]), [['Oat milk', 2, true]]);
+      const [stored] = await itemsNamed('Oat milk');
+      assert.equal(stored.get('addedByUid'), sam.uid);
+      assert.equal(stored.get('status'), 'needed');
+      assert.equal(stored.get('quantity'), 2);
+      assert.equal(stored.get('category'), 'Dairy');
+      assert.equal(stored.get('deviceAttribution') !== undefined, surface.device);
+      const ledger = (await surface.ledger(op).get()).data()!;
+      assert.equal(ledger.state, 'applied');
+      assert.equal(ledger.actorUid, sam.uid);
+      assert.equal(ledger.capability, 'shopping.add');
+      assert.equal(ledger.targetPath, list().path);
+    });
+
+    test('add merge: the same name still needed raises its quantity; Undo puts it back', async () => {
+      await seedItem('milk');
+      const op = opId();
+      const result = await surface.add(sam, op, { entries: [{ name: 'MILK', quantity: 1 }] });
+      assert.ok(result.status === 'added');
+      assert.deepEqual(result.items, [{ itemId: 'milk', name: 'Milk', quantity: 1, created: false, before: 1, after: 2 }]);
+      assert.equal((await item('milk').get()).get('quantity'), 2);
+      assert.deepEqual(await surface.undoAdd(sam, op), { status: 'undone' });
+      assert.equal((await item('milk').get()).get('quantity'), 1);
+    });
+
+    test('explicit merge: into the chosen needed item, several entries into it are one change; Undo restores it', async () => {
+      await seedItem('semi', { name: 'Semi-skimmed milk', nameKey: 'semi-skimmed milk' });
+      await seedItem('milk');
+      const op = opId();
+      const result = await surface.add(sam, op, { entries: [{ name: 'Milk', quantity: 1, mergeInto: 'semi' }, { name: 'Semi-skimmed milk', quantity: 2 }] });
+      assert.ok(result.status === 'added');
+      assert.deepEqual(result.items, [{ itemId: 'semi', name: 'Semi-skimmed milk', quantity: 3, created: false, before: 1, after: 4 }]);
+      assert.equal((await item('semi').get()).get('quantity'), 4);
+      assert.equal((await item('milk').get()).get('quantity'), 1, 'the same-name item is not touched');
+      assert.deepEqual(await surface.undoAdd(sam, op), { status: 'undone' });
+      assert.equal((await item('semi').get()).get('quantity'), 1);
+    });
+
+    test('explicit merge into an item no longer needed is target_changed: nothing written, and a replay answers the same', async () => {
+      await seedItem('bought', { status: 'purchased', purchasedByUid: max.uid });
+      const op = opId();
+      const entries = [{ name: 'Milk', quantity: 1, mergeInto: 'bought' }, { name: 'Bread', quantity: 1 }];
+      assert.deepEqual(await surface.add(sam, op, { entries }), { status: 'target_changed', listId: LIST, itemIds: ['bought'] });
+      assert.deepEqual(await surface.add(sam, op, { entries }, { when: later(1000) }), { status: 'target_changed', listId: LIST, itemIds: ['bought'] });
+      assert.equal((await itemsNamed('Bread')).length, 0);
+      assert.equal((await item('bought').get()).get('quantity'), 1);
+      assert.equal((await surface.ledger(op).get()).get('summary.noop'), true);
+      assert.deepEqual(await surface.add(sam, opId(), { entries: [{ name: 'Milk', quantity: 1, mergeInto: 'nowhere' }] }, { when: later(2000) }),
+        { status: 'target_changed', listId: LIST, itemIds: ['nowhere'] });
+    });
+
+    test('forceNew: a new item even with the same name still needed', async () => {
+      await seedItem('milk');
+      const result = await surface.add(sam, opId(), { entries: [{ name: 'Milk', quantity: 1, forceNew: true }] });
+      assert.ok(result.status === 'added');
+      assert.equal(result.items[0].created, true);
+      assert.notEqual(result.items[0].itemId, 'milk');
+      assert.equal((await itemsNamed('Milk')).length, 2);
+      assert.equal((await item('milk').get()).get('quantity'), 1);
+    });
+
+    test('restock: one more package of the soonest batch, or a new one-item batch; Undo reverses each', async () => {
+      await seedBatch('beans');
+      const one = opId();
+      assert.deepEqual(await surface.restock(sam, one), { status: 'restocked', itemId: 'beans', name: 'Beans', created: false, before: 3, after: 4 });
+      assert.equal(await packagesOf('beans'), 4);
+      assert.equal((await batch('beans').get()).get('updatedByUid'), sam.uid);
+      assert.deepEqual(await surface.undoRestock(sam, one), { status: 'undone' });
+      assert.equal(await packagesOf('beans'), 3);
+      const fresh = opId();
+      const made = await surface.restock(sam, fresh, { barcode: '96385074', name: 'Lentils' }, { when: later(3000) });
+      assert.ok(made.status === 'restocked' && made.created);
+      assert.equal((await batch(made.itemId).get()).get('addedByUid'), sam.uid);
+      assert.deepEqual(await surface.undoRestock(sam, fresh, { when: later(4000) }), { status: 'undone' });
+      assert.equal((await batch(made.itemId).get()).exists, false);
+    });
+
+    test('use-up: one package from the soonest batch; Undo puts it back', async () => {
+      await seedBatch('beans', { packages: 1, quantity: 1 });
+      const op = opId();
+      const used = await surface.use(sam, op);
+      assert.ok(used.status === 'used');
+      assert.deepEqual([used.before, used.after, used.remaining, used.askAddToList], [1, 0, 0, true]);
+      assert.equal(await packagesOf('beans'), 0);
+      assert.deepEqual(await surface.undoUse(sam, op), { status: 'undone' });
+      assert.equal(await packagesOf('beans'), 1);
+      assert.deepEqual(await surface.use(sam, opId(), { barcode: '96385074', name: 'Pasta' }, { when: later(3000) }), { status: 'not_stocked', name: 'Pasta' });
+    });
+
+    test('library save: create-only under the normalised barcode; a second save leaves the first product', async () => {
+      const saved = await surface.save(sam, opId(), { barcode: '400-6381-333931', name: '  Beans  in tomato ', allergens: ['soy'], nutriScore: 'b' });
+      assert.deepEqual(saved, { status: 'saved', productId: EAN, name: 'Beans in tomato' });
+      const stored = (await product(EAN).get()).data()!;
+      assert.equal(stored.createdByUid, sam.uid);
+      assert.deepEqual(stored.allergens, ['soy']);
+      assert.equal(stored.nutriScore, 'b');
+      assert.equal(stored.imageUrl, '');
+      assert.equal(stored.deviceAttribution, undefined, 'a product stores no device field (its rules allow none)');
+      assert.deepEqual(await surface.save(max, opId(), { barcode: EAN, name: 'Other name' }, { when: later(1000) }), { status: 'exists', productId: EAN });
+      assert.equal((await product(EAN).get()).get('name'), 'Beans in tomato');
+      await surface.refused(surface.save(sam, opId(), { barcode: '12ab', name: 'x' }, { when: later(2000) }), 'invalid');
+      await surface.refused(surface.save(sam, opId(), { barcode: EAN, name: 'x', imageUrl: 'https://evil.example/x.png' }, { when: later(3000) }), 'invalid');
+    });
+
+    test('replay of the same opId: one write, the stored answer; another target under it is a conflict', async () => {
+      const add = opId();
+      const first = await surface.add(sam, add, { entries: [{ name: 'Eggs', quantity: 1 }] });
+      assert.deepEqual(await surface.add(sam, add, { entries: [{ name: 'Eggs', quantity: 1 }] }, { when: later(1000) }), first);
+      assert.equal((await itemsNamed('Eggs')).length, 1);
+      await seedBatch('beans');
+      const restock = opId();
+      await surface.restock(sam, restock, {}, { when: later(2000) });
+      await surface.restock(sam, restock, {}, { when: later(3000) });
+      assert.equal(await packagesOf('beans'), 4, 'restocked once');
+      await surface.refused(surface.restock(sam, restock, { barcode: '96385074', name: 'Lentils' }, { when: later(4000) }), 'conflict');
+      const save = opId();
+      const saved = await surface.save(sam, save, { barcode: EAN, name: 'Beans' }, { when: later(5000) });
+      assert.deepEqual(await surface.save(sam, save, { barcode: EAN, name: 'Beans' }, { when: later(6000) }), saved);
+    });
+
+    test('Undo: by the same person inside the window only; after it, undo_expired; a second Undo answers already', async () => {
+      const op = opId();
+      const result = await surface.add(sam, op, { entries: [{ name: 'Butter', quantity: 1 }] });
+      assert.ok(result.status === 'added');
+      await surface.refused(surface.undoAdd(max, op), 'forbidden');
+      assert.deepEqual(await surface.undoAdd(sam, op), { status: 'undone' });
+      assert.equal((await itemsNamed('Butter')).length, 0);
+      assert.deepEqual(await surface.undoAdd(sam, op, { when: later(3000) }), { status: 'already' });
+      await surface.refused(surface.add(sam, op, { entries: [{ name: 'Butter', quantity: 1 }] }, { when: later(4000) }), 'already_undone');
+      const late = opId();
+      await surface.add(sam, late, { entries: [{ name: 'Jam', quantity: 1 }] }, { when: later(5000) });
+      await surface.refused(surface.undoAdd(sam, late, { when: later(5000 + 16_000) }), 'undo_expired');
+      assert.equal((await itemsNamed('Jam')).length, 1);
+    });
+
+    test('Undo after another member changed the same item is refused and their change stays', async () => {
+      const op = opId();
+      await surface.add(sam, op, { entries: [{ name: 'Yoghurt', quantity: 1 }] });
+      const [yoghurt] = await itemsNamed('Yoghurt');
+      await yoghurt.ref.update({ quantity: 3, editedByUid: max.uid });
+      await surface.refused(surface.undoAdd(sam, op), 'changed_since');
+      assert.equal((await yoghurt.ref.get()).get('quantity'), 3);
+      await seedBatch('beans');
+      const use = opId();
+      await surface.use(sam, use, {}, { when: later(3000) });
+      await batch('beans').update({ packages: 5, quantity: 5, updatedByUid: max.uid });
+      await surface.refused(surface.undoUse(sam, use, { when: later(4000) }), 'changed_since');
+      assert.equal(await packagesOf('beans'), 5);
+    });
+
+    test('the Undo arrives first: a tombstone, and the operation is refused when it comes', async () => {
+      await seedBatch('beans');
+      const op = opId();
+      assert.deepEqual(await surface.undoRestock(sam, op, { when: at }), { status: 'not_applied' });
+      await surface.refused(surface.restock(sam, op, {}, { when: later(1000) }), 'already_undone');
+      assert.equal(await packagesOf('beans'), 3);
+    });
+
+    test('a member removed mid-request (after authorization, before the write) writes nothing', async () => {
+      const op = opId();
+      const entries = [{ name: 'Cheese', quantity: 1 }];
+      let run: () => Promise<unknown>;
+      if (surface.name === 'personal') {
+        const member = await authorizeMember({ idToken: tokens[sam.uid], householdId: H }, 'shopping.edit');
+        const ctx = personalOperationContext({ uid: member.uid, name: '', recheck: member.recheck }, at, op,
+          personalLedger({ db: adminDb, householdId: H, uid: member.uid, capability: 'shopping.add', opId: op, now: at }));
+        run = () => addShoppingItemsAs(adminDb, H, { listId: LIST, entries }, ctx);
+      } else {
+        const authority = await authorizeDeviceAction({ idToken: tablet.idToken, householdId: H, capability: 'shopping.add', actorUid: sam.uid, opId: op }, { clock: () => at });
+        run = () => addShoppingItemsAs(adminDb, H, { listId: LIST, entries }, deviceOperationContext(authority));
+      }
+      const membership = (await house(H).collection('members').doc(sam.uid).get()).data()!;
+      await house(H).collection('members').doc(sam.uid).delete();
+      try {
+        await surface.refused(run(), 'member_removed');
+      } finally {
+        await house(H).collection('members').doc(sam.uid).set(membership);
+      }
+      assert.equal((await itemsNamed('Cheese')).length, 0);
+      assert.equal((await surface.ledger(op).get()).exists, false);
+    });
+
+    test('another household is refused and nothing is written there', async () => {
+      await house(H2).collection('pantry-inventory').doc('beans').set({ name: 'Beans', nameKey: 'beans', location: 'Pantry', unit: 'items', packages: 3, quantity: 3, schemaVersion: 2, barcode: EAN });
+      await surface.refused(surface.restock(sam, opId(), {}, { householdId: H2 }), 'other_household');
+      assert.equal((await house(H2).collection('pantry-inventory').doc('beans').get()).get('packages'), 3);
+    });
+
+    test('two people on the same list at once: concurrent additions of one product all count', async () => {
+      await seedItem('bananas', { name: 'Bananas', nameKey: 'bananas', category: 'Produce' });
+      await Promise.all([
+        surface.add(sam, opId(), { entries: [{ name: 'Bananas', quantity: 1 }] }),
+        surface.add(max, opId(), { entries: [{ name: 'bananas', quantity: 2 }] }),
+        personal.add(max, opId(), { entries: [{ name: 'Bananas', quantity: 1 }] }),
+      ]);
+      assert.equal((await item('bananas').get()).get('quantity'), 5);
+      assert.equal((await itemsNamed('Bananas')).length, 1);
+    });
+
+    test('the same product scanned several times: each scan counts once, a resent scan does not', async () => {
+      await seedBatch('beans', { packages: 1, quantity: 1 });
+      const scans = [opId(), opId(), opId()];
+      for (const [index, op] of scans.entries()) await surface.restock(sam, op, {}, { when: later(index * 1000) });
+      await surface.restock(sam, scans[2], {}, { when: later(4000) });
+      assert.equal(await packagesOf('beans'), 4);
+      const add = [opId(), opId()];
+      await Promise.all(add.map((op) => surface.add(sam, op, { entries: [{ name: 'Tea', quantity: 1 }] }, { when: later(5000) })));
+      await surface.add(sam, add[0], { entries: [{ name: 'Tea', quantity: 1 }] }, { when: later(6000) });
+      const tea = await itemsNamed('Tea');
+      assert.equal(tea.reduce((sum, doc) => sum + (doc.get('quantity') as number), 0), 2);
+    });
+
+    test('purchases made offline: a queued replay applies once; one older than the bound is stale', async () => {
+      await seedBatch('beans');
+      const op = opId();
+      await surface.use(sam, op, {}, { queuedAgoMs: 2 * 60 * 60 * 1000 });
+      await surface.use(sam, op, {}, { queuedAgoMs: 2 * 60 * 60 * 1000, when: later(1000) });
+      assert.equal(await packagesOf('beans'), 2);
+      assert.equal((await surface.ledger(op).get()).get('deviceCreatedAt'), new Date(at.getTime() - 2 * 60 * 60 * 1000).toISOString());
+      const staleAge = surface.name === 'personal' ? 6 * 24 * 60 * 60 * 1000 + 60_000 : 24 * 60 * 60 * 1000 + 60_000;
+      await surface.refused(surface.use(sam, opId(), {}, { queuedAgoMs: staleAge, when: later(2000) }), 'stale_intent');
+      assert.equal(await packagesOf('beans'), 2);
+    });
+
+    test('conflicting inventory edits: a use racing a phone edit never loses either', async () => {
+      await seedBatch('beans', { packages: 10, quantity: 10 });
+      await Promise.all([
+        surface.use(sam, opId()),
+        adminDb.runTransaction(async (tx) => {
+          const current = (await tx.get(batch('beans'))).get('packages') as number;
+          tx.update(batch('beans'), { packages: current + 5, quantity: current + 5, updatedByUid: max.uid });
+        }),
+        surface.use(max, opId(), {}, { when: later(500) }),
+      ]);
+      assert.equal(await packagesOf('beans'), 13);
+    });
+  });
+}
+
+describe('personal path only', () => {
+  test('a request made for another account is never applied (wrong_account)', async () => {
+    await assert.rejects(addShoppingItemsForMember({ ...personalRequest(sam, opId()), uid: max.uid, listId: LIST, entries: [{ name: 'Milk', quantity: 1 }] }, personalOptions()),
+      (error: unknown) => error instanceof PersonalScanError && error.code === 'wrong_account');
+    assert.equal((await itemsNamed('Milk')).length, 0);
+  });
+
+  test('a member without shopping.edit is refused; a revoked sign-in is refused', async () => {
+    await assert.rejects(restockPantryItemForMember({ ...personalRequest(noEdit, opId()), barcode: EAN, name: 'Beans' }, personalOptions()),
+      (error: unknown) => error instanceof AuthorizationError && error.code === 'forbidden');
+    await adminAuth.revokeRefreshTokens(noEdit.uid);
+    await assert.rejects(restockPantryItemForMember({ ...personalRequest(noEdit, opId()), barcode: EAN, name: 'Beans' }, personalOptions()),
+      (error: unknown) => error instanceof AuthorizationError && error.code === 'unauthenticated');
+  });
+
+  test('a scan add keeps the barcode, photo, package size and chosen category; bad extras are invalid', async () => {
+    const photo = 'https://images.openfoodfacts.org/images/products/400/638/133/3931/front_en.3.400.jpg';
+    const result = await addShoppingItemsForMember({
+      ...personalRequest(sam, opId()), listId: LIST, entries: [{ name: 'Oat drink', quantity: 1, size: 1, sizeUnit: 'L' }],
+      barcode: EAN, imageUrl: photo, selectedCategory: 'pantry',
+    }, personalOptions());
+    assert.ok(result.status === 'added');
+    const stored = (await item(result.items[0].itemId).get()).data()!;
+    assert.deepEqual([stored.barcode, stored.imageUrl, stored.size, stored.sizeUnit, stored.category, stored.categorySource], [EAN, photo, 1, 'L', 'Pantry', 'manual']);
+    await assert.rejects(addShoppingItemsForMember({ ...personalRequest(sam, opId()), listId: LIST, entries: [{ name: 'x', quantity: 1 }], imageUrl: 'https://evil.example/a.png' }, personalOptions()),
+      (error: unknown) => error instanceof OperationError && error.code === 'invalid');
+    await assert.rejects(addShoppingItemsForMember({ ...personalRequest(sam, opId()), listId: LIST, entries: [{ name: 'x', quantity: 1 }], categorize: 'now' }, personalOptions()),
+      (error: unknown) => error instanceof OperationError && error.code === 'invalid');
+    // A category not on the list is ignored (the name's own category is used).
+    const other = await addShoppingItemsForMember({ ...personalRequest(sam, opId()), listId: LIST, entries: [{ name: 'Cheddar', quantity: 1 }], selectedCategory: 'Beverages' }, personalOptions());
+    assert.ok(other.status === 'added');
+    assert.equal((await item(other.items[0].itemId).get()).get('categorySource'), 'local');
+  });
+
+  test('categorize later: an unknown name is pending; once a late category lands, its Undo is refused (changed_since)', async () => {
+    const op = opId();
+    const result = await addShoppingItemsForMember({ ...personalRequest(sam, op), listId: LIST, entries: [{ name: 'Gochujang', quantity: 1 }], categorize: 'later' }, personalOptions());
+    assert.ok(result.status === 'added');
+    const ref = item(result.items[0].itemId);
+    assert.equal((await ref.get()).get('categorySource'), 'pending');
+    await ref.update({ category: 'Condiments', categorySource: 'ai' });
+    await assert.rejects(undoShoppingAddForMember(personalRequest(sam, op), personalOptions({ when: later(2000) })),
+      (error: unknown) => error instanceof OperationError && error.code === 'changed_since');
+    assert.equal((await ref.get()).exists, true);
+  });
+
+  test('personal and tablet ledgers never answer for each other: the same opId on both applies on each', async () => {
+    await seedBatch('beans');
+    const op = opId();
+    await restockPantryItemAs(adminDb, H, { barcode: EAN, name: 'Beans' }, personalOperationContext({ uid: sam.uid, name: '', recheck: async () => undefined }, at, op,
+      personalLedger({ db: adminDb, householdId: H, uid: sam.uid, capability: 'pantry.restock', opId: op, now: at })));
+    await device.restock(sam, op, {}, { when: later(1000) });
+    assert.equal(await packagesOf('beans'), 5);
+    assert.equal((await personalOpRef(adminDb, H, op).get()).get('actorUid'), sam.uid);
+  });
+});

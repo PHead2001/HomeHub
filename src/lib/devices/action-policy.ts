@@ -179,6 +179,10 @@ export const DEVICE_ACTION_POLICY = {
   'pantry.restock': faceStar('shopping', SHOP_EDIT),
   'pantry.restock.undo': faceStar('shopping', SHOP_EDIT, { actorRule: 'original-actor' }),
   'shopping.scan': notOnTablets('shopping'),
+  // Saving a scanned product to the household library (audit 3 EH-23): the shared operation
+  // a phone's "Save to library" runs. It has no Undo (create-only), so it is PIN level; no
+  // tablet screen offers it yet.
+  'library.save': pin('shopping', SHOP_EDIT),
 
   // --- Maintenance (M8a; supersedes D-T8, which kept maintenance off tablets) -----
   // Done, Log service and Snooze are face* for the selected member with their own

@@ -3,9 +3,8 @@
 // (`neededListItems`); the kitchen view's list choice, rows, attribution and "is shopping" line
 // (SH-11, SH-28), built on the personal overview's own helpers (src/lib/shopping/overview.ts,
 // attribution.ts). The entries an add may carry are checked by src/lib/shopping/add-entries.ts.
-// The dashboard's preview
-// (`computeShoppingFacts`) stays capped at its few first items across lists; the section view
-// never filters that preview.
+// The dashboard's preview (`computeShoppingFacts`) stays capped at its few first items across
+// lists; the section view never filters that preview.
 
 import { toDateValue } from '@/lib/dashboard/dates';
 import { attributionLabel } from '@/lib/shopping/attribution';
