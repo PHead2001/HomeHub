@@ -28,7 +28,7 @@ import {
   enqueueIntent,
   removeIfNeverSent,
   scannerDropNotice,
-  settlesWithin,
+  prepareSend,
   stoppableSend,
   syncScannerQueue,
   type QueuedScannerIntent,
@@ -86,20 +86,20 @@ const send = async (entry: QueuedScannerIntent, options: { queued: boolean }, si
   const user = auth.currentUser;
   // Signed out or another account meanwhile: no answer (it waits; signing out removes it).
   if (!user || user.uid !== entry.uid) throw new Error('scanner-session-changed');
-  // A list this device created moments ago ("Groceries" made by the station offline) must
-  // reach the server before an addition to it, or the server answers `gone` and the scan
-  // would be lost: wait for this device's own Firestore writes first. Not settled in time,
-  // the addition is not sent now (no answer: it stays queued and is retried later).
+  // What this page wrote through the client SDK (a list the station created offline, pantry
+  // stock changed offline on the Pantry page) must reach the server before a scanner
+  // operation reads it, or the server answers `gone` / `not_stocked` and the scan would be
+  // lost: wait for this device's own Firestore writes first (`prepareSend`). Not settled in
+  // time, the operation is not sent now (no answer: it stays queued and is retried later).
   // Everything, the token included, runs under the stop signal and one limit: a call that
   // never settles (a dropped connection the browser does not report, a token refresh that
   // hangs) never holds the queue's lock past it (a send without an answer, resent later),
   // and the action is never called once a sign-out or a forgotten household stopped it.
-  return stoppableSend(scannerSends, since, SEND_TIMEOUT_MS, async () => {
-    if (entry.capability === 'shopping.add' && !(await settlesWithin(waitForPendingWrites(db), OWN_WRITES_WAIT_MS))) {
-      throw new Error('scanner-own-writes-pending');
-    }
-    return user.getIdToken();
-  }, (idToken) => ACTIONS[entry.capability]({
+  return stoppableSend(scannerSends, since, SEND_TIMEOUT_MS, () => prepareSend(entry.capability, {
+    ownWrites: () => waitForPendingWrites(db),
+    token: () => user.getIdToken(),
+    waitMs: OWN_WRITES_WAIT_MS,
+  }), (idToken) => ACTIONS[entry.capability]({
     ...entry.intent,
     idToken,
     householdId: entry.householdId,

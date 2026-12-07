@@ -13,7 +13,10 @@ import {
   neverSent,
   removeIfNeverSent,
   retryDelay,
+  SCANNER_OWN_WRITES_PENDING,
   SCANNER_SEND_TIMEOUT,
+  prepareSend,
+  waitsForOwnWrites,
   SCANNER_STOPPED,
   stoppableSend,
   createChangeHub,
@@ -564,5 +567,33 @@ describe('scanner sends: the token step is stoppable too (EH-23)', () => {
     await new Promise((resolve) => setTimeout(resolve, 5));
     assert.deepEqual(reached, [], 'the forgotten scan never reached the server');
     assert.equal((await store.all()).length, 0);
+  });
+});
+
+describe('scanner sends: every operation waits for this device\'s own writes (EH-23)', () => {
+  test('a Used up queued after offline Pantry edits is not sent before those edits reach the server; it stays queued and goes once they have', async () => {
+    for (const capability of ['shopping.add', 'shopping.add.undo', 'pantry.useUp', 'pantry.useUp.undo', 'pantry.restock', 'pantry.restock.undo', 'library.save'] as const) {
+      assert.equal(waitsForOwnWrites(capability), true, capability);
+    }
+    const store = memoryStore<QueuedScannerIntent>();
+    const server = fakeServer();
+    const used = createScannerIntent({ opId: uuid(7), kind: 'action', capability: 'pantry.useUp', ...SAM, intent: { barcode: '5000000000001', name: 'Beans' } }, T0);
+    await enqueueIntent(store, used, lock);
+    // The Pantry page's batch write (saveBatch / changePackagesTogether) is still queued.
+    let pantryWrites: Promise<unknown> = new Promise(() => undefined);
+    let tokens = 0;
+    const send: ScannerSender = async (entry, options) => {
+      await prepareSend(entry.capability, { ownWrites: () => pantryWrites, token: async () => { tokens += 1; return 't'; }, waitMs: 10 });
+      return server.send(entry, options);
+    };
+    const first = await syncScannerQueue({ store, send, session: SAM, now: () => T0.getTime() + 1000, lock });
+    assert.equal(first.results.get(uuid(7))?.outcome, 'retry');
+    assert.deepEqual([server.sent.length, tokens], [0, 0], 'the server never read the older pantry for it');
+    assert.equal((await store.all()).length, 1, 'kept, not recorded as "not stocked" and dropped');
+    await assert.rejects(prepareSend('pantry.restock', { ownWrites: () => new Promise(() => undefined), token: async () => 't', waitMs: 10 }), new RegExp(SCANNER_OWN_WRITES_PENDING));
+    pantryWrites = Promise.resolve();
+    const second = await syncScannerQueue({ store, send, session: SAM, now: () => T0.getTime() + 60_000, lock });
+    assert.equal(second.results.get(uuid(7))?.outcome, 'delete');
+    assert.deepEqual(server.sent.map((sent) => sent.capability), ['pantry.useUp']);
   });
 });

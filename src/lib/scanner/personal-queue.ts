@@ -356,6 +356,31 @@ export async function settlesWithin(wait: Promise<unknown>, ms: number): Promise
 }
 
 export const SCANNER_STOPPED = 'scanner-stopped';
+export const SCANNER_OWN_WRITES_PENDING = 'scanner-own-writes-pending';
+
+/**
+ * The scanner operations that wait for this device's own queued Firestore writes before
+ * they are sent: every one. Each reads on the server what this page may still be writing
+ * through the client SDK (a "Groceries" list the station created offline, pantry stock
+ * created or changed offline on the Pantry page with `saveBatch` / `changePackagesTogether`,
+ * an item edited before its Undo): sent first, it would read the older server copy and record
+ * `gone`, `not_stocked` or `changed_since`, and the scan would be lost.
+ */
+export const waitsForOwnWrites = (capability: ScannerCapability): boolean => CAPABILITIES.has(capability);
+
+/**
+ * The first step of a send (`stoppableSend`'s `prepare`): this device's own writes have
+ * settled (at most `waitMs`; otherwise the send does not go out and the entry stays queued
+ * for a retry), then the sign-in token.
+ */
+export async function prepareSend(capability: ScannerCapability, deps: {
+  ownWrites: () => Promise<unknown>;
+  token: () => Promise<string>;
+  waitMs: number;
+}): Promise<string> {
+  if (waitsForOwnWrites(capability) && !(await settlesWithin(deps.ownWrites(), deps.waitMs))) throw new Error(SCANNER_OWN_WRITES_PENDING);
+  return deps.token();
+}
 
 /**
  * The stop signal of the sends on this page: `stop()` (sign-out, a household forgotten)
