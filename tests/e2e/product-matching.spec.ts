@@ -145,7 +145,7 @@ test.describe('SH3-4: product matching in the add flows', () => {
     expect(await quantityOf('whole-milk')).toBe(1);
   });
 
-  test('command palette: the needed item is the first suggestion; the preview asks for a similar name', async ({ page }, testInfo) => {
+  test('command palette: the needed item is offered next to the add; the preview asks for a similar name', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
     await page.clock.setFixedTime(fixedNow);
     await page.goto('/');
@@ -155,9 +155,11 @@ test.describe('SH3-4: product matching in the add flows', () => {
     await expect(palette.getByTestId('palette-announcement')).not.toHaveText('Loading…');
     const input = palette.getByRole('combobox', { name: 'Search or quick add' });
     await input.fill(`add milk to ${LIST_NAME}`);
-    const first = palette.getByRole('option').first();
-    await expect(first).toHaveAttribute('data-testid', 'palette-quick-add-match');
-    await expect(first).toContainText('Whole milk is already on the list · +1');
+    // QA3-2: an explicit add stays first; the needed item it resembles is offered right after it.
+    const options = palette.getByRole('option');
+    await expect(options.first()).toHaveAttribute('data-testid', 'palette-quick-add');
+    await expect(options.nth(1)).toHaveAttribute('data-testid', 'palette-quick-add-match');
+    await expect(options.nth(1)).toContainText('Whole milk is already on the list · +1');
 
     // The plain add opens the preview, which asks: Confirm waits for the answer.
     await palette.getByTestId('palette-quick-add').click();

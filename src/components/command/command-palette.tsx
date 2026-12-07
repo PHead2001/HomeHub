@@ -539,31 +539,36 @@ export function CommandPalette({
       setPending(entry);
     };
     const trailing: Option[] = [];
-    // An item already needed on the list is the first suggestion (SH3-4): "Whole milk is
-    // already on the list · +1", matched deterministically from the index (no AI). It opens
-    // the preview; for a match that merges on its own the target is set, otherwise the
-    // preview asks (Increase quantity / Add as a new item), so Enter, Enter never raises a
-    // merely similar item. An exact record result still wins for a bare guess (QA-2).
-    if (intent?.kind === 'shopping' && intent.list && permissions['shopping.edit']
-      && !(!intent.explicit && exactResultHidesGuess(search, [...records, ...pageOptions]))) {
+    // An item already needed on the list is pointed at next to the add (SH3-4): "Whole milk
+    // is already on the list · +1", matched deterministically from the index (no AI). It
+    // opens the preview; for a match that merges on its own the target is set, otherwise
+    // the preview asks (Increase quantity / Add as a new item), so Enter, Enter never raises
+    // a merely similar item. It keeps QA3-2's order: an explicit add stays first with the
+    // match right after it; for a bare-words guess the records lead and the match comes
+    // just before the add, which stays last. It is never offered when an exact record
+    // result hides the guess (QA-2).
+    let match: Option | null = null;
+    if (intent?.kind === 'shopping' && intent.list && permissions['shopping.edit']) {
       const first = firstSuggestion(intent.items, forList(index.products, intent.list.id));
       if (first) {
         const targetId = first.suggestion.match.candidate.id;
         const raised: QuickAddIntent = first.suggestion.match.auto
           ? { ...intent, items: intent.items.map((item, at) => (at === first.index ? { ...item, mergeTargetId: targetId } : item)) }
           : intent;
-        quick.unshift({
+        match = {
           id: 'quick-add-match',
           group: 'Already on the list',
           label: typingLine(first.suggestion.match, first.entry.quantity),
           detail: requestedLine(first.suggestion.match.candidate),
           icon: Plus,
           run: previewOf(raised),
-        });
+        };
       }
     }
     if (intent && !(intent.kind === 'shopping' && !intent.explicit && exactResultHidesGuess(search, [...records, ...pageOptions]))) {
       const guess = intent.kind === 'shopping' && !intent.explicit && records.length > 0;
+      // A guess: the match goes before the trailing adds (the add stays last).
+      if (match && guess) trailing.push(match);
       const pantry = guess && intent.kind === 'shopping' && intent.items.length === 1
         ? found.filter((entry) => entry.group === 'Pantry').slice(0, 2)
         : [];
@@ -585,6 +590,8 @@ export function CommandPalette({
           run: previewOf(intent),
         });
       }
+      // An explicit add (or a guess with nothing found): the add stays first, the match right after it.
+      if (match && !guess) quick.push(match);
     }
     // An empty palette offers what is added often ("Add again", QA-18) and the
     // tile actions; a tap goes straight to the preview or the mode.
