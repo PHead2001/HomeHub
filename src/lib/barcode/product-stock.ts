@@ -19,8 +19,8 @@ import {
   saveBatch,
   type AddToListResult,
 } from '@/lib/shopping/pantry-batch-writes';
-import { findPantryMergeTarget, groceryListChoice, pantryBatchFields, readPantryBatch, type PantryBatch } from '@/lib/shopping/pantry-batches';
-import { readRecentList, rememberRecentList } from '@/lib/shopping/recent-list';
+import { findPantryMergeTarget, pantryBatchFields, readPantryBatch, type PantryBatch } from '@/lib/shopping/pantry-batches';
+import { readGroceryListChoice } from '@/lib/shopping/destination-reads';
 import { planRestock, planUsedUp, type ScannedProductRef } from './pantry-by-barcode';
 
 export type PackageDelta = { batch: PantryBatch; delta: number };
@@ -116,7 +116,7 @@ export async function putOnList(name: string, context: Omit<Context, 'timeZone'>
   let list = context.list;
   if (!list) {
     const lists = await readShoppingLists(context.householdId);
-    const choice = groceryListChoice(lists, readRecentList(context.householdId));
+    const choice = await readGroceryListChoice(context.householdId, lists);
     if (choice.kind === 'pick') return { kind: 'pick', lists: choice.lists, preselectId: choice.preselectId };
     list = choice.kind === 'direct' ? choice.list : await createGroceriesList(context.householdId, context.onLateError);
   }
@@ -131,7 +131,6 @@ export async function putOnList(name: string, context: Omit<Context, 'timeZone'>
     onLateError: context.onLateError,
   });
   if (result.state === 'failed') throw result.error ?? new Error('save-failed');
-  rememberRecentList(context.householdId, target.id);
   return { kind: 'added', result };
 }
 

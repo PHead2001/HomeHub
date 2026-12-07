@@ -32,6 +32,19 @@ describe('parseQuickAdd: shopping', () => {
     assert.equal(intent.explicit, false);
   });
 
+  it('without a named list, adds to the shared destination rather than the first Grocery list (QA3-3)', () => {
+    const lists = [
+      { id: 'costco-run', name: 'Costco Run', type: 'Grocery' },
+      { id: 'weekly-groceries', name: 'Weekly Groceries', type: 'Grocery' },
+    ];
+    const resolved = parseQuickAdd('milk', { ...context, lists, shoppingDestinationId: 'weekly-groceries' });
+    assert.equal(resolved?.kind === 'shopping' && resolved.list?.id, 'weekly-groceries');
+    const named = parseQuickAdd('add milk to costco run', { ...context, lists, shoppingDestinationId: 'weekly-groceries' });
+    assert.equal(named?.kind === 'shopping' && named.list?.id, 'costco-run', 'a named list still wins');
+    const stale = parseQuickAdd('milk', { ...context, lists, shoppingDestinationId: 'gone' });
+    assert.equal(stale?.kind === 'shopping' && stale.list?.id, 'costco-run');
+  });
+
   it('honors verbs, quantities and a named list', () => {
     const intent = parseQuickAdd('add 2 furnace filters, duct tape to the hardware list', context);
     assert.equal(intent?.kind, 'shopping');

@@ -30,7 +30,8 @@ export function UndoSnackbar({ entries, floating = false }: { entries: SnackbarE
       data-testid="undo-snackbar"
       className={cn(
         'space-y-2',
-        floating && 'pointer-events-none fixed inset-x-0 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-40 mx-auto w-full max-w-md px-4 md:bottom-4',
+        // `--dock-clearance` (globals.css): above the tab bar and its raised "+" on the overview, above the bar alone while a list is open.
+        floating && 'pointer-events-none fixed inset-x-0 bottom-[var(--dock-clearance)] z-40 mx-auto w-full max-w-md px-4 md:bottom-4',
       )}
     >
       {entries.map((entry) => (

@@ -23,6 +23,8 @@ const LIST_NAME = 'E2E Overview';
 const listRef = lists.doc(LIST_ID);
 const items = listRef.collection('items');
 const PANTRY_ID = 'e2e-overview-spinach';
+/** A second Grocery list some tests add (removed in their own cleanup). */
+const SECOND_ID = 'e2e-overview-second';
 
 const SEED = [
   { id: 'ov-milk', name: 'E2E ov milk', category: 'Dairy' },
@@ -293,12 +295,14 @@ test.describe('shopping overview: the Grocery list on the overview', () => {
     desktopOnly(testInfo);
     const a = await session(browser, { viewport: { width: 390, height: 844 }, hasTouch: true });
     try {
-      // More rows than fit, so the dock is pinned above the tab bar while rows pass under it.
-      for (let index = 0; index < 8; index += 1) {
+      // More rows than fit, so the card is taller than the screen and the dock is pinned
+      // above the tab bar while rows pass under it (SH3-3: only then).
+      for (let index = 0; index < 12; index += 1) {
         await items.doc(`ov-extra-${index}`).set({ name: `E2E ov extra ${index}`, quantity: 1, category: 'Snacks', status: 'needed', createdAt: fixedNow });
       }
       const section = await openOverview(a.page);
-      await expect(section.locator('[data-row-id]')).toHaveCount(SEED.length + 8);
+      await expect(section.locator('[data-row-id]')).toHaveCount(SEED.length + 12);
+      await expect(section).toHaveAttribute('data-dock', 'sticky');
       const widths = await a.page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
       expect(widths.scroll).toBeLessThanOrEqual(widths.client);
       const groupXs = await section.getByTestId('overview-aisle').evaluateAll((groups) => [...new Set(groups.map((group) => Math.round(group.getBoundingClientRect().left)))]);
@@ -353,6 +357,90 @@ test.describe('shopping overview: the Grocery list on the overview', () => {
       await expect(field).toBeVisible();
     } finally {
       await a.context.close();
+    }
+  });
+
+  test('phone (390 × 844), short card (SH3-2, SH3-3): with two Grocery lists the name stays on one line, and the field follows the rows instead of covering them', async ({ browser }, testInfo) => {
+    desktopOnly(testInfo);
+    // A second Grocery list brings the picker into the header (the case that squeezed the name).
+    const other = lists.doc(SECOND_ID);
+    await other.set({ name: 'E2E Costco Run', description: '', icon: 'ShoppingCart', type: 'Grocery' });
+    const a = await session(browser, { viewport: { width: 390, height: 844 }, hasTouch: true });
+    try {
+      // Only three rows: the card is shorter than the screen.
+      for (const id of ['ov-chips', 'ov-cheese']) await items.doc(id).delete();
+      const section = await openOverview(a.page);
+      await expect(section.locator('[data-row-id]')).toHaveCount(3);
+      await expect(section.getByRole('combobox', { name: 'Grocery list shown here' })).toBeVisible();
+      const widths = await a.page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
+      expect(widths.scroll).toBeLessThanOrEqual(widths.client);
+
+      // The title keeps its width (one line of text-xl, never a column of letters).
+      const title = (await section.getByRole('heading', { name: LIST_NAME, level: 2 }).boundingBox())!;
+      expect(title.width).toBeGreaterThanOrEqual(128);
+      expect(title.height).toBeLessThan(40);
+      // The picker and Open list wrap below the title instead.
+      const controls = (await section.getByTestId('grocery-overview-controls').boundingBox())!;
+      expect(controls.y).toBeGreaterThanOrEqual(title.y + title.height - 1);
+
+      // No sticky dock on a short card: the field sits after the last row, and every row
+      // hit-tests to itself without scrolling past the field first.
+      await expect(section).toHaveAttribute('data-dock', 'static');
+      const form = a.page.getByRole('form', { name: `Quick add to ${LIST_NAME}` });
+      const formBox = (await form.boundingBox())!;
+      const rowBoxes = await section.locator('[data-row-id]').evaluateAll((rows) => rows.map((row) => {
+        const box = row.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return { bottom: box.bottom, uncovered: Boolean(hit && row.contains(hit)) };
+      }));
+      for (const row of rowBoxes) {
+        expect(row.bottom).toBeLessThanOrEqual(formBox.y + 1);
+      }
+      // Scrolled to the top, the rows on screen are not under the field.
+      expect(rowBoxes.filter((row) => row.bottom <= 844 - 100).every((row) => row.uncovered)).toBe(true);
+
+      // A tick's Undo floats above the tab bar and its raised "+", uncovered and on screen.
+      await section.locator('[data-row-id="ov-milk"] label').click();
+      const undo = a.page.getByRole('button', { name: 'Undo ticking E2E ov milk' });
+      await expect(undo).toBeVisible();
+      const undoBox = (await undo.boundingBox())!;
+      expect(undoBox.y + undoBox.height).toBeLessThanOrEqual(844);
+      expect(await a.page.evaluate(() => {
+        const button = document.querySelector('[data-testid="undo-snackbar"] button[aria-label^="Undo ticking"]');
+        if (!button) return false;
+        const box = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return Boolean(hit && button.contains(hit));
+      })).toBe(true);
+      await undo.click();
+      await expect(section.locator('#item-needed-ov-milk')).toBeAttached();
+    } finally {
+      await a.context.close();
+      await firestore.recursiveDelete(other);
+    }
+  });
+
+  test('without a household default the overview shows the Grocery list used most recently, not the first by name; Make this the default saves it (SH3-15)', async ({ browser }, testInfo) => {
+    desktopOnly(testInfo);
+    await preferences.delete();
+    // Alphabetically first, but used long ago.
+    const other = lists.doc(SECOND_ID);
+    await other.set({ name: 'A E2E Bulk Run', description: '', icon: 'ShoppingCart', type: 'Grocery' });
+    await other.collection('items').doc('bulk-old').set({ name: 'E2E bulk rice', quantity: 1, category: 'Pantry', status: 'needed', createdAt: new Date('2020-01-01T00:00:00Z') });
+    // Used just now (ahead of the clock, so no other seeded list is more recent).
+    await items.doc('ov-fresh').set({ name: 'E2E ov fresh', quantity: 1, category: 'Produce', status: 'needed', createdAt: new Date(Date.now() + 10 * 60_000) });
+    const a = await session(browser);
+    try {
+      const section = await openOverview(a.page);
+      await expect(section.getByRole('combobox', { name: 'Grocery list shown here' })).toContainText(LIST_NAME);
+      const makeDefault = section.getByRole('button', { name: 'Make this the default' });
+      await expect(makeDefault).toBeVisible();
+      await makeDefault.click();
+      await expect.poll(async () => (await preferences.get()).data()?.defaultGroceryListId, { timeout: 10_000 }).toBe(LIST_ID);
+      await expect(section.getByTestId('grocery-overview-default')).toHaveText('Household default');
+    } finally {
+      await a.context.close();
+      await firestore.recursiveDelete(other);
     }
   });
 });

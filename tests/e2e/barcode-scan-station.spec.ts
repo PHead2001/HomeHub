@@ -73,13 +73,11 @@ test.describe('kitchen scan station', () => {
     const onLists = async () => (await firestore.collectionGroup('items').where('name', '==', NAME).get()).docs
       .filter((entry) => entry.ref.path.startsWith(`households/${householdId}/`)).length;
     expect(await onLists()).toBe(0);
+    // Where it goes is shown before Add is pressed (BL3-1), and Add never asks which list.
+    await expect(page.getByTestId('scan-station-destination')).toContainText('Adding to');
     await ask.getByRole('button', { name: 'Add', exact: true }).click();
-    // One Grocery list (the seed's Weekly Groceries) adds at once; with several the station asks which.
-    await expect(async () => {
-      const which = page.getByText(`Which list for ${NAME}?`);
-      if (await which.isVisible()) await page.getByTestId('scan-station').getByRole('button', { name: 'Weekly Groceries' }).click();
-      expect(await onLists()).toBe(1);
-    }).toPass({ timeout: 15_000 });
+    await expect.poll(onLists, { timeout: 15_000 }).toBe(1);
+    await expect(page.getByText(`Which list for ${NAME}?`)).toHaveCount(0);
   });
 
   test('an unknown code says so and offers Save to library; nothing changes', async ({ page }, testInfo) => {
@@ -91,5 +89,44 @@ test.describe('kitchen scan station', () => {
     await expect(page.getByRole('alert').filter({ hasText: 'Product not found' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Save to library' })).toHaveAttribute('href', `/library?add=${CODE}`);
     expect(await batches()).toEqual([]);
+  });
+
+  test('Add to list: the destination is shown before scanning, Change is remembered with the action, and scans never ask which list (BL3-1)', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    const lists = household.collection('shopping-lists');
+    const second = lists.doc('e2e-station-second');
+    const preferences = household.collection('shopping-settings').doc('preferences');
+    await second.set({ name: 'E2E Station Party', description: '', icon: 'ShoppingCart', type: 'Grocery' });
+    // The household default decides until this station chooses otherwise.
+    const WEEKLY = 'weekly-groceries';
+    await preferences.set({ defaultGroceryListId: WEEKLY, updatedAt: new Date() });
+    const onList = async (listId: string) => (await lists.doc(listId).collection('items').where('name', '==', NAME).get()).size;
+    try {
+      await page.clock.setFixedTime(fixedNow);
+      await page.goto('/library/scan?mode=list');
+      // Choosing the action on the station is what it remembers (the address alone is not).
+      await page.getByRole('radio', { name: 'Add to list' }).click();
+      const destination = page.getByTestId('scan-station-destination');
+      await expect(destination).toContainText('Adding to Weekly Groceries');
+
+      await scan(page, CODE);
+      await expect.poll(() => onList(WEEKLY), { timeout: 15_000 }).toBe(1);
+      await expect(page.getByText(`Which list for ${NAME}?`)).toHaveCount(0);
+
+      // Change: this station now sends scans to the party list.
+      await destination.getByRole('button', { name: 'Change' }).click();
+      await destination.getByRole('radio', { name: 'E2E Station Party' }).click();
+      await expect(destination).toContainText('Adding to E2E Station Party');
+      await scan(page, CODE);
+      await expect.poll(() => onList(second.id), { timeout: 15_000 }).toBe(1);
+
+      // After a reload without ?mode, the action and the destination are still the chosen ones.
+      await page.goto('/library/scan');
+      await expect(page.getByRole('radio', { name: 'Add to list' })).toHaveAttribute('aria-checked', 'true');
+      await expect(page.getByTestId('scan-station-destination')).toContainText('Adding to E2E Station Party');
+    } finally {
+      await firestore.recursiveDelete(second);
+      await preferences.delete();
+    }
   });
 });

@@ -1,13 +1,15 @@
 /**
- * Camera scanner errors (`BarcodeScanner`): what kind each is, how it reads, and
- * whether it should raise a toast. A scanner can report the same failure over and
- * over while it stays open (the decoder retrying a camera it cannot start), so
- * each kind toasts once per open session and is otherwise shown inline in the
- * scanner; a different kind toasts once more; a newly opened scanner is a new
- * session. Pure, no DOM.
+ * Camera scanner errors (`BarcodeScanner`): what kind each is and how it reads.
+ * A camera that cannot be used is not an app error (BL3-2): the scanner shows one
+ * plain message over the camera area (also read out by its status line), with the
+ * barcode number field as the way on and Retry where a second try can help. No
+ * toast, and the problem is logged as a warning, never a console error. A scanner
+ * can report the same failure over and over while it stays open (the decoder
+ * retrying a camera it cannot start), so each kind is logged once per open
+ * session; a newly opened scanner is a new session. Pure, no DOM.
  */
 
-export type ScannerErrorKind = 'permission' | 'no-camera' | 'camera-busy' | 'not-supported' | 'scan';
+export type ScannerErrorKind = 'permission' | 'no-camera' | 'camera-busy' | 'not-supported' | 'start-failed';
 
 /** The kind of a scanner error, from its DOMException-style `name`. */
 export function scannerErrorKind(error: unknown): ScannerErrorKind {
@@ -20,48 +22,50 @@ export function scannerErrorKind(error: unknown): ScannerErrorKind {
     case 'OverconstrainedError':
       return 'no-camera';
     case 'NotReadableError':
-    case 'AbortError':
       return 'camera-busy';
     case 'NotSupportedError':
       return 'not-supported';
+    // AbortError and anything unnamed: the camera did not start this time.
     default:
-      return 'scan';
+      return 'start-failed';
   }
 }
 
-export const SCANNER_ERROR_COPY: Record<ScannerErrorKind, { title: string; description: string }> = {
-  permission: {
-    title: 'Camera Access Denied',
-    description: 'Please enable camera permissions in your browser settings to use the scanner.',
-  },
-  'no-camera': {
-    title: 'No camera found',
-    description: 'This device has no camera the scanner can use. Type the barcode number instead.',
-  },
-  'camera-busy': {
-    title: 'Camera unavailable',
-    description: 'The camera is in use by another app or could not start. Close it there, or type the barcode number instead.',
-  },
-  'not-supported': {
-    title: 'Camera not supported',
-    description: 'This browser cannot use the camera for scanning. Type the barcode number instead.',
-  },
-  scan: {
-    title: 'Scan Error',
-    description: 'Could not decode the barcode. Please try again.',
-  },
-};
-
-/** One open scanner's record of the error kinds it has already toasted. */
-export type ScannerErrorSession = { readonly toasted: ReadonlySet<ScannerErrorKind> };
-
-export const newScannerErrorSession = (): ScannerErrorSession => ({ toasted: new Set() });
+export type ScannerErrorCopy = { title: string; description: string; retry: boolean };
 
 /**
- * Whether an error of `kind` should toast in `session`, and the session after it:
- * the first of each kind does, repeats do not.
+ * What the scanner says for each kind. `desktop` (a fine pointer and no touch: a
+ * computer, where most people have no camera) points to a phone or the kitchen
+ * tablet for the kinds no retry can fix.
  */
-export function reportScannerError(session: ScannerErrorSession, kind: ScannerErrorKind): { toast: boolean; session: ScannerErrorSession } {
-  if (session.toasted.has(kind)) return { toast: false, session };
-  return { toast: true, session: { toasted: new Set([...session.toasted, kind]) } };
+export function scannerErrorCopy(kind: ScannerErrorKind, { desktop = false }: { desktop?: boolean } = {}): ScannerErrorCopy {
+  const elsewhere = desktop
+    ? 'Use a phone or the kitchen tablet to scan, or type the barcode number instead.'
+    : 'Type the barcode number instead.';
+  switch (kind) {
+    case 'permission':
+      return { title: 'Camera access is off', description: 'Allow the camera for this site in your browser settings, then Retry. Or type the barcode number instead.', retry: true };
+    case 'no-camera':
+      return { title: 'No camera found', description: `This device has no camera the scanner can use. ${elsewhere}`, retry: false };
+    case 'not-supported':
+      return { title: 'Camera scanning not available', description: `This browser cannot use a camera for scanning. ${elsewhere}`, retry: false };
+    case 'camera-busy':
+      return { title: 'Camera in use', description: 'Another app or tab is using the camera. Close it there and Retry, or type the barcode number instead.', retry: true };
+    case 'start-failed':
+      return { title: 'Camera did not start', description: 'It often works on a second try. Retry, or type the barcode number instead.', retry: true };
+  }
+}
+
+/** One open scanner's record of the error kinds it has already logged. */
+export type ScannerErrorSession = { readonly logged: ReadonlySet<ScannerErrorKind> };
+
+export const newScannerErrorSession = (): ScannerErrorSession => ({ logged: new Set() });
+
+/**
+ * Whether an error of `kind` is the first of its kind in `session` (then it is
+ * logged, as a warning), and the session after it.
+ */
+export function reportScannerError(session: ScannerErrorSession, kind: ScannerErrorKind): { first: boolean; session: ScannerErrorSession } {
+  if (session.logged.has(kind)) return { first: false, session };
+  return { first: true, session: { logged: new Set([...session.logged, kind]) } };
 }

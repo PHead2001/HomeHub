@@ -502,6 +502,10 @@ describe('QA-24: scan into quick add', () => {
     assert.deepEqual(intent, { kind: 'shopping', items: [{ name: 'Oat milk', quantity: 1 }], list: context.lists[0], explicit: true });
     assert.equal(scannedShoppingIntent(null, context.lists), null);
     assert.equal(scannedShoppingIntent('Milk', []), null);
+    // The shared destination (QA3-3) when given and still a list; else the first Grocery list.
+    const destination = context.lists[context.lists.length - 1];
+    assert.equal(scannedShoppingIntent('oat milk', context.lists, destination.id)?.list?.id, destination.id);
+    assert.equal(scannedShoppingIntent('oat milk', context.lists, 'gone')?.list?.id, intent?.list?.id);
   });
   it('says a lookup that could not answer is unavailable, never that the product is unknown', () => {
     const found = scanLookupOutcome({ source: 'open_food_facts', productName: 'oat milk' }, context.lists);

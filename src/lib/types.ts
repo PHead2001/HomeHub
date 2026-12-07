@@ -142,6 +142,8 @@ export type ShoppingListItem = {
   /** Id of the Undo-after-delete that re-created this item (rules: create only). */
   /** When that restore was written (server time; rules: create only, so a replayed restore is refused). */
   restoredAt?: unknown;
+  /** When an addition was last merged into it (a raised quantity, SH3-15). */
+  mergedAt?: unknown;
   restoreOpId?: string;
   /** Who last edited it in the item sheet (the writer's uid) and when (server time) (SH-8a/b). */
   editedByUid?: string;

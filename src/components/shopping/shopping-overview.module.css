@@ -24,15 +24,21 @@
   min-width: 0;
 }
 
-/* Narrow (a phone): the quick-add dock comes after the items and sticks above the
-   tab bar, within reach of the thumb, `--dock-clearance` (globals.css) above the
-   bottom, so the tab bar and its raised centre button never cover the field. */
+/* Narrow (a phone): the quick-add field comes after the items. On a Grocery card
+   taller than the screen (`data-dock="sticky"`, measured in shopping-overview.tsx)
+   it is a dock that sticks above the tab bar, within reach of the thumb,
+   `--dock-clearance` (globals.css) above the bottom, so the tab bar and its raised
+   centre button never cover the field. A shorter card keeps it in place after its
+   rows, so it never sits over rows that fit on the screen anyway (SH3-3). */
 .quickAdd {
   order: 3;
+  margin-top: 1rem;
+}
+
+.grocery[data-dock='sticky'] .quickAdd {
   position: sticky;
   bottom: var(--dock-clearance);
   z-index: 10;
-  margin-top: 1rem;
 }
 
 .items {
@@ -43,7 +49,7 @@
 /* A row brought into view (keyboard focus after a tick, scrollIntoView) stops above
    the sticky dock (about 4.5rem tall, more with the Undo snackbar in it) instead of
    behind it. */
-.items [data-row-id] {
+.grocery[data-dock='sticky'] .items [data-row-id] {
   scroll-margin-bottom: calc(var(--dock-clearance) + 9rem);
 }
 
@@ -72,11 +78,11 @@
 
 /* Wide enough for the field above the items: it stays in place at the top. */
 @container shopping-overview (min-width: 40rem) {
-  .items [data-row-id] {
+  .grocery[data-dock] .items [data-row-id] {
     scroll-margin-bottom: 0;
   }
 
-  .quickAdd {
+  .grocery[data-dock] .quickAdd {
     order: 1;
     position: static;
     margin-top: 0;

@@ -13,6 +13,7 @@ import type { FoodType, PortionUnit, PetProfile } from '../pets/types';
 import { parseQuickAdd as parseShoppingEntries, type QuickAddEntry } from '../shopping/items';
 import { readMileage } from './quick-add-numbers';
 import { escapeRegExp } from '../regexp';
+import { resolveGroceryDestination, resolveListDestination } from '../shopping/destination';
 
 /** Matches `value` only as whole words (a letter or digit on either side does not count). */
 const wholeToken = (value: string) => new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(value.toLowerCase())}(?![\\p{L}\\p{N}])`, 'u');
@@ -44,6 +45,8 @@ export type QuickAddContext = {
   members: QuickAddMember[];
   pets: QuickAddPet[];
   lists: QuickAddList[];
+  /** Where an add with no list named goes (the shared destination resolver, SH3-15); absent or stale: the resolver's own order (`defaultList`). */
+  shoppingDestinationId?: string | null;
   rooms?: QuickAddRoom[];
   vehicles?: QuickAddVehicle[];
   assets?: QuickAddAsset[];
@@ -409,7 +412,7 @@ const LIST_TYPE_WORDS: Array<[RegExp, string]> = [
   [/^(pet|pets|pet store|pet supplies)$/, 'Pets'],
 ];
 
-export function findList(phrase: string, lists: QuickAddList[]): QuickAddList | null {
+export function findList(phrase: string, lists: QuickAddList[], destinationId?: string | null): QuickAddList | null {
   const target = normalize(phrase.replace(/\b(the|my|our|list)\b/gi, ''));
   if (!target) return null;
   // Whole tokens only: "groceries" finds "Weekly Groceries"; "hard" finds nothing.
@@ -421,12 +424,17 @@ export function findList(phrase: string, lists: QuickAddList[]): QuickAddList | 
     });
   if (byName) return byName;
   for (const [pattern, type] of LIST_TYPE_WORDS) {
-    if (pattern.test(target)) return lists.find((list) => list.type === type) ?? null;
+    if (!pattern.test(target)) continue;
+    // "the groceries" with several Grocery lists: the shared destination order (SH3-15), not whichever comes first.
+    if (type === 'Grocery') return resolveGroceryDestination({ lists, explicitId: destinationId }).list;
+    return lists.find((list) => list.type === type) ?? null;
   }
   return null;
 }
 
-const defaultList = (lists: QuickAddList[]) => lists.find((list) => list.type === 'Grocery') ?? lists[0] ?? null;
+/** The list an add with no list named goes to: the resolved destination (QA3-3) while it still exists, else the shared resolver's own order (`resolveListDestination`). */
+export const defaultList = (lists: readonly QuickAddList[], destinationId?: string | null): QuickAddList | null =>
+  resolveListDestination({ lists, explicitId: destinationId }).list;
 
 /**
  * Splits "2 milk, eggs and bread x3" into items. The whole words "and", "&" and "+"
@@ -614,7 +622,7 @@ function readShopping(text: string, context: QuickAddContext): { intent: Shoppin
     // "to the list", "on my shopping list": the default list, and the words never
     // stay in the item's name (QA-3).
     const generic = /^(?:the\s+|my\s+|our\s+)?(?:shopping\s+)?list$|^shopping$/i.test(target[1].trim());
-    const found = generic ? defaultList(context.lists) : findList(target[1], context.lists);
+    const found = generic ? defaultList(context.lists, context.shoppingDestinationId) : findList(target[1], context.lists, context.shoppingDestinationId);
     if (found) {
       list = found;
       explicitList = true;
@@ -623,7 +631,7 @@ function readShopping(text: string, context: QuickAddContext): { intent: Shoppin
   }
   const items = splitItems(body);
   if (items.length === 0) return null;
-  return { intent: { kind: 'shopping', items, list: list ?? defaultList(context.lists), explicit: Boolean(verb) || explicitList }, listNamed: explicitList };
+  return { intent: { kind: 'shopping', items, list: list ?? defaultList(context.lists, context.shoppingDestinationId), explicit: Boolean(verb) || explicitList }, listNamed: explicitList };
 }
 
 /** What a command verb asks for: a feeding, a shopping item or a chore. */

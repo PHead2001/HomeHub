@@ -4,6 +4,7 @@
  * retry delay after a listener fails, and when a list on screen counts as deleted.
  * No Firebase imports, so they are unit-tested under Node.
  */
+import { resolveGroceryDestination } from './destination';
 
 type Unsubscribe = () => void;
 
@@ -186,8 +187,9 @@ export type QuickAddDecision =
 
 /**
  * What the `?quickAdd=1` shortcut does with the lists: wait for confirmed lists;
- * then open the add dialog on the only list, or else the first Grocery list; ask
- * the member to choose when there are lists but no such target. A household
+ * then open the add dialog on the only list, or else the shared destination (the
+ * Grocery list the overview shows, SH3-15; waiting while it is unknown; else the
+ * resolver's own tie-break, the first Grocery list by name); ask the member to choose when there are lists but no such target. A household
  * with no lists is `empty` (the screen explains and offers a Groceries list,
  * SH-10h) and a member who cannot edit is `read-only` (the screen says so):
  * the shortcut is never a silent no-op.
@@ -197,16 +199,28 @@ export const quickAddDecision = ({
   confirmed,
   canEdit,
   lists,
+  destinationId,
+  destinationWaiting = false,
 }: {
   requested: boolean;
   confirmed: boolean;
   canEdit: boolean;
-  lists: ReadonlyArray<{ id: string; type?: unknown }>;
+  lists: ReadonlyArray<{ id: string; name?: string; type?: unknown }>;
+  /** The shared destination (`resolveGroceryDestination`, SH3-15): the Grocery list opened when there are several. */
+  destinationId?: string | null;
+  /** The destination is not known yet (the household default or the lists' use still loading). */
+  destinationWaiting?: boolean;
 }): QuickAddDecision | null => {
   if (!requested) return null;
   if (!confirmed) return { kind: 'wait' };
   if (!canEdit) return { kind: 'read-only' };
-  const target = lists.length === 1 ? lists[0] : lists.find((list) => list.type === 'Grocery');
+  if (lists.length !== 1 && destinationWaiting) return { kind: 'wait' };
+  const target = lists.length === 1
+    ? lists[0]
+    : resolveGroceryDestination({
+      lists: lists.map((list) => ({ id: list.id, name: String(list.name ?? ''), type: typeof list.type === 'string' ? list.type : undefined })),
+      explicitId: destinationId,
+    }).list;
   if (target) return { kind: 'open', listId: target.id };
   return lists.length > 0 ? { kind: 'choose' } : { kind: 'empty' };
 };

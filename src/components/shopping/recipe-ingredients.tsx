@@ -19,13 +19,13 @@ import { Check, CloudOff, Loader2, Plus, RotateCcw, Salad } from 'lucide-react';
 import type { ShoppingList } from '@/lib/types';
 import { auth } from '@/lib/firebase';
 import { itemNameKey } from '@/lib/shopping/items';
-import { groceryListChoice, productSummary, type PantryProduct } from '@/lib/shopping/pantry-batches';
+import { productSummary, type PantryProduct } from '@/lib/shopping/pantry-batches';
 import { addAllToGroceryList, addToGroceryList, createGroceriesList, readShoppingLists } from '@/lib/shopping/pantry-batch-writes';
 import {
   isMissingAdded, missingAddStatesOn, planMissingAdds, summarizeMissingAdds, withMissingAddState,
   type MissingAddState, type MissingAddStates, type RecipeIngredients as RecipeIngredientLists, type RecipeNeededIngredient,
 } from '@/lib/shopping/recipe';
-import { readRecentList, rememberRecentList } from '@/lib/shopping/recent-list';
+import { readGroceryListChoice } from '@/lib/shopping/destination-reads';
 import { categorizationNotice, type SettledState } from '@/lib/shopping/save-status';
 import { useToast } from '@/hooks/use-toast';
 import { Button } from '@/components/ui/button';
@@ -101,9 +101,8 @@ export function RecipeIngredients({
   useEffect(() => {
     if (!canEdit || !householdId || !hasNeeded) return;
     let cancelled = false;
-    readShoppingLists(householdId).then((lists) => {
+    readShoppingLists(householdId).then((lists) => readGroceryListChoice(householdId, lists)).then((choice) => {
       if (cancelled) return;
-      const choice = groceryListChoice(lists, readRecentList(householdId));
       setDestination(choice.kind === 'pick' ? { kind: 'pick', lists: choice.lists, selectedId: choice.preselectId } : choice);
     }, () => {
       if (!cancelled) setDestination({ kind: 'error' });
@@ -174,7 +173,6 @@ export function RecipeIngredients({
       setState(listKey, entry.name, result.state);
       if (result.state === 'failed') throw result.error ?? new Error('save-failed');
       follow(listKey, entry.name, result.settled);
-      rememberRecentList(householdId, list.id);
       toast(result.state === 'saved'
         ? {
             title: 'On the list',
@@ -233,7 +231,6 @@ export function RecipeIngredients({
         setState(listKey, entry.asked, entry.state);
         if (entry.state !== 'failed') follow(listKey, entry.asked, entry.settled);
       }
-      if (result.entries.some((entry) => entry.state !== 'failed')) rememberRecentList(householdId, list.id);
       const summary = summarizeMissingAdds(result.entries.map((entry) => ({ name: entry.asked, state: entry.state, merged: entry.merged })), list.name);
       toast({ title: summary.title, description: summary.description, ...(summary.failed ? { variant: 'destructive' as const } : {}) });
       reportCategories(result.categorization);

@@ -132,8 +132,8 @@ const noHorizontalOverflow = async (page: Page) => {
 
 /**
  * Activates a control from the keyboard. Toasts sit over the top of the screen,
- * where the list's header is (the headless camera's "Scan Error" among them), and
- * would intercept a pointer click there; the keyboard path is the same control.
+ * where the list's header is, and would intercept a pointer click there; the
+ * keyboard path is the same control.
  */
 async function press(page: Page, control: ReturnType<Page['locator']>) {
   await control.focus();

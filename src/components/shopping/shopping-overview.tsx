@@ -27,6 +27,10 @@ export type OverviewGrocery = {
   /** Every Grocery list (a switcher appears when there are several). */
   groceries: readonly ShoppingList[];
   onPick: (listId: string) => void;
+  /** The shown list is the household default (`defaultGroceryListId`). */
+  isDefault: boolean;
+  /** Makes the shown list the household default (`shopping.edit`; absent: not offered). */
+  onMakeDefault?: () => void;
   /** The list's items from the page's items listener (needed and purchased). */
   items: readonly ShoppingListItem[];
   /** Its needed items by aisle (`neededAisleGroups`). */
@@ -44,6 +48,31 @@ export type OverviewGrocery = {
   onQuickAdd: (entries: QuickAddEntry[]) => Promise<QuickAddOutcome>;
   onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
 };
+
+/**
+ * Whether `element` is taller than the screen: the phone's quick-add dock only
+ * sticks then (SH3-3). A short card keeps the field in place after its rows, so
+ * the dock never sits over rows that would fit anyway.
+ */
+function useTallerThanScreen(element: HTMLElement | null) {
+  const [tall, setTall] = useState(false);
+  useEffect(() => {
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const screen = window.visualViewport?.height ?? window.innerHeight;
+      setTall(element.getBoundingClientRect().height > screen);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [element]);
+  return tall;
+}
 
 /** The overview's width is under 40rem (the phone layout, matching the CSS container query). */
 function useNarrow(element: HTMLElement | null, rem = 40) {
@@ -107,6 +136,10 @@ export function ShoppingOverview({
   // A callback ref: the root mounts only once there is a list.
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const narrow = useNarrow(root);
+  const [section, setSection] = useState<HTMLElement | null>(null);
+  const tall = useTallerThanScreen(section);
+  // The phone dock sticks above the tab bar only on a Grocery card taller than the screen.
+  const stickyDock = narrow && tall;
   const items = grocery?.items;
   const activity = useMemo(
     () => (items ? shoppingActivity({ items, now, uid, localOpIds, names: memberNames, selfKnown }) : null),
@@ -128,9 +161,9 @@ export function ShoppingOverview({
     );
   }
 
-  // On a phone the Undo sits in the quick-add dock, directly above the field;
+  // On a phone with a sticky dock the Undo sits in it, directly above the field;
   // elsewhere it floats near the bottom, away from the content.
-  const dockSnackbar = narrow && canEdit && grocery !== null;
+  const dockSnackbar = stickyDock && canEdit && grocery !== null;
   const tint = grocery ? listTint(grocery.list) : null;
 
   return (
@@ -139,18 +172,21 @@ export function ShoppingOverview({
       <div className={styles.layout}>
         {grocery && tint ? (
           <section
+            ref={setSection}
             aria-labelledby="overview-grocery-heading"
             className={cn(styles.grocery, 'rounded-xl border bg-card p-4 text-card-foreground shadow-raised sm:p-5')}
             data-testid="grocery-overview"
             data-list-id={grocery.list.id}
             data-from-cache={grocery.fromCache ? 'true' : 'false'}
             data-pending-writes={grocery.hasPendingWrites ? 'true' : 'false'}
+            data-dock={stickyDock ? 'sticky' : 'static'}
           >
             <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2" style={{ order: 0 }}>
               <span className={cn('flex h-10 w-10 shrink-0 items-center justify-center rounded-xl', tint.classes.softChip)}>
                 {renderListIcon(grocery.list, { className: 'h-5 w-5' })}
               </span>
-              <div className="min-w-0 flex-1">
+              {/* The title keeps at least 8rem: on a phone the controls wrap to their own row instead of squeezing it (SH3-2). */}
+              <div className="min-w-[8rem] flex-1">
                 <h2 id="overview-grocery-heading" className="break-words font-headline text-xl font-semibold leading-tight">
                   {grocery.list.name}
                 </h2>
@@ -159,21 +195,31 @@ export function ShoppingOverview({
                   {grocery.store && <> · Sorted for {grocery.store.name}</>}
                 </p>
               </div>
-              {grocery.groceries.length > 1 && (
-                <Select value={grocery.list.id} onValueChange={grocery.onPick}>
-                  <SelectTrigger aria-label="Grocery list shown here" className="h-11 w-auto min-w-[9rem] max-w-full coarse:h-12">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {grocery.groceries.map((list) => (
-                      <SelectItem key={list.id} value={list.id}>{list.name}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-              <Button variant="outline" onClick={grocery.onOpen} aria-label={`Open ${grocery.list.name}`} className="h-11 coarse:h-12">
-                Open list
-              </Button>
+              <div className="flex max-w-full flex-wrap items-center gap-2" data-testid="grocery-overview-controls">
+                {grocery.groceries.length > 1 && (
+                  <Select value={grocery.list.id} onValueChange={grocery.onPick}>
+                    <SelectTrigger aria-label="Grocery list shown here" className="h-11 w-auto min-w-[9rem] max-w-full coarse:h-12">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {grocery.groceries.map((list) => (
+                        <SelectItem key={list.id} value={list.id}>{list.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+                <Button variant="outline" onClick={grocery.onOpen} aria-label={`Open ${grocery.list.name}`} className="h-11 coarse:h-12">
+                  Open list
+                </Button>
+                {/* With several Grocery lists, the household default is where additions go when nobody picks a list (SH3-15). */}
+                {grocery.groceries.length > 1 && (grocery.isDefault ? (
+                  <span className="text-sm text-muted-foreground" data-testid="grocery-overview-default">Household default</span>
+                ) : grocery.onMakeDefault ? (
+                  <Button variant="ghost" onClick={grocery.onMakeDefault} className="h-11 px-3 coarse:h-12" data-testid="grocery-overview-default">
+                    Make this the default
+                  </Button>
+                ) : null)}
+              </div>
               {activity && (
                 <p role="status" data-testid="shopping-activity" className="w-full rounded-lg bg-success/10 px-3 py-1.5 text-sm font-medium text-success">
                   <ShoppingBasket className="mr-1.5 inline h-4 w-4 align-[-0.15em]" aria-hidden />

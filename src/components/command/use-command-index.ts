@@ -14,6 +14,7 @@ import { collection, query, where, type DocumentData, type QuerySnapshot } from 
 import { db } from '@/lib/firebase';
 import { householdCollectionQuery } from '@/lib/household/listed-members';
 import { getDocsOfflineAware } from '@/lib/firestore-offline';
+import { readListDestination } from '@/lib/shopping/destination-reads';
 import { useAuth } from '@/hooks/use-auth';
 import type { QuickAddAsset, QuickAddList, QuickAddMember, QuickAddPet, QuickAddRoom, QuickAddVehicle } from '@/lib/dashboard/quick-add';
 import { allReadable, INDEX_SECTIONS, sectionUnreadable, type IndexSection } from '@/lib/dashboard/quick-add-preview';
@@ -40,6 +41,13 @@ export type CommandIndex = {
   members: QuickAddMember[];
   pets: QuickAddPet[];
   lists: QuickAddList[];
+  /**
+   * Where a shopping add goes when no list is named (SH3-15, QA3-3): the shared
+   * destination resolver's answer (`readListDestination`: the household default,
+   * else the Grocery list used most recently by anyone; with no Grocery list, the
+   * list of any kind used most recently), or null to let the parser fall back.
+   */
+  shoppingDestinationId: string | null;
   rooms: QuickAddRoom[];
   /** Active vehicles (retired and sold ones are left out, as in Maintenance's reminders). */
   vehicles: QuickAddVehicle[];
@@ -68,7 +76,7 @@ export type CommandIndex = {
   retry: () => void;
 };
 
-const EMPTY: Omit<CommandIndex, 'retry'> = { entries: [], members: [], pets: [], lists: [], rooms: [], vehicles: [], assets: [], choreSource: null, unreadItemLists: [], failed: [], loading: false };
+const EMPTY: Omit<CommandIndex, 'retry'> = { entries: [], members: [], pets: [], lists: [], shoppingDestinationId: null, rooms: [], vehicles: [], assets: [], choreSource: null, unreadItemLists: [], failed: [], loading: false };
 const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 const str = (value: unknown, fallback = '') => (typeof value === 'string' && value.trim() ? value.trim() : fallback);
 const rows = (snapshot: QuerySnapshot<DocumentData>) => snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Record<string, unknown> & { id: string }));
@@ -141,6 +149,10 @@ export function useCommandIndex(open: boolean): CommandIndex {
         : [];
       const items = itemReads.flatMap((read) => read.items);
       const unreadItemLists = itemReads.filter((read) => read.unreadable).map((read) => read.list.id);
+      const quickLists = listRows.map((list) => ({ id: list.id, name: str(list.name, 'Shopping list'), type: str(list.type) || undefined }));
+      const destination = quickLists.length > 1
+        ? await readListDestination(householdId, quickLists).catch(() => null)
+        : null;
       if (cancelled) return;
 
       const roomRows = rooms ? rows(rooms) : [];
@@ -203,7 +215,8 @@ export function useCommandIndex(open: boolean): CommandIndex {
             },
           };
         }) : [],
-        lists: listRows.map((list) => ({ id: list.id, name: str(list.name, 'Shopping list'), type: str(list.type) || undefined })),
+        lists: quickLists,
+        shoppingDestinationId: destination?.list?.id ?? null,
         rooms: roomRows.map((room) => ({ id: room.id, name: str(room.name, 'Room') })),
         vehicles: vehicles
           ? rows(vehicles)

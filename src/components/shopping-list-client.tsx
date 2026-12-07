@@ -55,7 +55,7 @@ import { LibrarySaveOffer, useLibrarySaveOffer } from './barcode/library-save-of
 import { countLibraryScan } from '@/lib/barcode/library-save';
 import { rowPhoto } from '@/lib/shopping/row-photo';
 import { getManagedBarcodeImagePath } from '@/lib/barcode-storage';
-import { normalizeItemName, pluralize, restoreItemData, type QuickAddEntry } from '@/lib/shopping/items';
+import { addedRaisedCopy, normalizeItemName, pluralize, restoreItemData, type QuickAddEntry } from '@/lib/shopping/items';
 import { editUpdate, restoreDocument, restoreIfAbsent, untickUpdate } from '@/lib/shopping/item-writes';
 import { notUndoneNotice, planTick, tickShoppingItem, undoShoppingTick, type TickCurrent } from '@/lib/shopping/tick';
 import { localTicksWriteFailed, shoppingTickIO } from '@/lib/shopping/tick-firestore';
@@ -78,9 +78,10 @@ import { attributionLabel } from '@/lib/shopping/attribution';
 import { useMemberNames } from '@/lib/shopping/member-names';
 import type { ItemEditChanges, ItemSaveResult } from '@/lib/shopping/edit';
 import { countAllOnServer, countNeededOnServer, useLiveCategoryConfig, useLiveListCounts, useLiveListItems, useLiveShoppingLists, useLiveShoppingPreferences, useLiveStores } from '@/lib/shopping/live';
-import { browserStorage, chooseOverviewList, neededAisleGroups, neededEmptyCopy, preferencesKnown, writeWait, writeWaitText, readLocalTicks, readRecentGrocery, rememberRecentGrocery, syncLocalTicks } from '@/lib/shopping/overview';
+import { browserStorage, chooseOverviewList, overviewGroceryActivity, neededAisleGroups, neededEmptyCopy, preferencesKnown, writeWait, writeWaitText, readLocalTicks, syncLocalTicks } from '@/lib/shopping/overview';
+import { makeDefaultGroceryList } from '@/lib/shopping/destination-reads';
 import { assignedStore, storesListed } from '@/lib/shopping/assigned-store';
-import { clearIdsFor, deletionSettled, isListLinkMissing, isOpenListDeleted, listsConfirmed, quickAddDecision, type ClearTarget } from '@/lib/shopping/live-state';
+import { clearIdsFor, deletionSettled, isListLinkMissing, isOpenListDeleted, listsConfirmed, planCountSources, quickAddDecision, type ClearTarget } from '@/lib/shopping/live-state';
 import { useOnTabDeactivate } from './shopping/tab-activity';
 import { deleteShoppingList } from '@/app/shopping/actions';
 import { listTint } from '@/lib/shopping/list-style';
@@ -111,6 +112,9 @@ import { StaggerItem } from '@/components/motion/stagger';
 import { useReducedMotion } from '@/hooks/use-reduced-motion';
 import { morphStyle, sharedId, staggerDelay } from '@/lib/motion';
 import { ShortcutHint } from '@/components/ui/shortcut-hint';
+
+/** How long the overview waits for the card listeners before a list not heard from counts as unused (SH3-15). */
+const ACTIVITY_GRACE_MS = 3_000;
 
 const itemSchema = z.object({
   name: z.string().trim().min(1, 'Item name is required.').max(120, 'Keep the name under 120 characters.'),
@@ -200,18 +204,37 @@ export function ShoppingListClient({
   const listsState = useLiveShoppingLists(householdId);
   const lists = listsState.value;
   const loading = listsState.status !== 'ready';
-  // The overview shows the household's Grocery list inline (S8a, SH-11a): the
-  // default from the shopping preferences, else the only Grocery list, else the
-  // one this device used last; a switcher pick wins for this visit. The page's
-  // one items and categories listener follows the open list, or on the overview
-  // that Grocery list (so opening it from the overview re-reads nothing).
+  // The overview shows the household's Grocery list inline (S8a, SH-11a) through
+  // the shared destination resolver (SH3-15): a switcher pick wins for this visit,
+  // then the household default, the only Grocery list, the one anyone used most
+  // recently (from the card listeners' items), the first by name. A fallback, once
+  // chosen, stays for this visit (`latchedFallback`), so a tick elsewhere never
+  // swaps the list under someone typing. The page's one items and categories
+  // listener follows the open list, or on the overview that Grocery list (so
+  // opening it from the overview re-reads nothing).
   const preferencesState = useLiveShoppingPreferences(householdId);
   const [pickedGrocery, setPickedGrocery] = useState<{ householdId: string; listId: string } | null>(null);
-  const [recentGroceryId, setRecentGroceryId] = useState<string | null>(null);
+  const [latchedFallback, setLatchedFallback] = useState<{ householdId: string; listId: string } | null>(null);
+  const counts = useLiveListCounts(householdId, lists.map((list) => list.id), selectedListId ?? '');
+  // A list's use is known once its card listener answered from the server (or the
+  // cache offline: `overviewGroceryActivity`), so a stale cache never latches
+  // yesterday's list. Lists past the live listeners count as unused, and after a
+  // short grace (a listener that fails, never answers or stays on the cache) the
+  // lists not confirmed count with what they have, so the overview never waits forever.
+  const [activityGrace, setActivityGrace] = useState<string | null>(null);
   useEffect(() => {
-    setRecentGroceryId(readRecentGrocery(browserStorage(), householdId));
+    if (!householdId) return;
+    const timer = window.setTimeout(() => setActivityGrace(householdId), ACTIVITY_GRACE_MS);
+    return () => window.clearTimeout(timer);
   }, [householdId]);
-  const overviewChoice = chooseOverviewList({
+  const { activity: groceryActivity, known: groceryActivityKnown } = overviewGroceryActivity({
+    lists,
+    counts,
+    liveIds: new Set(planCountSources(lists.map((list) => list.id)).live),
+    graceOver: activityGrace === householdId,
+    offline: isBrowserOffline(),
+  });
+  const resolvedChoice = chooseOverviewList({
     lists,
     defaultListId: preferencesState.value.defaultGroceryListId,
     defaultKnown: preferencesKnown({
@@ -221,8 +244,18 @@ export function ShoppingListClient({
       defaultListId: preferencesState.value.defaultGroceryListId,
     }),
     pickedId: pickedGrocery?.householdId === householdId ? pickedGrocery.listId : null,
-    recentId: recentGroceryId,
+    activity: groceryActivity,
+    activityKnown: groceryActivityKnown,
   });
+  const isFallback = resolvedChoice.source === 'recent' || resolvedChoice.source === 'first';
+  const latched = isFallback && latchedFallback?.householdId === householdId
+    ? resolvedChoice.groceries.find((list) => list.id === latchedFallback.listId) ?? null
+    : null;
+  const overviewChoice = latched ? { ...resolvedChoice, list: latched } : resolvedChoice;
+  const fallbackToLatch = isFallback && !latched && householdId && resolvedChoice.list ? resolvedChoice.list.id : null;
+  useEffect(() => {
+    if (fallbackToLatch && householdId) setLatchedFallback({ householdId, listId: fallbackToLatch });
+  }, [fallbackToLatch, householdId]);
   const overviewList = selectedListId ? null : overviewChoice.list;
   const itemsListId = selectedListId ?? overviewList?.id ?? null;
   const itemsState = useLiveListItems(householdId, itemsListId);
@@ -232,7 +265,6 @@ export function ShoppingListClient({
   const categoryConfig = categoriesState.value;
   const categories = categoryConfig.list;
   const loadingItems = Boolean(selectedListId) && (itemsState.status === 'loading' || categoriesState.status === 'loading');
-  const counts = useLiveListCounts(householdId, lists.map((list) => list.id), selectedListId ?? '');
   // Rows show the Barcode Library's current photo for scanned items (one source of truth).
   const libraryPhotos = useLibraryPhotos(householdId);
   const photoFor = (item: ShoppingListItem) => rowPhoto(item, libraryPhotos,
@@ -395,13 +427,6 @@ export function ShoppingListClient({
   const purchasedSectionRef = useRef<HTMLDivElement>(null);
 
   const selectedList = useMemo(() => lists.find((list) => list.id === selectedListId) ?? null, [lists, selectedListId]);
-  // Opening a Grocery list makes it this device's most recently used one (the overview's fallback).
-  const openGroceryId = selectedList?.type === 'Grocery' ? selectedList.id : null;
-  useEffect(() => {
-    if (!openGroceryId || !householdId) return;
-    rememberRecentGrocery(browserStorage(), householdId, openGroceryId);
-    setRecentGroceryId(openGroceryId);
-  }, [openGroceryId, householdId]);
   if (selectedList && householdId && (seen?.list !== selectedList || seen.householdId !== householdId)) setSeen({ householdId, list: selectedList });
   const seenList = seen && seen.householdId === householdId ? seen.list : null;
   const listIds = useMemo(() => lists.map((list) => list.id), [lists]);
@@ -474,13 +499,21 @@ export function ShoppingListClient({
   }, [linkMissing, onSelectList, toast]);
 
   // The home-screen shortcut "Add to shopping" opens /shopping?quickAdd=1: open
-  // the add-item dialog on the only list, or else on the first Grocery list.
+  // the add-item dialog on the only list, or else on the overview's destination.
   // The request comes from the URL on every render (useSearchParams), so it works
   // for a fresh load and for in-app navigation alike; handling it removes it.
   // Cached lists are drawn at once, but the one-shot choice waits for lists the
   // server confirmed (or the cache offline), so a cached Grocery list deleted
   // elsewhere is never opened and the request is not lost.
-  const quickAdd = quickAddDecision({ requested: quickAddRequested, confirmed, canEdit, lists });
+  const quickAdd = quickAddDecision({
+    requested: quickAddRequested,
+    confirmed,
+    canEdit,
+    lists,
+    // The same destination as the overview (SH3-15), not the first Grocery list by name.
+    destinationId: overviewChoice.list?.id ?? null,
+    destinationWaiting: overviewChoice.waiting,
+  });
   const quickAddKind = quickAdd?.kind ?? null;
   const quickAddListId = quickAdd?.kind === 'open' ? quickAdd.listId : null;
   useEffect(() => {
@@ -691,12 +724,10 @@ export function ShoppingListClient({
           : { title: 'Item Added', description: `${result.name} was added to the ${result.category} category.` });
     } else {
       const merged = done.filter((outcome) => outcome.merged).length;
-      toast({
-        title: local ? 'Saved, will sync' : `${pluralize(done.length, 'item')} added`,
-        description: local
-          ? `${pluralize(done.length, 'item')} saved on this device; they sync when the connection is back.`
-          : merged > 0 ? `${pluralize(merged, 'item')} already on the list had the quantity raised.` : undefined,
-      });
+      toast(local
+        ? { title: 'Saved, will sync', description: `${pluralize(done.length, 'item')} saved on this device; they sync when the connection is back.` }
+        // New items and raised quantities counted apart (SH3-5).
+        : addedRaisedCopy(done.length - merged, merged));
     }
   };
 
@@ -1839,12 +1870,19 @@ export function ShoppingListClient({
         grocery={overviewList ? {
           list: overviewList,
           groceries: overviewChoice.groceries,
+          // A pick is this visit's explicit choice; it changes no other surface's destination.
           onPick: (listId) => {
             if (!householdId) return;
             setPickedGrocery({ householdId, listId });
-            rememberRecentGrocery(browserStorage(), householdId, listId);
-            setRecentGroceryId(listId);
           },
+          isDefault: preferencesState.value.defaultGroceryListId === overviewList.id,
+          onMakeDefault: canEdit && householdId ? () => {
+            const list = overviewList;
+            makeDefaultGroceryList(householdId, list.id).then(
+              () => toast({ title: 'Default list set', description: `Additions without a chosen list now go to ${list.name}.` }),
+              (error: unknown) => toastError(error, 'Could not set the default list'),
+            );
+          } : undefined,
           items: listItems,
           groups: overviewGroups,
           loading: itemsState.status === 'loading' || categoriesState.status === 'loading' || Boolean(overviewAssigned?.waitForStore),

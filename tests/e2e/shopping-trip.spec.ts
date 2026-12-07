@@ -347,6 +347,35 @@ test.describe('shopping trip', () => {
     }
   });
 
+  test('the add toast counts new items and raised quantities apart (SH3-5)', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    const names = ['E2E raise one', 'E2E raise two', 'E2E raise new'];
+    await Promise.all(names.map((name) => deleteWhere(groceryItems, name)));
+    await groceryItems.doc('e2e-raise-one').set({ name: names[0], quantity: 1, category: 'Other', status: 'needed', createdAt: fixedNow });
+    await groceryItems.doc('e2e-raise-two').set({ name: names[1], quantity: 1, category: 'Other', status: 'needed', createdAt: fixedNow });
+    const toasts = page.getByRole('region', { name: /^Notifications/ });
+    try {
+      await open(page, '/shopping?list=weekly-groceries');
+      await expect(page.locator('#item-needed-e2e-raise-two')).toBeVisible();
+      const field = page.getByLabel('Items to add to Weekly Groceries');
+      // Both already on the list: only raised, never "2 items added".
+      await field.fill(`${names[0]}, ${names[1]}`);
+      await field.press('Enter');
+      await expect(toasts.getByText('Quantities raised', { exact: true })).toBeVisible({ timeout: 15_000 });
+      await expect(toasts.getByText('Raised 2 items already on the list.', { exact: true })).toBeVisible();
+      await expect(toasts.getByText('2 items added', { exact: true })).toHaveCount(0);
+      await expect.poll(async () => (await groceryItems.doc('e2e-raise-one').get()).data()?.quantity).toBe(2);
+
+      // One new and one raised: both counts, each named for what happened.
+      await expect(page.getByRole('button', { name: 'Add to Weekly Groceries' })).toBeEnabled();
+      await field.fill(`${names[0]}, ${names[2]}`);
+      await field.press('Enter');
+      await expect(toasts.getByText('Added 1, raised 1', { exact: true })).toBeVisible({ timeout: 15_000 });
+    } finally {
+      await Promise.all(names.map((name) => deleteWhere(groceryItems, name)));
+    }
+  });
+
   test('finishing a list prints the receipt and sends items to the pantry shelves', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
     const listId = 'e2e-trip-list';
@@ -488,6 +517,39 @@ test.describe('pantry shelves', () => {
     await expect(dialog.getByTestId('recipe-card')).toBeVisible();
     await expect(dialog).toHaveAttribute('data-recipe-phase', 'shown');
     await page.keyboard.press('Escape');
+  });
+
+  test('phone (390 × 844): the move handle sits beside the menu, off the name; one of a count unit reads singular (SH3-6, SH3-16)', async ({ browser }, testInfo) => {
+    desktopOnly(testInfo);
+    const NAME = 'E2E all-purpose flour';
+    const flour = pantry.doc('e2e-phone-flour');
+    await flour.set({ name: NAME, nameKey: NAME.toLowerCase(), location: 'Pantry', unit: 'items', packages: 1, packageSize: null, expiryDate: null, quantity: 1, schemaVersion: 2 });
+    const context = await browser.newContext({ baseURL: 'http://127.0.0.1:9002', storageState: 'playwright/.auth/e2e-owner.json', viewport: { width: 390, height: 844 }, hasTouch: true });
+    const phone = await context.newPage();
+    try {
+      await open(phone, '/shopping?tab=pantry');
+      const shelves = phone.getByTestId('pantry-shelves');
+      const tile = shelves.locator('li').filter({ hasText: NAME });
+      await expect(tile).toBeVisible();
+      await expect(tile.getByTestId('pantry-tile-summary')).toHaveText('1 item');
+      await expect(shelves.getByText(/\b1 items\b/)).toHaveCount(0);
+
+      // The handle and the "⋮" menu share the tile's top row; neither overlaps the name.
+      const handle = (await tile.getByRole('button', { name: `Move ${NAME}` }).boundingBox())!;
+      const menu = (await tile.getByRole('button', { name: `More actions for ${NAME}` }).boundingBox())!;
+      const name = (await tile.getByText(NAME, { exact: true }).boundingBox())!;
+      expect(Math.abs(handle.y - menu.y)).toBeLessThanOrEqual(2);
+      expect(handle.x + handle.width).toBeLessThanOrEqual(menu.x + 1);
+      expect(handle.y + handle.height).toBeLessThanOrEqual(name.y + 1);
+      expect(menu.y + menu.height).toBeLessThanOrEqual(name.y + 1);
+      // The menu still offers Move to, the way to move without dragging.
+      await tile.getByRole('button', { name: `More actions for ${NAME}` }).click();
+      await expect(phone.getByRole('menuitem', { name: 'Fridge' })).toBeVisible();
+      await phone.keyboard.press('Escape');
+    } finally {
+      await context.close();
+      await flour.delete();
+    }
   });
 
   test('shelves show tiles with expiry states and move by keyboard', async ({ page }, testInfo) => {

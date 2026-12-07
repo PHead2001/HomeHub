@@ -11,12 +11,13 @@ import { pantryItemUnitCategories } from '@/lib/types';
 import { useAuth } from '@/hooks/use-auth';
 import { auth } from '@/lib/firebase';
 import { isBrowserOffline } from '@/lib/firestore-offline';
-import { daysUntilDay, EXPIRY_CHIPS, MAX_PACKAGE_SIZE, PANTRY_NAME_MAX, USED_UP_UNDO_MS, batchAmountLabel, editPackagesLimit, planAddOne, stepPackages, PantryChangeRefused, dayFromPicker, expiryFromChip, findPantryMergeTarget, groupPantryBatches, isCountUnit, pantryBatchFields, pickerDateForDay, readPantryBatch, repairEditError, repairEditPrefill, usableRecipeItems, usedUpOutcome, packageChangeToast, EMPTY_BATCH_GRACE_MS, groceryListChoice, type PantryBatch, type RecipeStockItem, type PantryBatchInput, type PantryProduct } from '@/lib/shopping/pantry-batches';
+import { daysUntilDay, EXPIRY_CHIPS, MAX_PACKAGE_SIZE, PANTRY_NAME_MAX, USED_UP_UNDO_MS, batchAmountLabel, editPackagesLimit, planAddOne, stepPackages, PantryChangeRefused, dayFromPicker, expiryFromChip, findPantryMergeTarget, groupPantryBatches, isCountUnit, pantryBatchFields, pickerDateForDay, readPantryBatch, repairEditError, repairEditPrefill, usableRecipeItems, usedUpOutcome, packageChangeToast, EMPTY_BATCH_GRACE_MS, type PantryBatch, type RecipeStockItem, type PantryBatchInput, type PantryProduct } from '@/lib/shopping/pantry-batches';
 import { addToGroceryList, changePackagesTogether, createGroceriesList, readShoppingLists, deleteBatches, deleteEmptyBatchIfIdle, moveBatches, saveBatch } from '@/lib/shopping/pantry-batch-writes';
 import { categorizationNotice } from '@/lib/shopping/save-status';
 import { expiryStateForDays, productPhotoFor } from '@/lib/shopping/pantry';
 import { recipeProductKeys } from '@/lib/shopping/recipe';
-import { readRecentList, rememberRecentList } from '@/lib/shopping/recent-list';
+import { unitForCount } from '@/lib/quantity';
+import { readGroceryListChoice } from '@/lib/shopping/destination-reads';
 import { pluralize } from '@/lib/shopping/items';
 import { pantryScanPrefill } from '@/lib/shopping/pantry-scan';
 import { useHouseholdToday } from '@/lib/shopping/use-household-today';
@@ -278,7 +279,7 @@ function PantryItemDialog({
             toast({
               title: "Product Found!",
               description: amount
-                ? `${prefill.name}, ${result.quantity} ${amount.unit}, has been filled in.`
+                ? `${prefill.name}, ${result.quantity} ${unitForCount(Number(result.quantity), amount.unit)}, has been filled in.`
                 : `${prefill.name} has been filled in. Enter the package size yourself.`,
             });
         } else {
@@ -995,7 +996,6 @@ export function PantryInventoryClient({
         onLateError: (error) => toastError(error, `Could not sync ${name}`),
       });
       if (result.state === 'failed') throw result.error ?? new Error('save-failed');
-      rememberRecentList(householdId, list.id);
       const where = result.listName;
       // Only what is known (SH-4): "Saved, will sync" needs the durable cache to show the write.
       toast(result.state === 'saved'
@@ -1019,7 +1019,8 @@ export function PantryInventoryClient({
    * SH-6 / SH-29b: puts a product on a Grocery list through the Shopping list's
    * merge path, so an item already needed there gets one more instead of a
    * duplicate. One Grocery list: straight to it. Several: the picker, opened on
-   * the list last used here, else the default. None: a new "Groceries" list.
+   * the shared destination (SH3-15). None: a new "Groceries" list. Every await is
+   * followed by the request check, so a tab left meanwhile never reopens it.
    */
   const putOnList = useCallback(async (name: string) => {
     if (!householdId) return;
@@ -1029,7 +1030,9 @@ export function PantryInventoryClient({
       const lists = await readShoppingLists(householdId);
       // The tab was hidden while the lists loaded: drop the request.
       if (request !== addToListRequestRef.current) return;
-      const choice = groceryListChoice(lists, readRecentList(householdId));
+      const choice = await readGroceryListChoice(householdId, lists);
+      // Hidden again while the default and the lists' use were read: drop it too.
+      if (request !== addToListRequestRef.current) return;
       if (choice.kind === 'pick') {
         setListPick({ name, lists: choice.lists, preselectId: choice.preselectId });
         return;

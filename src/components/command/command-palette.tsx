@@ -52,7 +52,7 @@ import { useToast } from '@/hooks/use-toast';
 import { playFeedback } from '@/lib/feedback';
 import { cn } from '@/lib/utils';
 import type { HouseholdPermission } from '@/lib/types';
-import { assignableMembers, describeRepeat, parseQuickAdd, parseQuickAddClauses, createSettlementGuard, planUnconfirmedSettlement, quickAddRetryMessage, resolveChoreAssignee, unconfirmedShoppingMessage, type MaintenanceTarget, type QuickAddAsset, type QuickAddContext, type QuickAddIntent, type QuickAddMember, type QuickAddRoom, type QuickAddVehicle } from '@/lib/dashboard/quick-add';
+import { assignableMembers, defaultList, describeRepeat, parseQuickAdd, parseQuickAddClauses, createSettlementGuard, planUnconfirmedSettlement, quickAddRetryMessage, resolveChoreAssignee, unconfirmedShoppingMessage, type MaintenanceTarget, type QuickAddAsset, type QuickAddContext, type QuickAddIntent, type QuickAddMember, type QuickAddRoom, type QuickAddVehicle } from '@/lib/dashboard/quick-add';
 import { buildAiParseRequest, createRevisionGuard, intentFromAiParse, shouldOfferAiParse } from '@/lib/dashboard/quick-add-ai';
 import { mileageNote, type QuickMaintenanceRequest } from '@/lib/dashboard/quick-add-writes';
 import { NO_ANSWER_MESSAGE } from '@/components/maintenance/maintenance-action-client';
@@ -261,10 +261,11 @@ export function CommandPalette({
     members: index.members,
     pets: index.pets,
     lists: index.lists,
+    shoppingDestinationId: index.shoppingDestinationId,
     rooms: index.rooms,
     vehicles: index.vehicles,
     assets: index.assets,
-  } : null), [currentUser, household?.timeZone, index.members, index.pets, index.lists, index.rooms, index.vehicles, index.assets]);
+  } : null), [currentUser, household?.timeZone, index.members, index.pets, index.lists, index.shoppingDestinationId, index.rooms, index.vehicles, index.assets]);
 
   /** Only intents the member may save (the same permissions as the module screens). */
   const permitted = useCallback((candidate: QuickAddIntent | null): QuickAddIntent | null => {
@@ -561,7 +562,7 @@ export function CommandPalette({
     // An empty palette offers what is added often ("Add again", QA-18) and the
     // tile actions; a tap goes straight to the preview or the mode.
     if (!typed && quickContext && !index.loading) {
-      const list = quickContext.lists.find((candidate) => candidate.type === 'Grocery') ?? quickContext.lists[0] ?? null;
+      const list = defaultList(quickContext.lists, quickContext.shoppingDestinationId);
       if (list && permissions['shopping.edit']) {
         for (const name of recentItems.top(3)) {
           const again: QuickAddIntent = { kind: 'shopping', items: [{ name, quantity: 1 }], list, explicit: true };
@@ -1090,7 +1091,7 @@ export function CommandPalette({
       const result = unwrapAiActionResult(await lookupBarcode({ barcode }, await getAiActionContext(householdId)));
       if (!current()) return;
       scanRequests.settle(revision);
-      const outcome = scanLookupOutcome(result, index.lists);
+      const outcome = scanLookupOutcome(result, index.lists, index.shoppingDestinationId);
       const scanned = 'intent' in outcome ? permitted(outcome.intent) : null;
       if (!scanned) {
         setScan({ open: false, status: 'miss', message: 'message' in outcome ? outcome.message : "You can't add items to a shopping list here." });
@@ -1345,6 +1346,7 @@ export function CommandPalette({
               loading: index.loading,
               failed: index.failed.includes('lists'),
               lists: index.lists,
+              destinationId: index.shoppingDestinationId,
             })}
             text={modeText}
             onText={setModeText}

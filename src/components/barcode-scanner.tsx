@@ -4,13 +4,12 @@ import * as React from 'react';
 import { DecodeHintType, useZxing } from 'react-zxing';
 import { BarcodeFormat } from '@zxing/library';
 import { Check, Flashlight, FlashlightOff, SwitchCamera } from 'lucide-react';
-import { useToast } from '@/hooks/use-toast';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { FieldError, fieldErrorProps } from '@/components/field-error';
 import { playFeedback } from '@/lib/feedback';
-import { SCANNER_ERROR_COPY, newScannerErrorSession, reportScannerError, scannerErrorKind, type ScannerErrorKind } from '@/lib/barcode/scanner-errors';
+import { newScannerErrorSession, reportScannerError, scannerErrorCopy, scannerErrorKind, type ScannerErrorKind } from '@/lib/barcode/scanner-errors';
 import {
   CAMERA_CHOICE_KEY,
   fallbackAfterCameraError,
@@ -37,6 +36,11 @@ interface BarcodeScannerProps {
   deviceCamera?: 'front' | 'rear';
   /** Keep scanning after a read (the kitchen scan station); a repeat of the same code within 3 s is ignored. */
   continuous?: boolean;
+  /**
+   * Sound and buzz (`playFeedback('add')`, opt-in) when a code is read. The scan
+   * stations pass false and play it themselves once the change succeeded (BL3-1).
+   */
+  feedbackOnRead?: boolean;
 }
 
 // Only retail product formats (BL-7): fewer formats decode faster on slow tablets.
@@ -61,13 +65,30 @@ function stopVideoStream(video: HTMLVideoElement | null) {
   if (video) video.srcObject = null;
 }
 
-export function BarcodeScanner({ onScan, deviceCamera, continuous = false }: BarcodeScannerProps) {
-  const { toast } = useToast();
+/** A computer (a fine pointer, no touch): most have no camera, so a camera problem points to a phone or the kitchen tablet. */
+const isDesktop = () => {
+  try {
+    return typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches && !window.matchMedia('(any-pointer: coarse)').matches;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The barcode scanner. Retry (after a camera that did not start, was in use or
+ * was not allowed) opens the camera afresh: the scanner body is remounted.
+ */
+export function BarcodeScanner(props: BarcodeScannerProps) {
+  const [attempt, setAttempt] = React.useState(0);
+  return <ScannerBody key={attempt} {...props} onRetry={() => setAttempt((value) => value + 1)} />;
+}
+
+function ScannerBody({ onScan, deviceCamera, continuous = false, feedbackOnRead = true, onRetry }: BarcodeScannerProps & { onRetry: () => void }) {
   const manualRef = React.useRef<HTMLInputElement>(null);
   const [manualBarcode, setManualBarcode] = React.useState('');
   const [manualError, setManualError] = React.useState<string | null>(null);
   // The latest camera problem, shown over the camera for as long as the scanner is
-  // open (the toast goes after a few seconds; this says why nothing scans).
+  // open: the one message (no toast, BL3-2), also read out by the status line.
   const [cameraError, setCameraError] = React.useState<ScannerErrorKind | null>(null);
   const [ready, setReady] = React.useState(false);
   const [status, setStatus] = React.useState(scannerStatus('starting'));
@@ -78,8 +99,8 @@ export function BarcodeScanner({ onScan, deviceCamera, continuous = false }: Bar
   ));
   const constraints = React.useMemo(() => cameraConstraints(choice), [choice]);
   const pace = React.useRef<ScanPace>(null);
-  // This open scanner's session: each kind of error toasts once (a screen reader
-  // hears it once), never again on every retry; a remounted scanner starts afresh.
+  // This open scanner's session: each kind of error is logged once, never again on
+  // every decoder retry; a remounted scanner starts afresh.
   const errorSession = React.useRef(newScannerErrorSession());
   // Mounted = open. A camera start that fails after the scanner was closed (the
   // browser answers getUserMedia late) reports into a closed scanner: stay quiet.
@@ -95,7 +116,7 @@ export function BarcodeScanner({ onScan, deviceCamera, continuous = false }: Bar
     setCameraError(null);
     setStatus(scannerStatus({ scanned: code }));
     setFlash((value) => value + 1);
-    playFeedback('add');
+    if (feedbackOnRead) playFeedback('add');
     onScan(code);
   };
 
@@ -127,14 +148,15 @@ export function BarcodeScanner({ onScan, deviceCamera, continuous = false }: Bar
         setChoice(fallback);
         return;
       }
+      const copy = scannerErrorCopy(kind, { desktop: isDesktop() });
       setCameraError(kind);
       setReady(false);
-      setStatus(scannerStatus('error'));
-      // The camera cannot help: the number field is the way on (BL-6).
-      if (kind !== 'scan') manualRef.current?.focus();
-      if (!report.toast) return;
-      if (kind !== 'permission') console.error("Scanner Error:", error);
-      toast({ variant: 'destructive', ...SCANNER_ERROR_COPY[kind] });
+      // Read out once by the status line, the same words as over the camera area.
+      setStatus(`${copy.title}. ${copy.description}`);
+      // The camera cannot help now: the number field is the way on (BL-6).
+      manualRef.current?.focus();
+      // Not an app error (BL3-2): a warning, so no error badge in development.
+      if (report.first) console.warn('Scanner camera unavailable:', kind, error instanceof Error ? error.name : error);
     },
   });
 
@@ -214,7 +236,7 @@ export function BarcodeScanner({ onScan, deviceCamera, continuous = false }: Bar
     }
   };
 
-  const errorCopy = cameraError ? SCANNER_ERROR_COPY[cameraError] : null;
+  const errorCopy = cameraError ? scannerErrorCopy(cameraError, { desktop: isDesktop() }) : null;
 
   return (
     <div className="space-y-4">
@@ -237,12 +259,17 @@ export function BarcodeScanner({ onScan, deviceCamera, continuous = false }: Bar
           </div>
         )}
         {errorCopy && (
-          // Over the camera area (BL-6). Not a live region: the first toast of this kind was already announced.
-          <div className="absolute inset-0 flex items-center justify-center bg-card/95 p-4 text-center" data-testid="scanner-camera-error">
+          // Over the camera area (BL-6), the one message for a camera problem. Not a live region: the status line reads it out.
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-card/95 p-4 text-center" data-testid="scanner-camera-error" data-kind={cameraError ?? undefined}>
             <p className="max-w-sm text-sm">
               <span className="block font-medium">{errorCopy.title}</span>
               <span className="text-muted-foreground">{errorCopy.description}</span>
             </p>
+            {errorCopy.retry && (
+              <Button type="button" variant="outline" className="min-h-11 [@media(pointer:coarse)]:min-h-12" onClick={onRetry}>
+                Retry
+              </Button>
+            )}
           </div>
         )}
         {(switchable || torch.isAvailable) && !errorCopy && (

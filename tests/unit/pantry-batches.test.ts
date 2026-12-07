@@ -175,6 +175,11 @@ describe('tiles group a product and "used one" takes from the soonest batch (SH-
     assert.equal(outcome.remaining, 1, 'one package left, not 449 g');
     assert.equal(batchAmountLabel({ ...outcome.batch, packages: 1 }), '1 × 450 g');
     assert.equal(batchAmountLabel({ unit: 'cans', packages: 3, packageSize: null }), '3 cans');
+    // One of a count unit reads singular (SH3-16).
+    assert.equal(batchAmountLabel({ unit: 'items', packages: 1, packageSize: null }), '1 item');
+    assert.equal(batchAmountLabel({ unit: 'cans', packages: 1, packageSize: null }), '1 can');
+    assert.equal(batchAmountLabel({ unit: 'items', packages: 0, packageSize: null }), '0 items');
+    assert.equal(batchAmountLabel({ unit: 'kg', packages: 2, packageSize: null }), '2 packs (kg)');
     assert.equal(batchAmountLabel({ unit: 'kg', packages: 1, packageSize: null }), '1 pack (kg)');
   });
 
@@ -279,18 +284,18 @@ describe('where "Put on a shopping list" goes (SH-6)', () => {
     assert.deepEqual(groceryListChoice([list('hw', 'Hardware', 'Hardware'), list('weekly', 'Weekly')]), { kind: 'direct', list: list('weekly', 'Weekly') });
   });
 
-  test('several open the picker on the recently used list, else the default', () => {
+  test('several open the picker on the shared destination, else the first by name', () => {
     const lists = [list('costco', 'Costco'), list('groceries', 'Groceries'), list('aldi', 'Aldi'), list('hw', 'Hardware', 'Hardware')];
-    const picked = groceryListChoice(lists);
+    const picked = groceryListChoice(lists, 'costco');
     assert.equal(picked.kind, 'pick');
-    assert.equal(picked.kind === 'pick' && picked.preselectId, 'groceries', 'a list named Groceries is the default');
+    assert.equal(picked.kind === 'pick' && picked.preselectId, 'costco', 'the resolver\'s answer');
     assert.deepEqual(picked.kind === 'pick' && picked.lists.map((entry) => entry.id), ['aldi', 'costco', 'groceries'], 'Grocery lists only');
-    const recent = groceryListChoice(lists, 'costco');
-    assert.equal(recent.kind === 'pick' && recent.preselectId, 'costco');
+    const none = groceryListChoice(lists);
+    assert.equal(none.kind === 'pick' && none.preselectId, 'aldi', 'first by name; a list called Groceries is no longer special');
     const stale = groceryListChoice(lists, 'deleted-list');
-    assert.equal(stale.kind === 'pick' && stale.preselectId, 'groceries');
-    const noGroceries = groceryListChoice([list('costco', 'Costco'), list('aldi', 'Aldi')]);
-    assert.equal(noGroceries.kind === 'pick' && noGroceries.preselectId, 'aldi', 'first by name');
+    assert.equal(stale.kind === 'pick' && stale.preselectId, 'aldi');
+    const notGrocery = groceryListChoice(lists, 'hw');
+    assert.equal(notGrocery.kind === 'pick' && notGrocery.preselectId, 'aldi');
   });
 });
 

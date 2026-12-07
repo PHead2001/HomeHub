@@ -17,7 +17,7 @@ import { redeemDeviceCodeAction } from '@/app/household/device-actions';
 import { REDEEM_REFUSAL_COPY, codeFromScan, codeFromSetupFragment, normalizeDeviceCode } from '@/lib/devices/device-codes';
 import { browserPushClearDeps, clearPushState } from '@/lib/devices/push-clear';
 import { keepPendingAfter, pendingFor, type PendingRedemption } from '@/lib/devices/setup-pending';
-import { SCANNER_ERROR_COPY, scannerErrorKind, type ScannerErrorKind } from '@/lib/barcode/scanner-errors';
+import { scannerErrorCopy, scannerErrorKind, type ScannerErrorKind } from '@/lib/barcode/scanner-errors';
 import { DEVICE_ENDED_KEY, endedNote } from '@/lib/devices/device-session';
 import { hasTabletMarker, recoverFormerTabletHere, shouldStripSetupFragment } from '@/lib/devices/former-tablet';
 
@@ -94,7 +94,7 @@ function QrScanner({ onCode, onClose }: { onCode: (text: string) => void; onClos
       <video ref={ref as RefObject<HTMLVideoElement>} className="aspect-video w-full rounded-md bg-black object-cover" muted playsInline aria-label="Camera view for the setup QR code" />
       {problem && (
         <p role="status" className="text-sm text-destructive">
-          {SCANNER_ERROR_COPY[problem].title}. {SCANNER_ERROR_COPY[problem].description} You can type the code instead.
+          {scannerErrorCopy(problem).title}. You can type the code instead.
         </p>
       )}
       <div className="flex flex-wrap gap-2">

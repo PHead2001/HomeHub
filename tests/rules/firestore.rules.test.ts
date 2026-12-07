@@ -1918,6 +1918,16 @@ describe('content shapes: shopping', () => {
     await assertFails(setDoc(item(users.member, 's3-undo-new'), built({ undoOpId: 'op-a' })));
   });
 
+  test('SH3-15 a merge stamps mergedAt with the server time only', async () => {
+    await assertSucceeds(setDoc(item(users.member, 'sh315-merge'), built({ addedByUid: users.member.uid, nameKey: 'milk' })));
+    await assertSucceeds(updateDoc(item(users.owner, 'sh315-merge'), { quantity: increment(1), mergedAt: serverTimestamp() }));
+    await assertFails(updateDoc(item(users.owner, 'sh315-merge'), { mergedAt: Timestamp.fromDate(new Date('2026-01-01')) }));
+    await assertFails(updateDoc(item(users.owner, 'sh315-merge'), { mergedAt: 'yesterday' }));
+    // A copied item may carry a past merge time, never a future one.
+    await assertSucceeds(setDoc(item(users.member, 'sh315-copy'), built({ addedByUid: users.member.uid, mergedAt: Timestamp.fromDate(new Date('2026-01-01')) })));
+    await assertFails(setDoc(item(users.member, 'sh315-future'), built({ addedByUid: users.member.uid, mergedAt: Timestamp.fromDate(new Date(Date.now() + 86_400_000)) })));
+  });
+
   test('S3 a delete Undo re-creates the item only if it is absent, keeping who added it', async () => {
     await assertSucceeds(setDoc(item(users.member, 's3-restore'), built({ addedByUid: users.member.uid, nameKey: 'milk' })));
     const snapshot = (await getDoc(item(users.member, 's3-restore'))).data()!;

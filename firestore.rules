@@ -792,7 +792,7 @@ service cloud.firestore {
     function validShoppingItemFields(data, keys) {
       return keys.hasOnly(['name', 'quantity', 'category', 'createdAt', 'status', 'imageUrl', 'barcode', 'sourceUrl',
           'nameKey', 'addedByUid', 'restoredByUid', 'categorySource', 'size', 'sizeUnit',
-          'purchasedByUid', 'purchasedAt', 'purchaseOpId', 'undoOpId', 'restoreOpId', 'restoredAt', 'editedByUid', 'editedAt']) &&
+          'purchasedByUid', 'purchasedAt', 'purchaseOpId', 'undoOpId', 'restoreOpId', 'restoredAt', 'editedByUid', 'editedAt', 'mergedAt']) &&
         (!('nameKey' in keys) || nonEmptyString(data.nameKey, 500)) &&
         (!('addedByUid' in keys) || nonEmptyString(data.addedByUid, 128)) &&
         (!('restoredByUid' in keys) || nonEmptyString(data.restoredByUid, 128)) &&
@@ -833,8 +833,17 @@ service cloud.firestore {
         (!('undoOpId' in keys) || shoppingUndoMatchesPurchase(data, keys)) &&
         (!('restoreOpId' in keys) || (resource == null && nonEmptyString(data.restoreOpId, 64))) &&
         (!('restoredAt' in keys) || (resource == null && 'restoreOpId' in data)) &&
+        (!('mergedAt' in keys) || shoppingMergedAtValid(data)) &&
         (resource != null || !('restoreOpId' in data) || shoppingRestoreCreate(data)) &&
         (resource == null || (shoppingRestoreStampsKept(data) && shoppingServerFieldsKept(data)));
+    }
+
+    // mergedAt (SH3-15): a merge into a needed item stamps the server's time, so the
+    // addition counts as the list's use; an update may only set it to request.time,
+    // and a create (an item copied by an older client) only to a time already past.
+    function shoppingMergedAtValid(data) {
+      return data.mergedAt is timestamp &&
+        (resource == null ? data.mergedAt <= request.time : data.mergedAt == request.time);
     }
 
     // pantryCreditedAt and creditTripId are written only by the server's put-away

@@ -55,8 +55,12 @@ const pick = async (page: Page, uid: string) => {
 const openKitchen = async (page: Page) => {
   await page.getByTestId('tablet-rail-shopping').click();
   await expect(page.getByTestId('tablet-view-shopping')).toBeVisible();
-  const chip = page.getByTestId(`tablet-shopping-list-${LIST_ID}`);
-  if (await chip.isVisible().catch(() => false)) await chip.click();
+  // Wait until the view has chosen a list (without a default it may be another Grocery
+  // list used more recently, SH3-15), then switch to this spec's list if it is not shown.
+  await expect(page.getByTestId('tablet-shopping-add-input')).toBeVisible({ timeout: 20_000 });
+  if (!(await page.getByRole('heading', { name: LIST_NAME }).isVisible().catch(() => false))) {
+    await page.getByTestId(`tablet-shopping-list-${LIST_ID}`).click();
+  }
   await expect(page.getByRole('heading', { name: LIST_NAME })).toBeVisible({ timeout: 20_000 });
 };
 
@@ -247,6 +251,35 @@ test("the dashboard's Shopping tile ticks for a face (HP-33, HP-36)", async ({},
   await expect.poll(async () => (await item('apples').get()).get('purchasedByUid'), { timeout: 15_000 }).toBe(OWNER_UID);
   await page.getByTestId('tablet-undo').first().click();
   await expect.poll(async () => (await item('apples').get()).get('status'), { timeout: 15_000 }).toBe('needed');
+});
+
+test('without a household default the kitchen view opens the Grocery list used most recently, not the first by name (SH3-15)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  const preferences = householdRef.collection('shopping-settings').doc('preferences');
+  const saved = await preferences.get();
+  const recent = householdRef.collection('shopping-lists').doc('tab-recent-e2e');
+  try {
+    await preferences.delete();
+    // Sorts after the kitchen list by name, but was used just now.
+    await recent.set({ name: 'zz Tablet recent E2E', type: 'Grocery', description: '', icon: 'ShoppingCart' });
+    await recent.collection('items').doc('recent-milk').set({
+      name: 'Recent milk', nameKey: 'recent milk', quantity: 1, category: 'Dairy', categorySource: 'manual', status: 'needed', addedByUid: OWNER_UID,
+      createdAt: Timestamp.now(),
+    });
+    await forget(page);
+    // A fresh visit: the kitchen view keeps a list chosen by use for as long as it is open.
+    await page.getByTestId('tablet-rail-home').click();
+    await expect(page.getByTestId('tablet-view-home')).toBeVisible();
+    await page.getByTestId('tablet-rail-shopping').click();
+    await expect(page.getByTestId('tablet-view-shopping')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'zz Tablet recent E2E' })).toBeVisible({ timeout: 20_000 });
+    // The quick add goes where the heading says.
+    await expect(page.getByTestId('tablet-shopping-add-input')).toHaveAttribute('placeholder', /^Add to zz Tablet recent E2E:/);
+  } finally {
+    await householdRef.firestore.recursiveDelete(recent).catch(() => undefined);
+    if (saved.exists) await preferences.set(saved.data()!).catch(() => undefined);
+  }
 });
 
 test('a child cannot add (shopping.edit, as on a phone); the section switched off leaves the rail', async ({}, testInfo) => {

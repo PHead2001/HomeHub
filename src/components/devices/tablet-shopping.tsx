@@ -2,7 +2,7 @@
 
 // Shopping on a registered wall tablet: kitchen mode (docs/modules/devices/README.md, "Shopping
 // on the tablet"; audit SH-11, SH-28, HP-36). One tap from the rail: the chosen list (the one in
-// the address, else the household's Grocery list as the personal overview picks it) with its
+// the address, else the shared destination order as the personal overview picks it, SH3-15) with its
 // needed items inline, grouped by aisle in two or three columns, each row ticked with one tap
 // for the person chosen in "Who's here?" (`shopping.tick`, Undo for 10 s); a big quick-add field
 // that is always on screen (`shopping.add`, "milk, eggs, 2 bread", a face tap first); who added
@@ -37,6 +37,11 @@ import { cn } from '@/lib/utils';
 import { useTablet } from './tablet-context';
 import { BarcodeScanner } from '../barcode-scanner';
 import { localLibraryLookup, type LocalLibraryEntry } from '@/lib/barcode/library-fill';
+import { playFeedback } from '@/lib/feedback';
+import { stationChangeConfirmed } from '@/lib/barcode/station';
+
+/** How long the kitchen view waits for the lists' use before treating unheard lists as unused. */
+const KITCHEN_ACTIVITY_GRACE_MS = 3_000;
 
 type Snapshot = DocumentSnapshot | QuerySnapshot;
 type Firestore = typeof import('firebase/firestore');
@@ -218,6 +223,8 @@ function KitchenScanPanel({ list, library, onClose }: { list: KitchenList; libra
   const addToList = async (name: string) => {
     const outcome = await runAction({ capability: 'shopping.add', label: `Add ${name}`, intent: { listId: list.id, entries: [{ name, quantity: 1 }] } });
     setLine(outcome.ok || outcome.queued ? `${name} is on ${list.name}.` : `${name} was not added.`);
+    // BL3-1: the success sound and buzz follow the applied add, never the read itself.
+    if (stationChangeConfirmed(outcome)) playFeedback('add');
   };
   const onScan = (code: string) => {
     const action = modeRef.current;
@@ -252,13 +259,15 @@ function KitchenScanPanel({ list, library, onClose }: { list: KitchenList; libra
       else if (!outcome.ok) setLine(result?.status === 'not_stocked' ? `${name} is not in the pantry.` : `${name} was not changed.`);
       else if (action === 'restock') setLine(`${name} restocked.`);
       else setLine(result?.remaining === 0 ? `Used the last ${name}.` : `Used one ${name}.${typeof result?.remaining === 'number' ? ` ${result.remaining} left.` : ''}`);
+      // BL3-1: the success sound and buzz follow the applied change, never the read itself.
+      if (stationChangeConfirmed(outcome)) playFeedback('add');
       // D-8: at zero, ask; nothing goes on the list without the tap.
       if (outcome.ok && result?.askAddToList) setAskAdd({ name, scan });
     });
   };
   return (
     <section className="grid gap-4 rounded-xl border bg-card p-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]" aria-label="Scan" data-testid="tablet-scan-panel">
-      <BarcodeScanner onScan={onScan} deviceCamera={settings.camera} continuous />
+      <BarcodeScanner onScan={onScan} deviceCamera={settings.camera} continuous feedbackOnRead={false} />
       <div className="space-y-3">
         <div role="radiogroup" aria-label="What a scan does" className="grid grid-cols-3 gap-2">
           {TABLET_SCAN_MODES.map((option) => (
@@ -312,7 +321,51 @@ export function TabletShoppingView({ listId }: { listId?: string }) {
     offline,
     defaultListId: preferences?.value ?? null,
   });
-  const choice = kitchenListChoice({ lists: lists?.value ?? [], pickedId: listId, defaultListId: preferences?.value ?? null, defaultKnown });
+  // No list in the address and no household default: the list anyone used most recently
+  // decides (SH3-15), read once (again only when the chosen list is gone), so a tick
+  // elsewhere never swaps the view mid-visit. A read that has not answered after a few
+  // seconds counts as nothing known.
+  const listIds = (lists?.value ?? []).map((entry) => entry.id).join(',');
+  const activityKey = `${householdId}:${listIds}`;
+  const [activityRead, setActivityRead] = useState<{ key: string; value: Record<string, number | null> } | null>(null);
+  const activityKnown = activityRead?.key === activityKey;
+  const resolved = kitchenListChoice({
+    lists: lists?.value ?? [],
+    pickedId: listId,
+    defaultListId: preferences?.value ?? null,
+    defaultKnown,
+    activity: activityKnown ? activityRead.value : undefined,
+    activityKnown,
+  });
+  // A list chosen by use stays for this visit while it exists, so a list made or removed
+  // elsewhere never blanks the view (and its typed quick add or open scanner) to re-read.
+  const [latched, setLatched] = useState<{ householdId: string; listId: string } | null>(null);
+  const latchedList = resolved.needsActivity && latched?.householdId === householdId
+    ? (lists?.value ?? []).find((entry) => entry.id === latched.listId) ?? null
+    : null;
+  const choice = latchedList ? { list: latchedList, waiting: false } : resolved;
+  const toLatch = !latchedList && resolved.needsActivity && resolved.list ? resolved.list.id : null;
+  useEffect(() => {
+    if (toLatch) setLatched({ householdId, listId: toLatch });
+  }, [toLatch, householdId]);
+  const readActivity = Boolean(lists?.value) && resolved.needsActivity && !activityKnown && !latchedList;
+  useEffect(() => {
+    if (!readActivity) return;
+    let done = false;
+    const finish = (value: Record<string, number | null>) => {
+      if (done) return;
+      done = true;
+      setActivityRead({ key: activityKey, value });
+    };
+    const timer = window.setTimeout(() => finish({}), KITCHEN_ACTIVITY_GRACE_MS);
+    void import('@/lib/shopping/destination-reads')
+      .then(({ readListActivity }) => readListActivity(householdId, listIds.split(',').filter(Boolean)))
+      .then(finish, () => finish({}));
+    return () => {
+      done = true;
+      window.clearTimeout(timer);
+    };
+  }, [readActivity, activityKey, householdId, listIds]);
   const list = choice.list;
 
   const items = useTabletLive(list ? `items:${householdId}:${list.id}` : null, (fs, db) => fs.collection(db, 'households', householdId, 'shopping-lists', list!.id, 'items'), (snapshot) => kitchenItems(docsOf(snapshot)));
