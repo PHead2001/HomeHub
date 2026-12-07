@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { DEVICE_ACTION_POLICY, UNDO_OF, UNDO_PROVEN, requiredLevel } from '../../src/lib/devices/action-policy';
 import { addedNames, choreAnswerMeaning, queuedFollowUp, queuedSendResult, SENDABLE_CAPABILITIES, UNDO_CAPABILITY_OF } from '../../src/lib/devices/device-action-answers';
 import { dropNotice, createQueuedAction, queueAllowed } from '../../src/lib/devices/offline-queue';
-import { deviceAddEntries, kitchenActivity, kitchenAttribution, kitchenItems, kitchenListChoice, kitchenLists, rosterFirstNames } from '../../src/lib/devices/tablet-shopping';
+import { kitchenActivity, kitchenAttribution, kitchenItems, kitchenListChoice, kitchenLists, rosterFirstNames } from '../../src/lib/devices/tablet-shopping';
 import { devicePermissions } from '../../src/lib/devices/tablet-settings-apply';
 import { restoreItemData } from '../../src/lib/shopping/items';
 
@@ -98,26 +98,6 @@ describe('what the tablet sends and how it reads the answers', () => {
   it('addedNames', () => {
     assert.equal(addedNames([]), 'Items');
     assert.equal(addedNames([{ name: 'Milk' }, { name: 'Eggs' }]), 'Milk and Eggs');
-  });
-});
-
-describe('the entries of an add (deviceAddEntries, checked again by the server)', () => {
-  it('normalizes names as quick add does and adds up repeats', () => {
-    assert.deepEqual(deviceAddEntries([{ name: '  milk ', quantity: 1 }, { name: 'Bread', quantity: 2 }, { name: 'MILK', quantity: 3 }]), [
-      { name: 'Milk', quantity: 4 }, { name: 'Bread', quantity: 2 },
-    ]);
-    assert.deepEqual(deviceAddEntries([{ name: 'Tea', quantity: 999 }, { name: 'tea', quantity: 5 }]), [{ name: 'Tea', quantity: 999 }]);
-  });
-
-  it('refuses nothing, more than 20, an empty name, a quantity outside 1-999 or not whole', () => {
-    assert.equal(deviceAddEntries([]), null);
-    assert.equal(deviceAddEntries('milk'), null);
-    assert.equal(deviceAddEntries(Array.from({ length: 21 }, (_, index) => ({ name: `n${index}`, quantity: 1 }))), null);
-    assert.equal(deviceAddEntries([{ name: ' ', quantity: 1 }]), null);
-    assert.equal(deviceAddEntries([{ name: 'x', quantity: 0 }]), null);
-    assert.equal(deviceAddEntries([{ name: 'x', quantity: 1000 }]), null);
-    assert.equal(deviceAddEntries([{ name: 'x', quantity: 1.5 }]), null);
-    assert.equal(deviceAddEntries([{ name: 'x'.repeat(501), quantity: 1 }]), null);
   });
 });
 

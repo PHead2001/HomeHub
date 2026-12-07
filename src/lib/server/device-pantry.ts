@@ -4,11 +4,10 @@ import { adminDb } from '@/lib/server/firebase-admin';
 import { exceedsPayloadBudget } from '@/lib/payload-budget';
 import { withoutEmails } from '@/lib/devices/without-emails';
 import { authorizeDeviceAction, DEVICE_REQUEST_MAX_BYTES, type DeviceAuthority } from '@/lib/server/device-gate';
-import { DeviceActionError } from '@/lib/server/device-errors';
-import { deviceOperationContext } from '@/lib/server/operation-context';
+import { DeviceActionError, asDeviceError } from '@/lib/server/device-errors';
+import { deviceOperationContext, deviceUndoContext } from '@/lib/server/operation-context';
 import type { DeviceCapability } from '@/lib/devices/action-policy';
 import {
-  PantryOperationError,
   restockPantryItemAs,
   undoPantryRestockAs,
   undoPantryTakeAs,
@@ -54,14 +53,7 @@ const authorize = (capability: DeviceCapability, input: DevicePantryRequest, opt
   ...(input.queued && typeof input.queued.createdAt === 'string' ? { queued: { createdAt: input.queued.createdAt, generation: input.queued.generation as number } } : {}),
 }, { clientAddress: options.clientAddress, clock: options.clock });
 
-const asDeviceError = (error: unknown): never => {
-  if (error instanceof PantryOperationError) throw new DeviceActionError('invalid_input');
-  throw error;
-};
-
 const levelOf = (authority: DeviceAuthority): 'face' | 'pin' => (authority.level === 'pin' ? 'pin' : 'face');
-
-const undoContext = (authority: DeviceAuthority) => ({ ...deviceOperationContext(authority), authority });
 
 const answer = <T,>(value: T): T => withoutEmails(JSON.parse(JSON.stringify(value)) as T);
 
@@ -79,7 +71,7 @@ export async function takePantryItemFromTablet(input: DevicePantryRequest & Scan
 export async function undoPantryTakeFromTablet(input: DevicePantryRequest, options: DevicePantryOptions = {}): Promise<PantryUndoResult> {
   sized(input);
   const authority = await authorize('pantry.useUp.undo', input, options);
-  return answer(await undoPantryTakeAs(adminDb, authority.householdId, undoContext(authority)).catch(asDeviceError));
+  return answer(await undoPantryTakeAs(adminDb, authority.householdId, deviceUndoContext(authority)).catch(asDeviceError));
 }
 
 /** `pantry.restock`: one more package (or a new one-item batch) of the scanned product, for the selected person. */
@@ -94,5 +86,5 @@ export async function restockPantryItemFromTablet(input: DevicePantryRequest & S
 export async function undoPantryRestockFromTablet(input: DevicePantryRequest, options: DevicePantryOptions = {}): Promise<PantryUndoResult> {
   sized(input);
   const authority = await authorize('pantry.restock.undo', input, options);
-  return answer(await undoPantryRestockAs(adminDb, authority.householdId, undoContext(authority)).catch(asDeviceError));
+  return answer(await undoPantryRestockAs(adminDb, authority.householdId, deviceUndoContext(authority)).catch(asDeviceError));
 }

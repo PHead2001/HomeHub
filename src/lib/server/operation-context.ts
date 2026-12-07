@@ -1,17 +1,25 @@
 import 'server-only';
 
-import type { DeviceAttribution, DeviceAuthority, DeviceTxHooks } from '@/lib/server/device-gate';
+import type { DocumentReference } from 'firebase-admin/firestore';
+import { assertActorRule, householdRefOf, type DeviceAttribution, type DeviceAuthority } from '@/lib/server/device-gate';
+import { assertUndoable, opRef } from '@/lib/server/device-ops';
+import { OperationError } from '@/lib/server/operation-errors';
+import type { OpLedgerEntry, OpReplay } from '@/lib/server/op-ledger';
 
-// Feature operations take an actor and run the device hooks (docs/modules/devices/
-// README.md, "Feature operations take an actor"; design section 9, S1). Every `…As`
-// operation follows the same order inside exactly one `db.runTransaction` it opens:
+// Feature operations take an actor and run the context's hooks (docs/modules/devices/
+// README.md, "Feature operations take an actor"; design section 9, S1; audit 3 EH-23). Every
+// `…As` operation follows the same order inside exactly one `db.runTransaction` it opens:
+//   0. `await ctx.authorize?.(tx)` (personal callers: the in-transaction re-check, HH-03);
 //   1. `const { replay } = await ctx.hooks?.precheck(tx) ?? {}`; if `replay`, return it
 //      (no further reads, no writes);
 //   2. its own reads, then its writes;
 //   3. last: `ctx.hooks?.finalize(tx, { targetPath, summary })`.
 // The actor's uid and name go into the module's actor fields; `ctx.actor.device`, when
 // present, is stored as `deviceAttribution` (read it after precheck: the level can
-// change there). Personal server actions pass `{ actor }` and no hooks: unchanged.
+// change there). The hooks are neutral: a wall tablet's come from the device action gate
+// (its op ledger, PIN session and activity log), a personal caller's from the personal op
+// ledger (src/lib/server/personal-ops.ts) when the operation is recorded by opId, and none at
+// all for personal operations that keep no ledger. An operation never knows which.
 
 export type OperationActor = {
   uid: string;
@@ -29,6 +37,35 @@ export type OperationActor = {
  */
 export type TxAuthorityCheck = (tx: FirebaseFirestore.Transaction) => Promise<void>;
 
+/** What the ledger says before an operation reads anything (see `OperationHooks.precheck`). */
+export type OperationPrecheck = {
+  /** The ledger already holds this opId as applied: return it and write nothing. */
+  replay?: OpReplay;
+  /** Undo operations: the original operation's ledger entry (null: not applied yet). */
+  original?: OpLedgerEntry | null;
+  /** Undo operations: what the ledger says to do. */
+  undo?: 'tombstone' | 'already' | 'applied';
+};
+
+export type OperationFinalizeOutcome = {
+  /** The record the operation created or changed (`households/h/...`). */
+  targetPath: string;
+  /** Returned to retries with the same opId; ids and counts, no PII beyond names on the record. */
+  summary: Record<string, unknown>;
+  /** The changed record's display name for an activity log (device PIN-level actions). */
+  targetName?: string | null;
+  /** Undo operations: `reversed` (entry becomes undone), `tombstone`, or `already` (no write). */
+  undo?: 'reversed' | 'tombstone' | 'already';
+};
+
+/** The surface's transaction hooks (the device gate's `DeviceTxHooks` has this shape). */
+export type OperationHooks = {
+  /** READS ONLY, first in the transaction: re-checks the caller and reads the ledger entry. */
+  precheck(tx: FirebaseFirestore.Transaction): Promise<OperationPrecheck>;
+  /** WRITES ONLY, called last: the ledger entry (and, on a tablet, the PIN-session slide and activity entry). */
+  finalize(tx: FirebaseFirestore.Transaction, outcome: OperationFinalizeOutcome): void;
+};
+
 export type OperationContext = {
   actor: OperationActor;
   /**
@@ -37,25 +74,72 @@ export type OperationContext = {
    * unset: their `hooks.precheck` re-reads the device, actor and PIN session instead.
    */
   authorize?: TxAuthorityCheck;
-  /** The client's idempotency key (device actions: the op ledger id). */
+  /** The client's idempotency key (the op ledger id). */
   opId?: string;
-  hooks?: DeviceTxHooks;
+  hooks?: OperationHooks;
   now: Date;
 };
 
 /**
- * A personal caller as an operation actor (no device, no hooks), with the in-transaction
- * authority re-check from their authorization (`authorizeMember(...).recheck`, HH-03).
+ * Who may reverse a recorded operation, supplied by the surface (audit 3 EH-23): the
+ * operation itself only compares records; these say whether this caller may undo it now.
+ */
+export type UndoAuthority = {
+  /** The original operation's ledger document (its create time is the original's commit time). */
+  ledgerRef: DocumentReference;
+  /** The actor rule (the original person only); throws when this caller is someone else. Runs before the no-op check. */
+  assertActor(original: OpLedgerEntry): void;
+  /** The credential and the window (with the queued-Undo allowance of R1); throws when it can no longer be undone. */
+  assertUndoable(original: OpLedgerEntry): void;
+};
+
+export type OperationUndoContext = OperationContext & { undo: UndoAuthority };
+
+export type UndoPlanAnswer = { status: 'already' } | { status: 'not_applied' };
+
+/**
+ * The ledger's verdict on an Undo, shared by every recorded operation: already undone;
+ * never applied (a tombstone now holds the opId, so the original is refused if it arrives
+ * later); applied: the original person (`assertActor`), a no-op answers `already` and
+ * touches nothing, then the credential and window (`assertUndoable`). Returns the original
+ * entry to reverse, or the answer.
+ */
+export const undoPlan = async (tx: FirebaseFirestore.Transaction, ctx: OperationUndoContext): Promise<UndoPlanAnswer | OpLedgerEntry> => {
+  await ctx.authorize?.(tx);
+  if (!ctx.hooks || !ctx.undo) throw new OperationError('invalid');
+  const plan = await ctx.hooks.precheck(tx);
+  if (plan.undo === 'already') return { status: 'already' };
+  if (plan.undo !== 'applied' || !plan.original) {
+    ctx.hooks.finalize(tx, { targetPath: '', summary: {}, undo: 'tombstone' });
+    return { status: 'not_applied' };
+  }
+  const original = plan.original;
+  ctx.undo.assertActor(original);
+  if (original.summary.noop === true) return { status: 'already' };
+  ctx.undo.assertUndoable(original);
+  return original;
+};
+
+export const isLedgerEntry = (value: UndoPlanAnswer | OpLedgerEntry): value is OpLedgerEntry => 'capability' in value;
+
+/**
+ * A personal caller as an operation actor (no device), with the in-transaction authority
+ * re-check from their authorization (`authorizeMember(...).recheck`, HH-03). `ledger`: the
+ * personal op ledger's hooks (and, for an Undo, its authority), for operations recorded by
+ * opId (`personalLedger` in src/lib/server/personal-ops.ts); without it no hooks run.
  */
 export const personalOperationContext = (
   caller: { uid: string; name: string; recheck: TxAuthorityCheck },
   now = new Date(),
   opId?: string,
-): OperationContext => ({
+  ledger?: { hooks: OperationHooks; undo?: UndoAuthority },
+): OperationContext & { undo?: UndoAuthority } => ({
   actor: { uid: caller.uid, name: caller.name },
   authorize: caller.recheck,
   now,
   ...(opId ? { opId } : {}),
+  ...(ledger ? { hooks: ledger.hooks } : {}),
+  ...(ledger?.undo ? { undo: ledger.undo } : {}),
 });
 
 /**
@@ -78,6 +162,30 @@ export const deviceOperationContext = (authority: DeviceAuthority): OperationCon
     // The time of the latest gate check (re-read by every transaction attempt's precheck).
     get now(): Date {
       return authority.now;
+    },
+  };
+};
+
+/**
+ * A device authority as an Undo context: the device op ledger's entry, the capability's
+ * actor rule (`assertActorRule`) and the device checks of `assertUndoable` (this tablet's
+ * credential generation, the original person, the window with R1's queued allowance), all
+ * read from the authority as the gate's precheck left it (getters, never a copy).
+ */
+export const deviceUndoContext = (authority: DeviceAuthority): OperationUndoContext => {
+  const base = deviceOperationContext(authority);
+  return {
+    get actor() { return base.actor; },
+    get now() { return base.now; },
+    opId: base.opId,
+    hooks: base.hooks,
+    undo: {
+      ledgerRef: opRef(householdRefOf(authority.householdId), authority.deviceId, authority.opId ?? ''),
+      assertActor: (original) => assertActorRule(authority, original.actorUid),
+      assertUndoable: (original) => assertUndoable(original, {
+        generation: authority.generation, actorUid: authority.actor!.uid, now: authority.now, actorRuleAllows: false,
+        queuedUndo: authority.queued, queuedUndoCreatedAt: authority.queuedCreatedAt,
+      }),
     },
   };
 };
