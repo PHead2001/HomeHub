@@ -251,6 +251,11 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
   // cardless Used up is sent: kept for that product only (`morePending`).
   const pendingMore = useRef<PendingMore>(null);
   const cardShown = useRef(false);
+  // The card's action is on its way (its input is already built): a deliberate repeat of the
+  // product now is another one, after this card (a new card), never a count this card loses.
+  const cardSending = useRef(false);
+  // Such a repeat opens a card, whatever the mode (in Used up it must not take out what was just put in).
+  const repeatCards = useRef(new Set<string>());
   const takeMore = (code: string) => {
     const count = pendingFor(pendingMore.current, code);
     pendingMore.current = null;
@@ -286,6 +291,7 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
   };
   const closeCard = () => {
     cardShown.current = false;
+    cardSending.current = false;
     repeat.current = cardClosed(repeat.current, Date.now());
     setCard(null);
     setCardBusy(false);
@@ -348,7 +354,8 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
     setAskAdd(null);
     const current = await loadedLibrary();
     const local = current ? localLibraryLookup(current, code) : null;
-    if (local && action === 'used') {
+    const asCard = repeatCards.current.delete(scanKey(code));
+    if (local && action === 'used' && !asCard) {
       await sendUsedUp(local, scan);
       // A deliberate repeat typed while it was sent is one more Used up each, never a card's quantity.
       for (let more = takeMore(scanKey(code)); more > 0; more = takeMore(scanKey(code))) {
@@ -392,7 +399,14 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
     if (decision === 'ignore') return;
     if (decision === 'more') {
       // Before its card is up (or during its cardless Used up) it is kept for that product.
-      if (cardShown.current) setCard((current) => (current ? { ...current, draft: oneMore(current.draft) } : current));
+      if (cardShown.current && cardSending.current) {
+        // Its card's action is being sent: this repeat is the next card's (one more on it if it waits already).
+        if (waitingCodes.current.some((entry) => scanKey(entry) === key)) pendingMore.current = morePending(pendingMore.current, key);
+        else {
+          waitingCodes.current.push(code);
+          repeatCards.current.add(key);
+        }
+      } else if (cardShown.current) setCard((current) => (current ? { ...current, draft: oneMore(current.draft) } : current));
       else pendingMore.current = morePending(pendingMore.current, key);
       return;
     }
@@ -430,11 +444,13 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
     if (!card) return;
     const { draft } = card;
     setCardBusy(true);
+    cardSending.current = true;
     rememberLastShelf(browserStorage(), draft.shelf);
     const input = putInput(draft, localDay(new Date(), timeZone));
     const outcome = await runAction({ capability: 'pantry.restock', label: input.name, intent: { card: true, ...cardPantryIntent(input) } });
     if (!outcome.ok && !outcome.queued) {
       // Not done (no one chosen, or refused): the card stays for another try or Skip.
+      cardSending.current = false;
       setCardBusy(false);
       return;
     }
@@ -451,6 +467,7 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
     if (!card) return;
     const { draft } = card;
     setCardBusy(true);
+    cardSending.current = true;
     const built = listInput(draft, list.id, listMatch(draft, candidates), choice);
     // A saved product's photo from an older source would be refused: the item goes without it (EH-23).
     const { imageUrl: _refused, ...withoutPhoto } = built;
@@ -458,6 +475,7 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
     const input = built.imageUrl && !photoUrlAcceptedOnCreate(householdId, built.imageUrl) ? withoutPhoto : built;
     const outcome = await runAction({ capability: 'shopping.add', label: `Add ${input.name}`, intent: cardListIntent(input) });
     if (!outcome.ok && !outcome.queued) {
+      cardSending.current = false;
       setCardBusy(false);
       return;
     }

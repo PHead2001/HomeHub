@@ -11,3 +11,10 @@ test('the tablet scan panel sends a typed repeat during a Used up as one more Us
   assert.match(source, /pendingMore\.current = null;\r?\n\s*repeat\.current = cardClosed/);
   assert.match(source, /else pendingMore\.current = morePending\(pendingMore\.current, key\);/);
 });
+
+test('the tablet scan panel queues a repeat typed while the card is being sent as the next card', () => {
+  const source = readFileSync('src/components/devices/tablet-shopping.tsx', 'utf8');
+  assert.match(source, /if \(cardShown\.current && cardSending\.current\) \{/);
+  assert.match(source, /repeatCards\.current\.add\(key\)/);
+  assert.match(source, /if \(local && action === 'used' && !asCard\) \{/);
+});

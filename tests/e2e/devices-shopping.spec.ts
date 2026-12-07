@@ -196,6 +196,41 @@ test('scan card: a saved product is one tap onto the list for the face chosen; t
   }
 });
 
+test('scan card: a repeat typed while the card\'s add is being sent opens the next card; it is never lost (SH3-22, BL3-1)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  await libraryDoc(TIN_ID).set({ name: 'E2E Tablet Tin', imageUrl: '', createdAt: new Date().toISOString(), createdByUid: OWNER_UID });
+  const slowActions = async (route: import('@playwright/test').Route) => {
+    if (route.request().method() === 'POST' && route.request().headers()['next-action']) await new Promise((resolve) => setTimeout(resolve, 2_000));
+    await route.continue();
+  };
+  try {
+    await forget(page);
+    await openKitchen(page);
+    const panel = await openScan(page, 'list');
+    await typeCode(page, TIN);
+    await expect(panel.getByTestId('scan-card-name')).toHaveValue('E2E Tablet Tin');
+    // The server is slow: the add is still on its way after the face is chosen, and the card is still up.
+    await page.route('**/*', slowActions);
+    await panel.getByTestId('scan-card-list').click();
+    await pick(page, OWNER_UID);
+    await expect(panel.getByTestId('scan-card')).toHaveCount(1);
+    await typeCode(page, TIN);
+    await expect.poll(async () => (await itemsNamed('e2e tablet tin')).map((doc) => doc.get('quantity')), { timeout: 15_000 }).toEqual([1]);
+    // The repeat is the next card, for the same product, once this one has closed.
+    await expect(panel.getByTestId('scan-card-name')).toHaveValue('E2E Tablet Tin');
+    await expect(panel.getByTestId('scan-card-quantity')).toHaveText('1');
+    await page.unroute('**/*', slowActions);
+    await panel.getByTestId('scan-card-list').click();
+    await expect.poll(async () => (await itemsNamed('e2e tablet tin')).map((doc) => doc.get('quantity')), { timeout: 15_000 }).toEqual([2]);
+    await closeScan(page);
+  } finally {
+    await page.unroute('**/*', slowActions);
+    await libraryDoc(TIN_ID).delete();
+    for (const doc of await itemsNamed('e2e tablet tin')) await doc.ref.delete();
+  }
+});
+
 test('scan card: an Open Food Facts find, put in the Fridge with Remember on; Undo takes back the stock and the product (SH3-22, BL3-3)', async ({}, testInfo) => {
   desktopOnly(testInfo);
   const page = tabletPage();
