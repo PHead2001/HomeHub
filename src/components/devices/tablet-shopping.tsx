@@ -44,7 +44,7 @@ import { normalizeGtin } from '@/lib/barcode/gtin';
 import { buildProductCard } from '@/lib/barcode/product-card';
 import { cardCorrection, cardDraft, highlightedAction, listInput, listMatch, oneMore, putInput, readLastShelf, rememberLastShelf, type ScanCardDraft } from '@/lib/barcode/scan-card';
 import { cardClosed, cardOpened, decideScan, NO_CARD, type RepeatState } from '@/lib/barcode/scan-repeat';
-import { cardProductFields } from '@/lib/barcode/library-writes';
+import { cardProductFields, photoUrlAcceptedOnCreate } from '@/lib/barcode/library-writes';
 import { storedNutrition } from '@/lib/barcode/nutrition';
 import { cardListIntent, cardPantryIntent, libraryCorrectionIntent } from '@/lib/scanner/card-intents';
 import { shoppingCandidates } from '@/lib/products/matching';
@@ -430,7 +430,11 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
     if (!card) return;
     const { draft } = card;
     setCardBusy(true);
-    const input = listInput(draft, list.id, listMatch(draft, candidates), choice);
+    const built = listInput(draft, list.id, listMatch(draft, candidates), choice);
+    // A saved product's photo from an older source would be refused: the item goes without it (EH-23).
+    const { imageUrl: _refused, ...withoutPhoto } = built;
+    void _refused;
+    const input = built.imageUrl && !photoUrlAcceptedOnCreate(householdId, built.imageUrl) ? withoutPhoto : built;
     const outcome = await runAction({ capability: 'shopping.add', label: `Add ${input.name}`, intent: cardListIntent(input) });
     if (!outcome.ok && !outcome.queued) {
       setCardBusy(false);

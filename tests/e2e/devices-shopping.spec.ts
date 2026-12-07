@@ -358,6 +358,8 @@ test('scan card: a similar item on the list is offered as +1, never merged blind
     await pick(page, OWNER_UID);
     await expect.poll(async () => (await item('e2e-tab-tin').get()).get('quantity'), { timeout: 15_000 }).toBe(2);
     expect((await itemsNamed('e2e tablet tin')).length).toBe(0);
+    // The card closes once the answer is back (the write can land first).
+    await expect(panel.getByTestId('scan-card')).toHaveCount(0, { timeout: 15_000 });
     await closeScan(page);
   } finally {
     await libraryDoc(TIN_ID).delete();
