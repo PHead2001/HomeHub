@@ -17,6 +17,10 @@ import { sweepExpiredLibraryPhotoUploads } from '../../functions/src/library-pho
 import { deleteDeviceUsers, personToken, seedHousehold, type Person } from './device-test-helpers';
 import { house, opId, pairTablet, type Tablet } from './device-actor-helpers';
 
+// The library half of a card action's answer (absent on the answers that save nothing).
+const lib = (result: object) =>
+  (result as { library?: { status: string; productId: string; photo?: string } }).library;
+
 // SH3-23: the scan card's optional product photo on the wall tablet. A registered device has no
 // Storage access: the photo's bytes go to a device action (`library.photo`, face level, the
 // person's shopping.edit, the Shopping section) that checks them by decoding, re-encodes them,
@@ -165,7 +169,7 @@ describe('the card action takes the upload in its own transaction', () => {
     const uploadId = await upload();
     const answer = await putWithPhoto(uploadId);
     assert.ok(answer.result.status === 'restocked');
-    assert.deepEqual(answer.result.library, { status: 'saved', productId: EAN, photo: 'saved' });
+    assert.deepEqual(lib(answer.result), { status: 'saved', productId: EAN, photo: 'saved' });
     const saved = (await product(EAN).get()).data()!;
     assert.equal(saved.imagePath, photoPath(uploadId));
     assert.ok(photoUrlAcceptedOnCreate(H, saved.imageUrl));
@@ -183,14 +187,14 @@ describe('the card action takes the upload in its own transaction', () => {
       ...request(), opId: opId(), listId: LIST, entries: [{ name: 'Cola', quantity: 1 }], barcode: UPC_ID, remember: { category: 'Drinks', photoUpload: uploadId },
     });
     assert.ok(answer.result.status === 'added');
-    assert.deepEqual(answer.result.library, { status: 'saved', productId: UPC_ID, photo: 'saved' });
+    assert.deepEqual(lib(answer.result), { status: 'saved', productId: UPC_ID, photo: 'saved' });
     assert.equal((await product(UPC_ID).get()).get('imagePath'), photoPath(uploadId));
     assert.equal((await ticket(uploadId).get()).exists, false);
   });
 
   test('a forged reference (no such upload) saves the product without a photo; another tablet\'s upload is refused and left alone', async () => {
     const forged = await putWithPhoto(randomUUID());
-    assert.deepEqual(forged.result.library, { status: 'saved', productId: EAN, photo: 'dropped' });
+    assert.deepEqual(lib(forged.result), { status: 'saved', productId: EAN, photo: 'dropped' });
     assert.equal((await product(EAN).get()).get('imageUrl'), '');
     assert.equal((await product(EAN).get()).get('imagePath'), undefined);
     await product(EAN).delete();
@@ -220,7 +224,7 @@ describe('the card action takes the upload in its own transaction', () => {
     assert.equal((await product(EAN).get()).exists, false);
     // An Open Food Facts photo (the card's lookup prefill) is still accepted.
     const off = await putInPantryFromTablet({ ...request(), opId: opId(), barcode: EAN, name: 'Oat Milk', remember: { imageUrl: 'https://images.openfoodfacts.org/images/products/1/front.jpg' } } as never);
-    assert.equal(off.result.library?.status, 'saved');
+    assert.equal(lib(off.result)?.status, 'saved');
   });
 
   test('a replay of the same opId answers the same and keeps the photo; an expired upload is left out and removed', async () => {
@@ -235,7 +239,7 @@ describe('the card action takes the upload in its own transaction', () => {
     const late = await upload();
     await ticket(late).update({ expiresAt: Timestamp.fromMillis(Date.now() - 1000) });
     const answer = await putInPantryFromTablet({ ...request(), opId: opId(), barcode: '0012345678905', name: 'Beans', remember: { photoUpload: late } } as never);
-    assert.deepEqual(answer.result.library, { status: 'saved', productId: '0012345678905', photo: 'dropped' });
+    assert.deepEqual(lib(answer.result), { status: 'saved', productId: '0012345678905', photo: 'dropped' });
     assert.equal((await product('0012345678905').get()).get('imageUrl'), '');
     assert.equal((await ticket(late).get()).exists, false, 'the expired upload is removed');
     assert.equal(await exists(photoPath(late)), false);
@@ -253,7 +257,7 @@ describe('an upload nobody takes is removed', () => {
     assert.deepEqual(await discardLibraryPhotoFromTablet({ ...request(), uploadId }), { status: 'gone' });
     // A discarded upload can no longer be taken: the product is saved without it.
     const answer = await putWithPhoto(uploadId);
-    assert.equal(answer.result.library?.photo, 'dropped');
+    assert.equal(lib(answer.result)?.photo, 'dropped');
   });
 
   test('an action that fails, or finds the product saved already, removes the upload', async () => {
@@ -265,7 +269,7 @@ describe('an upload nobody takes is removed', () => {
     await product(EAN).set({ name: 'Oat Milk', imageUrl: '', createdAt: new Date().toISOString(), createdByUid: owner.uid });
     const unused = await upload();
     const answer = await putWithPhoto(unused);
-    assert.deepEqual(answer.result.library, { status: 'exists', productId: EAN, photo: 'dropped' });
+    assert.deepEqual(lib(answer.result), { status: 'exists', productId: EAN, photo: 'dropped' });
     assert.equal((await product(EAN).get()).get('imageUrl'), '', 'a saved product is never changed');
     assert.equal((await ticket(unused).get()).exists, false);
     assert.equal(await exists(photoPath(unused)), false);
