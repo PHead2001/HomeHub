@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { parseAddEntries } from '../../src/lib/shopping/add-entries';
+
+// The entries of one shopping add as the server checks them (audit 3 EH-23; formerly the
+// tablet's `deviceAddEntries`): shared by a tablet's quick add and a personal scan.
+
+describe('the entries of an add (parseAddEntries, checked again by the server)', () => {
+  it('normalizes names as quick add does and adds up repeats', () => {
+    assert.deepEqual(parseAddEntries([{ name: '  milk ', quantity: 1 }, { name: 'Bread', quantity: 2 }, { name: 'MILK', quantity: 3 }]), [
+      { name: 'Milk', quantity: 4 }, { name: 'Bread', quantity: 2 },
+    ]);
+    assert.deepEqual(parseAddEntries([{ name: 'Tea', quantity: 999 }, { name: 'tea', quantity: 5 }]), [{ name: 'Tea', quantity: 999 }]);
+  });
+
+  it('refuses nothing, more than 20, an empty name, a quantity outside 1-999 or not whole', () => {
+    assert.equal(parseAddEntries([]), null);
+    assert.equal(parseAddEntries('milk'), null);
+    assert.equal(parseAddEntries(Array.from({ length: 21 }, (_, index) => ({ name: `n${index}`, quantity: 1 }))), null);
+    assert.equal(parseAddEntries([{ name: ' ', quantity: 1 }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 0 }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1000 }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1.5 }]), null);
+    assert.equal(parseAddEntries([{ name: 'x'.repeat(501), quantity: 1 }]), null);
+  });
+
+  it('keeps a package size (both or neither, within the rules) apart from the count', () => {
+    assert.deepEqual(parseAddEntries([{ name: 'Oat milk', quantity: 1, size: 1.75, sizeUnit: ' L ' }]), [{ name: 'Oat milk', quantity: 1, size: 1.75, sizeUnit: 'L' }]);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, size: 2 }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, sizeUnit: 'g' }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, size: 0, sizeUnit: 'g' }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, size: 100_001, sizeUnit: 'g' }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, size: 5, sizeUnit: 'x'.repeat(17) }]), null);
+  });
+
+  it('keeps an explicit merge choice per entry and never folds it into another', () => {
+    assert.deepEqual(parseAddEntries([
+      { name: 'Milk', quantity: 1 },
+      { name: 'milk', quantity: 1, mergeInto: 'milk-ab12' },
+      { name: 'MILK', quantity: 2, forceNew: true },
+      { name: 'Milk', quantity: 1 },
+    ]), [
+      { name: 'Milk', quantity: 2 },
+      { name: 'Milk', quantity: 1, mergeInto: 'milk-ab12' },
+      { name: 'MILK', quantity: 2, forceNew: true },
+    ]);
+  });
+
+  it('refuses a malformed choice, or both choices at once', () => {
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, mergeInto: '' }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, mergeInto: 'a/b' }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, mergeInto: '__x__' }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, mergeInto: 7 }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, forceNew: false }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, mergeInto: 'a', forceNew: true }]), null);
+  });
+});

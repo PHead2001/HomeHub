@@ -180,7 +180,7 @@ describe('a merged addition counts as the list\'s use (SH3-15)', () => {
   test('every merge writes mergedAt: the phone\'s transaction and the tablet\'s server merge', () => {
     const read = (path: string) => readFileSync(path, 'utf8');
     assert.match(read('src/lib/shopping/item-writes.ts'), /quantity: increment\(add\), mergedAt: serverTimestamp\(\)/);
-    assert.match(read('src/lib/server/shopping-item-operations.ts'), /\{ quantity: after, mergedAt: FieldValue\.serverTimestamp\(\) \}/);
+    assert.match(read('src/lib/server/shopping-item-operations.ts'), /\{ quantity: merged\.after, mergedAt: FieldValue\.serverTimestamp\(\) \}/);
     const rules = read('firestore.rules');
     assert.match(rules, /'editedByUid', 'editedAt', 'mergedAt'\]\)/);
     assert.match(rules, /\(!\('mergedAt' in keys\) \|\| shoppingMergedAtValid\(data\)\)/);

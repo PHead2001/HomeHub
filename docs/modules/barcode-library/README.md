@@ -40,6 +40,7 @@ This module owns camera/manual barcode capture, household product mappings, prod
 - `src/lib/barcode/library-view.ts` (pure: search by word, sort)
 - `src/lib/barcode/pantry-by-barcode.ts` (pure: a scanned product's pantry stock, used up, restock)
 - `src/lib/barcode/product-stock.ts` (personal-account writes for Add to list, Add to pantry, Used up and Restock through the pantry's and list's own write paths)
+- `src/lib/server/library-operations.ts` (`saveProductToLibraryAs`, the server library save shared by `saveProductToLibraryAction` in `src/app/shopping/scanner-actions.ts` and the tablet's `saveProductToLibraryFromTabletAction`; audit 3 EH-23)
 - `src/lib/barcode/library-writes.ts` (pure: create, edit, restore and photo-cleanup decisions, the `?add=` link)
 - `src/lib/images/downscale.ts` (the shared photo downscale)
 - Shared `BarcodeLibraryItem` type in `src/lib/types.ts`
@@ -67,6 +68,8 @@ The result's `source` tells the screens what happened (BL-9, `classifyOpenFoodFa
 Scanning into a shopping list adds ONE package (BL-1, audit 17.3): `scanToShoppingEntry` (`src/lib/shopping/scan.ts`) maps the lookup to quantity 1 and keeps the package size and unit separately as the item's `size`/`sizeUnit` (only when the size is above 0 and at most 100000 and the unit at most 16 characters), shown as a note on the row ("450 g"). A scan of a name already needed on the list merges and adds 1. The package size is never the count (the e2e fixtures 128 fl oz and 450 g used to become x128 and x450).
 
 Simple supported quantities (`g`, `kg`, `oz`, `lbs`, `ml`, `L`, `fl oz`, and unambiguous count units) prefill the pantry unit and, for weights and volumes, the size of one package (one package), or for count units the package count. Compound text uses normalized quantity/unit only when both are supported. Serving sizes, unknown measurements, and ambiguous values are not converted; the product name can still prefill and all values remain editable.
+
+**Server library save (audit 3 EH-23).** `saveProductToLibraryAs` (`src/lib/server/library-operations.ts`) saves a product in one transaction, create-only under the normalised barcode (`normalizeGtin`): a product already saved under that barcode answers `exists` and is never overwritten. It checks the name (`productName`), a photo URL (only one HomeHub stores, `photoUrlAcceptedOnCreate`), at most 20 allergens and a Nutri-Score `a` to `e`, and stores the actor as `createdByUid`; no device field is stored. Callers: the personal `saveProductToLibraryAction` (`authorizeMember` with `shopping.edit`, the in-transaction re-check, an opId in the personal op ledger, so a replay answers the first result) and the tablet's `saveProductToLibraryFromTabletAction` (`library.save`, PIN level; no tablet screen calls it yet). The library page's own add, edit, photo and delete still write through the client SDK under the library rules, which are unchanged. The scan count (`countLibraryScan`) stays a best-effort client write: the rules allow only that one narrow increment, it is queued offline with the scan, and no answer waits on it. Event contract (planned transactional outbox; nothing is stored yet): a save that created the product would emit `library.product_saved` `{ householdId, opId, actorUid, device?, productId, name }`; `exists` emits nothing.
 
 ## Data Model and Persistence
 

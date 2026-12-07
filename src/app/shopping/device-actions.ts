@@ -6,6 +6,7 @@ import {
   tickShoppingItemFromTablet,
   undoShoppingAddFromTablet,
   undoShoppingTickFromTablet,
+  saveProductToLibraryFromTablet,
 } from '@/lib/server/device-shopping';
 import {
   restockPantryItemFromTablet,
@@ -80,4 +81,11 @@ export async function restockPantryItemFromTabletAction(input: Request & { barco
 
 export async function undoPantryRestockFromTabletAction(input: Request) {
   return run('Tablet pantry restock Undo', (address) => undoPantryRestockFromTablet(input, { clientAddress: address }));
+}
+
+// Saving a scanned product to the household library (audit 3 EH-23), PIN level; no tablet
+// screen calls it yet. Logic: src/lib/server/library-operations.ts.
+
+export async function saveProductToLibraryFromTabletAction(input: Request & { barcode: string; name: string; imageUrl?: string; allergens?: string[]; nutriScore?: string }) {
+  return run('Tablet library save', (address) => saveProductToLibraryFromTablet(input, { clientAddress: address }));
 }
