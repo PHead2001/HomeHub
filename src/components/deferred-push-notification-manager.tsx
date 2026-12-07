@@ -11,6 +11,7 @@
  *   download Firestore and start App Check for signed-out visitors;
  * - `AssignmentNoticeOutbox` (chore notices waiting from an earlier page, HH-06) once a
  *   member is signed in, for the same reason;
+ * - `ScannerOutbox` (scanner writes waiting on this device, EH-23) once a member is signed in;
  * - the toast viewport (`Toaster`). Toasts raised earlier are kept in the toast
  *   store and appear as soon as it mounts.
  */
@@ -26,6 +27,8 @@ const PushForegroundListener = dynamic(() => import('./push-foreground-listener'
 const Toaster = dynamic(() => import('./ui/toaster').then((mod) => mod.Toaster), { ssr: false });
 // HH-06: "New chore assigned" requests kept across a reload (a chore saved offline).
 const AssignmentNoticeOutbox = dynamic(() => import('./chores/assignment-notice-outbox').then((mod) => mod.AssignmentNoticeOutbox), { ssr: false });
+// EH-23: scanner writes waiting on this device (a scan made offline, or one without an answer).
+const ScannerOutbox = dynamic(() => import('./shopping/scanner-outbox').then((mod) => mod.ScannerOutbox), { ssr: false });
 
 type IdleWindow = Window & { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number; cancelIdleCallback?: (id: number) => void };
 
@@ -62,6 +65,7 @@ export function DeferredPushNotificationManager() {
       {currentUser ? <PushForegroundListener /> : null}
       {currentUser ? <UpdatedMoment /> : null}
       {currentUser ? <AssignmentNoticeOutbox /> : null}
+      {currentUser ? <ScannerOutbox /> : null}
     </>
   );
 }

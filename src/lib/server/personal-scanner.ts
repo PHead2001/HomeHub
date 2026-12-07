@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { adminDb } from '@/lib/server/firebase-admin';
+import { serverNow } from '@/lib/server/clock';
 import { exceedsPayloadBudget } from '@/lib/payload-budget';
 import { authorizeMember, type IdTokenVerifier } from '@/lib/server/auth';
 import { personalOperationContext, type OperationContext, type OperationUndoContext } from '@/lib/server/operation-context';
@@ -49,7 +50,7 @@ export type PersonalScanRequest = {
   queued?: { createdAt?: unknown } | null;
 };
 
-/** `clock`: the server clock (the real time unless a test injects one). */
+/** `clock`: the server clock (`serverNow`: the real time, or the pinned test instant against the emulator, EH-15). */
 export type PersonalScanOptions = { clock?: () => Date; verify?: IdTokenVerifier };
 
 /** The request names another account than the one signed in: never applied. */
@@ -68,7 +69,7 @@ const authorize = async (capability: DeviceCapability, input: PersonalScanReques
   const opId = input.opId.toLowerCase();
   const member = await authorizeMember({ idToken: input.idToken, householdId: input.householdId }, 'shopping.edit', { verify: options.verify });
   if (input.uid !== member.uid) throw new PersonalScanError('wrong_account');
-  const now = (options.clock ?? (() => new Date()))();
+  const now = (options.clock ?? (() => serverNow()))();
   let queuedCreatedAt: string | null = null;
   if (input.queued !== undefined && input.queued !== null) {
     if (typeof input.queued !== 'object' || typeof input.queued.createdAt !== 'string') throw new OperationError('invalid');

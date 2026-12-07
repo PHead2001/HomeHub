@@ -5,13 +5,19 @@ import { BookmarkPlus, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ToastAction } from '@/components/ui/toast';
 import { useToast } from '@/hooks/use-toast';
-import { saveOfferToLibrary } from '@/lib/barcode/library-save';
+import { runScannerIntent } from '@/lib/scanner/scanner-client';
+import { scannerRefusalCopy } from '@/lib/scanner/copy';
 import type { LibraryOffer } from '@/lib/barcode/library-fill';
 
 /**
  * "Save to library" after an Open Food Facts find (BL-19): inline in a modal
  * dialog that stays open (a toast's action would sit behind the modal), or as a
  * toast once no modal is in the way. Offered to members with `shopping.edit`.
+ *
+ * The save is the server's create-only library save (`saveProductToLibraryAction`, audit 3
+ * EH-23) through the personal scanner queue: stored on this device first, so an offline save
+ * is sent when the connection is back (with the same opId), and a product someone saved
+ * meanwhile is never replaced.
  */
 export function useLibrarySaveOffer(householdId: string | null, uid: string | null) {
   const { toast, toastError } = useToast();
@@ -22,10 +28,26 @@ export function useLibrarySaveOffer(householdId: string | null, uid: string | nu
     if (!householdId || !uid) return;
     setSaving(true);
     try {
-      const outcome = await saveOfferToLibrary(householdId, uid, target);
-      toast(outcome === 'saved'
-        ? { title: 'Saved to your library', description: `${target.name} will fill in at once next time.` }
-        : { title: 'Already in your library', description: 'Someone saved this barcode meanwhile.' });
+      const answer = await runScannerIntent<{ status: 'saved' | 'exists' }>({
+        session: { uid, householdId },
+        capability: 'library.save',
+        intent: {
+          barcode: target.barcode,
+          name: target.name,
+          ...(target.imageUrl ? { imageUrl: target.imageUrl } : {}),
+          ...(target.allergens?.length ? { allergens: target.allergens } : {}),
+          ...(target.nutriScore ? { nutriScore: target.nutriScore } : {}),
+        },
+      });
+      if (answer.state === 'refused') {
+        toast({ variant: 'destructive', title: 'Could not save to the library', description: scannerRefusalCopy(answer.code) });
+        return;
+      }
+      toast(answer.state === 'queued'
+        ? { title: 'Saved on this device', description: `${target.name} reaches your library when the connection is back.` }
+        : answer.data.status === 'saved'
+          ? { title: 'Saved to your library', description: `${target.name} will fill in at once next time.` }
+          : { title: 'Already in your library', description: 'Someone saved this barcode meanwhile.' });
       setOffer((current) => (current?.barcode === target.barcode ? null : current));
     } catch (error) {
       toastError(error, 'Could not save to the library');

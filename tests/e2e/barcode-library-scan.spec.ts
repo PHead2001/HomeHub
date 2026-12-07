@@ -308,17 +308,26 @@ test.describe('barcode library: save from a scan and scan to tick', () => {
       await expect.poll(async () => (await library.doc(JUICE).get()).data(), { timeout: 10_000 })
         .toMatchObject({ name: 'E2E Family Juice', imageUrl: '', createdByUid: ownerUid });
 
-      // The lookup server action can no longer be reached: the saved product still fills in.
-      await page.route((url) => url.pathname === '/shopping', async (route) => {
+      // No server action can be reached (the lookup, and the scan's add itself): the saved
+      // product still fills in, and its addition waits on this device (EH-23) until the
+      // server can be reached, then reaches the list once.
+      const shoppingPage = (url: URL) => url.pathname === '/shopping';
+      await page.route(shoppingPage, async (route) => {
         if (route.request().method() === 'POST') await route.abort('failed');
         else await route.continue();
       });
       await scanIntoAddItem(page, JUICE);
-      await expect.poll(async () => (await listRef.collection('items').where('name', '==', 'E2E Family Juice').get()).docs
-        .map((document) => document.data().quantity), { timeout: 15_000 }).toEqual([2]);
+      await expect(page.getByTestId('waiting-scans')).toContainText('E2E Family Juice', { timeout: 15_000 });
       // BL-23: that scan found the saved product, so it counts.
       await expect.poll(async () => (await library.doc(JUICE).get()).data()?.scanCount, { timeout: 10_000 }).toBe(1);
-      await page.unroute((url) => url.pathname === '/shopping');
+      await page.unroute(shoppingPage);
+      // Later (the pinned clock moves past the retry's backoff), the page is opened again with the
+      // server reachable: the waiting addition is sent with its opId and applies once.
+      await page.clock.setFixedTime(new Date(fixedNow.getTime() + 10 * 60_000));
+      await page.goto(`/shopping?list=${LIST_ID}`);
+      await expect.poll(async () => (await listRef.collection('items').where('name', '==', 'E2E Family Juice').get()).docs
+        .map((document) => document.data().quantity), { timeout: 20_000 }).toEqual([2]);
+      await expect(page.getByTestId('waiting-scans')).toHaveCount(0);
       await open(page, '/library', 'Barcode Library');
       await expect(page.getByRole('article', { name: 'E2E Family Juice' }).getByText('Scanned once')).toBeVisible();
     } finally {

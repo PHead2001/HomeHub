@@ -14,6 +14,8 @@
 import type { AddEntry, EntryOutcome } from './add-items';
 import { dialogAfterSave, isPendingState, pendingSaveStatus, type DialogDraft } from './save-status';
 import type { ScanEntry } from './scan';
+import { scannerRefusalCopy } from '@/lib/scanner/copy';
+import type { PersonalScanRefusal } from '@/lib/scanner/refusals';
 
 export type ScanAddDeps<L> = {
   /** The shared save path (`addEntries` → `addItemsToList`). */
@@ -130,4 +132,57 @@ export async function withScanGuard<T>(
 /** Why a second scan of a product still being added was not added again. */
 export function duplicateScanCopy(status: string | null): string {
   return `${status ?? 'This product is still being added.'} Scan it again once it is confirmed to add another.`;
+}
+
+/** The server's answer to a scanner add (`addScannedItemsAction`), structurally. */
+export type ScannerAddAnswer =
+  | { status: 'added'; listId: string; items: Array<{ itemId: string; name: string; created: boolean; category?: string; pendingCategory?: true }> }
+  | { status: 'gone'; listId: string }
+  | { status: 'target_changed'; listId: string; itemIds: string[] };
+
+/** A refused or not-applied scanner add, as an error the save path's `fail` reports. */
+export class ScannerAddError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ScannerAddError';
+  }
+}
+
+/**
+ * A scanner add's answer as the save path's outcomes (one per entry, audit 3 EH-23):
+ * `saved` once the server applied it (created, or merged into a needed item of the same
+ * name), `stored-locally` while it waits in the personal queue on this device ("Saved, will
+ * sync"), `failed` when the server refused it or the list was removed meanwhile.
+ */
+export function scannedAddOutcomes(
+  entries: readonly AddEntry[],
+  answer: { state: 'saved'; data: ScannerAddAnswer } | { state: 'queued' } | { state: 'refused'; code: PersonalScanRefusal },
+  hooks: { onSaved?: (items: Extract<ScannerAddAnswer, { status: 'added' }>['items']) => void } = {},
+): EntryOutcome[] {
+  const failed = (error: Error): EntryOutcome[] => entries.map((entry) => ({
+    entry, name: entry.name, merged: false, state: 'failed', category: 'Other', error, settled: Promise.resolve('failed'),
+  }));
+  if (answer.state === 'refused') return failed(new ScannerAddError(scannerRefusalCopy(answer.code)));
+  if (answer.state === 'queued') {
+    return entries.map((entry) => ({
+      entry, name: entry.name, merged: false, state: 'stored-locally', category: 'Other', settled: Promise.resolve('saved'),
+    }));
+  }
+  const data = answer.data;
+  if (data.status === 'gone') return failed(new ScannerAddError('That list was removed meanwhile, so nothing was added.'));
+  if (data.status === 'target_changed') return failed(new ScannerAddError('The item changed meanwhile, so nothing was added.'));
+  hooks.onSaved?.(data.items);
+  return entries.map((entry, index) => {
+    const item = data.items[index] ?? data.items[0];
+    return {
+      entry,
+      name: item?.name ?? entry.name,
+      merged: item ? !item.created : false,
+      itemId: item?.itemId,
+      state: 'saved',
+      category: item?.category ?? 'Other',
+      settled: Promise.resolve('saved'),
+      saveTarget: Promise.resolve(item ? { itemId: item.itemId, merged: !item.created } : null),
+    };
+  });
 }

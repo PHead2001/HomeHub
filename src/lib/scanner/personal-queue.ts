@@ -1,0 +1,320 @@
+// A person's durable scanner queue (docs/modules/shopping/README.md, "Personal offline
+// queue"; audit 3 EH-23). The personal counterpart of a wall tablet's face-action queue
+// (src/lib/devices/offline-queue.ts), with the same rules:
+//
+// - Every scanner write (a shopping add, a pantry Used up or Restock, a library save, and
+//   their Undo) is written to IndexedDB (`homehub-personal`, store `queue`) before it is
+//   sent, so a scan made offline, or one whose answer never came, survives a reload. Its
+//   intent is immutable: the account, household, operation and payload never change; only
+//   the send fields (attempts, state, last error, next attempt) do.
+// - Each entry is bound to the account (uid) and household it was made under. Sync sends
+//   only the entries of the session signed in now; another account's or household's entries
+//   are never sent (the server refuses them too: `wrong_account`, membership), and they are
+//   removed when this device forgets that household (sign-out, leaving, switching; SL-3).
+// - Sync runs under the Web Lock `homehub-personal-queue`, oldest first, through the same
+//   server action a live scan uses, with the entry's opId (a resend reuses it, so the server
+//   replays instead of applying twice) and, once the entry has waited, `queued: { createdAt }`.
+//   The server re-authorizes every send. Each entry is marked in flight durably before it is
+//   sent, so a crash mid-send leaves it uncertain and it is resent with the same opId.
+// - An entry is removed locally only while it has never been sent; anything that may have
+//   reached the server is reversed by an Undo intent for its opId.
+
+import type { PersonalScanRefusal } from './refusals';
+
+export type ScannerCapability =
+  | 'shopping.add'
+  | 'shopping.add.undo'
+  | 'pantry.useUp'
+  | 'pantry.useUp.undo'
+  | 'pantry.restock'
+  | 'pantry.restock.undo'
+  | 'library.save';
+
+const CAPABILITIES: ReadonlySet<string> = new Set<ScannerCapability>([
+  'shopping.add', 'shopping.add.undo', 'pantry.useUp', 'pantry.useUp.undo', 'pantry.restock', 'pantry.restock.undo', 'library.save',
+]);
+
+/** The Undo of each undoable scanner operation. */
+export const SCANNER_UNDO_OF: Readonly<Partial<Record<ScannerCapability, ScannerCapability>>> = {
+  'shopping.add': 'shopping.add.undo',
+  'pantry.useUp': 'pantry.useUp.undo',
+  'pantry.restock': 'pantry.restock.undo',
+};
+
+export type QueueSendState = 'pending' | 'inflight' | 'uncertain';
+
+export type QueuedScannerIntent = {
+  /** The record key: the operation's opId, or `undo:<opId>` for its Undo. */
+  readonly opId: string;
+  /** The opId the server is sent (an Undo names the operation it reverses). */
+  readonly serverOpId: string;
+  readonly kind: 'action' | 'undo';
+  /** The account and household the intent was made under. */
+  readonly uid: string;
+  readonly householdId: string;
+  readonly capability: ScannerCapability;
+  /** Operation-specific payload, validated by the server. */
+  readonly intent: Readonly<Record<string, unknown>>;
+  /** Device clock, ISO. */
+  readonly createdAt: string;
+  attempts: number;
+  sendState: QueueSendState;
+  lastError: PersonalScanRefusal | null;
+  nextAttemptAt: number | null;
+};
+
+export const SEND_FIELDS = ['attempts', 'sendState', 'lastError', 'nextAttemptAt'] as const;
+type SendFields = Pick<QueuedScannerIntent, typeof SEND_FIELDS[number]>;
+
+export const RETRY_BASE_MS = 5_000;
+export const RETRY_CAP_MS = 5 * 60_000;
+/**
+ * A first send this soon after the scan is a live send (no `queued`); anything later, or any
+ * resend, is a queued replay (the server then checks its age and stores its creation time,
+ * which gives a queued Undo of it R1's longer window).
+ */
+export const LIVE_SEND_MS = 10_000;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Backoff after a transient failure: 5 s doubling to 5 min. */
+export const retryDelay = (attempts: number): number => Math.min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** Math.max(0, attempts - 1));
+
+const deepFreeze = <T,>(value: T): T => {
+  if (value && typeof value === 'object') {
+    Object.values(value as Record<string, unknown>).forEach(deepFreeze);
+    Object.freeze(value);
+  }
+  return value;
+};
+
+export const undoKey = (opId: string): string => `undo:${opId.toLowerCase()}`;
+
+export type NewScannerIntent = {
+  /** The operation's opId (a UUID taken once per scan); an Undo names the operation's. */
+  opId: string;
+  kind: 'action' | 'undo';
+  uid: string;
+  householdId: string;
+  capability: ScannerCapability;
+  intent?: Record<string, unknown>;
+};
+
+/** A new entry with a frozen copy of its intent. Throws on a malformed entry (a programming error). */
+export function createScannerIntent(input: NewScannerIntent, now: Date): QueuedScannerIntent {
+  if (!UUID.test(input.opId)) throw new Error('A scanner intent needs a UUID opId.');
+  if (!CAPABILITIES.has(input.capability)) throw new Error('Unknown scanner operation.');
+  if ((input.kind === 'undo') !== input.capability.endsWith('.undo')) throw new Error('An Undo intent names an Undo operation.');
+  if (!input.uid || !input.householdId) throw new Error('A scanner intent names its account and household.');
+  const serverOpId = input.opId.toLowerCase();
+  return {
+    opId: input.kind === 'undo' ? undoKey(serverOpId) : serverOpId,
+    serverOpId,
+    kind: input.kind,
+    uid: input.uid,
+    householdId: input.householdId,
+    capability: input.capability,
+    intent: deepFreeze(structuredClone(input.intent ?? {})),
+    createdAt: now.toISOString(),
+    attempts: 0,
+    sendState: 'pending',
+    lastError: null,
+    nextAttemptAt: null,
+  };
+}
+
+/** The entry with new send fields; every other field is kept exactly (immutable intent). */
+export function withSendFields(entry: QueuedScannerIntent, patch: Partial<SendFields>): QueuedScannerIntent {
+  const next: QueuedScannerIntent = { ...entry };
+  for (const key of SEND_FIELDS) {
+    if (key in patch) (next as Record<string, unknown>)[key] = patch[key];
+  }
+  return next;
+}
+
+/** The person signed in now: the account and the household shown. */
+export type ScannerSession = { uid: string; householdId: string };
+
+/** An entry is sent only under the account and household it was made under. */
+export const belongsToSession = (entry: Pick<QueuedScannerIntent, 'uid' | 'householdId'>, session: ScannerSession): boolean =>
+  entry.uid === session.uid && entry.householdId === session.householdId;
+
+/** Never sent: it can be dropped locally without the server ever knowing it. */
+export const neverSent = (entry: QueuedScannerIntent): boolean => entry.attempts === 0 && entry.sendState === 'pending';
+
+export const syncOrder = (entries: readonly QueuedScannerIntent[]): QueuedScannerIntent[] =>
+  [...entries].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || (a.kind === b.kind ? a.opId.localeCompare(b.opId) : a.kind === 'action' ? -1 : 1));
+
+/** Whether this send is a queued replay (it waited, or it is a resend). */
+export const sendsAsQueued = (entry: QueuedScannerIntent, nowMs: number): boolean =>
+  entry.attempts > 1 || nowMs - Date.parse(entry.createdAt) > LIVE_SEND_MS;
+
+export type SendResult = { ok: true; data: unknown } | { ok: false; code: PersonalScanRefusal };
+export type ScannerSender = (entry: QueuedScannerIntent, options: { queued: boolean }) => Promise<SendResult>;
+
+/**
+ * `delete`: answered (an applied operation, its idempotent replay, `already_undone`);
+ * `halt`: the sign-in is no longer accepted, so nothing more is sent now and the entry
+ * waits (a fresh sign-in of the same account sends it; signing out removes it);
+ * `drop`: refused for good (permission, staleness, a conflict, a changed item), one notice;
+ * `retry`: no answer, an outage or an unexpected failure, resent later with the same opId.
+ */
+export type SyncOutcome = 'delete' | 'halt' | 'drop' | 'retry';
+
+const TRANSIENT: ReadonlySet<PersonalScanRefusal> = new Set(['unavailable', 'failed']);
+
+export function classifySyncResult(result: SendResult): SyncOutcome {
+  if (result.ok) return 'delete';
+  if (result.code === 'already_undone') return 'delete';
+  if (result.code === 'unauthenticated') return 'halt';
+  if (TRANSIENT.has(result.code)) return 'retry';
+  return 'drop';
+}
+
+// ---------------------------------------------------------------------------
+// Store operations (each under the queue lock)
+// ---------------------------------------------------------------------------
+
+export type ScannerStore = {
+  all(): Promise<QueuedScannerIntent[]>;
+  get(opId: string): Promise<QueuedScannerIntent | undefined>;
+  put(value: QueuedScannerIntent): Promise<void>;
+  delete(opId: string): Promise<void>;
+};
+
+type Lock = <R>(work: () => Promise<R>) => Promise<R>;
+
+/** Writes a new entry durably. Resolves only once stored (the UI may then say "will sync"). */
+export async function enqueueIntent(store: ScannerStore, entry: QueuedScannerIntent, lock: Lock): Promise<void> {
+  await lock(async () => {
+    if (await store.get(entry.opId)) throw new Error('That change is already queued.');
+    await store.put(entry);
+  });
+}
+
+/** Removes an entry only while it has never been sent. Returns whether it was removed. */
+export async function removeIfNeverSent(store: ScannerStore, opId: string, lock: Lock): Promise<boolean> {
+  return lock(async () => {
+    const entry = await store.get(opId.toLowerCase());
+    if (!entry || !neverSent(entry)) return false;
+    await store.delete(entry.opId);
+    return true;
+  });
+}
+
+/** Removes every entry of `householdId` (null: of every household), sent or not (SL-3). */
+export async function forgetIntents(store: ScannerStore, householdId: string | null, lock: Lock): Promise<number> {
+  return lock(async () => {
+    const entries = await store.all();
+    const gone = entries.filter((entry) => householdId === null || entry.householdId === householdId);
+    for (const entry of gone) await store.delete(entry.opId);
+    return gone.length;
+  });
+}
+
+export type SyncReport = {
+  sent: number;
+  /** Each sent entry's outcome and answer, by record key. */
+  results: Map<string, { entry: QueuedScannerIntent; outcome: SyncOutcome; result: SendResult }>;
+  dropped: Array<{ entry: QueuedScannerIntent; code: PersonalScanRefusal }>;
+  /** The sign-in was refused: sync stopped. */
+  halted: boolean;
+  /** Entries of this session still waiting (backoff, an outage, or after a halt). */
+  waiting: number;
+  /** Entries of another account or household, left unsent. */
+  otherSession: number;
+};
+
+/**
+ * Sends this session's entries oldest first. Each is marked in flight (attempts + 1)
+ * durably before it is sent; its resend reuses the same opId. Stops at the first entry
+ * still in backoff or failing transiently, so later entries never overtake it. Entries of
+ * another account or household are never sent and never touched here.
+ */
+export async function syncScannerQueue(deps: {
+  store: ScannerStore;
+  send: ScannerSender;
+  session: ScannerSession;
+  now: () => number;
+  lock: Lock;
+}): Promise<SyncReport> {
+  return deps.lock(async () => {
+    const report: SyncReport = { sent: 0, results: new Map(), dropped: [], halted: false, waiting: 0, otherSession: 0 };
+    const entries = syncOrder(await deps.store.all());
+    let stopped = false;
+    for (const stored of entries) {
+      if (!belongsToSession(stored, deps.session)) {
+        report.otherSession += 1;
+        continue;
+      }
+      // A backoff further ahead than the longest one is a clock that went back: due now.
+      const waitLeft = stored.nextAttemptAt === null ? 0 : stored.nextAttemptAt - deps.now();
+      if (stopped || (waitLeft > 0 && waitLeft <= RETRY_CAP_MS)) {
+        stopped = true;
+        report.waiting += 1;
+        continue;
+      }
+      const inflight = withSendFields(stored, { attempts: stored.attempts + 1, sendState: 'inflight' });
+      await deps.store.put(inflight);
+      let result: SendResult;
+      try {
+        result = await deps.send(inflight, { queued: sendsAsQueued(inflight, deps.now()) });
+      } catch {
+        // No answer: it may or may not have reached the server.
+        result = { ok: false, code: 'failed' };
+      }
+      report.sent += 1;
+      const outcome = classifySyncResult(result);
+      report.results.set(inflight.opId, { entry: inflight, outcome, result });
+      if (outcome === 'delete') {
+        await deps.store.delete(inflight.opId);
+      } else if (outcome === 'drop') {
+        await deps.store.delete(inflight.opId);
+        report.dropped.push({ entry: inflight, code: (result as { code: PersonalScanRefusal }).code });
+      } else {
+        await deps.store.put(withSendFields(inflight, {
+          sendState: 'uncertain',
+          lastError: (result as { code: PersonalScanRefusal }).code,
+          nextAttemptAt: outcome === 'halt' ? null : deps.now() + retryDelay(inflight.attempts),
+        }));
+        stopped = true;
+        report.halted = report.halted || outcome === 'halt';
+        report.waiting += 1;
+      }
+    }
+    return report;
+  });
+}
+
+const ACTION_WORDS: Record<ScannerCapability, string> = {
+  'shopping.add': 'an addition to the shopping list',
+  'shopping.add.undo': 'an Undo of a shopping addition',
+  'pantry.useUp': 'a Used up',
+  'pantry.useUp.undo': 'an Undo of a Used up',
+  'pantry.restock': 'a Restock',
+  'pantry.restock.undo': 'an Undo of a Restock',
+  'library.save': 'a library save',
+};
+
+/** The one plain notice for scanner changes refused when they synced. */
+export function scannerDropNotice(dropped: ReadonlyArray<{ entry: QueuedScannerIntent; code: PersonalScanRefusal }>): string | null {
+  if (dropped.length === 0) return null;
+  const first = dropped[0];
+  const what = dropped.length === 1 ? ACTION_WORDS[first.entry.capability] : `${dropped.length} scanner changes`;
+  const reason = (() => {
+    switch (first.code) {
+      case 'forbidden':
+        return 'you no longer have shopping access in this household.';
+      case 'stale_intent':
+        return 'it waited too long to sync.';
+      case 'undo_expired':
+        return 'it was too late to undo.';
+      case 'changed_since':
+      case 'not_undoable':
+        return 'it changed since, so it was not undone.';
+      default:
+        return 'HomeHub refused it.';
+    }
+  })();
+  return `${what[0].toUpperCase()}${what.slice(1)} from this device couldn't be saved: ${reason}`;
+}

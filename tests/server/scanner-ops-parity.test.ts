@@ -497,6 +497,7 @@ describe('personal path only', () => {
     const other = await addShoppingItemsForMember({ ...personalRequest(sam, opId()), listId: LIST, entries: [{ name: 'Cheddar', quantity: 1 }], selectedCategory: 'Beverages' }, personalOptions());
     assert.ok(other.status === 'added');
     assert.equal((await item(other.items[0].itemId).get()).get('categorySource'), 'local');
+    assert.equal('pendingCategory' in other.items[0], false);
   });
 
   test('categorize later: an unknown name is pending; once a late category lands, its Undo is refused (changed_since)', async () => {
@@ -505,6 +506,7 @@ describe('personal path only', () => {
     assert.ok(result.status === 'added');
     const ref = item(result.items[0].itemId);
     assert.equal((await ref.get()).get('categorySource'), 'pending');
+    assert.equal(result.items[0].created && result.items[0].pendingCategory, true);
     await ref.update({ category: 'Condiments', categorySource: 'ai' });
     await assert.rejects(undoShoppingAddForMember(personalRequest(sam, op), personalOptions({ when: later(2000) })),
       (error: unknown) => error instanceof OperationError && error.code === 'changed_since');

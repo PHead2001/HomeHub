@@ -1,0 +1,329 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { memoryStore, withNamedLock } from '../../src/lib/devices/device-store';
+import {
+  LIVE_SEND_MS,
+  belongsToSession,
+  classifySyncResult,
+  createScannerIntent,
+  enqueueIntent,
+  forgetIntents,
+  neverSent,
+  removeIfNeverSent,
+  retryDelay,
+  scannerDropNotice,
+  sendsAsQueued,
+  syncOrder,
+  syncScannerQueue,
+  undoKey,
+  withSendFields,
+  type QueuedScannerIntent,
+  type ScannerSender,
+  type SendResult,
+} from '../../src/lib/scanner/personal-queue';
+import { lateAnswerNotice } from '../../src/lib/scanner/late-notices';
+import { waitingScanNames } from '../../src/lib/scanner/waiting';
+import { scannerRefusalCopy, scannerUndoCopy } from '../../src/lib/scanner/copy';
+import { ScannerAddError, scannedAddOutcomes } from '../../src/lib/shopping/scan-add';
+import { addAnswerCopy, restockAnswerLine, usedUpAnswerLine } from '../../src/lib/barcode/station';
+
+const SAM = { uid: 'sam', householdId: 'h1' };
+const ALEX = { uid: 'alex', householdId: 'h1' };
+const T0 = new Date('2026-12-07T10:00:00.000Z');
+const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const lock = <R,>(work: () => Promise<R>) => withNamedLock('test-personal-queue', work, null);
+
+const add = (n: number, session = SAM, at = T0, name = 'Milk') => createScannerIntent({
+  opId: uuid(n), kind: 'action', capability: 'shopping.add', ...session,
+  intent: { listId: 'groceries', entries: [{ name, quantity: 1 }] },
+}, at);
+
+/**
+ * A fake server with the op ledger's idempotency: the same opId applies once and replays
+ * its first answer; it counts what it applied per list item name.
+ */
+function fakeServer() {
+  const ledger = new Map<string, SendResult>();
+  const quantities = new Map<string, number>();
+  const sent: Array<{ serverOpId: string; uid: string; queued: boolean; capability: string }> = [];
+  let failNext: 'throw-after-apply' | 'unavailable' | null = null;
+  const send: ScannerSender = async (entry, options) => {
+    sent.push({ serverOpId: entry.serverOpId, uid: entry.uid, queued: options.queued, capability: entry.capability });
+    if (failNext === 'unavailable') {
+      failNext = null;
+      return { ok: false, code: 'unavailable' };
+    }
+    const key = `${entry.capability}:${entry.serverOpId}`;
+    let answer = ledger.get(key);
+    if (!answer) {
+      if (entry.capability === 'shopping.add') {
+        const name = (entry.intent.entries as Array<{ name: string }>)[0].name;
+        quantities.set(name, (quantities.get(name) ?? 0) + 1);
+      }
+      answer = { ok: true, data: { status: 'added' } };
+      ledger.set(key, answer);
+    }
+    if (failNext === 'throw-after-apply') {
+      failNext = null;
+      throw new Error('the connection dropped before the answer');
+    }
+    return answer;
+  };
+  return { send, sent, quantities, fail: (how: typeof failNext) => { failNext = how; } };
+}
+
+describe('personal scanner queue: entries', () => {
+  test('an entry is bound to its account and household, frozen, and keyed by opId (an Undo by undo:<opId>)', () => {
+    const entry = add(1);
+    assert.equal(entry.opId, uuid(1));
+    assert.equal(entry.serverOpId, uuid(1));
+    assert.equal(Object.isFrozen(entry.intent), true);
+    assert.throws(() => { (entry.intent as Record<string, unknown>).listId = 'other'; });
+    assert.equal(neverSent(entry), true);
+    const undo = createScannerIntent({ opId: uuid(1).toUpperCase(), kind: 'undo', capability: 'shopping.add.undo', ...SAM }, T0);
+    assert.equal(undo.opId, undoKey(uuid(1)));
+    assert.equal(undo.serverOpId, uuid(1));
+    assert.throws(() => createScannerIntent({ opId: 'not-a-uuid', kind: 'action', capability: 'shopping.add', ...SAM }, T0));
+    assert.throws(() => createScannerIntent({ opId: uuid(2), kind: 'undo', capability: 'shopping.add', ...SAM }, T0));
+    assert.throws(() => createScannerIntent({ opId: uuid(2), kind: 'action', capability: 'chores.complete' as never, ...SAM }, T0));
+    assert.throws(() => createScannerIntent({ opId: uuid(2), kind: 'action', capability: 'shopping.add', uid: '', householdId: 'h1' }, T0));
+  });
+
+  test('only the send fields change', () => {
+    const entry = add(1);
+    const next = withSendFields(entry, { attempts: 2, sendState: 'uncertain', lastError: 'failed', nextAttemptAt: 5, ...({ uid: 'mallory' } as object) });
+    assert.equal(next.uid, 'sam');
+    assert.deepEqual([next.attempts, next.sendState, next.lastError, next.nextAttemptAt], [2, 'uncertain', 'failed', 5]);
+  });
+
+  test('sync order: oldest first; an action before its own Undo made in the same millisecond', () => {
+    const action = add(2);
+    const undo = createScannerIntent({ opId: uuid(2), kind: 'undo', capability: 'shopping.add.undo', ...SAM }, T0);
+    const older = add(9, SAM, new Date(T0.getTime() - 1000));
+    assert.deepEqual(syncOrder([undo, action, older]).map((entry) => entry.opId), [uuid(9), uuid(2), undoKey(uuid(2))]);
+  });
+
+  test('a first send right after the scan is live; a resend or one that waited is a queued replay', () => {
+    const entry = withSendFields(add(1), { attempts: 1 });
+    assert.equal(sendsAsQueued(entry, T0.getTime() + 1000), false);
+    assert.equal(sendsAsQueued(entry, T0.getTime() + LIVE_SEND_MS + 1), true);
+    assert.equal(sendsAsQueued(withSendFields(entry, { attempts: 2 }), T0.getTime() + 1000), true);
+  });
+
+  test('answers: applied and already-undone delete; a refused sign-in halts; outages retry; the rest drop', () => {
+    assert.equal(classifySyncResult({ ok: true, data: {} }), 'delete');
+    assert.equal(classifySyncResult({ ok: false, code: 'already_undone' }), 'delete');
+    assert.equal(classifySyncResult({ ok: false, code: 'unauthenticated' }), 'halt');
+    assert.equal(classifySyncResult({ ok: false, code: 'unavailable' }), 'retry');
+    assert.equal(classifySyncResult({ ok: false, code: 'failed' }), 'retry');
+    for (const code of ['forbidden', 'wrong_account', 'stale_intent', 'conflict', 'invalid', 'changed_since', 'undo_expired', 'not_undoable'] as const) {
+      assert.equal(classifySyncResult({ ok: false, code }), 'drop', code);
+    }
+    assert.equal(retryDelay(1), 5_000);
+    assert.equal(retryDelay(20), 300_000);
+  });
+});
+
+describe('personal scanner queue: sync', () => {
+  test('a scan made offline is stored, then sent once when online, with the same opId', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    const server = fakeServer();
+    await enqueueIntent(store, add(1), lock);
+    // Offline: nothing is sent; the entry waits, never sent.
+    assert.equal((await store.all()).length, 1);
+    assert.equal(neverSent((await store.get(uuid(1)))!), true);
+    const report = await syncScannerQueue({ store, send: server.send, session: SAM, now: () => T0.getTime() + 60_000, lock });
+    assert.equal(report.sent, 1);
+    assert.equal(report.results.get(uuid(1))?.outcome, 'delete');
+    assert.deepEqual(server.sent.map((sent) => [sent.serverOpId, sent.queued]), [[uuid(1), true]]);
+    assert.equal(server.quantities.get('Milk'), 1);
+    assert.equal((await store.all()).length, 0);
+    // Online again: nothing more is sent.
+    await syncScannerQueue({ store, send: server.send, session: SAM, now: () => T0.getTime() + 120_000, lock });
+    assert.equal(server.sent.length, 1);
+  });
+
+  test('a send whose answer never came is resent with the same opId and applies once', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    const server = fakeServer();
+    await enqueueIntent(store, add(1), lock);
+    server.fail('throw-after-apply');
+    const first = await syncScannerQueue({ store, send: server.send, session: SAM, now: () => T0.getTime() + 1000, lock });
+    assert.equal(first.results.get(uuid(1))?.outcome, 'retry');
+    const waiting = (await store.get(uuid(1)))!;
+    assert.deepEqual([waiting.sendState, waiting.attempts, waiting.lastError, waiting.nextAttemptAt], ['uncertain', 1, 'failed', T0.getTime() + 1000 + 5_000]);
+    // Still in backoff: not sent.
+    await syncScannerQueue({ store, send: server.send, session: SAM, now: () => T0.getTime() + 2000, lock });
+    assert.equal(server.sent.length, 1);
+    const second = await syncScannerQueue({ store, send: server.send, session: SAM, now: () => T0.getTime() + 10_000, lock });
+    assert.equal(second.results.get(uuid(1))?.outcome, 'delete');
+    assert.deepEqual(server.sent.map((sent) => [sent.serverOpId, sent.queued]), [[uuid(1), false], [uuid(1), true]]);
+    assert.equal(server.quantities.get('Milk'), 1);
+  });
+
+  test('the same scan stored twice is refused; two real scans of the same product add two', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    const server = fakeServer();
+    const scan = add(1);
+    await enqueueIntent(store, scan, lock);
+    await assert.rejects(enqueueIntent(store, scan, lock), /already queued/);
+    await enqueueIntent(store, add(2), lock);
+    await syncScannerQueue({ store, send: server.send, session: SAM, now: () => T0.getTime() + 1000, lock });
+    assert.equal(server.quantities.get('Milk'), 2);
+    // Two pages syncing the same queue at once (two tabs): each entry is sent once.
+    const again = memoryStore<QueuedScannerIntent>();
+    const twice = fakeServer();
+    await enqueueIntent(again, add(3), lock);
+    await Promise.all([
+      syncScannerQueue({ store: again, send: twice.send, session: SAM, now: () => T0.getTime() + 1000, lock }),
+      syncScannerQueue({ store: again, send: twice.send, session: SAM, now: () => T0.getTime() + 1000, lock }),
+    ]);
+    assert.equal(twice.sent.length, 1);
+    assert.equal(twice.quantities.get('Milk'), 1);
+  });
+
+  test('another account signed in on this device never sends the first account\'s entries', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    const server = fakeServer();
+    await enqueueIntent(store, add(1, SAM), lock);
+    const report = await syncScannerQueue({ store, send: server.send, session: ALEX, now: () => T0.getTime() + 60_000, lock });
+    assert.equal(report.sent, 0);
+    assert.equal(report.otherSession, 1);
+    assert.equal(server.sent.length, 0);
+    assert.equal(belongsToSession(add(1, SAM), ALEX), false);
+    // Signing out forgets every household's entries; nothing is left to replay.
+    assert.equal(await forgetIntents(store, null, lock), 1);
+    await syncScannerQueue({ store, send: server.send, session: SAM, now: () => T0.getTime() + 60_000, lock });
+    assert.equal(server.sent.length, 0);
+  });
+
+  test('another household shown is never sent this household\'s entries; forgetting a household removes only its own', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    const server = fakeServer();
+    await enqueueIntent(store, add(1, SAM), lock);
+    await enqueueIntent(store, add(2, { uid: 'sam', householdId: 'h2' }), lock);
+    const report = await syncScannerQueue({ store, send: server.send, session: { uid: 'sam', householdId: 'h2' }, now: () => T0.getTime() + 60_000, lock });
+    assert.deepEqual(server.sent.map((sent) => sent.serverOpId), [uuid(2)]);
+    assert.equal(report.otherSession, 1);
+    assert.equal(await forgetIntents(store, 'h1', lock), 1);
+    assert.equal((await store.all()).length, 0);
+  });
+
+  test('an outage stops the queue: later entries never overtake the waiting one', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    const server = fakeServer();
+    await enqueueIntent(store, add(1, SAM, T0, 'Milk'), lock);
+    await enqueueIntent(store, add(2, SAM, new Date(T0.getTime() + 1), 'Bread'), lock);
+    server.fail('unavailable');
+    const report = await syncScannerQueue({ store, send: server.send, session: SAM, now: () => T0.getTime() + 1000, lock });
+    assert.equal(report.sent, 1);
+    assert.equal(report.waiting, 2);
+    assert.equal(server.quantities.has('Bread'), false);
+  });
+
+  test('a backoff further ahead than the longest one (a clock that went back) is due now', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    const server = fakeServer();
+    await store.put(withSendFields(add(1), { attempts: 1, sendState: 'uncertain', lastError: 'failed', nextAttemptAt: T0.getTime() + 60 * 60_000 }));
+    await syncScannerQueue({ store, send: server.send, session: SAM, now: () => T0.getTime(), lock });
+    assert.equal(server.sent.length, 1);
+  });
+
+  test('a refused sign-in halts sync and keeps the entry for a fresh sign-in', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    await enqueueIntent(store, add(1), lock);
+    const report = await syncScannerQueue({ store, send: async () => ({ ok: false, code: 'unauthenticated' }), session: SAM, now: () => T0.getTime(), lock });
+    assert.equal(report.halted, true);
+    assert.equal((await store.get(uuid(1)))?.nextAttemptAt, null);
+  });
+
+  test('a refusal drops the entry with one plain notice', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    await enqueueIntent(store, add(1), lock);
+    const report = await syncScannerQueue({ store, send: async () => ({ ok: false, code: 'forbidden' }), session: SAM, now: () => T0.getTime(), lock });
+    assert.equal((await store.all()).length, 0);
+    assert.equal(scannerDropNotice(report.dropped), "An addition to the shopping list from this device couldn't be saved: you no longer have shopping access in this household.");
+    assert.equal(scannerDropNotice([]), null);
+  });
+
+  test('Undo: a never-sent entry is removed locally; a sent one is not (it needs an Undo intent)', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    const server = fakeServer();
+    await enqueueIntent(store, add(1), lock);
+    assert.equal(await removeIfNeverSent(store, uuid(1), lock), true);
+    assert.equal(server.sent.length, 0);
+    await enqueueIntent(store, add(2), lock);
+    server.fail('throw-after-apply');
+    await syncScannerQueue({ store, send: server.send, session: SAM, now: () => T0.getTime() + 1000, lock });
+    assert.equal(await removeIfNeverSent(store, uuid(2), lock), false);
+    // The Undo intent waits behind its action and is sent after it, by the action's opId.
+    await enqueueIntent(store, createScannerIntent({ opId: uuid(2), kind: 'undo', capability: 'shopping.add.undo', ...SAM }, new Date(T0.getTime() + 2000)), lock);
+    await syncScannerQueue({ store, send: server.send, session: SAM, now: () => T0.getTime() + 20_000, lock });
+    assert.deepEqual(server.sent.map((sent) => [sent.capability, sent.serverOpId]), [
+      ['shopping.add', uuid(2)], ['shopping.add', uuid(2)], ['shopping.add.undo', uuid(2)],
+    ]);
+  });
+});
+
+describe('personal scanner queue: words', () => {
+  test('late answers that did nothing are told; applied ones are not', () => {
+    const use = { capability: 'pantry.useUp' as const, intent: { barcode: '1', name: 'Beans' } };
+    assert.equal(lateAnswerNotice(use, { status: 'not_stocked', name: 'Beans' }), 'Your Used up of Beans synced, but it was not in the pantry any more.');
+    assert.match(lateAnswerNotice(use, { status: 'needs_phone', name: 'Beans' }) ?? '', /Pantry page/);
+    assert.equal(lateAnswerNotice(use, { status: 'used', name: 'Beans' }), null);
+    const list = { capability: 'shopping.add' as const, intent: { listId: 'l', entries: [{ name: 'Milk', quantity: 1 }] } };
+    assert.equal(lateAnswerNotice(list, { status: 'gone', listId: 'l' }), 'Milk was not added: that list was removed before it synced.');
+    assert.equal(lateAnswerNotice(list, { status: 'added', items: [] }), null);
+    assert.equal(lateAnswerNotice({ capability: 'library.save', intent: {} }, { status: 'exists' }), null);
+  });
+
+  test('waiting additions are listed per list', () => {
+    const entries = [add(1, SAM, T0, 'Milk'), add(2, SAM, T0, 'Bread'), createScannerIntent({ opId: uuid(3), kind: 'action', capability: 'shopping.add', ...SAM, intent: { listId: 'party', entries: [{ name: 'Ice', quantity: 3 }] } }, T0)];
+    assert.deepEqual(waitingScanNames(entries, 'groceries'), ['Milk', 'Bread']);
+    assert.deepEqual(waitingScanNames(entries, 'party'), ['Ice ×3']);
+  });
+
+  test('refusal and Undo copy', () => {
+    assert.match(scannerRefusalCopy('forbidden'), /shopping access/);
+    assert.match(scannerRefusalCopy('changed_since'), /changed since/);
+    assert.equal(scannerUndoCopy({ state: 'removed' }), null);
+    assert.equal(scannerUndoCopy({ state: 'saved', data: { status: 'undone' } }), null);
+    assert.deepEqual(scannerUndoCopy({ state: 'refused', code: 'changed_since' }), { title: 'Not undone', description: 'It changed since, so it was not undone.' });
+    assert.equal(scannerUndoCopy({ state: 'queued' })?.title, 'Undo saved on this device');
+  });
+});
+
+describe('scanner answers on screen', () => {
+  const milk = [{ name: 'Milk', quantity: 1 }];
+
+  test('a scan add the server applied is saved (created or merged); one waiting is "Saved, will sync"; a refusal fails', async () => {
+    let saved: unknown = null;
+    const [created] = scannedAddOutcomes(milk, { state: 'saved', data: { status: 'added', listId: 'l', items: [{ itemId: 'i1', name: 'Milk', created: true, category: 'Dairy', pendingCategory: true }] } }, { onSaved: (items) => { saved = items; } });
+    assert.deepEqual([created.state, created.merged, created.itemId, created.category], ['saved', false, 'i1', 'Dairy']);
+    assert.equal(await created.settled, 'saved');
+    assert.ok(saved);
+    const [merged] = scannedAddOutcomes(milk, { state: 'saved', data: { status: 'added', listId: 'l', items: [{ itemId: 'i0', name: 'milk', created: false }] } });
+    assert.deepEqual([merged.state, merged.merged, merged.name], ['saved', true, 'milk']);
+    const [queued] = scannedAddOutcomes(milk, { state: 'queued' });
+    assert.equal(queued.state, 'stored-locally');
+    const [refused] = scannedAddOutcomes(milk, { state: 'refused', code: 'forbidden' });
+    assert.equal(refused.state, 'failed');
+    assert.ok(refused.error instanceof ScannerAddError);
+    const [gone] = scannedAddOutcomes(milk, { state: 'saved', data: { status: 'gone', listId: 'l' } });
+    assert.equal(gone.state, 'failed');
+    assert.match((gone.error as Error).message, /removed/);
+  });
+
+  test('the station lines and toasts follow the server answer', () => {
+    assert.equal(usedUpAnswerLine({ status: 'used', name: 'Beans', remaining: 2, askAddToList: false }), 'Used one Beans. 2 left.');
+    assert.equal(usedUpAnswerLine({ status: 'used', name: 'Beans', remaining: 0, askAddToList: true }), 'Used the last Beans.');
+    assert.equal(usedUpAnswerLine({ status: 'not_stocked', name: 'Beans' }), 'Beans is not in the pantry.');
+    assert.match(usedUpAnswerLine({ status: 'needs_phone', name: 'Beans' }), /Pantry page/);
+    assert.equal(restockAnswerLine({ status: 'restocked', name: 'Beans', created: false }), 'One more Beans in the pantry.');
+    assert.equal(restockAnswerLine({ status: 'restocked', name: 'Beans', created: true }), 'Beans is in the pantry (1).');
+    assert.equal(addAnswerCopy('Milk', 'Groceries', { state: 'saved', data: { status: 'added', items: [{ name: 'Milk', created: true }] } }).description, 'Milk is on Groceries.');
+    assert.equal(addAnswerCopy('Milk', 'Groceries', { state: 'saved', data: { status: 'added', items: [{ name: 'milk', created: false }] } }).description, 'milk was already on Groceries; it now needs 1 more.');
+    assert.equal(addAnswerCopy('Milk', 'Groceries', { state: 'saved', data: { status: 'gone' } }).title, 'Not added');
+    assert.equal(addAnswerCopy('Milk', 'Groceries', { state: 'queued' }).title, 'Saved, will sync');
+  });
+});

@@ -239,6 +239,23 @@ export async function addItemsToList({
   return { outcomes, categorization };
 }
 
+/**
+ * The batched AI categorisation for items another save path created as `pending` (the
+ * server's scanner add with `categorize: 'later'`, audit 3 EH-23): the same call, rules and
+ * late-answer checks as step 4 above, for items the server already saved.
+ */
+export function categorizeSavedItems(input: {
+  householdId: string;
+  listId: string;
+  categories: readonly string[];
+  items: ReadonlyArray<{ itemId: string; name: string }>;
+  active: () => ActiveTarget;
+}): Promise<CategorizationReport> {
+  const batch = input.items.slice(0, MAX_CATEGORIZE_BATCH).map((item) => ({ ...item, settled: Promise.resolve<SettledState>('saved') }));
+  if (batch.length === 0) return Promise.resolve({ requested: 0, applied: [], unavailable: [], unconfirmed: [] });
+  return categorizeLater({ householdId: input.householdId, listId: input.listId, categories: input.categories, batch, active: input.active });
+}
+
 async function categorizeLater({
   householdId,
   listId,
