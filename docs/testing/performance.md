@@ -38,6 +38,10 @@ Read the numbers as lab numbers:
 
 Physical-tablet checks (frames, heat, battery, 7-day memory, offline after a reboot) are in EH-2 and audit 3 section 19.7.5.
 
+## Production action timing (PF-7)
+
+App Hosting's request log names the route, not the server action. The Chores and Maintenance server actions log one line per call through `timeServerAction` (`src/lib/server/action-timing.ts`): `{"event":"server_action_timing","action":"chores.completeChores","ms":184,"outcome":"ok"}`, where `outcome` is `ok`, the action's failure code, or `threw`. In Cloud Logging, filter on `jsonPayload.event="server_action_timing"` and group by `jsonPayload.action` for per-action latency. The line holds no caller, household or input.
+
 ## Reporting a change
 
 A performance-affecting PR includes before and after numbers from `npm run perf` for the phases it touches (the same machine, the same build mode), and explains any budget change.
