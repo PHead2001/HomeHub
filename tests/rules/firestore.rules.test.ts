@@ -1831,6 +1831,8 @@ describe('content shapes: shopping', () => {
     });
     await assertSucceeds(setDoc(item(users.member, 's2-local'), s2()));
     await assertSucceeds(setDoc(item(users.member, 's2-scan'), s2({ name: 'Yogurt', nameKey: 'yogurt', size: 450, sizeUnit: 'g', quantity: 1 })));
+    // A multipack keeps its containers (SH3-22): an Undo's restore writes them back.
+    await assertSucceeds(setDoc(item(users.member, 's2-pack'), s2({ name: 'Yogurt', nameKey: 'yogurt', size: 150, sizeUnit: 'g', packCount: 3, quantity: 1 })));
     for (const source of ['manual', 'remembered', 'ai', 'fallback', 'pending']) {
       await assertSucceeds(setDoc(item(users.member, `s2-${source}`), s2({ categorySource: source })));
     }
@@ -1872,6 +1874,9 @@ describe('content shapes: shopping', () => {
     await assertFails(setDoc(item(users.member, 's2-unit2'), built({ size: 450, sizeUnit: '' })));
     await assertFails(setDoc(item(users.member, 's2-key'), built({ nameKey: '' })));
     await assertSucceeds(setDoc(item(users.member, 's2-max'), built({ size: 100000, sizeUnit: 'x'.repeat(16) })));
+    await assertFails(setDoc(item(users.member, 's2-pack1'), built({ size: 150, sizeUnit: 'g', packCount: 1 })));
+    await assertFails(setDoc(item(users.member, 's2-pack100'), built({ size: 150, sizeUnit: 'g', packCount: 100 })));
+    await assertFails(setDoc(item(users.member, 's2-packfrac'), built({ size: 150, sizeUnit: 'g', packCount: 2.5 })));
   });
 
   // S3: shopping-list-client.tsx tick / un-tick / Undo, item-edit-sheet.tsx edits, and

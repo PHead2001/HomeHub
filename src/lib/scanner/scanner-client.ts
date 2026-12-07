@@ -144,7 +144,7 @@ let currentSession: ScannerSession | null = null;
  * answered in time, while this account and household are still the ones signed in and shown.
  * A failure leaves them under Other, as a typed add whose AI call failed.
  */
-const categorizeLate = async ({ uid, householdId, listId, items }: LateAddToCategorize) => {
+export const categorizeLate = async ({ uid, householdId, listId, items }: LateAddToCategorize) => {
   try {
     const [{ categorizeSavedItems }, { doc, getDoc }, { readCategoryConfig }, { DEFAULT_SHOPPING_CATEGORIES }] = await Promise.all([
       import('@/lib/shopping/add-items'),

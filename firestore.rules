@@ -785,13 +785,13 @@ service cloud.firestore {
     }
 
     // quantity is checked after any increment() is applied. nameKey, addedByUid,
-    // restoredByUid, categorySource, size and sizeUnit (S2 save paths) and the S3
+    // restoredByUid, categorySource, size, sizeUnit and packCount (S2 save paths, SH3-22) and the S3
     // stamps (validShoppingItemStamps) are optional, so items
     // written by older clients stay valid; addedByUid is checked on create and
     // frozen on update below. size is a package size (BL-1), never the count.
     function validShoppingItemFields(data, keys) {
       return keys.hasOnly(['name', 'quantity', 'category', 'createdAt', 'status', 'imageUrl', 'barcode', 'sourceUrl',
-          'nameKey', 'addedByUid', 'restoredByUid', 'categorySource', 'size', 'sizeUnit',
+          'nameKey', 'addedByUid', 'restoredByUid', 'categorySource', 'size', 'sizeUnit', 'packCount',
           'purchasedByUid', 'purchasedAt', 'purchaseOpId', 'undoOpId', 'restoreOpId', 'restoredAt', 'editedByUid', 'editedAt', 'mergedAt']) &&
         (!('nameKey' in keys) || nonEmptyString(data.nameKey, 500)) &&
         (!('addedByUid' in keys) || nonEmptyString(data.addedByUid, 128)) &&
@@ -799,6 +799,7 @@ service cloud.firestore {
         (!('categorySource' in keys) || data.categorySource in ['manual', 'remembered', 'local', 'ai', 'fallback', 'pending']) &&
         (!('size' in keys) || (data.size is number && data.size > 0 && data.size <= 100000)) &&
         (!('sizeUnit' in keys) || nonEmptyString(data.sizeUnit, 16)) &&
+        (!('packCount' in keys) || (data.packCount is int && data.packCount >= 2 && data.packCount <= 99)) &&
         (!('name' in keys) || nonEmptyString(data.name, 500)) &&
         (!('quantity' in keys) || (data.quantity is number && data.quantity > 0 && data.quantity <= 100000)) &&
         (!('category' in keys) || boundedString(data.category, 100)) &&

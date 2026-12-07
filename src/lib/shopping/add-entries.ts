@@ -8,7 +8,8 @@
  * - As the personal quick add parses them (`parseQuickAdd`): a name of at most 120 characters
  *   after `normalizeItemName`, a whole quantity from 1 to 999, at most 20 entries.
  * - A package size (BL-1: `size` with `sizeUnit`, never the count) is optional, both or
- *   neither, within the rules' bounds (`packageSize`).
+ *   neither, within the rules' bounds (`packageSize`); `packCount` (2 to 99 containers in one
+ *   package, with a size only: "3 x 150 g") keeps a multipack's structure (SH3-22).
  * - Merge choice (optional, per entry): none merges into the list's still-needed item of the
  *   same name (the default); `mergeInto: <itemId>` raises that item's quantity instead;
  *   `forceNew: true` always creates a new item. Both at once is out of shape. The operation
@@ -19,7 +20,7 @@
  * Null when anything is out of shape.
  */
 import { MAX_ITEM_QUANTITY, MAX_QUICK_ADD_ITEMS, itemNameKey, normalizeItemName } from './items';
-import { packageSize } from './scan';
+import { packCountOf, packageSize } from './scan';
 
 export type AddEntryChoice = { mergeInto?: string; forceNew?: true };
 
@@ -28,6 +29,7 @@ export type AddEntryInput = {
   quantity: number;
   size?: number;
   sizeUnit?: string;
+  packCount?: number;
 } & AddEntryChoice;
 
 /** An item id as Firestore allows it (`isDocId` in functions/src/shared/push-media.ts). */
@@ -40,7 +42,7 @@ export function parseAddEntries(value: unknown): AddEntryInput[] | null {
   const ordered: AddEntryInput[] = [];
   for (const raw of value) {
     if (!raw || typeof raw !== 'object') return null;
-    const { name, quantity, size, sizeUnit, mergeInto, forceNew } = raw as Record<string, unknown>;
+    const { name, quantity, size, sizeUnit, packCount, mergeInto, forceNew } = raw as Record<string, unknown>;
     if (typeof name !== 'string' || name.length > 500) return null;
     const clean = normalizeItemName(name);
     if (!clean) return null;
@@ -49,6 +51,7 @@ export function parseAddEntries(value: unknown): AddEntryInput[] | null {
     if ((size === undefined) !== (sizeUnit === undefined)) return null;
     const packaged = size === undefined ? null : packageSize(size, sizeUnit);
     if (size !== undefined && !packaged) return null;
+    if (packCount !== undefined && (!packaged || !packCountOf(packCount))) return null;
     if (mergeInto !== undefined && !itemId(mergeInto)) return null;
     if (forceNew !== undefined && forceNew !== true) return null;
     if (mergeInto !== undefined && forceNew !== undefined) return null;
@@ -56,6 +59,7 @@ export function parseAddEntries(value: unknown): AddEntryInput[] | null {
       name: clean,
       quantity,
       ...(packaged ?? {}),
+      ...(packCount !== undefined ? { packCount: packCount as number } : {}),
       ...(mergeInto !== undefined ? { mergeInto } : {}),
       ...(forceNew ? { forceNew: true as const } : {}),
     };

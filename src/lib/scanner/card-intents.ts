@@ -51,9 +51,13 @@ export type CardListInput = {
   name: string;
   /** How many to buy (a six-pack is 1; two six-packs are 2). */
   quantity: number;
-  /** One package's size on the list item (`size` with `sizeUnit`), never the count. */
+  /** One container's size on the list item (`size` with `sizeUnit`), never the count. */
   size?: number;
   sizeUnit?: string;
+  /** Containers in one package ("3 x 150 g": 3 of 150 g), with a size only. */
+  packCount?: number;
+  /** No aisle on the card: the server saves a new item as pending for the caller's AI sort (phones only). */
+  categorize?: 'later';
   barcode?: string;
   imageUrl?: string;
   aisle?: string;
@@ -103,13 +107,14 @@ export function cardPantryIntent(card: CardPutInput): Record<string, unknown> {
 /** The queued intent of a card's Add to list (kind `card.list`, recorded by the server as `shopping.add`): one entry. */
 export function cardListIntent(card: CardListInput): Record<string, unknown> {
   const remember = rememberOf(card.remember);
-  const entry = pick(card, ['name', 'quantity', 'size', 'sizeUnit', 'mergeInto', 'forceNew']);
+  const entry = pick(card, ['name', 'quantity', 'size', 'sizeUnit', 'packCount', 'mergeInto', 'forceNew']);
   return {
     listId: card.listId,
     entries: [entry],
     ...(card.barcode !== undefined ? { barcode: card.barcode } : {}),
     ...(card.imageUrl !== undefined ? { imageUrl: card.imageUrl } : {}),
     ...(card.aisle !== undefined ? { selectedCategory: card.aisle } : {}),
+    ...(card.categorize === 'later' ? { categorize: 'later' } : {}),
     ...(remember ? { remember } : {}),
   };
 }

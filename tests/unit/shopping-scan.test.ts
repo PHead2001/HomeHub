@@ -56,5 +56,9 @@ describe('barcode scan quantity (BL-1)', () => {
     assert.equal(formatPackageSize(450, 'g'), '450 g');
     assert.equal(formatPackageSize(1.5, 'L'), '1.5 L');
     assert.equal(formatPackageSize(undefined, undefined), '');
+    // A multipack keeps its structure (SH3-22): never collapsed to a total.
+    assert.equal(formatPackageSize(150, 'g', 3), '3 × 150 g');
+    assert.equal(formatPackageSize(150, 'g', 1), '150 g');
+    assert.equal(formatPackageSize(150, 'g', 100), '150 g');
   });
 });

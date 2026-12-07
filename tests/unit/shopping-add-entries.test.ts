@@ -31,6 +31,12 @@ describe('the entries of an add (parseAddEntries, checked again by the server)',
     assert.equal(parseAddEntries([{ name: 'x', quantity: 1, size: 0, sizeUnit: 'g' }]), null);
     assert.equal(parseAddEntries([{ name: 'x', quantity: 1, size: 100_001, sizeUnit: 'g' }]), null);
     assert.equal(parseAddEntries([{ name: 'x', quantity: 1, size: 5, sizeUnit: 'x'.repeat(17) }]), null);
+    // A multipack's containers (SH3-22): 2 to 99, with a size only.
+    assert.deepEqual(parseAddEntries([{ name: 'Yogurt', quantity: 1, size: 150, sizeUnit: 'g', packCount: 3 }]), [{ name: 'Yogurt', quantity: 1, size: 150, sizeUnit: 'g', packCount: 3 }]);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, packCount: 3 }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, size: 150, sizeUnit: 'g', packCount: 1 }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, size: 150, sizeUnit: 'g', packCount: 2.5 }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, size: 150, sizeUnit: 'g', packCount: 100 }]), null);
   });
 
   it('keeps an explicit merge choice per entry and never folds it into another', () => {
