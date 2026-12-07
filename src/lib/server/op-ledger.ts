@@ -122,6 +122,17 @@ export const undoWindowOpen = (appliedAt: Timestamp | null, now: Date, options: 
 export const createdRecordUnchanged = (snapshot: FirebaseFirestore.DocumentSnapshot): boolean =>
   Boolean(snapshot.exists && snapshot.createTime && snapshot.updateTime && snapshot.updateTime.isEqual(snapshot.createTime));
 
+/**
+ * A record this operation created, in this incarnation, unchanged since. The operation's
+ * ledger entry is created in the operation's own transaction, so it shares that commit's
+ * time: a record created then and never written again is the one the operation made. A
+ * record deleted and re-created under the same id (a restore keeps its fields but not its
+ * creation time) is a later incarnation and does not count.
+ */
+export const createdByOperation = (snapshot: FirebaseFirestore.DocumentSnapshot, ledger: FirebaseFirestore.DocumentSnapshot): boolean =>
+  createdRecordUnchanged(snapshot)
+  && Boolean(ledger.exists && ledger.createTime && snapshot.createTime!.isEqual(ledger.createTime));
+
 export const appliedEntry = (input: {
   capability: string;
   actorUid: string;

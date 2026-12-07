@@ -10,7 +10,7 @@ import { initialCategory, rememberedCategories } from '@/lib/shopping/local-cate
 import { photoUrlAcceptedOnCreate } from '@/lib/barcode/library-writes';
 import { isLedgerEntry, undoPlan, type OperationContext, type OperationUndoContext } from '@/lib/server/operation-context';
 import { OperationError } from '@/lib/server/operation-errors';
-import { createdRecordUnchanged, type OpLedgerEntry } from '@/lib/server/op-ledger';
+import { createdByOperation, type OpLedgerEntry } from '@/lib/server/op-ledger';
 
 // Shopping item writes as an actor, on the server (docs/modules/shopping/README.md, "Wall
 // tablets" and "Server operations"; docs/modules/devices/README.md, "Device actions: shopping";
@@ -307,18 +307,19 @@ const itemOfEntry = (db: Firestore, householdId: string, entry: OpLedgerEntry): 
 
 /**
  * A new item this add created, untouched since (no tick, edit, late category or re-create by
- * anyone): added by this person, on this tablet (a device context) or on no tablet (a
- * personal one).
+ * anyone): created in the add's own commit (`createdByOperation`: an item deleted and
+ * restored under the same id is a later document and does not count), added by this person,
+ * on this tablet (a device context) or on no tablet (a personal one).
  */
-const createdByThisAdd = (snapshot: DocumentSnapshot, ctx: ShoppingUndoContext): boolean =>
-  createdRecordUnchanged(snapshot)
+const createdByThisAdd = (snapshot: DocumentSnapshot, ledger: DocumentSnapshot, ctx: ShoppingUndoContext): boolean =>
+  createdByOperation(snapshot, ledger)
   && snapshot.get('addedByUid') === ctx.actor.uid
   && (snapshot.get('deviceAttribution.deviceId') ?? null) === (ctx.actor.device?.deviceId ?? null);
 
 /**
  * The Undo of an add (`shopping.add.undo`, a tablet's or a person's): every item it created is deleted while
- * it is still unchanged since (`createdRecordUnchanged`: no tick, edit or category change by
- * anyone), and every needed item it merged into goes back to its earlier quantity while it is
+ * it is still the document the add created and unchanged since (`createdByOperation`: no tick,
+ * edit, category change, or delete and restore by anyone), and every needed item it merged into goes back to its earlier quantity while it is
  * still needed at exactly the quantity this add left. Anything changed since (by a phone,
  * another tablet or this one) is `changed_since` and nothing is written: Undo never
  * overwrites a later change (WT-20b).
@@ -342,7 +343,7 @@ export async function undoShoppingAddAs(db: Firestore, householdId: string, ctx:
     const unchanged = added.every((entry, index) => {
       const snapshot = snapshots[index];
       if (!snapshot?.exists) return false;
-      if (entry.created) return createdByThisAdd(snapshot, ctx);
+      if (entry.created) return createdByThisAdd(snapshot, ledger, ctx);
       return Boolean(addedAt && snapshot.updateTime?.isEqual(addedAt))
         && snapshot.get('status') === 'needed' && snapshot.get('quantity') === entry.after;
     });

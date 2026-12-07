@@ -281,6 +281,28 @@ for (const surface of [personal, device]) {
       assert.equal((await batch(made.itemId).get()).exists, false);
     });
 
+    test('Undo after the created item or batch was deleted and restored (same id, same fields) is changed_since and the restored one stays', async () => {
+      const add = opId();
+      const added = await surface.add(sam, add, { entries: [{ name: 'oat milk', quantity: 1 }] });
+      assert.ok(added.status === 'added' && added.items[0].created);
+      const itemRef = item(added.items[0].itemId);
+      const itemData = (await itemRef.get()).data()!;
+      await itemRef.delete();
+      await itemRef.set(itemData);
+      await surface.refused(surface.undoAdd(sam, add), 'changed_since');
+      assert.equal((await itemRef.get()).exists, true, 'the restored item is not deleted');
+
+      const restock = opId();
+      const made = await surface.restock(sam, restock, { barcode: '96385074', name: 'Lentils' }, { when: later(3000) });
+      assert.ok(made.status === 'restocked' && made.created);
+      const batchRef = batch(made.itemId);
+      const batchData = (await batchRef.get()).data()!;
+      await batchRef.delete();
+      await batchRef.set(batchData);
+      await surface.refused(surface.undoRestock(sam, restock, { when: later(4000) }), 'changed_since');
+      assert.equal((await batchRef.get()).exists, true, 'the restored batch is not deleted');
+    });
+
     test('use-up: one package from the soonest batch; Undo puts it back', async () => {
       await seedBatch('beans', { packages: 1, quantity: 1 });
       const op = opId();

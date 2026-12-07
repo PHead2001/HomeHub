@@ -9,7 +9,7 @@ import { safeTimeZone } from '@functions/shared/calendar';
 import { clampPantryName, isCountUnit, pantryBatchFields, readPantryBatch, type PantryBatch } from '@/lib/shopping/pantry-batches';
 import { isLedgerEntry, undoPlan, type OperationContext, type OperationUndoContext } from '@/lib/server/operation-context';
 import { OperationError } from '@/lib/server/operation-errors';
-import { createdRecordUnchanged, type OpLedgerEntry } from '@/lib/server/op-ledger';
+import { createdByOperation, type OpLedgerEntry } from '@/lib/server/op-ledger';
 
 // Pantry stock from a scan, on the server (docs/modules/pantry-recipes/README.md, "Server
 // operations"; docs/modules/devices/README.md, "Device actions: pantry"; audit BL-20, BL-21,
@@ -209,8 +209,9 @@ const undoCount = async (db: Firestore, householdId: string, ctx: PantryUndoCont
       tx.get(ctx.undo.ledgerRef),
     ]);
     if (stored.created === true) {
-      // A batch this restock created: deleted while nobody wrote to it since.
-      if (!createdRecordUnchanged(snapshot) || snapshot.get('addedByUid') !== ctx.actor.uid) throw new OperationError('changed_since');
+      // A batch this restock created: deleted while it is still that document (created in the
+      // restock's own commit, so not deleted and restored since) and nobody wrote to it since.
+      if (!createdByOperation(snapshot, ledger) || snapshot.get('addedByUid') !== ctx.actor.uid) throw new OperationError('changed_since');
       tx.delete(ref);
     } else {
       const before = stored.before;
