@@ -13,4 +13,6 @@ test('useListScanCard keeps repeats per product and scopes the photo to its card
   assert.match(source, /else pendingMore\.current = morePending\(pendingMore\.current, key\);/);
   assert.doesNotMatch(source, /const picked = photoFile/);
   assert.equal((source.match(/await cardPhoto\.forCard\(photoCard\)/g) ?? []).length, 2);
+  // A repeat typed while the action gets ready goes with it.
+  assert.equal((source.match(/withLaterRepeats\(draft, cardRepeats\.current - repeatsAtTap\)/g) ?? []).length, 2);
 });

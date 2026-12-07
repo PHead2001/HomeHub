@@ -142,6 +142,42 @@ test.describe('barcode library: save from a scan and scan to tick', () => {
     }
   });
 
+  test('a repeat typed while the card is still sending (its photo uploading) is part of the add (SH3-22, BL3-1)', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await library.doc(NAMED_ID).delete();
+    const slowUpload = async (route: import('@playwright/test').Route) => {
+      if (route.request().method() === 'POST') await new Promise((resolve) => setTimeout(resolve, 2_000));
+      await route.continue();
+    };
+    try {
+      await open(page, `/shopping?list=${LIST_ID}`, 'Shopping Center');
+      const scanner = await scanIntoAddItem(page, NAMED);
+      await scanner.getByTestId('scan-card-name').fill('E2E Photo Tin');
+      const base64 = await page.evaluate(() => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 64;
+        canvas.height = 64;
+        const context = canvas.getContext('2d')!;
+        context.fillStyle = '#c0392b';
+        context.fillRect(0, 0, 64, 64);
+        return canvas.toDataURL('image/png').split(',')[1];
+      });
+      await scanner.getByTestId('scan-card-photo-input').setInputFiles({ name: 'tin.png', mimeType: 'image/png', buffer: Buffer.from(base64, 'base64') });
+      await page.route('http://127.0.0.1:9199/**', slowUpload);
+      await scanner.getByTestId('scan-card-list').click();
+      await expect(scanner.getByTestId('scan-card')).toBeVisible();
+      await scanner.getByLabel('Barcode number').fill(NAMED);
+      await scanner.getByRole('button', { name: 'Use barcode' }).click();
+      await expect.poll(async () => (await listRef.collection('items').where('name', '==', 'E2E Photo Tin').get()).docs
+        .map((document) => document.data().quantity), { timeout: 15_000 })
+        .toEqual([2]);
+      await expect(scanner.getByTestId('scan-card')).toHaveCount(0);
+    } finally {
+      await page.unroute('http://127.0.0.1:9199/**', slowUpload);
+      await library.doc(NAMED_ID).delete();
+    }
+  });
+
   test('Add never replaces an existing product: it offers to edit it (BL-3)', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
     await library.doc(UNKNOWN).set({ name: 'E2E Saved First', imageUrl: '', createdAt: fixedNow.toISOString() });

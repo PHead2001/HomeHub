@@ -13,7 +13,7 @@ import { countLibraryScan } from '@/lib/barcode/library-save';
 import { lookupErrorMiss } from '@/lib/barcode/lookup-outcome';
 import { normalizeGtin } from '@/lib/barcode/gtin';
 import { buildProductCard } from '@/lib/barcode/product-card';
-import { cardCorrection, cardDraft, listInput, listMatch, oneMore, pendingSortItems, putInput, readLastShelf, rememberLastShelf, withAcceptedPhoto, withLateSort, type ScanCardDraft } from '@/lib/barcode/scan-card';
+import { cardCorrection, cardDraft, listInput, listMatch, oneMore, pendingSortItems, putInput, readLastShelf, rememberLastShelf, withAcceptedPhoto, withLaterRepeats, withLateSort, type ScanCardDraft } from '@/lib/barcode/scan-card';
 import { cardClosed, cardOpened, decideScan, morePending, NO_CARD, pendingFor, type PendingMore, type RepeatState } from '@/lib/barcode/scan-repeat';
 import { createCardPhoto, NO_CARD_PHOTO, type CardPhotoState } from '@/lib/barcode/card-photo';
 import { uploadLibraryPhoto } from '@/lib/barcode/library-photo-upload';
@@ -86,6 +86,9 @@ export function useListScanCard(options: ListScanCardOptions): {
   // product only (`morePending`), never handed to the next product's card.
   const pendingMore = useRef<PendingMore>(null);
   const cardShown = useRef(false);
+  // Deliberate repeats on the open card, counted as they come: an action still getting ready (its
+  // photo shrinking or uploading) sends the ones after its tap too (`withLaterRepeats`).
+  const cardRepeats = useRef(0);
   const queue = useRef<Promise<void>>(Promise.resolve());
   const generation = useRef(0);
   const handleScanRef = useRef<(code: string, source: ScanSource) => void>(() => undefined);
@@ -189,7 +192,10 @@ export function useListScanCard(options: ListScanCardOptions): {
     if (decision === 'ignore') return;
     if (decision === 'more') {
       // Before its card is up it is kept for that product.
-      if (cardShown.current) setCard((current) => (current ? { ...current, draft: oneMore(current.draft) } : current));
+      if (cardShown.current) {
+        cardRepeats.current += 1;
+        setCard((current) => (current ? { ...current, draft: oneMore(current.draft) } : current));
+      }
       else pendingMore.current = morePending(pendingMore.current, key);
       return;
     }
@@ -273,13 +279,14 @@ export function useListScanCard(options: ListScanCardOptions): {
   const putFromCard = useCallback(async () => {
     if (!card || !session) return;
     const { draft } = card;
+    const repeatsAtTap = cardRepeats.current;
     setCardBusy(true);
     let closed = false;
     const photoCard = cardPhoto.current();
     try {
       rememberLastShelf(browserStorage(), draft.shelf);
       const photo = await uploadedPhoto(draft, await cardPhoto.forCard(photoCard));
-      const input = putInput(draft, localDay(new Date(), safeTimeZone(timeZone ?? undefined)), photo);
+      const input = putInput(withLaterRepeats(draft, cardRepeats.current - repeatsAtTap), localDay(new Date(), safeTimeZone(timeZone ?? undefined)), photo);
       sendCorrection(draft);
       closeCard();
       closed = true;
@@ -314,12 +321,13 @@ export function useListScanCard(options: ListScanCardOptions): {
   const listFromCard = useCallback(async (choice?: 'merge' | 'new') => {
     if (!card || !session || !list || !householdId) return;
     const { draft } = card;
+    const repeatsAtTap = cardRepeats.current;
     setCardBusy(true);
     let closed = false;
     const photoCard = cardPhoto.current();
     try {
       const photo = await uploadedPhoto(draft, await cardPhoto.forCard(photoCard));
-      const input = withAcceptedPhoto(withLateSort(listInput(draft, list.id, listMatch(draft, candidates), choice, photo), !isBrowserOffline()), householdId);
+      const input = withAcceptedPhoto(withLateSort(listInput(withLaterRepeats(draft, cardRepeats.current - repeatsAtTap), list.id, listMatch(draft, candidates), choice, photo), !isBrowserOffline()), householdId);
       sendCorrection(draft);
       closeCard();
       closed = true;
