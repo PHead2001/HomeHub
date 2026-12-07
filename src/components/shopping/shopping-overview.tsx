@@ -15,10 +15,10 @@ import { listTint } from '@/lib/shopping/list-style';
 import type { ShoppingList, ShoppingListItem, ShoppingStore } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { renderListIcon } from './list-icons';
-import { QuickAddBar, type QuickAddOutcome } from './quick-add-bar';
+import { QuickAddBar, type QuickAddOutcome, type QuickAddSubmission } from './quick-add-bar';
+import type { ProductCandidate } from '@/lib/products/matching';
 import { ShoppingItemRow } from './shopping-item-row';
 import { UndoSnackbar, type SnackbarEntry } from './undo-snackbar';
-import type { QuickAddEntry } from '@/lib/shopping/items';
 import styles from './shopping-overview.module.css';
 
 /** The Grocery list shown inline on the overview, with what the section needs from the page. */
@@ -45,7 +45,9 @@ export type OverviewGrocery = {
   onToggle: (item: ShoppingListItem) => void;
   /** Why adds and ticks must wait (`writeWait`), or null when they may run. */
   writeWait: 'loading' | 'retrying' | null;
-  onQuickAdd: (entries: QuickAddEntry[]) => Promise<QuickAddOutcome>;
+  onQuickAdd: (entries: QuickAddSubmission[]) => Promise<QuickAddOutcome>;
+  /** What the quick add matches against (SH3-4): this list's items and the pantry. */
+  products?: readonly ProductCandidate[];
   onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
 };
 
@@ -233,6 +235,7 @@ export function ShoppingOverview({
                 key={grocery.list.id}
                 listName={grocery.list.name}
                 onAdd={grocery.onQuickAdd}
+                products={grocery.products}
                 large
                 loading={grocery.writeWait !== null}
                 loadingText={grocery.writeWait ? writeWaitText(grocery.writeWait, grocery.list.name) : undefined}

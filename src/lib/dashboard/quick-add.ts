@@ -61,7 +61,8 @@ export type QuickAddRepeat =
 
 export type ShoppingIntent = {
   kind: 'shopping';
-  items: Array<{ name: string; quantity: number }>;
+  /** `mergeTargetId`: the member's answer to "already on the list" (SH3-4): the item to raise, or null for a new item. */
+  items: Array<{ name: string; quantity: number; mergeTargetId?: string | null }>;
   list: QuickAddList | null;
   /** True when the sentence clearly asked to add ("add", "buy", "to <list>"). */
   explicit: boolean;

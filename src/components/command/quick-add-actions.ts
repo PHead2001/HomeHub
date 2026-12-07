@@ -60,7 +60,8 @@ import { householdToday } from '@/lib/household-zone';
 export async function addShoppingItems(
   householdId: string,
   list: QuickAddList,
-  items: QuickAddEntry[],
+  /** Entries may carry the member's product-match answer (`mergeTargetId`, SH3-4). */
+  items: Array<QuickAddEntry & { mergeTargetId?: string | null }>,
   onLateError: (error: unknown) => void,
 ): Promise<ShoppingAddOutcome & { settled: Promise<LateShoppingSettlement>; undo: ItemUndo[]; undoNames: string[]; mergedNames: string[] }> {
   const categoriesSnapshot = await getDocOfflineAware(doc(db, 'households', householdId, 'shopping-lists', list.id, 'config', 'categories')).catch(() => null);

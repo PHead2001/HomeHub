@@ -94,6 +94,7 @@ The UI follows the same permissions and hides what a member cannot do: Add Item,
 - [Shopping](../shopping/README.md) supplies the put-away of purchased items (server action, one trip per put-away, with Undo).
 - [Barcode Library](../barcode-library/README.md) supplies scanned names and images, and product photos for shelf tiles.
 - [Application Shell](../application-shell/README.md) supplies `EmptyState`, `toastError`/`friendlyError` and the motion tokens.
+- [Product Identity and Matching](../product-matching/README.md) reads pantry batches (the Shopping page's pantry listener, the command palette's index) as candidates, so an "already on the list" question shows what the pantry holds of the same product (`pantryLine`); it writes nothing here.
 - [AI and OpenAI](../ai-genkit/README.md) owns model configuration and flow execution.
 - [Identity and Profile](../identity-profile/README.md) and [Household Governance](../household-governance/README.md) supply the current user and household.
 - [Firebase Platform](../firebase-platform/README.md) owns client initialization and security rules.

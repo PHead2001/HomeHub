@@ -1,0 +1,310 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, test } from 'node:test';
+import { itemNameKey, productName, readSize, singularWord, sizesCompatible, strictKey } from '../../src/lib/products/normalise';
+import {
+  autoMergeTarget, libraryCandidates, matchProducts, pantryCandidates, shoppingCandidates, type ProductCandidate,
+} from '../../src/lib/products/matching';
+import {
+  choiceQuestion, choicesToAsk, firstSuggestion, forList, mergePreview, neededSuggestion, pantryLine, requestedLine, typingLine,
+} from '../../src/lib/products/suggestion';
+import { findMergeTarget, mergeTargetFor } from '../../src/lib/shopping/items';
+import { readPantryBatch } from '../../src/lib/shopping/pantry-batches';
+
+const needed = (id: string, name: string, extra: Partial<ProductCandidate> = {}): ProductCandidate => ({ id, name, source: 'shopping', status: 'needed', ...extra });
+const kinds = (name: string, candidates: ProductCandidate[]) => matchProducts({ name }, candidates).map((match) => [match.candidate.id, match.kind, match.auto]);
+
+describe('product names (SH3-4)', () => {
+  test('the stored key is unchanged: case and whitespace only', () => {
+    assert.equal(itemNameKey('  Oat  Milk '), 'oat milk');
+    assert.equal(itemNameKey('Eggs'), 'eggs', 'no plural folding in the stored nameKey');
+  });
+
+  test('folds case, accents, punctuation and plurals, keeps qualifiers', () => {
+    assert.equal(productName('Eggs').key, 'egg');
+    assert.equal(productName('  EGG. ').key, 'egg');
+    assert.equal(productName('Tomatoes').key, 'tomato');
+    assert.equal(productName('Berries').key, 'berry');
+    assert.equal(productName('Peaches').key, 'peach');
+    assert.equal(productName('Loaves').key, 'loaf');
+    assert.equal(productName('Hummus').key, 'hummus', 'a final -us is not a plural');
+    assert.equal(productName('Swiss cheese').key, 'swiss cheese');
+    assert.equal(productName('Crème fraîche').key, 'creme fraiche');
+    assert.equal(productName('Whole milk').key, 'whole milk');
+    assert.equal(productName('Lactose-free milk').key, productName('lactose free milk').key);
+    assert.equal(productName('Lactose-free milk').key, 'lactose-free milk');
+    assert.equal(productName('Low fat yogurt').key, 'low-fat yogurt');
+    assert.equal(productName('Half & half').key, 'half-and-half');
+    assert.equal(productName('2% milk').key, '2% milk');
+    assert.equal(productName('™Brand® cola').key, 'brand cola');
+  });
+
+  test('sizes and packaging words leave the key and become the size', () => {
+    const gallon = productName('Whole milk, 1 gallon');
+    assert.equal(gallon.key, 'whole milk');
+    assert.equal(gallon.size?.label, '1 gallon');
+    assert.equal(gallon.size?.dimension, 'volume');
+    const dozen = productName('Large eggs (dozen)');
+    assert.equal(dozen.key, 'large egg');
+    assert.deepEqual([dozen.size?.amount, dozen.size?.unit, dozen.size?.label], [12, 'items', 'dozen']);
+    assert.equal(productName('Milk 1.5L').size?.amount, 1500);
+    assert.equal(productName('2 kg bag of rice').key, 'rice');
+    assert.equal(productName('2 kg bag of rice').size?.amount, 2000);
+    assert.equal(productName('6 x 330 ml cans of cola').key, 'cola', 'a multipack count goes with its size');
+    assert.equal(productName('Trash can').key, 'trash can', 'a packaging word that is the product stays');
+    assert.equal(productName('Bread box').key, 'bread box');
+    assert.equal(productName('SPF 30 sunscreen').key, 'spf 30 sunscreen', 'other numbers stay');
+    assert.equal(strictKey('Large eggs (dozen)'), 'large egg dozen', 'the strict key keeps sizes and numbers');
+    assert.equal(strictKey('Whole-Milk.'), 'whole milk');
+    assert.equal(productName('1 gallon').key, '', 'nothing but a size');
+  });
+
+  test('singular words', () => {
+    assert.equal(singularWord('glasses'), 'glass');
+    assert.equal(singularWord('boxes'), 'box');
+    assert.equal(singularWord('gas'), 'gas');
+    assert.equal(singularWord('chips'), 'chip');
+  });
+
+  test('units: compatible within a dimension and amount, never across', () => {
+    const gallon = readSize(1, 'gallon');
+    assert.ok(sizesCompatible(gallon, readSize(128, 'fl oz')), '1 gallon is 128 fl oz');
+    assert.ok(!sizesCompatible(gallon, readSize(1, 'half gallon')));
+    assert.ok(!sizesCompatible(readSize(500, 'g'), readSize(500, 'ml')), 'weight is not volume');
+    assert.ok(sizesCompatible(readSize(1, 'kg'), readSize(1000, 'g')));
+    assert.ok(sizesCompatible(readSize(16, 'oz'), readSize(1, 'lb')));
+    assert.ok(!sizesCompatible(readSize(6, 'cans'), readSize(6, 'bottles')), 'package kinds differ');
+    assert.ok(sizesCompatible(readSize(12, 'items'), readSize(1, 'dozen')));
+    assert.ok(sizesCompatible(null, gallon), 'an unknown size never conflicts');
+    assert.equal(readSize(0, 'g'), null);
+    assert.equal(readSize(2, 'furlongs'), null);
+  });
+});
+
+describe('matching hierarchy (SH3-4)', () => {
+  const list = [
+    needed('wm', 'Whole milk', { quantity: 1, size: 1, unit: 'gallon' }),
+    needed('le', 'Large eggs (dozen)', { quantity: 1 }),
+    needed('am', 'Almond milk'),
+  ];
+
+  test('the original finding: "milk" and "eggs" point at Whole milk and Large eggs, never merged', () => {
+    assert.deepEqual(kinds('milk', list), [['wm', 'similar', false]], 'almond milk is a different product');
+    assert.deepEqual(kinds('Eggs', list), [['le', 'similar', false]]);
+    const items = list.map((candidate) => ({ ...candidate, status: 'needed' as const }));
+    assert.equal(findMergeTarget(items, 'milk'), undefined);
+    assert.equal(findMergeTarget(items, 'eggs'), undefined);
+  });
+
+  test('milk variants are not interchangeable', () => {
+    const variants = ['Whole milk', 'Skim milk', 'Chocolate milk', 'Almond milk', 'Lactose-free milk', '2% milk', 'Oat milk'];
+    const candidates = variants.map((name, index) => needed(String(index), name));
+    for (const [index, name] of variants.entries()) {
+      const matches = matchProducts({ name }, candidates);
+      assert.deepEqual(matches.map((match) => match.candidate.id), [String(index)], `${name} matches only itself`);
+      assert.equal(matches[0].kind, 'exact');
+      assert.equal(matches[0].auto, true);
+    }
+    assert.deepEqual(kinds('whole milk', [needed('m', 'Milk')]), [['m', 'similar', false]], 'specific typed, generic listed: offered');
+    assert.deepEqual(kinds('almond milk', [needed('m', 'Milk')]), [], 'a different product is never offered');
+    assert.deepEqual(kinds('chocolate milk', [needed('w', 'Whole milk')]), [], 'two variants of milk');
+    assert.deepEqual(kinds('lactose free milk', [needed('w', 'Whole milk')]), []);
+  });
+
+  test('token traps: egg/eggplant, butter/peanut butter, milk/coconut milk, milk/milk chocolate, cream/ice cream', () => {
+    assert.deepEqual(kinds('egg', [needed('e', 'Eggplant')]), []);
+    assert.deepEqual(kinds('butter', [needed('p', 'Peanut butter')]), []);
+    assert.deepEqual(kinds('milk', [needed('c', 'Coconut milk')]), []);
+    assert.deepEqual(kinds('milk', [needed('c', 'Milk chocolate')]), []);
+    assert.deepEqual(kinds('chocolate', [needed('c', 'Milk chocolate')]), []);
+    assert.deepEqual(kinds('cream', [needed('i', 'Ice cream')]), []);
+    assert.deepEqual(kinds('peanut butter', [needed('p', 'Crunchy peanut butter')]), [['p', 'similar', false]]);
+    assert.deepEqual(kinds('tomatoes', [needed('t', 'Cherry tomatoes')]), [['t', 'similar', false]]);
+  });
+
+  test('exact: plurals, punctuation and case are the same product and merge on their own', () => {
+    assert.deepEqual(kinds('egg', [needed('e', 'Eggs')]), [['e', 'exact', true]]);
+    assert.deepEqual(kinds('whole-milk', [needed('w', 'Whole milk')]), [['w', 'exact', true]]);
+    assert.deepEqual(kinds('Whole Milk.', [needed('w', 'Whole milk')]), [['w', 'exact', true]]);
+  });
+
+  test('units: an exact name with a different size is kept apart until clarified', () => {
+    assert.deepEqual(kinds('Whole milk half gallon', [list[0]]), [['wm', 'exact', false]]);
+    assert.deepEqual(kinds('Whole milk 128 fl oz', [list[0]]), [['wm', 'exact', false]], 'the same size written another way is still asked about');
+    const sameSize = matchProducts({ name: 'Whole milk 128 fl oz' }, [list[0]]);
+    assert.equal(sameSize[0].sizesAgree, true);
+    assert.deepEqual(kinds('Whole milk', [list[0]]), [['wm', 'exact', true]], 'no size typed: compatible');
+    const scanned = matchProducts({ name: 'Pasta', size: 500, unit: 'g' }, [needed('p', 'Pasta', { size: 1, unit: 'kg' })]);
+    assert.deepEqual([scanned[0].kind, scanned[0].auto, scanned[0].sizesAgree], ['exact', false, false]);
+  });
+
+  test('barcode: UPC-A and EAN-13 forms are one product, ranked first', () => {
+    const candidates = [needed('n', 'Cereal'), needed('b', 'Oat crunch', { barcode: '0012345678905' })];
+    const matches = matchProducts({ name: 'Cereal', barcode: '012345678905' }, candidates);
+    assert.deepEqual(matches.map((match) => [match.candidate.id, match.kind, match.auto]), [['b', 'barcode', true], ['n', 'exact', true]]);
+    const upcE = matchProducts({ name: 'x', barcode: '04252614' }, [needed('e', 'Soda', { barcode: '042100005264' })]);
+    assert.equal(upcE[0]?.kind, 'barcode', 'UPC-E and its UPC-A');
+    const sizes = matchProducts({ name: 'x', barcode: '012345678905', size: 1, unit: 'L' }, [needed('b', 'Juice', { barcode: '0012345678905', size: 2, unit: 'L' })]);
+    assert.deepEqual([sizes[0].kind, sizes[0].auto], ['barcode', false], 'same barcode, different size: asks');
+  });
+
+  test('two different barcodes are two products, even with the same name', () => {
+    const matches = matchProducts({ name: 'Whole milk', barcode: '012345678905' }, [needed('a', 'Whole milk', { barcode: '0036000291452' })]);
+    assert.deepEqual(matches.map((match) => [match.kind, match.auto]), [['exact', false]]);
+  });
+
+  test('aliases are suggested, never merged on their own', () => {
+    const aliases = [{ alias: 'OJ', name: 'Orange juice' }];
+    const matches = matchProducts({ name: 'oj' }, [needed('o', 'Orange juice'), needed('m', 'Milk')], { aliases });
+    assert.deepEqual(matches.map((match) => [match.candidate.id, match.kind, match.auto]), [['o', 'alias', false]]);
+    assert.deepEqual(matchProducts({ name: 'oj' }, [needed('o', 'Orange juice')]), [], 'no alias, no match');
+  });
+
+  test('ranking: kind first, then needed, bought, pantry, library, then input order', () => {
+    const candidates: ProductCandidate[] = [
+      { id: 'lib', name: 'Whole milk', source: 'library', barcode: '0012345678905' },
+      { id: 'pan', name: 'Whole milk', source: 'pantry', quantity: 2 },
+      { id: 'buy', name: 'Whole milk', source: 'shopping', status: 'purchased' },
+      needed('sim', 'Organic whole milk'),
+      needed('need', 'Whole milk'),
+    ];
+    assert.deepEqual(matchProducts({ name: 'whole milk' }, candidates).map((match) => match.candidate.id), ['need', 'buy', 'pan', 'lib', 'sim']);
+  });
+
+  test('two needed variants of one generic name: the first in list order is offered (one suggestion per entry)', () => {
+    const both = [needed('w', 'Whole milk'), needed('s', 'Skim milk')];
+    assert.deepEqual(kinds('milk', both), [['w', 'similar', false], ['s', 'similar', false]]);
+    assert.equal(neededSuggestion({ name: 'milk' }, both)?.match.candidate.id, 'w');
+  });
+
+  test('an empty name matches nothing', () => {
+    assert.deepEqual(matchProducts({ name: '   ' }, [needed('a', 'Milk')]), []);
+  });
+});
+
+describe('the shopping merge uses the service (SH3-4)', () => {
+  const items = [
+    { id: 'a', name: 'Milk', status: 'purchased' as const },
+    { id: 'b', name: 'milk', status: 'needed' as const },
+    { id: 'c', name: 'Whole milk', status: 'needed' as const },
+    { id: 'd', name: 'Eggs', status: 'needed' as const },
+  ];
+
+  test('exact stored-key matches behave as before', () => {
+    assert.equal(findMergeTarget(items, 'MILK')?.id, 'b');
+    assert.equal(findMergeTarget(items, ' milk ')?.id, 'b');
+    assert.equal(findMergeTarget([items[0]], 'milk'), undefined, 'purchased items belong to the trip');
+    assert.equal(findMergeTarget(items, ''), undefined);
+    assert.equal(autoMergeTarget(items, 'milk')?.id, 'b');
+  });
+
+  test('a plural or punctuated spelling of the same product merges too; a similar name never does', () => {
+    assert.equal(findMergeTarget(items, 'egg')?.id, 'd');
+    assert.equal(findMergeTarget(items, 'Eggs.')?.id, 'd');
+    assert.equal(findMergeTarget([items[2]], 'milk'), undefined);
+    assert.equal(findMergeTarget([{ id: 'x', name: 'Milk 1 gallon', status: 'needed' }], 'Milk 2 gallons'), undefined, 'sizes differ');
+    assert.equal(findMergeTarget([{ id: 'x', name: 'Milk 1 gallon', status: 'needed' }], 'Milk'), undefined, 'a size in one name only: asked, never merged on its own');
+  });
+
+  test('names that differ in a number, a size or a packaging word are never merged on their own', () => {
+    const one = (name: string) => [{ id: 'x', name, status: 'needed' as const }];
+    assert.equal(findMergeTarget(one('Size 4 diapers'), 'Size 5 diapers'), undefined);
+    assert.equal(findMergeTarget(one('Trash bags'), 'Trash can'), undefined);
+    assert.equal(findMergeTarget(one('Bread'), 'Bread box'), undefined);
+    assert.equal(findMergeTarget(one('SPF 50 sunscreen'), 'SPF 30 sunscreen'), undefined);
+    assert.equal(findMergeTarget(one('Rice'), 'Bag of rice'), undefined, 'the same product, but only asked about');
+    assert.deepEqual(kinds('Bag of rice', [needed('r', 'Rice')]), [['r', 'exact', false]]);
+    assert.deepEqual(kinds('Size 5 diapers', [needed('d', 'Size 4 diapers')]), []);
+    assert.deepEqual(kinds('Trash can', [needed('t', 'Trash bags')]), []);
+  });
+
+  test('an explicit answer wins: a chosen item, or null for a new item', () => {
+    assert.equal(mergeTargetFor(items, { name: 'milk', mergeTargetId: 'c' })?.id, 'c');
+    assert.equal(mergeTargetFor(items, { name: 'milk', mergeTargetId: null }), undefined);
+    assert.equal(mergeTargetFor(items, { name: 'milk', mergeTargetId: 'a' }), undefined, 'a bought item is never raised');
+    assert.equal(mergeTargetFor(items, { name: 'milk', mergeTargetId: 'gone' }), undefined, 'a deleted item: a new one is added');
+    assert.equal(mergeTargetFor(items, { name: 'milk' })?.id, 'b');
+  });
+
+  test('the save path reads the answer; the server merge keeps the same helper', () => {
+    const root = join(__dirname, '..', '..');
+    const add = readFileSync(join(root, 'src', 'lib', 'shopping', 'add-items.ts'), 'utf8');
+    assert.match(add, /mergeTargetFor\(knownItems, entry\)/);
+    const items = readFileSync(join(root, 'src', 'lib', 'shopping', 'items.ts'), 'utf8');
+    assert.match(items, /return autoMergeTarget\(items, name\)/);
+    for (const file of ['normalise.ts', 'matching.ts', 'suggestion.ts']) {
+      const source = readFileSync(join(root, 'src', 'lib', 'products', file), 'utf8');
+      assert.doesNotMatch(source, /from ['"](?:firebase|@\/lib\/firebase|@\/ai|@\/lib\/shopping)/, `${file} stays pure`);
+    }
+  });
+});
+
+describe('suggestion copy (SH3-4)', () => {
+  const shopping = shoppingCandidates([
+    { id: 'wm', name: 'Whole milk', status: 'needed', quantity: 1, size: 1, sizeUnit: 'gallon' },
+    { id: 'le', name: 'Large eggs (dozen)', status: 'needed', quantity: 2 },
+    { id: 'old', name: 'Bread', status: 'purchased', quantity: 1 },
+  ], 'list-1');
+  const pantry = pantryCandidates([
+    { id: 'p1', name: 'Whole milk', packages: 2, packageSize: 1, unit: 'gallon' },
+    { id: 'p2', name: 'Eggs', quantity: 6, unit: 'items' },
+  ]);
+
+  test('pantry stock is read as Pantry v2 batches: a legacy measured amount is one package of that size', () => {
+    const legacy = pantryCandidates([readPantryBatch('rice', { name: 'Jasmine rice', quantity: 4, unit: 'lbs', location: 'Pantry' })]);
+    const match = matchProducts({ name: 'jasmine rice' }, legacy);
+    assert.equal(pantryLine(match), 'In the pantry: Jasmine rice (1 item of 4 lbs)');
+  });
+
+  test('candidates carry what the copy needs', () => {
+    assert.deepEqual(shopping[0], { id: 'wm', name: 'Whole milk', source: 'shopping', status: 'needed', quantity: 1, size: 1, unit: 'gallon', listId: 'list-1' });
+    assert.equal(shopping[2].status, 'purchased');
+    assert.deepEqual(pantry[1], { id: 'p2', name: 'Eggs', source: 'pantry', quantity: 6 });
+    assert.deepEqual(libraryCandidates([{ id: '0012345678905', name: 'Oats' }])[0], { id: '0012345678905', name: 'Oats', source: 'library', barcode: '0012345678905' });
+  });
+
+  test('the typing line, the existing item, the preview and the pantry', () => {
+    const suggestion = neededSuggestion({ name: 'milk' }, [...shopping, ...pantry]);
+    assert.ok(suggestion);
+    assert.equal(suggestion.match.candidate.id, 'wm');
+    assert.equal(typingLine(suggestion.match, 1), 'Whole milk is already on the list · +1');
+    assert.equal(requestedLine(suggestion.match.candidate), 'Whole milk, 1 gallon requested');
+    assert.equal(mergePreview(suggestion.match.candidate, 2), 'Whole milk: 1 → 3');
+    assert.deepEqual(suggestion.pantry, [], 'a similar pantry batch is not the same stock');
+    const exact = neededSuggestion({ name: 'whole milk' }, [...shopping, ...pantry]);
+    assert.equal(pantryLine(exact!.pantry), 'In the pantry: Whole milk (2 items of 1 gallon)');
+    assert.equal(requestedLine(shopping[1]), 'Large eggs (dozen), 2 requested');
+    assert.equal(neededSuggestion({ name: 'bread' }, shopping), null, 'a bought item is not "on the list"');
+    assert.equal(pantryLine([]), null);
+  });
+
+  test('the first suggestion while typing, per list (palette and quick add)', () => {
+    const other = shoppingCandidates([{ id: 'x', name: 'Whole milk', status: 'needed' }], 'list-2');
+    const all = [...shopping, ...other, ...pantry];
+    assert.deepEqual(forList(all, 'list-2').map((candidate) => candidate.id), ['x', 'p1', 'p2'], "another list's items are left out, the pantry stays");
+    const first = firstSuggestion([{ name: 'Bananas', quantity: 1 }, { name: 'Eggs', quantity: 3 }], forList(all, 'list-1'));
+    assert.equal(first?.index, 1);
+    assert.equal(typingLine(first!.suggestion.match, first!.entry.quantity), 'Large eggs (dozen) is already on the list · +3');
+    assert.equal(firstSuggestion([{ name: 'Bananas', quantity: 1 }], all), null);
+    assert.equal(firstSuggestion([{ name: 'milk', quantity: 1 }], []), null);
+  });
+
+  test('ask once: only entries whose best needed match is not automatic, and only without an answer', () => {
+    const entries = [
+      { name: 'Milk', quantity: 1 },
+      { name: 'Eggs', quantity: 1 },
+      { name: 'Large egg', quantity: 1 },
+      { name: 'Bananas', quantity: 1 },
+      { name: 'milk', quantity: 1, mergeTargetId: null },
+      { name: 'milk', quantity: 1, mergeTargetId: 'wm' },
+    ];
+    const ask = choicesToAsk(entries, shopping);
+    assert.deepEqual(ask.map((choice) => [choice.index, choice.suggestion.match.candidate.id, choice.suggestion.match.kind]), [[0, 'wm', 'similar'], [1, 'le', 'similar'], [2, 'le', 'exact']]);
+    assert.equal(choiceQuestion('Large egg', ask[2].suggestion.match), 'Large egg: Large eggs (dozen) is already on the list.', 'the same product without its size: not "another size"');
+    assert.equal(choiceQuestion('Milk', ask[0].suggestion.match), 'Milk: Whole milk is already on the list.');
+    const sized = choicesToAsk([{ name: 'Whole milk', quantity: 1, size: 0.5, sizeUnit: 'gallon' }], shopping);
+    assert.equal(sized[0].suggestion.match.kind, 'exact');
+    assert.equal(choiceQuestion('Whole milk', sized[0].suggestion.match), 'Whole milk is already on the list in another size.');
+  });
+});

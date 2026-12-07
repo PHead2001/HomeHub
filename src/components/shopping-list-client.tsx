@@ -55,7 +55,7 @@ import { LibrarySaveOffer, useLibrarySaveOffer } from './barcode/library-save-of
 import { countLibraryScan } from '@/lib/barcode/library-save';
 import { rowPhoto } from '@/lib/shopping/row-photo';
 import { getManagedBarcodeImagePath } from '@/lib/barcode-storage';
-import { addedRaisedCopy, normalizeItemName, pluralize, restoreItemData, type QuickAddEntry } from '@/lib/shopping/items';
+import { addedRaisedCopy, normalizeItemName, pluralize, restoreItemData } from '@/lib/shopping/items';
 import { editUpdate, restoreDocument, restoreIfAbsent, untickUpdate } from '@/lib/shopping/item-writes';
 import { notUndoneNotice, planTick, tickShoppingItem, undoShoppingTick, type TickCurrent } from '@/lib/shopping/tick';
 import { localTicksWriteFailed, shoppingTickIO } from '@/lib/shopping/tick-firestore';
@@ -104,6 +104,10 @@ import { UndoSnackbar, type SnackbarEntry } from './shopping/undo-snackbar';
 import { CartIndicator } from './shopping/cart-indicator';
 import { useCartFlight } from './shopping/cart-flight';
 import { QuickAddBar, type QuickAddOutcome } from './shopping/quick-add-bar';
+import { ProductChoice } from './shopping/product-choice';
+import { pantryCandidates, shoppingCandidates, type ProductCandidate } from '@/lib/products/matching';
+import { readPantryBatch } from '@/lib/shopping/pantry-batches';
+import { choicesToAsk, neededSuggestion, typingLine, type PendingChoice } from '@/lib/products/suggestion';
 import { TripReceiptDialog } from './shopping/trip-receipt-dialog';
 import { useTripFlow } from './shopping/use-trip-flow';
 import { useInPageMorph } from './shopping/use-in-page-morph';
@@ -262,6 +266,12 @@ export function ShoppingListClient({
   const categoriesState = useLiveCategoryConfig(householdId, itemsListId);
   const storesState = useLiveStores(householdId);
   const listItems = itemsState.value;
+  // What an addition is matched against (SH3-4): the shown list's items and the pantry.
+  const products = useMemo<ProductCandidate[]>(
+    // Pantry documents are read as Pantry v2 batches, so a legacy measured amount is never counted as packages.
+    () => [...shoppingCandidates(listItems, itemsListId ?? undefined), ...pantryCandidates((pantryItems ?? []).map((item) => readPantryBatch(item.id, item as unknown as Record<string, unknown>)))],
+    [listItems, itemsListId, pantryItems],
+  );
   const categoryConfig = categoriesState.value;
   const categories = categoryConfig.list;
   const loadingItems = Boolean(selectedListId) && (itemsState.status === 'loading' || categoriesState.status === 'loading');
@@ -627,6 +637,13 @@ export function ShoppingListClient({
   });
   const { watch, setValue, getValues } = form;
   const currentQuantity = watch('quantity');
+  const typedName = watch('name');
+  // An Add Item submission that only resembles a needed item, waiting for the member's answer (SH3-4).
+  const [dialogChoice, setDialogChoice] = useState<{
+    values: z.infer<typeof itemSchema>;
+    extras: { libraryItem?: BarcodeLibraryItem | null; barcode?: string; size?: number; sizeUnit?: string };
+    choice: PendingChoice<{ name: string; quantity: number }>;
+  } | null>(null);
 
   // Which opening of Add Item this is and how often its draft changed, so a save
   // confirmed late never wipes or closes a newer draft (`dialogAfterSave`).
@@ -636,6 +653,8 @@ export function ShoppingListClient({
   addDialogOpenRef.current = isAddItemDialogOpen;
   useEffect(() => {
     addDialogSessionRef.current += 1;
+    // A question belongs to one opening of Add Item.
+    setDialogChoice(null);
   }, [isAddItemDialogOpen]);
   useEffect(() => {
     return form.subscribe({
@@ -740,7 +759,7 @@ export function ShoppingListClient({
 
   const onAddItemSubmit = async (
     values: z.infer<typeof itemSchema>,
-    extras: { libraryItem?: BarcodeLibraryItem | null; barcode?: string; size?: number; sizeUnit?: string } = {},
+    extras: { libraryItem?: BarcodeLibraryItem | null; barcode?: string; size?: number; sizeUnit?: string; mergeTargetId?: string | null } = {},
   ) => {
     const submissionId = newSubmissionId();
     const guard = dialogGuardRef.current;
@@ -749,8 +768,19 @@ export function ShoppingListClient({
     const submittedDraft = currentDialogDraft();
     let keepGuard = false;
     try {
+      // Ask once (SH3-4) when the name only resembles a needed item; nothing is saved until answered.
+      // Offline nothing merges, so nothing is asked.
+      const { mergeTargetId, ...rest } = extras;
+      if (mergeTargetId === undefined && !extras.barcode && !isBrowserOffline()) {
+        const [choice] = choicesToAsk([{ name, quantity: values.quantity, size: extras.size, sizeUnit: extras.sizeUnit }], products);
+        if (choice) {
+          setDialogChoice({ values, extras: rest, choice });
+          return;
+        }
+      }
+      setDialogChoice(null);
       const outcomes = await addEntries(
-        [{ name, quantity: values.quantity, size: extras.size, sizeUnit: extras.sizeUnit }],
+        [{ name, quantity: values.quantity, size: extras.size, sizeUnit: extras.sizeUnit, ...(mergeTargetId !== undefined ? { mergeTargetId } : {}) }],
         { selectedCategory: values.category, libraryItem: extras.libraryItem, barcode: extras.barcode },
       );
       if (!outcomes) {
@@ -795,7 +825,7 @@ export function ShoppingListClient({
   // Saved entries are reported; failed ones go back into the field with an inline
   // message naming them (QuickAddBar), so a retry only adds what is missing.
   // Entries without an answer yet stay in a "Still sending" chip until they settle.
-  const onQuickAdd = async (entries: QuickAddEntry[], target: ShoppingList | null = selectedList): Promise<QuickAddOutcome> => {
+  const onQuickAdd = async (entries: AddEntry[], target: ShoppingList | null = selectedList): Promise<QuickAddOutcome> => {
     try {
       const outcomes = await addEntries(entries, {}, target);
       if (!outcomes) return null;
@@ -1622,6 +1652,13 @@ export function ShoppingListClient({
                                         <FormControl>
                                         <Input placeholder="e.g. Olive Oil" maxLength={120} {...field} />
                                         </FormControl>
+                                        {(() => {
+                                          // While typing (SH3-4): the needed item this name points at, if any.
+                                          const suggestion = typedName ? neededSuggestion({ name: typedName }, products) : null;
+                                          return suggestion && !dialogChoice
+                                            ? <p role="status" aria-live="polite" className="text-sm text-muted-foreground" data-testid="add-item-suggestion">{typingLine(suggestion.match, Number(currentQuantity) || 1)}</p>
+                                            : null;
+                                        })()}
                                         <FormMessage />
                                     </FormItem>
                                     )}
@@ -1671,6 +1708,17 @@ export function ShoppingListClient({
                                     </FormItem>
                                   )}
                                 />
+                                {dialogChoice && normalizeItemName(typedName ?? '') === normalizeItemName(dialogChoice.values.name) && (
+                                  <ProductChoice
+                                    entryName={dialogChoice.choice.entry.name}
+                                    quantity={dialogChoice.choice.entry.quantity}
+                                    suggestion={dialogChoice.choice.suggestion}
+                                    focusQuestion
+                                    disabled={dialogStatus !== null}
+                                    onIncrease={() => void onAddItemSubmit(dialogChoice.values, { ...dialogChoice.extras, mergeTargetId: dialogChoice.choice.suggestion.match.candidate.id })}
+                                    onAddNew={() => void onAddItemSubmit(dialogChoice.values, { ...dialogChoice.extras, mergeTargetId: null })}
+                                  />
+                                )}
                                 <DialogFooter className="justify-between gap-2 sm:justify-between">
                                       <Dialog open={isScannerOpen} onOpenChange={setIsScannerOpen}>
                                         <DialogTrigger asChild>
@@ -1809,6 +1857,7 @@ export function ShoppingListClient({
                             key={selectedList.id}
                             listName={selectedList.name}
                             onAdd={onQuickAdd}
+                            products={products}
                             // Find or add (SH-18c): one typed name filters the needed items; Enter adds it.
                             placeholder="Type to find or add"
                             onTextChange={trip.setFindText}
@@ -1898,6 +1947,7 @@ export function ShoppingListClient({
           },
           writeWait: writeWaitFor(overviewList.id),
           onQuickAdd: (entries) => onQuickAdd(entries, overviewList),
+          products,
           onOpen: () => onSelectList(overviewList.id),
         } : null}
         groceryWaiting={overviewChoice.waiting}

@@ -68,8 +68,9 @@ test.describe('QA3-1: questions, requests and negations in quick add', () => {
     const add = palette.getByTestId('palette-quick-add');
     await expect(add).toContainText('Add Milk');
     await expect(add).toContainText('Weekly Groceries');
-    await expect(palette.getByRole('option').first()).toHaveAttribute('data-testid', 'palette-quick-add');
-
+    // While the seeded Whole milk is still needed on Weekly Groceries it is the first
+    // suggestion (SH3-4) and the add follows it; otherwise the add is first.
+    await expect(palette.getByRole('option').first()).toHaveAttribute('data-testid', /^palette-quick-add(-match)?$/);
     await input.fill("Don't add milk");
     await expect(palette.getByTestId('palette-reading-note')).toHaveText('Nothing will be added.');
     await expect(palette.getByTestId('palette-quick-add')).toHaveCount(0);

@@ -248,7 +248,7 @@ describe('decisions from confirmed (re-read) state, not the cached list', () => 
   test('the merge is a transaction online and never happens offline', () => {
     // The shared save path (add-items.ts) used by the list, palette, pantry and share target.
     const source = readFileSync(join(__dirname, '..', '..', 'src', 'lib', 'shopping', 'add-items.ts'), 'utf8');
-    assert.match(source, /const target = allowMerge && !offline \? findMergeTarget\(/);
+    assert.match(source, /const target = allowMerge && !offline \? mergeTargetFor\(knownItems, entry\)/);
     assert.match(source, /trackWrite\(mergeIntoNeededItem\(/);
     const tx = readFileSync(join(__dirname, '..', '..', 'src', 'lib', 'shopping', 'item-transactions.ts'), 'utf8');
     assert.match(tx, /runTransaction\(db, async \(transaction\) => \{\s*const snapshot = await transaction\.get\(itemRef\);\s*if \(!canMergeInto/);
