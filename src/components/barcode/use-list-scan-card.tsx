@@ -14,7 +14,8 @@ import { lookupErrorMiss } from '@/lib/barcode/lookup-outcome';
 import { normalizeGtin } from '@/lib/barcode/gtin';
 import { buildProductCard } from '@/lib/barcode/product-card';
 import { cardCorrection, cardDraft, listInput, listMatch, oneMore, pendingSortItems, putInput, readLastShelf, rememberLastShelf, withAcceptedPhoto, withLateSort, type ScanCardDraft } from '@/lib/barcode/scan-card';
-import { cardClosed, cardOpened, decideScan, NO_CARD, type RepeatState } from '@/lib/barcode/scan-repeat';
+import { cardClosed, cardOpened, decideScan, morePending, NO_CARD, pendingFor, type PendingMore, type RepeatState } from '@/lib/barcode/scan-repeat';
+import { createCardPhoto, NO_CARD_PHOTO, type CardPhotoState } from '@/lib/barcode/card-photo';
 import { uploadLibraryPhoto } from '@/lib/barcode/library-photo-upload';
 import { addAnswerCopy, restockAnswerLine, type StationAddAnswer } from '@/lib/barcode/station';
 import { downscaleErrorCopy, downscaleImage, PRODUCT_PHOTO_MAX_BYTES } from '@/lib/images/downscale';
@@ -75,11 +76,16 @@ export function useListScanCard(options: ListScanCardOptions): {
   const [lastUndo, setLastUndo] = useState<{ title: string; run: () => void } | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (undoTimer.current) clearTimeout(undoTimer.current); }, []);
-  const [photoFile, setPhotoFile] = useState<File | null>(null);
-  const [photoError, setPhotoError] = useState<string | null>(null);
+  // The card's optional photo, scoped to its card (`createCardPhoto`): a photo still being shrunk
+  // goes with its card's action, and never onto the next card.
+  const [photoState, setPhotoState] = useState<CardPhotoState>(NO_CARD_PHOTO);
+  const cardPhoto = useMemo(() => createCardPhoto(setPhotoState), []);
   const repeat = useRef<RepeatState>(NO_CARD);
   const waitingCodes = useRef<string[]>([]);
-  const extra = useRef(0);
+  // Deliberate second scans of the product being looked up before its card is up: kept for that
+  // product only (`morePending`), never handed to the next product's card.
+  const pendingMore = useRef<PendingMore>(null);
+  const cardShown = useRef(false);
   const queue = useRef<Promise<void>>(Promise.resolve());
   const generation = useRef(0);
   const handleScanRef = useRef<(code: string, source: ScanSource) => void>(() => undefined);
@@ -97,26 +103,26 @@ export function useListScanCard(options: ListScanCardOptions): {
   }, []);
   const closeCard = useCallback(() => {
     repeat.current = cardClosed(repeat.current, Date.now());
+    cardShown.current = false;
+    cardPhoto.next();
     setCard(null);
     setCardBusy(false);
-    setPhotoFile(null);
-    setPhotoError(null);
     drainWaiting();
-  }, [drainWaiting]);
+  }, [drainWaiting, cardPhoto]);
   // The scanner closed: nothing waits, nothing is left open.
   const reset = useCallback(() => {
     generation.current += 1;
     repeat.current = NO_CARD;
     waitingCodes.current = [];
-    extra.current = 0;
+    pendingMore.current = null;
+    cardShown.current = false;
+    cardPhoto.next();
     setCard(null);
     setCardBusy(false);
     setLooking(false);
     setLine(null);
     setLastUndo(null);
-    setPhotoFile(null);
-    setPhotoError(null);
-  }, []);
+  }, [cardPhoto]);
 
   const handleOne = useCallback(async (barcode: string) => {
     const host = latest.current;
@@ -152,8 +158,10 @@ export function useListScanCard(options: ListScanCardOptions): {
         householdAisles: latest.current.aisles,
       });
       let draft = cardDraft(prefill, { lastShelf: readLastShelf(browserStorage()) });
-      for (let more = extra.current; more > 0; more -= 1) draft = oneMore(draft);
-      extra.current = 0;
+      for (let more = pendingFor(pendingMore.current, scanKey(barcode)); more > 0; more -= 1) draft = oneMore(draft);
+      pendingMore.current = null;
+      cardShown.current = true;
+      cardPhoto.next();
       const note = lookupFailed
         ? 'Open Food Facts could not answer: name it yourself.'
         : fromLibrary || fromOpenFoodFacts ? null : 'Nobody knows this barcode yet: give it a name.';
@@ -167,22 +175,22 @@ export function useListScanCard(options: ListScanCardOptions): {
     } finally {
       setLooking(false);
       if (!opened && started === generation.current) {
+        // Nothing is left pending for a product whose scan is over (a tick, a failure).
+        pendingMore.current = null;
         repeat.current = cardClosed(repeat.current, Date.now());
         drainWaiting();
       }
     }
-  }, [toastError, drainWaiting]);
+  }, [toastError, drainWaiting, cardPhoto]);
 
   const onScan = useCallback((barcode: string, source: ScanSource = 'typed') => {
     const key = scanKey(barcode);
     const decision = decideScan(repeat.current, { code: key, source, now: Date.now() });
     if (decision === 'ignore') return;
     if (decision === 'more') {
-      setCard((current) => {
-        if (current) return { ...current, draft: oneMore(current.draft) };
-        extra.current += 1;
-        return current;
-      });
+      // Before its card is up it is kept for that product.
+      if (cardShown.current) setCard((current) => (current ? { ...current, draft: oneMore(current.draft) } : current));
+      else pendingMore.current = morePending(pendingMore.current, key);
       return;
     }
     if (decision === 'wait') {
@@ -236,19 +244,10 @@ export function useListScanCard(options: ListScanCardOptions): {
     dismissOwn = handle.dismiss;
   }, [session, toast, toastError]);
 
-  const pickPhoto = useCallback(async (picked: File | null) => {
-    setPhotoError(null);
-    if (!picked) {
-      setPhotoFile(null);
-      return;
-    }
-    const result = await downscaleImage(picked, { maxBytes: PRODUCT_PHOTO_MAX_BYTES });
-    if (!result.ok) {
-      setPhotoError(downscaleErrorCopy(result.reason));
-      return;
-    }
-    setPhotoFile(result.file);
-  }, []);
+  const pickPhoto = useCallback((picked: File | null) => cardPhoto.pick(picked, async (chosen) => {
+    const result = await downscaleImage(chosen, { maxBytes: PRODUCT_PHOTO_MAX_BYTES });
+    return result.ok ? { ok: true as const, file: result.file } : { ok: false as const, error: downscaleErrorCopy(result.reason) };
+  }), [cardPhoto]);
   const uploadedPhoto = useCallback(async (draft: ScanCardDraft, picked: File | null) => {
     if (!picked || !householdId || !draft.remember || draft.source === 'library') return null;
     if (isBrowserOffline()) {
@@ -276,10 +275,10 @@ export function useListScanCard(options: ListScanCardOptions): {
     const { draft } = card;
     setCardBusy(true);
     let closed = false;
-    const picked = photoFile;
+    const photoCard = cardPhoto.current();
     try {
       rememberLastShelf(browserStorage(), draft.shelf);
-      const photo = await uploadedPhoto(draft, picked);
+      const photo = await uploadedPhoto(draft, await cardPhoto.forCard(photoCard));
       const input = putInput(draft, localDay(new Date(), safeTimeZone(timeZone ?? undefined)), photo);
       sendCorrection(draft);
       closeCard();
@@ -310,16 +309,16 @@ export function useListScanCard(options: ListScanCardOptions): {
     } finally {
       if (!closed) setCardBusy(false);
     }
-  }, [card, session, photoFile, uploadedPhoto, timeZone, sendCorrection, closeCard, sayRefused, offerUndo, toastError]);
+  }, [card, session, cardPhoto, uploadedPhoto, timeZone, sendCorrection, closeCard, sayRefused, offerUndo, toastError]);
 
   const listFromCard = useCallback(async (choice?: 'merge' | 'new') => {
     if (!card || !session || !list || !householdId) return;
     const { draft } = card;
     setCardBusy(true);
     let closed = false;
-    const picked = photoFile;
+    const photoCard = cardPhoto.current();
     try {
-      const photo = await uploadedPhoto(draft, picked);
+      const photo = await uploadedPhoto(draft, await cardPhoto.forCard(photoCard));
       const input = withAcceptedPhoto(withLateSort(listInput(draft, list.id, listMatch(draft, candidates), choice, photo), !isBrowserOffline()), householdId);
       sendCorrection(draft);
       closeCard();
@@ -345,7 +344,7 @@ export function useListScanCard(options: ListScanCardOptions): {
     } finally {
       if (!closed) setCardBusy(false);
     }
-  }, [card, session, list, householdId, photoFile, uploadedPhoto, candidates, sendCorrection, closeCard, sayRefused, offerUndo, toast, toastError]);
+  }, [card, session, list, householdId, cardPhoto, uploadedPhoto, candidates, sendCorrection, closeCard, sayRefused, offerUndo, toast, toastError]);
 
   const panel = (
     <div className="space-y-2">
@@ -372,7 +371,7 @@ export function useListScanCard(options: ListScanCardOptions): {
             onPantry={() => void putFromCard()}
             onList={(choice) => void listFromCard(choice)}
             onSkip={() => { setLine(`Skipped ${card.draft.name.trim() || card.draft.barcode}.`); closeCard(); }}
-            photo={{ file: photoFile, onFile: (picked) => void pickPhoto(picked), error: photoError }}
+            photo={{ file: photoState.file, onFile: (picked) => void pickPhoto(picked), error: photoState.error }}
           />
         </div>
       )}
