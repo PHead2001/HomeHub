@@ -12,8 +12,11 @@
  * scanning the same product again meanwhile does not queue a second addition.
  */
 import type { AddEntry, EntryOutcome } from './add-items';
-import { dialogAfterSave, isPendingState, pendingSaveStatus, type DialogDraft } from './save-status';
+import { dialogAfterSave, isPendingState, pendingSaveStatus, type DialogDraft, type SettledState } from './save-status';
 import type { ScanEntry } from './scan';
+import { KEEP_PAGE_OPEN, scannerRefusalCopy, storedOnDevice } from '@/lib/scanner/copy';
+import { photoUrlAcceptedOnCreate } from '@/lib/barcode/library-writes';
+import type { PersonalScanRefusal } from '@/lib/scanner/refusals';
 
 export type ScanAddDeps<L> = {
   /** The shared save path (`addEntries` → `addItemsToList`). */
@@ -49,7 +52,8 @@ export async function addScannedProduct<L>(
     return 'failed';
   }
   if (isPendingState(outcome.state)) {
-    deps.pending(pendingSaveStatus(outcome.state, outcome.name));
+    const status = pendingSaveStatus(outcome.state, outcome.name);
+    deps.pending(outcome.note ? `${status} ${outcome.note}` : status);
     const final = await outcome.settled;
     if (final === 'saved') deps.report([{ ...outcome, state: 'saved' }]);
     return final;
@@ -130,4 +134,99 @@ export async function withScanGuard<T>(
 /** Why a second scan of a product still being added was not added again. */
 export function duplicateScanCopy(status: string | null): string {
   return `${status ?? 'This product is still being added.'} Scan it again once it is confirmed to add another.`;
+}
+
+/** The server's answer to a scanner add (`addScannedItemsAction`), structurally. */
+export type ScannerAddAnswer =
+  | { status: 'added'; listId: string; items: Array<{ itemId: string; name: string; created: boolean; category?: string; pendingCategory?: true }> }
+  | { status: 'gone'; listId: string }
+  | { status: 'target_changed'; listId: string; itemIds: string[] };
+
+/** A scanner add's answer as `runScannerIntent` gives it (`final`: see its `queued`). */
+export type ScannedAddAnswer =
+  | { state: 'saved'; data: ScannerAddAnswer }
+  | { state: 'queued'; durable?: boolean; final?: Promise<ScannedAddAnswer> }
+  | { state: 'refused'; code: PersonalScanRefusal };
+
+/**
+ * The intent of a scan's addition (`shopping.add` with `categorize: 'later'`). A saved
+ * product's photo goes along only when the server accepts it for a new item (the household
+ * library's Storage folder or Open Food Facts, `photoUrlAcceptedOnCreate`): a product saved
+ * earlier with a photo from anywhere else is still added, without that photo, rather than
+ * refused as a whole.
+ */
+export function scannerAddIntent(input: {
+  householdId: string;
+  listId: string;
+  entries: readonly AddEntry[];
+  barcode?: string;
+  imageUrl?: string | null;
+  selectedCategory?: string;
+}): Record<string, unknown> {
+  const imageUrl = input.imageUrl && photoUrlAcceptedOnCreate(input.householdId, input.imageUrl) ? input.imageUrl : null;
+  return {
+    listId: input.listId,
+    entries: input.entries.map(({ name, quantity, size, sizeUnit }) => ({ name, quantity, ...(size ? { size } : {}), ...(sizeUnit ? { sizeUnit } : {}) })),
+    ...(input.barcode ? { barcode: input.barcode } : {}),
+    ...(imageUrl ? { imageUrl } : {}),
+    ...(input.selectedCategory ? { selectedCategory: input.selectedCategory } : {}),
+    categorize: 'later',
+  };
+}
+
+/** A refused or not-applied scanner add, as an error the save path's `fail` reports. */
+export class ScannerAddError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ScannerAddError';
+  }
+}
+
+/**
+ * A scanner add's answer as the save path's outcomes (one per entry, audit 3 EH-23):
+ * `saved` once the server applied it (created, or merged into a needed item of the same
+ * name), `stored-locally` while it waits in the personal queue on this device ("Saved, will
+ * sync"), `failed` when the server refused it or the list was removed meanwhile.
+ */
+export function scannedAddOutcomes(
+  entries: readonly AddEntry[],
+  answer: ScannedAddAnswer,
+  hooks: { onSaved?: (items: Extract<ScannerAddAnswer, { status: 'added' }>['items']) => void } = {},
+): EntryOutcome[] {
+  const failed = (error: Error): EntryOutcome[] => entries.map((entry) => ({
+    entry, name: entry.name, merged: false, state: 'failed', category: 'Other', error, settled: Promise.resolve('failed'),
+  }));
+  if (answer.state === 'refused') return failed(new ScannerAddError(scannerRefusalCopy(answer.code)));
+  if (answer.state === 'queued' && !storedOnDevice(answer)) {
+    // Held by this page only (no IndexedDB): never "Saved, will sync". It stays pending,
+    // with the keep-the-page-open warning, until its answer comes (`final`).
+    const settled: Promise<SettledState> = answer.final
+      ? answer.final.then((final) => (final.state === 'saved' && final.data.status === 'added' ? 'saved' : 'failed'), () => 'failed')
+      : new Promise<SettledState>(() => undefined);
+    return entries.map((entry) => ({
+      entry, name: entry.name, merged: false, state: 'sending', category: 'Other', settled, note: KEEP_PAGE_OPEN,
+    }));
+  }
+  if (answer.state === 'queued') {
+    return entries.map((entry) => ({
+      entry, name: entry.name, merged: false, state: 'stored-locally', category: 'Other', settled: Promise.resolve('saved'),
+    }));
+  }
+  const data = answer.data;
+  if (data.status === 'gone') return failed(new ScannerAddError('That list was removed meanwhile, so nothing was added.'));
+  if (data.status === 'target_changed') return failed(new ScannerAddError('The item changed meanwhile, so nothing was added.'));
+  hooks.onSaved?.(data.items);
+  return entries.map((entry, index) => {
+    const item = data.items[index] ?? data.items[0];
+    return {
+      entry,
+      name: item?.name ?? entry.name,
+      merged: item ? !item.created : false,
+      itemId: item?.itemId,
+      state: 'saved',
+      category: item?.category ?? 'Other',
+      settled: Promise.resolve('saved'),
+      saveTarget: Promise.resolve(item ? { itemId: item.itemId, merged: !item.created } : null),
+    };
+  });
 }

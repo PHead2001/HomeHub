@@ -497,6 +497,7 @@ describe('personal path only', () => {
     const other = await addShoppingItemsForMember({ ...personalRequest(sam, opId()), listId: LIST, entries: [{ name: 'Cheddar', quantity: 1 }], selectedCategory: 'Beverages' }, personalOptions());
     assert.ok(other.status === 'added');
     assert.equal((await item(other.items[0].itemId).get()).get('categorySource'), 'local');
+    assert.equal('pendingCategory' in other.items[0], false);
   });
 
   test('categorize later: an unknown name is pending; once a late category lands, its Undo is refused (changed_since)', async () => {
@@ -505,10 +506,18 @@ describe('personal path only', () => {
     assert.ok(result.status === 'added');
     const ref = item(result.items[0].itemId);
     assert.equal((await ref.get()).get('categorySource'), 'pending');
+    assert.equal(result.items[0].created && result.items[0].pendingCategory, true);
     await ref.update({ category: 'Condiments', categorySource: 'ai' });
     await assert.rejects(undoShoppingAddForMember(personalRequest(sam, op), personalOptions({ when: later(2000) })),
       (error: unknown) => error instanceof OperationError && error.code === 'changed_since');
     assert.equal((await ref.get()).exists, true);
+  });
+
+  test('categorize later on a queued replay: nobody waits to sort it, so an unknown name is fallback, not pending', async () => {
+    const result = await addShoppingItemsForMember({ ...personalRequest(sam, opId()), listId: LIST, entries: [{ name: 'Doenjang', quantity: 1 }], categorize: 'later', queued: { createdAt: at.toISOString() } }, personalOptions());
+    assert.ok(result.status === 'added' && result.items[0].created);
+    assert.equal('pendingCategory' in result.items[0], false);
+    assert.equal((await item(result.items[0].itemId).get()).get('categorySource'), 'fallback');
   });
 
   test('personal and tablet ledgers never answer for each other: the same opId on both applies on each', async () => {

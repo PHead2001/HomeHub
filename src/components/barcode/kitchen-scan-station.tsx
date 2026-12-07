@@ -16,8 +16,10 @@ import { libraryOfferFor, localLibraryLookup } from '@/lib/barcode/library-fill'
 import { countLibraryScan } from '@/lib/barcode/library-save';
 import { lookupErrorMiss, lookupMissCopy, type LookupMiss } from '@/lib/barcode/lookup-outcome';
 import { saveToLibraryHref } from '@/lib/barcode/library-writes';
-import { onListCopy, putOnList, restockOne, takeOneOf, undoPackageChanges, type ListTarget, type PackageDelta } from '@/lib/barcode/product-stock';
-import { forgetStationList, readStationList, readStationMode, rememberStationList, stationDestinationGone, rememberStationMode, restockLine, stationChangeConfirmed, STATION_MODES, stationModeFrom, stationProduct, usedUpLine, type StationMode, type StationProduct } from '@/lib/barcode/station';
+import { chooseList, type ListTarget } from '@/lib/barcode/product-stock';
+import { runScannerIntent, undoScannerIntent, type ScannerAnswer } from '@/lib/scanner/scanner-client';
+import { KEEP_PAGE_OPEN, scannerRefusalCopy, scannerUndoCopy, storedOnDevice } from '@/lib/scanner/copy';
+import { addAnswerCopy, stationChangeConfirmed, forgetStationList, readStationList, readStationMode, rememberStationList, restockAnswerLine, stationDestinationGone, rememberStationMode, STATION_MODES, stationModeFrom, stationProduct, usedUpAnswerLine, type StationAddAnswer, type StationMode, type StationProduct, type StationRestockAnswer, type StationUseAnswer } from '@/lib/barcode/station';
 import { readGroceryDestination } from '@/lib/shopping/destination-reads';
 import { eligibleGroceryLists } from '@/lib/shopping/destination';
 import { useLiveShoppingLists } from '@/lib/shopping/live';
@@ -38,9 +40,10 @@ type Line = { tone: 'ok' | 'warn'; text: string };
  * on and scans continuously (a repeat of the same code within 3 s is ignored),
  * and each product scanned gets the selected action: Used up (one package out of
  * the pantry, soonest expiry first; at zero "Add to list?"), Restock (one package
- * in) or Add to list. Writes go through the pantry's and list's own paths
- * (`product-stock.ts`), with the pantry's 10 s Undo. Members without
- * `shopping.edit` are told they cannot change stock.
+ * in) or Add to list. Writes are the server's scanner operations (audit 3 EH-23,
+ * `scanner-client.ts`): stored on this device first, sent at once when online (else
+ * when the connection is back, with the same opId), each with a server-checked 10 s
+ * Undo by its opId. Members without `shopping.edit` are told they cannot change stock.
  *
  * BL3-1: the chosen action and the destination list stay until someone changes
  * them. The destination follows the shared order (`resolveGroceryDestination`):
@@ -110,36 +113,49 @@ export function KitchenScanStation() {
   const [askAdd, setAskAdd] = useState<string | null>(null);
   const [notStocked, setNotStocked] = useState<StationProduct | null>(null);
   const [pick, setPick] = useState<{ name: string; lists: ShoppingList[] } | null>(null);
-  const undoDismiss = useRef<(() => void) | null>(null);
   // Scans are handled one after another, in order (a quick second scan waits its turn).
   const queue = useRef<Promise<void>>(Promise.resolve());
 
   const timeZone = household?.timeZone ?? null;
   const context = useMemo(() => (householdId && uid
-    ? { householdId, uid, timeZone, onLateError: (error: unknown) => toastError(error, 'Could not sync the change') }
+    ? { householdId, uid, timeZone, session: { uid, householdId }, onLateError: (error: unknown) => toastError(error, 'Could not sync the change') }
     : null), [householdId, uid, timeZone, toastError]);
+  // A refused scanner write says why, in plain words.
+  const sayRefused = useCallback((title: string, answer: ScannerAnswer<unknown>) => {
+    if (answer.state !== 'refused') return false;
+    toast({ variant: 'destructive', title, description: scannerRefusalCopy(answer.code) });
+    setLine({ tone: 'warn', text: scannerRefusalCopy(answer.code) });
+    return true;
+  }, [toast]);
 
-  const offerUndo = useCallback((title: string, description: string, outcome: 'saved' | 'queued', changes: PackageDelta[], undoable: boolean) => {
+  const offerUndo = useCallback((title: string, description: string, outcome: 'saved' | 'queued', capability: 'pantry.useUp' | 'pantry.restock', opId: string) => {
     const shown = packageChangeToast(outcome, title, description);
-    if (!context || !shown.offerUndo || !undoable || changes.length === 0) {
+    if (!context || !shown.offerUndo) {
       toast({ title: shown.title, description: shown.description });
       return;
     }
+    // Each applied scan has its own Undo for its own opId: pressing it closes that toast only
+    // (several scans in a row each keep theirs for their 10 s), and only a Used up's Undo
+    // takes back the "Add to list?" it raised.
+    let dismissOwn: (() => void) | null = null;
     const handle = toast({
       title: shown.title,
       description: shown.description,
       duration: USED_UP_UNDO_MS,
       action: (
         <ToastAction altText={`Undo: ${title}`} onClick={() => {
-          undoDismiss.current?.();
-          setAskAdd(null);
-          void undoPackageChanges(changes, context).catch((error: unknown) => toastError(error, 'Could not undo'));
+          dismissOwn?.();
+          if (capability === 'pantry.useUp') setAskAdd(null);
+          void undoScannerIntent({ session: context.session, capability, opId }).then((answer) => {
+            const copy = scannerUndoCopy(answer);
+            if (copy) toast(copy);
+          }, (error: unknown) => toastError(error, 'Could not undo'));
         }}>
           Undo
         </ToastAction>
       ),
     });
-    undoDismiss.current = handle.dismiss;
+    dismissOwn = handle.dismiss;
   }, [context, toast, toastError]);
 
   // A destination already known to be gone is never written to: the fresh lookup decides.
@@ -147,21 +163,28 @@ export function KitchenScanStation() {
   const changeLists = confirmedGroceries ?? destination?.lists ?? [];
   const addToList = useCallback(async (name: string, list?: ListTarget) => {
     if (!context) return;
-    const target = list ?? destinationList ?? undefined;
-    const answer = await putOnList(name, { ...context, list: target });
-    // No Grocery list yet: putOnList created "Groceries"; read the destination again.
-    if (!target && answer.kind === 'added') setDestinationAttempt((value) => value + 1);
-    if (answer.kind === 'pick') {
-      setPick({ name, lists: answer.lists });
+    const choice = await chooseList(context, list ?? destinationList ?? undefined);
+    if (choice.kind === 'pick') {
+      setPick({ name, lists: choice.lists });
       return;
     }
     setPick(null);
+    // No Grocery list yet: "Groceries" was just made; read the destination again.
+    if (choice.created) setDestinationAttempt((value) => value + 1);
+    const answer = await runScannerIntent<StationAddAnswer>({
+      session: context.session,
+      capability: 'shopping.add',
+      intent: { listId: choice.list.id, entries: [{ name, quantity: 1 }] },
+    });
+    if (sayRefused('Not added', answer)) return;
+    if (answer.state === 'saved' && answer.data.status === 'gone') setDestinationAttempt((value) => value + 1);
     // BL3-1: the success sound and buzz follow a confirmed add (or raised quantity), never the read.
-    if (stationChangeConfirmed(answer.result.state)) playFeedback('add');
-    const copy = onListCopy(name, answer.result);
+    if (answer.state === 'saved' && answer.data.status === 'added' && stationChangeConfirmed(answer.state)) playFeedback('add');
+    const copy = addAnswerCopy(name, choice.list.name, answer as { state: 'saved'; data: StationAddAnswer } | { state: 'queued'; durable: boolean });
     toast(copy);
-    setLine({ tone: 'ok', text: copy.description });
-  }, [context, toast, destinationList]);
+    const warn = (answer.state === 'saved' && answer.data.status !== 'added') || (answer.state === 'queued' && !storedOnDevice(answer));
+    setLine({ tone: warn ? 'warn' : 'ok', text: copy.description });
+  }, [context, toast, destinationList, sayRefused]);
 
   const apply = useCallback(async (product: StationProduct, action: StationMode) => {
     if (!context) return;
@@ -169,27 +192,49 @@ export function KitchenScanStation() {
       await addToList(product.name);
       return;
     }
+    const scan = { barcode: product.barcode, name: product.name };
     if (action === 'restock') {
-      const result = await restockOne({ barcode: product.barcode, name: product.name }, context);
-      const text = restockLine(result.name, result.merged);
-      if (stationChangeConfirmed(result.outcome)) playFeedback('add');
+      const answer = await runScannerIntent<StationRestockAnswer>({ session: context.session, capability: 'pantry.restock', intent: scan });
+      if (sayRefused('Not restocked', answer)) return;
+      if (answer.state === 'queued') {
+        const text = storedOnDevice(answer) ? `Restock of ${product.name} saved on this device.` : `Restock of ${product.name} is waiting to send. ${KEEP_PAGE_OPEN}`;
+        setLine({ tone: storedOnDevice(answer) ? 'ok' : 'warn', text });
+        offerUndo(`Restocked ${product.name}`, text, 'queued', 'pantry.restock', answer.opId);
+        return;
+      }
+      if (answer.state !== 'saved') return;
+      const text = restockAnswerLine(answer.data);
+      if (answer.data.status !== 'restocked') {
+        setLine({ tone: 'warn', text });
+        return;
+      }
+      if (stationChangeConfirmed(answer.state)) playFeedback('add');
       setLine({ tone: 'ok', text });
-      offerUndo(`Restocked ${result.name}`, text, result.outcome, result.changes, result.undoable);
+      offerUndo(`Restocked ${answer.data.name}`, text, 'saved', 'pantry.restock', answer.opId);
       return;
     }
-    const used = await takeOneOf({ barcode: product.barcode, name: product.name }, context);
-    const text = usedUpLine(used.kind === 'used' ? { ...used } : used, product.name);
-    if (used.kind !== 'used') {
+    const answer = await runScannerIntent<StationUseAnswer>({ session: context.session, capability: 'pantry.useUp', intent: scan });
+    if (sayRefused('Not used up', answer)) return;
+    if (answer.state === 'queued') {
+      const text = storedOnDevice(answer) ? `Used one ${product.name}: saved on this device.` : `Used one ${product.name}: waiting to send. ${KEEP_PAGE_OPEN}`;
+      setLine({ tone: storedOnDevice(answer) ? 'ok' : 'warn', text });
+      offerUndo(`Used one ${product.name}`, text, 'queued', 'pantry.useUp', answer.opId);
+      return;
+    }
+    if (answer.state !== 'saved') return;
+    const used = answer.data;
+    const text = usedUpAnswerLine(used);
+    if (used.status !== 'used') {
       setLine({ tone: 'warn', text });
-      if (used.kind === 'not-stocked') setNotStocked(product);
+      if (used.status === 'not_stocked') setNotStocked(product);
       return;
     }
-    if (stationChangeConfirmed(used.outcome)) playFeedback('add');
+    if (stationChangeConfirmed(answer.state)) playFeedback('add');
     setLine({ tone: 'ok', text });
-    offerUndo(`Used one ${used.name}`, text, used.outcome, used.changes, used.undoable);
+    offerUndo(`Used one ${used.name}`, text, 'saved', 'pantry.useUp', answer.opId);
     // D-8: ask, never add by itself.
     if (used.askAddToList) setAskAdd(used.name);
-  }, [context, addToList, offerUndo]);
+  }, [context, addToList, offerUndo, sayRefused]);
 
   const handleOne = useCallback(async (barcode: string) => {
     if (!householdId || !canEdit) return;

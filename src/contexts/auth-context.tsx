@@ -31,6 +31,10 @@ import { normalizeMember, sameProfile } from '@/lib/auth/cached-session';
 import { SESSION_HINT_KEY } from '@/lib/dashboard/session-hint';
 import { deviceStorage } from '@/lib/dashboard/house-snapshot';
 import { forgetHouseholdOnDevice } from '@/lib/auth/household-scope';
+import { scannerQueueForgotten } from '@/lib/scanner/personal-store';
+
+/** How long sign-out waits for the scanner queue's removal (EH-23) before it goes on. */
+const SCANNER_FORGET_BUDGET_MS = 3_000;
 import {
   canWatchHousehold,
   classifyListenerError,
@@ -763,6 +767,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       // The last-known house rooms and the Undo journal go first, before anything that can fail or reload.
       forgetHouseholdOnDevice(null);
+      // Scanner writes still waiting on this device (EH-23) are removed before the page can
+      // reload: the sends in flight were just stopped, so this normally takes moments; a
+      // queue held by another tab is waited for at most a few seconds (the next signed-out
+      // page removes what is left, and no tab sends them once signed out).
+      await scannerQueueForgotten(SCANNER_FORGET_BUDGET_MS);
       // This device stops receiving the account's pushes: while still signed in, its
       // token leaves the account's private push document and FCM. Loading the module
       // and the cleanup share one 2 s budget and never block sign-out; what is left

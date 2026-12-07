@@ -35,11 +35,13 @@ import { db, getLocalPersistence } from '@/lib/firebase';
 import { slugify } from '@/lib/utils';
 import { playFeedback } from '@/lib/feedback';
 import { awaitWriteUnlessOffline, isBrowserOffline } from '@/lib/firestore-offline';
-import { addItemsToList, type AddEntry, type CategorizationReport, type EntryOutcome } from '@/lib/shopping/add-items';
+import { addItemsToList, categorizeSavedItems, type AddEntry, type CategorizationReport, type EntryOutcome } from '@/lib/shopping/add-items';
 import { categorizationNotice, createSubmissionGuard, dialogAfterSave, isPendingState, isSettledForInput, newSubmissionId, offlineTickNote, once, pendingSaveStatus, saveStateLabel, settledTickFollowUp, summarizeStates, tickFollowUp, trackWrite, type DialogDraft } from '@/lib/shopping/save-status';
 import { scanToShoppingEntry, type ScanEntry } from '@/lib/shopping/scan';
 import { currentItemForToggle } from '@/lib/shopping/scan-tick';
-import { addScannedProduct, createScanAddGuard, dialogAfterScan, scanAddKey, withScanGuard } from '@/lib/shopping/scan-add';
+import { addScannedProduct, createScanAddGuard, dialogAfterScan, scanAddKey, scannedAddOutcomes, scannerAddIntent, withScanGuard, type ScannerAddAnswer } from '@/lib/shopping/scan-add';
+import { runScannerIntent } from '@/lib/scanner/scanner-client';
+import { WaitingScans } from './shopping/waiting-scans';
 import { lookupMiss } from '@/lib/barcode/lookup-outcome';
 import { useLookupFeedback } from './barcode/use-lookup-feedback';
 import { LookupMissNotice, useScanMiss } from './barcode/lookup-miss-notice';
@@ -938,12 +940,38 @@ export function ShoppingListClient({
       }
     }, showStatus);
   };
+  // A scan's addition is the server's scanner add (audit 3 EH-23, `scanner-client.ts`):
+  // stored on this device first and sent at once when online (else when the connection is
+  // back, with the same opId, so it is never added twice); the server merges into a needed
+  // item of the same name. A name nothing knows is saved under Other and sorted afterwards
+  // by the same batched AI call as a typed add. A scan waiting on this device shows in the
+  // "Waiting to sync" line above the items until it is sent.
+  const addScannedViaServer = async (
+    entries: AddEntry[],
+    { selectedCategory, libraryItem, barcode }: { selectedCategory?: string; libraryItem?: BarcodeLibraryItem | null; barcode?: string } = {},
+  ): Promise<EntryOutcome[] | null> => {
+    const list = selectedList;
+    const uid = currentUser?.uid;
+    if (!householdId || !list || !uid) return null;
+    const answer = await runScannerIntent<ScannerAddAnswer>({
+      session: { uid, householdId },
+      capability: 'shopping.add',
+      intent: scannerAddIntent({ householdId, listId: list.id, entries, barcode, imageUrl: libraryItem?.imageUrl, selectedCategory }),
+    });
+    return scannedAddOutcomes(entries, answer, {
+      onSaved: (items) => {
+        playFeedback('add');
+        const pending = items.filter((item) => item.created && item.pendingCategory).map(({ itemId, name }) => ({ itemId, name }));
+        if (pending.length === 0) return;
+        void categorizeSavedItems({
+          householdId, listId: list.id, categories, items: pending,
+          active: () => ({ householdId: householdIdRef.current, listId: itemsListIdRef.current }),
+        }).then(reportCategorization);
+      },
+    });
+  };
   const scanAddDeps = {
-    add: async (...args: Parameters<typeof addEntries>) => {
-      const outcomes = await addEntries(...args);
-      if (!outcomes) sayWriteWait();
-      return outcomes;
-    },
+    add: addScannedViaServer,
     report: reportAddResults,
     fail: (error: unknown) => toastError(error, 'Could not add the item'),
   };
@@ -1810,6 +1838,8 @@ export function ShoppingListClient({
                       </div>
                     ) : (
                       <>
+                         {/* Scans added here that still wait on this device (EH-23). */}
+                         <WaitingScans uid={currentUser?.uid ?? null} householdId={householdId ?? null} listId={selectedList?.id ?? null} />
                          <Accordion type="multiple" value={openSections} onValueChange={setOpenSections} className="w-full">
                             <AccordionItem value="needed" className={tripStyles.needed}>
                             <AccordionTrigger className="font-headline text-lg"><span>Needed (<NumberTicker value={neededItems.length} animateOnMount={false} />)</span></AccordionTrigger>

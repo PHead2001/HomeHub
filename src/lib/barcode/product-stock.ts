@@ -1,7 +1,9 @@
 /**
- * Personal-account writes for a library product or a scanned code (BL-13 "Add to
- * list" / "Add to pantry", BL-20 kitchen scan station, BL-21 "scan to mark
- * used"). The decisions are pure (`./pantry-by-barcode`); the writes reuse the
+ * Personal-account writes for a library product (BL-13 "Add to list" / "Add to
+ * pantry" on the product sheet). The kitchen scan station (BL-20, BL-21) no longer
+ * writes here: its Used up, Restock and Add to list are the server's scanner
+ * operations (audit 3 EH-23, src/lib/scanner/scanner-client.ts); it uses only
+ * `chooseList`. The decisions are pure (`./pantry-by-barcode`); the writes reuse the
  * pantry's own paths (`changePackagesTogether`, `saveBatch`) and the shopping
  * list's merge path (`addToGroceryList`), so the rules, attribution, offline
  * queueing and the 10,000-per-batch limit hold exactly as on the Pantry tab.
@@ -21,7 +23,7 @@ import {
 } from '@/lib/shopping/pantry-batch-writes';
 import { findPantryMergeTarget, pantryBatchFields, readPantryBatch, type PantryBatch } from '@/lib/shopping/pantry-batches';
 import { readGroceryListChoice } from '@/lib/shopping/destination-reads';
-import { planRestock, planUsedUp, type ScannedProductRef } from './pantry-by-barcode';
+import { planRestock, type ScannedProductRef } from './pantry-by-barcode';
 
 export type PackageDelta = { batch: PantryBatch; delta: number };
 
@@ -36,32 +38,6 @@ type Context = {
 export async function readPantryBatches(householdId: string, timeZone?: string | null): Promise<PantryBatch[]> {
   const snapshot = await getDocsOfflineAware(collection(db, 'households', householdId, 'pantry-inventory'));
   return snapshot.docs.map((entry) => readPantryBatch(entry.id, entry.data(), timeZone));
-}
-
-export type UseOneResult =
-  | { kind: 'not-stocked' }
-  | { kind: 'nothing-left'; name: string }
-  | {
-      kind: 'used';
-      name: string;
-      remaining: number;
-      /** D-8: ask "Add to list?" (nothing is added without the tap). */
-      askAddToList: boolean;
-      outcome: 'saved' | 'queued';
-      /** The change to reverse for Undo (only offered for a change the server acknowledged). */
-      changes: PackageDelta[];
-      undoable: boolean;
-    };
-
-/** "Used up": one package of the scanned product, from its soonest-expiring batch. */
-export async function takeOneOf(scanned: ScannedProductRef, context: Context): Promise<UseOneResult> {
-  const batches = await readPantryBatches(context.householdId, context.timeZone);
-  const plan = planUsedUp(batches, scanned);
-  if (plan.kind === 'not-stocked') return plan;
-  if (plan.kind === 'nothing-left') return { kind: 'nothing-left', name: plan.product.name };
-  const changes = [{ batch: plan.batch, delta: -1 }];
-  const { outcome, undoable } = await changePackagesTogether(context.householdId, changes, context.uid, context.onLateError, context.timeZone);
-  return { kind: 'used', name: plan.product.name, remaining: plan.remaining, askAddToList: plan.askAddToList, outcome, changes, undoable };
 }
 
 export type RestockResult = {
@@ -102,6 +78,24 @@ export async function undoPackageChanges(changes: readonly PackageDelta[], conte
 
 export type ListTarget = Pick<ShoppingList, 'id' | 'name'>;
 
+export type ListChoice =
+  | { kind: 'pick'; lists: ShoppingList[]; preselectId: string }
+  /** `created`: no Grocery list yet, so a new "Groceries" was made (a client write, queued offline). */
+  | { kind: 'list'; list: ListTarget; created: boolean };
+
+/**
+ * Which list "Add to list" uses: the one given, else the one Grocery list (or the remembered
+ * one), else a new "Groceries"; several and none remembered: `pick`.
+ */
+export async function chooseList(context: Pick<Context, 'householdId' | 'onLateError'>, list?: ListTarget): Promise<ListChoice> {
+  if (list) return { kind: 'list', list, created: false };
+  const lists = await readShoppingLists(context.householdId);
+  const choice = await readGroceryListChoice(context.householdId, lists);
+  if (choice.kind === 'pick') return { kind: 'pick', lists: choice.lists, preselectId: choice.preselectId };
+  if (choice.kind === 'direct') return { kind: 'list', list: choice.list, created: false };
+  return { kind: 'list', list: await createGroceriesList(context.householdId, context.onLateError), created: true };
+}
+
 export type PutOnListResult =
   | { kind: 'pick'; lists: ShoppingList[]; preselectId: string }
   | { kind: 'added'; result: AddToListResult };
@@ -113,14 +107,9 @@ export type PutOnListResult =
  * `list` given: the caller shows a picker (`pick`).
  */
 export async function putOnList(name: string, context: Omit<Context, 'timeZone'> & { list?: ListTarget }): Promise<PutOnListResult> {
-  let list = context.list;
-  if (!list) {
-    const lists = await readShoppingLists(context.householdId);
-    const choice = await readGroceryListChoice(context.householdId, lists);
-    if (choice.kind === 'pick') return { kind: 'pick', lists: choice.lists, preselectId: choice.preselectId };
-    list = choice.kind === 'direct' ? choice.list : await createGroceriesList(context.householdId, context.onLateError);
-  }
-  const target = list;
+  const choice = await chooseList(context, context.list);
+  if (choice.kind === 'pick') return choice;
+  const target = choice.list;
   const result = await addToGroceryList({
     householdId: context.householdId,
     uid: context.uid,

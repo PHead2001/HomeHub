@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { adminDb } from '@/lib/server/firebase-admin';
+import { serverNow } from '@/lib/server/clock';
 import { exceedsPayloadBudget } from '@/lib/payload-budget';
 import { authorizeMember, type IdTokenVerifier } from '@/lib/server/auth';
 import { personalOperationContext, type OperationContext, type OperationUndoContext } from '@/lib/server/operation-context';
@@ -49,7 +50,7 @@ export type PersonalScanRequest = {
   queued?: { createdAt?: unknown } | null;
 };
 
-/** `clock`: the server clock (the real time unless a test injects one). */
+/** `clock`: the server clock (`serverNow`: the real time, or the pinned test instant against the emulator, EH-15). */
 export type PersonalScanOptions = { clock?: () => Date; verify?: IdTokenVerifier };
 
 /** The request names another account than the one signed in: never applied. */
@@ -68,7 +69,7 @@ const authorize = async (capability: DeviceCapability, input: PersonalScanReques
   const opId = input.opId.toLowerCase();
   const member = await authorizeMember({ idToken: input.idToken, householdId: input.householdId }, 'shopping.edit', { verify: options.verify });
   if (input.uid !== member.uid) throw new PersonalScanError('wrong_account');
-  const now = (options.clock ?? (() => new Date()))();
+  const now = (options.clock ?? (() => serverNow()))();
   let queuedCreatedAt: string | null = null;
   if (input.queued !== undefined && input.queued !== null) {
     if (typeof input.queued !== 'object' || typeof input.queued.createdAt !== 'string') throw new OperationError('invalid');
@@ -93,13 +94,17 @@ export type PersonalAddIntent = { listId: unknown; entries: unknown } & AddExtra
  * `shopping.add` for a person: entries onto one list (`addShoppingItemsAs`, with the
  * default same-name merge and the optional `mergeInto` / `forceNew` choices), the person as
  * `addedByUid`, the scan's barcode, photo and package size on a new item, and `categorize:
- * 'later'` for the caller's own AI categorisation of names nothing knows.
+ * 'later'` for the caller's own AI categorisation of names nothing knows (a live send only: a
+ * queued replay saves them as `fallback`).
  */
 export async function addShoppingItemsForMember(input: PersonalScanRequest & PersonalAddIntent, options: PersonalScanOptions = {}): Promise<AddResult> {
   const { ctx, householdId } = await authorize('shopping.add', input, options);
+  // A queued replay has no caller waiting to sort it (as an offline typed add): a name nothing
+  // knows is saved under Other as `fallback`, never left `pending`.
+  const replay = input.queued !== undefined && input.queued !== null;
   return plain(await addShoppingItemsAs(adminDb, householdId, {
     listId: input.listId, entries: input.entries, barcode: input.barcode, imageUrl: input.imageUrl,
-    selectedCategory: input.selectedCategory, categorize: input.categorize,
+    selectedCategory: input.selectedCategory, categorize: replay && input.categorize === 'later' ? undefined : input.categorize,
   }, ctx));
 }
 

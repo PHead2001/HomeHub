@@ -57,7 +57,8 @@ const entriesOf = (value: unknown): AddEntryInput[] => {
 
 /** One item an add touched, as stored in the op ledger: a new item, or a needed item it raised. */
 export type AddedItem =
-  | { itemId: string; name: string; quantity: number; created: true }
+  /** `pendingCategory`: saved under Other for the caller's AI categorisation (`categorize: 'later'` only). */
+  | { itemId: string; name: string; quantity: number; created: true; category: string; pendingCategory?: true }
   /** A merge: `quantity` is what this add put on it in total (several entries into one item are one record). */
   | { itemId: string; name: string; quantity: number; created: false; before: number; after: number };
 
@@ -197,7 +198,7 @@ export async function addShoppingItemsAs(
         createdAt: Timestamp.fromDate(ctx.now),
         ...(actor.device ? { deviceAttribution: actor.device } : {}),
       });
-      items.push({ itemId, name: entry.name, quantity: entry.quantity, created: true });
+      items.push({ itemId, name: entry.name, quantity: entry.quantity, created: true, category, ...(categorySource === 'pending' ? { pendingCategory: true as const } : {}) });
     }
     // One write per merged item, with everything this add put on it.
     for (const merged of merges.values()) {

@@ -1,0 +1,327 @@
+/**
+ * The browser side of a person's scanner writes (docs/modules/shopping/README.md, "Personal
+ * offline queue"; audit 3 EH-23). Every scanner write goes through the durable queue
+ * (`personal-queue.ts`): the intent is stored in IndexedDB (`homehub-personal`) first, then
+ * the queue is sent oldest first under the Web Lock `homehub-personal-queue`, and the
+ * caller gets an honest answer: `saved` (the server applied it and answered), `refused`
+ * (with the server's code; nothing was applied) or `queued` (stored on this device; it is
+ * sent with the same opId when the connection is back). Late answers of queued entries
+ * (refusals, and operations that turned out to do nothing) reach `onScannerLateNotice`
+ * listeners (`ScannerOutbox` shows them as one toast).
+ */
+import { waitForPendingWrites } from 'firebase/firestore';
+import { auth, db } from '@/lib/firebase';
+import { isBrowserOffline } from '@/lib/firestore-offline';
+import { emitScannerQueueChange, queueLock, queueStore, scannerSends, syncLock } from './personal-store';
+import {
+  addScannedItemsAction,
+  restockPantryItemAction,
+  saveProductToLibraryAction,
+  undoPantryRestockAction,
+  undoPantryUseAction,
+  undoScannedAddAction,
+  usePantryItemAction,
+} from '@/app/shopping/scanner-actions';
+import {
+  SCANNER_UNDO_OF,
+  createScannerIntent,
+  enqueueIntent,
+  removeIfNeverSent,
+  scannerDropNotice,
+  prepareSend,
+  stoppableSend,
+  syncScannerQueue,
+  type QueuedScannerIntent,
+  type ScannerCapability,
+  type ScannerSession,
+  type SendResult,
+  type SyncReport,
+} from './personal-queue';
+import { lateAnswerNotice, lateAddsToCategorize, type LateAddToCategorize } from './late-notices';
+import type { PersonalScanRefusal } from './refusals';
+
+const noticeListeners = new Set<(notice: string) => void>();
+const lock = queueLock;
+const emitChange = emitScannerQueueChange;
+
+/** Runs `listener` with each late notice (a queued change refused or found to do nothing). */
+export function onScannerLateNotice(listener: (notice: string) => void): () => void {
+  noticeListeners.add(listener);
+  return () => noticeListeners.delete(listener);
+}
+
+/** This session's waiting entries, oldest first (for pending rows and lines). */
+export async function waitingScannerIntents(session: ScannerSession): Promise<QueuedScannerIntent[]> {
+  try {
+    const entries = await queueStore().all();
+    return entries
+      .filter((entry) => entry.uid === session.uid && entry.householdId === session.householdId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  } catch {
+    return [];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Sending
+// ---------------------------------------------------------------------------
+
+type ActionResult = { ok: true; data: unknown } | { ok: false; code: PersonalScanRefusal };
+
+const ACTIONS: Record<ScannerCapability, (input: never) => Promise<ActionResult>> = {
+  'shopping.add': addScannedItemsAction as (input: never) => Promise<ActionResult>,
+  'shopping.add.undo': undoScannedAddAction as (input: never) => Promise<ActionResult>,
+  'pantry.useUp': usePantryItemAction as (input: never) => Promise<ActionResult>,
+  'pantry.useUp.undo': undoPantryUseAction as (input: never) => Promise<ActionResult>,
+  'pantry.restock': restockPantryItemAction as (input: never) => Promise<ActionResult>,
+  'pantry.restock.undo': undoPantryRestockAction as (input: never) => Promise<ActionResult>,
+  'library.save': saveProductToLibraryAction as (input: never) => Promise<ActionResult>,
+};
+
+/**
+ * Sends one entry as the person signed in now; never under another account. `since`: the
+ * stop generation the sync started under (a sign-out ends the send at once).
+ */
+const send = async (entry: QueuedScannerIntent, options: { queued: boolean }, since: number): Promise<SendResult> => {
+  const user = auth.currentUser;
+  // Signed out or another account meanwhile: no answer (it waits; signing out removes it).
+  if (!user || user.uid !== entry.uid) throw new Error('scanner-session-changed');
+  // What this page wrote through the client SDK (a list the station created offline, pantry
+  // stock changed offline on the Pantry page) must reach the server before a scanner
+  // operation reads it, or the server answers `gone` / `not_stocked` and the scan would be
+  // lost: wait for this device's own Firestore writes first (`prepareSend`). Not settled in
+  // time, the operation is not sent now (no answer: it stays queued and is retried later).
+  // Everything, the token included, runs under the stop signal and one limit: a call that
+  // never settles (a dropped connection the browser does not report, a token refresh that
+  // hangs) never holds the sync lock past it (a send without an answer, resent later),
+  // and the action is never called once a sign-out or a forgotten household stopped it.
+  return stoppableSend(scannerSends, since, SEND_TIMEOUT_MS, () => prepareSend(entry.capability, {
+    ownWrites: () => waitForPendingWrites(db),
+    token: () => user.getIdToken(),
+    waitMs: OWN_WRITES_WAIT_MS,
+  }), (idToken) => ACTIONS[entry.capability]({
+    ...entry.intent,
+    idToken,
+    householdId: entry.householdId,
+    uid: entry.uid,
+    opId: entry.serverOpId,
+    ...(options.queued ? { queued: { createdAt: entry.createdAt } } : {}),
+  } as never));
+};
+
+const OWN_WRITES_WAIT_MS = 8_000;
+/** The longest one send may take before it counts as sent without an answer. */
+const SEND_TIMEOUT_MS = 20_000;
+
+/**
+ * Callers on this page waiting for an entry's answer, by record key: whichever sync on this
+ * page sends the entry (the caller's own, or the outbox's) hands the answer to the caller,
+ * not to a late notice.
+ */
+type SentAnswer = SyncReport['results'] extends Map<string, infer R> ? R : never;
+const waiting = new Map<string, (sent: SentAnswer | null) => void>();
+/**
+ * Observers of an entry's final answer, by record key: a scan stored only in memory (no
+ * IndexedDB) stays visibly pending until its answer comes (`runScannerIntent`'s `final`).
+ * Observing never takes the answer from the late notices.
+ */
+const observers = new Map<string, (sent: SentAnswer) => void>();
+let currentSession: ScannerSession | null = null;
+
+/**
+ * An addition whose answer came late (after the scan's wait, or a queued one synced) and
+ * that saved new items under Other for the caller's AI call: the same batched call as a scan
+ * answered in time, while this account and household are still the ones signed in and shown.
+ * A failure leaves them under Other, as a typed add whose AI call failed.
+ */
+const categorizeLate = async ({ uid, householdId, listId, items }: LateAddToCategorize) => {
+  try {
+    const [{ categorizeSavedItems }, { doc, getDoc }, { readCategoryConfig }, { DEFAULT_SHOPPING_CATEGORIES }] = await Promise.all([
+      import('@/lib/shopping/add-items'),
+      import('firebase/firestore'),
+      import('@/lib/shopping/category-order'),
+      import('@/lib/shopping-items'),
+    ]);
+    const still = () => auth.currentUser?.uid === uid && currentSession?.uid === uid && currentSession.householdId === householdId;
+    if (!still()) return;
+    const config = await getDoc(doc(db, 'households', householdId, 'shopping-lists', listId, 'config', 'categories'));
+    const categories = readCategoryConfig(config.data(), config.exists(), DEFAULT_SHOPPING_CATEGORIES).list;
+    await categorizeSavedItems({ householdId, listId, categories, items, active: () => (still() ? { householdId, listId } : null) });
+  } catch {
+    // Left under Other; a person can still pick its category.
+  }
+};
+
+const reportLate = (report: SyncReport) => {
+  const notices: string[] = [];
+  const handed = new Set<string>();
+  for (const [key, sent] of report.results) {
+    if (sent.outcome === 'retry' || sent.outcome === 'halt') continue;
+    const observe = observers.get(key);
+    if (observe) {
+      observers.delete(key);
+      observe(sent);
+    }
+    const resolve = waiting.get(key);
+    if (!resolve) continue;
+    waiting.delete(key);
+    handed.add(key);
+    resolve(sent);
+  }
+  const lateDrops = report.dropped.filter(({ entry }) => !handed.has(entry.opId));
+  const dropNotice = scannerDropNotice(lateDrops);
+  if (dropNotice) notices.push(dropNotice);
+  for (const [key, { entry, result }] of report.results) {
+    if (handed.has(key) || !result.ok) continue;
+    const notice = lateAnswerNotice(entry, result.data);
+    if (notice) notices.push(notice);
+  }
+  for (const notice of notices) noticeListeners.forEach((listener) => { try { listener(notice); } catch { /* ignore */ } });
+  for (const late of lateAddsToCategorize(report.results, handed)) void categorizeLate(late);
+};
+
+/**
+ * Sends this session's waiting entries (oldest first). Never throws; answers nothing for a
+ * signed-out page. The session is the account signed in now and the household shown. A
+ * sign-out or a forgotten household meanwhile (`scannerSends.stop()`) ends the send in
+ * flight and sends nothing more.
+ */
+export async function syncScannerIntents(session: ScannerSession | null = currentSession): Promise<SyncReport | null> {
+  if (!session || isBrowserOffline()) return null;
+  const since = scannerSends.generation();
+  try {
+    const report = await syncScannerQueue({
+      store: queueStore(),
+      send: (entry, options) => send(entry, options, since),
+      session,
+      now: () => Date.now(),
+      lock,
+      syncLock,
+      stopped: () => scannerSends.stoppedSince(since),
+    });
+    if (report.sent > 0) emitChange();
+    reportLate(report);
+    return report;
+  } catch {
+    return null;
+  }
+}
+
+/** The session the outbox syncs for (set by `ScannerOutbox`; null when signed out). */
+export function setScannerSession(session: ScannerSession | null): void {
+  currentSession = session;
+}
+
+export type ScannerAnswer<T> =
+  | { state: 'saved'; data: T; opId: string }
+  | { state: 'refused'; code: PersonalScanRefusal; opId: string }
+  /**
+   * Waiting to be sent with the same opId. `durable`: stored on this device (IndexedDB),
+   * so it survives a reload ("saved on this device"). Not durable (a browser without
+   * IndexedDB): held by this page only, lost if it is closed; `final` then resolves with the
+   * answer once it comes, and the screen keeps it pending until then.
+   */
+  | { state: 'queued'; opId: string; durable: boolean; final?: Promise<ScannerAnswer<T>> };
+
+/**
+ * How long a scan waits for the server's answer before it reads as stored on this device
+ * (it is: the entry is in IndexedDB, and the send goes on; a late refusal is told once).
+ */
+export const LIVE_ANSWER_WAIT_MS = 6_000;
+
+/**
+ * Sends the queue and waits for `key`'s answer, from this sync or any other on this page, at
+ * most `LIVE_ANSWER_WAIT_MS`; null when none came (it is stored and still sent; a later
+ * answer is a late one).
+ */
+const answerOf = async (key: string, session: ScannerSession): Promise<SentAnswer | null> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const answer = new Promise<SentAnswer | null>((resolve) => {
+    waiting.set(key, resolve);
+    timer = setTimeout(() => {
+      waiting.delete(key);
+      resolve(null);
+    }, LIVE_ANSWER_WAIT_MS);
+  });
+  // Syncs run one at a time (across tabs too) and each sends what was stored when it started,
+  // so this one, queued after the store, sends the entry: once it is done, an entry it did not
+  // answer for (offline, a backoff, an outage ahead of it) has no answer coming now.
+  void syncScannerIntents(session).then(() => {
+    const resolve = waiting.get(key);
+    if (!resolve) return;
+    waiting.delete(key);
+    resolve(null);
+  });
+  try {
+    return await answer;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+};
+
+const answerFrom = <T,>(opId: string, sent: SentAnswer | null, durable: boolean): ScannerAnswer<T> => {
+  if (!sent) return { state: 'queued', opId, durable };
+  if (sent.outcome === 'delete') {
+    return sent.result.ok ? { state: 'saved', data: sent.result.data as T, opId } : { state: 'refused', code: 'already_undone', opId };
+  }
+  if (sent.outcome === 'drop' && !sent.result.ok) return { state: 'refused', code: sent.result.code, opId };
+  return { state: 'queued', opId, durable };
+};
+
+/**
+ * Stores `entry`, sends the queue and answers for it. An entry held only in memory gets
+ * `final`, resolved with its answer whenever a sync on this page gets one.
+ */
+const storeAndAnswer = async <T,>(entry: QueuedScannerIntent, session: ScannerSession): Promise<ScannerAnswer<T>> => {
+  const store = queueStore();
+  await enqueueIntent(store, entry, lock);
+  emitChange();
+  const final = store.durable ? undefined : new Promise<ScannerAnswer<T>>((resolve) => {
+    observers.set(entry.opId, (sent) => resolve(answerFrom<T>(entry.serverOpId, sent, false)));
+  });
+  const answer = answerFrom<T>(entry.serverOpId, await answerOf(entry.opId, session), store.durable);
+  if (answer.state !== 'queued') observers.delete(entry.opId);
+  return answer.state === 'queued' && final ? { ...answer, final } : answer;
+};
+
+/**
+ * Stores one scanner write durably, then sends the queue (when online) and answers for this
+ * write. `opId`: a fresh UUID per scan (a retry of the same scan reuses it).
+ */
+export async function runScannerIntent<T>(input: {
+  session: ScannerSession;
+  capability: Exclude<ScannerCapability, `${string}.undo`>;
+  intent: Record<string, unknown>;
+  opId?: string;
+}): Promise<ScannerAnswer<T>> {
+  const entry = createScannerIntent({
+    opId: input.opId ?? crypto.randomUUID(),
+    kind: 'action',
+    uid: input.session.uid,
+    householdId: input.session.householdId,
+    capability: input.capability,
+    intent: input.intent,
+  }, new Date());
+  return storeAndAnswer<T>(entry, input.session);
+}
+
+export type UndoAnswer =
+  /** Never sent: removed from this device; nothing reached the server. */
+  | { state: 'removed' }
+  | ScannerAnswer<{ status: 'undone' | 'already' | 'not_applied' }>;
+
+/** Undo of a scanner write by its opId: removed locally if never sent, else an Undo intent. */
+export async function undoScannerIntent(input: { session: ScannerSession; capability: ScannerCapability; opId: string }): Promise<UndoAnswer> {
+  const undoCapability = SCANNER_UNDO_OF[input.capability];
+  if (!undoCapability) throw new Error('That change has no Undo.');
+  if (await removeIfNeverSent(queueStore(), input.opId, lock)) {
+    emitChange();
+    return { state: 'removed' };
+  }
+  const entry = createScannerIntent({
+    opId: input.opId, kind: 'undo', uid: input.session.uid, householdId: input.session.householdId, capability: undoCapability,
+  }, new Date());
+  return storeAndAnswer(entry, input.session);
+}
+
+export { forgetScannerIntents, onScannerQueueChange } from './personal-store';

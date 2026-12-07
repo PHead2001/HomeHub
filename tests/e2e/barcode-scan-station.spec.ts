@@ -26,6 +26,13 @@ async function scan(page: Page, code: string) {
   await station.getByRole('button', { name: 'Use barcode' }).click();
 }
 
+/**
+ * The Undo of one scan: several applied scans each keep their own Undo toast for 10 s, so the
+ * Undo is found by its toast's line, never by its place on screen.
+ */
+const undoOf = (page: Page, line: string) => page.getByRole('region', { name: /Notifications/ }).getByRole('status')
+  .filter({ hasText: line }).getByRole('button', { name: 'Undo', exact: true });
+
 const batches = async () => (await pantry.where('barcode', '==', CODE).get()).docs.map((entry) => entry.data().packages as number);
 
 test.describe('kitchen scan station', () => {
@@ -78,6 +85,30 @@ test.describe('kitchen scan station', () => {
     await ask.getByRole('button', { name: 'Add', exact: true }).click();
     await expect.poll(onLists, { timeout: 15_000 }).toBe(1);
     await expect(page.getByText(`Which list for ${NAME}?`)).toHaveCount(0);
+  });
+
+  test('Undo of a Restock and of a Used up is the server\'s, by the scan\'s opId (EH-23)', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await page.clock.setFixedTime(fixedNow);
+    await page.goto('/library/scan?mode=restock');
+    await expect(page.getByRole('heading', { name: 'Kitchen scan station' })).toBeVisible();
+    await scan(page, CODE);
+    await expect.poll(batches, { timeout: 10_000 }).toEqual([1]);
+    await scan(page, CODE);
+    await expect.poll(batches, { timeout: 10_000 }).toEqual([2]);
+    await expect(page.getByTestId('scan-station-line')).toContainText(`One more ${NAME} in the pantry.`);
+    // Undo the second Restock: the server puts the batch back to the count before it.
+    await undoOf(page, `One more ${NAME} in the pantry.`).click();
+    await expect.poll(batches, { timeout: 10_000 }).toEqual([1]);
+    // The first Restock keeps its own Undo meanwhile.
+    await expect(undoOf(page, `${NAME} is in the pantry (1).`)).toBeVisible();
+
+    await page.getByRole('radio', { name: 'Used up' }).click();
+    await scan(page, CODE);
+    await expect(page.getByTestId('scan-station-line')).toContainText(`Used the last ${NAME}.`);
+    await expect.poll(batches, { timeout: 10_000 }).toEqual([0]);
+    await undoOf(page, `Used the last ${NAME}.`).click();
+    await expect.poll(batches, { timeout: 10_000 }).toEqual([1]);
   });
 
   test('an unknown code says so and offers Save to library; nothing changes', async ({ page }, testInfo) => {

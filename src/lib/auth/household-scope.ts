@@ -11,6 +11,7 @@ import { forgetPaletteHistory } from '@/lib/dashboard/command-search';
 import { browserJournalStorage, clearJournal, forgetHouseholdJournal } from '@/lib/shopping/undo';
 import { LOCAL_TICKS_KEY, RECENT_GROCERY_KEY } from '@/lib/shopping/overview';
 import { STATION_MEMORY_KEY } from '@/lib/barcode/station';
+import { forgetScannerIntents } from '@/lib/scanner/personal-store';
 
 export const HOUSEHOLD_FORGOTTEN_EVENT = 'homehub:household-forgotten';
 
@@ -108,7 +109,8 @@ export function forgetHouseholdKeys(storage: KeyStorage | null, householdId: str
 
 /**
  * Removes what this device keeps for `householdId` (null: for every household):
- * the dashboard's last-known house, the shopping Undo journal entries, the per-household
+ * the dashboard's last-known house, the shopping Undo journal entries, the scanner writes
+ * still waiting in the personal queue (`homehub-personal`), the per-household
  * keys and map entries above, and, through the event, in-memory memories such as the shopping category memory.
  */
 export function forgetHouseholdOnDevice(householdId: string | null, now: number = Date.now()): void {
@@ -118,6 +120,8 @@ export function forgetHouseholdOnDevice(householdId: string | null, now: number 
   forgetHouseholdMapEntries(browserKeyStorage(), householdId);
   // The command palette's use history (item names, record ids; QA-11, QA-18).
   forgetPaletteHistory(browserKeyStorage(), householdId);
+  // Scanner writes still waiting on this device for that household (EH-23), sent or not.
+  void forgetScannerIntents(householdId);
   const journal = browserJournalStorage();
   if (householdId === null) clearJournal(journal);
   else forgetHouseholdJournal(journal, householdId, now);

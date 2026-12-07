@@ -8,6 +8,7 @@
  * zero the station asks "Add to list?" (Add / Not now) and adds nothing by itself.
  * The chosen action and destination list stay until someone changes them (BL3-1).
  */
+import { KEEP_PAGE_OPEN, storedOnDevice } from '@/lib/scanner/copy';
 import { lookupMiss, type LookupMiss, type LookupSummary } from './lookup-outcome';
 import { normalizeGtin } from './gtin';
 
@@ -155,3 +156,52 @@ export function restockLine(name: string, merged: boolean): string {
  */
 export const stationChangeConfirmed = (outcome: string | { ok: boolean; queued?: boolean }): boolean =>
   typeof outcome === 'string' ? outcome === 'saved' : outcome.ok && !outcome.queued;
+
+// --- Server answers (audit 3 EH-23) ------------------------------------------
+// The station's writes are the server's scanner operations (`scanner-client.ts`); these
+// turn their answers into the station's lines. Structural types: the server modules'
+// own types live behind `server-only`.
+
+export type StationUseAnswer =
+  | { status: 'used'; name: string; remaining: number; askAddToList: boolean }
+  | { status: 'not_stocked'; name: string }
+  | { status: 'needs_phone'; name: string };
+
+export type StationRestockAnswer =
+  | { status: 'restocked'; name: string; created: boolean }
+  | { status: 'needs_phone'; name: string };
+
+export type StationAddAnswer =
+  | { status: 'added'; items: Array<{ name: string; created: boolean }> }
+  | { status: 'gone' }
+  | { status: 'target_changed' };
+
+const NEEDS_PHONE = (name: string) => `${name} needs a change on the Pantry page first (that batch is in an older shape).`;
+
+/** The line after a Used up the server answered. */
+export function usedUpAnswerLine(answer: StationUseAnswer): string {
+  if (answer.status === 'not_stocked') return usedUpLine({ kind: 'not-stocked' }, answer.name);
+  if (answer.status === 'needs_phone') return NEEDS_PHONE(answer.name);
+  return usedUpLine({ kind: 'used', name: answer.name, remaining: answer.remaining, askAddToList: answer.askAddToList }, answer.name);
+}
+
+/** The line after a Restock the server answered. */
+export function restockAnswerLine(answer: StationRestockAnswer): string {
+  if (answer.status === 'needs_phone') return NEEDS_PHONE(answer.name);
+  return restockLine(answer.name, !answer.created);
+}
+
+/** The toast after Add to list: what the server answered, or that it waits on this device. */
+export function addAnswerCopy(name: string, listName: string, answer: { state: 'saved'; data: StationAddAnswer } | { state: 'queued'; durable?: boolean }): { title: string; description: string } {
+  if (answer.state === 'queued') {
+    return storedOnDevice(answer)
+      ? { title: 'Saved, will sync', description: `${name} is saved on this device and reaches ${listName} when the connection is back.` }
+      : { title: 'Waiting to send', description: `${name} reaches ${listName} when the connection is back. ${KEEP_PAGE_OPEN}` };
+  }
+  const data = answer.data;
+  if (data.status === 'gone') return { title: 'Not added', description: `${listName} was removed meanwhile.` };
+  if (data.status === 'target_changed') return { title: 'Not added', description: `The item on ${listName} changed meanwhile.` };
+  const item = data.items[0];
+  if (item && !item.created) return { title: 'On the list', description: `${item.name} was already on ${listName}; it now needs 1 more.` };
+  return { title: 'On the list', description: `${name} is on ${listName}.` };
+}

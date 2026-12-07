@@ -12,7 +12,7 @@ import { OperationError } from '@/lib/server/operation-errors';
 // surface: a person's "Save to library" (src/lib/server/personal-scanner.ts) and a wall
 // tablet's device action (src/lib/server/device-shopping.ts, `library.save`, PIN level; no
 // tablet screen offers it yet). Create-only under the normalised barcode id, as the phone's
-// client transaction was (`saveOfferToLibrary`): a product someone saved meanwhile is never
+// former client transaction was: a product someone saved meanwhile is never
 // replaced (`exists`, a no-op in the ledger). The Admin SDK bypasses the rules, so the
 // operation re-applies what `validBarcodeItemFields` asks of a create: a name of at most 200
 // characters (the app keeps 120), a photo URL of this household's library folder or Open Food

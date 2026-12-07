@@ -308,22 +308,117 @@ test.describe('barcode library: save from a scan and scan to tick', () => {
       await expect.poll(async () => (await library.doc(JUICE).get()).data(), { timeout: 10_000 })
         .toMatchObject({ name: 'E2E Family Juice', imageUrl: '', createdByUid: ownerUid });
 
-      // The lookup server action can no longer be reached: the saved product still fills in.
-      await page.route((url) => url.pathname === '/shopping', async (route) => {
+      // No server action can be reached (the lookup, and the scan's add itself): the saved
+      // product still fills in, and its addition waits on this device (EH-23) until the
+      // server can be reached, then reaches the list once.
+      const shoppingPage = (url: URL) => url.pathname === '/shopping';
+      await page.route(shoppingPage, async (route) => {
         if (route.request().method() === 'POST') await route.abort('failed');
         else await route.continue();
       });
       await scanIntoAddItem(page, JUICE);
-      await expect.poll(async () => (await listRef.collection('items').where('name', '==', 'E2E Family Juice').get()).docs
-        .map((document) => document.data().quantity), { timeout: 15_000 }).toEqual([2]);
+      await expect(page.getByTestId('waiting-scans')).toContainText('E2E Family Juice', { timeout: 15_000 });
       // BL-23: that scan found the saved product, so it counts.
       await expect.poll(async () => (await library.doc(JUICE).get()).data()?.scanCount, { timeout: 10_000 }).toBe(1);
-      await page.unroute((url) => url.pathname === '/shopping');
+      await page.unroute(shoppingPage);
+      // Later (the pinned clock moves past the retry's backoff), the page is opened again with the
+      // server reachable: the waiting addition is sent with its opId and applies once.
+      await page.clock.setFixedTime(new Date(fixedNow.getTime() + 10 * 60_000));
+      await page.goto(`/shopping?list=${LIST_ID}`);
+      await expect.poll(async () => (await listRef.collection('items').where('name', '==', 'E2E Family Juice').get()).docs
+        .map((document) => document.data().quantity), { timeout: 20_000 }).toEqual([2]);
+      await expect(page.getByTestId('waiting-scans')).toHaveCount(0);
       await open(page, '/library', 'Barcode Library');
       await expect(page.getByRole('article', { name: 'E2E Family Juice' }).getByText('Scanned once')).toBeVisible();
     } finally {
       await library.doc(JUICE).delete();
     }
+  });
+
+  test('a saved product with a photo from an older source is still added by a scan, without that photo (EH-23)', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await library.doc(UNKNOWN).set({ name: 'E2E Legacy Photo', imageUrl: 'https://example.com/e2e-old-photo.jpg', createdAt: fixedNow.toISOString(), createdByUid: ownerUid });
+    await open(page, `/shopping?list=${LIST_ID}`, 'Shopping Center');
+    await scanIntoAddItem(page, UNKNOWN);
+    await expect.poll(async () => (await listRef.collection('items').where('name', '==', 'E2E Legacy Photo').get()).docs
+      .map((document) => [document.data().quantity, document.data().imageUrl ?? null]), { timeout: 15_000 }).toEqual([[1, null]]);
+    await expect(page.getByTestId('waiting-scans')).toHaveCount(0);
+  });
+
+  test('a scan waiting in one tab leaves its "Waiting to sync" line once another tab sends it (EH-23)', async ({ page, context }, testInfo) => {
+    desktopOnly(testInfo);
+    await library.doc(UNKNOWN).set({ name: 'E2E Two Tabs', imageUrl: '', createdAt: fixedNow.toISOString(), createdByUid: ownerUid });
+    // This tab is offline (the browser says so, and its server calls could not get through
+    // anyway): it never sends, so its scan waits on the device (shared IndexedDB) unsent. Not
+    // a failed send instead: the pinned clock is shared by every tab of the context and does
+    // not move, so a failed send's 5 s backoff would never end in the other tab either.
+    await page.route((url) => url.pathname === '/shopping', async (route) => {
+      if (route.request().method() === 'POST') await route.abort('failed');
+      else await route.continue();
+    });
+    await open(page, `/shopping?list=${LIST_ID}`, 'Shopping Center');
+    await page.evaluate(() => Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false }));
+    await scanIntoAddItem(page, UNKNOWN);
+    await expect(page.getByTestId('waiting-scans')).toContainText('E2E Two Tabs', { timeout: 15_000 });
+    const waitingHere = () => page.evaluate(() => new Promise<Array<{ attempts: number }>>((resolve, reject) => {
+      const request = indexedDB.open('homehub-personal');
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const all = db.transaction('queue').objectStore('queue').getAll();
+        all.onsuccess = () => { db.close(); resolve(all.result as Array<{ attempts: number }>); };
+        all.onerror = () => { db.close(); reject(all.error); };
+      };
+    }));
+    expect((await waitingHere()).map((entry) => entry.attempts)).toEqual([0]);
+    // Another tab, online, sends it when it opens.
+    const other = await context.newPage();
+    try {
+      await other.goto(`/shopping?list=${LIST_ID}`);
+      await expect.poll(async () => (await listRef.collection('items').where('name', '==', 'E2E Two Tabs').get()).size, { timeout: 20_000 }).toBe(1);
+      await expect(other.getByTestId('waiting-scans')).toHaveCount(0);
+      // The first tab is told through the queue's broadcast, without a reload.
+      await expect(page.getByTestId('waiting-scans')).toHaveCount(0, { timeout: 10_000 });
+    } finally {
+      await other.close();
+    }
+  });
+
+  test('signing out while a scan\'s send hangs removes the waiting scan at once, before sign-out finishes (EH-23)', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await library.doc(UNKNOWN).set({ name: 'E2E Sign Out', imageUrl: '', createdAt: fixedNow.toISOString(), createdByUid: ownerUid });
+    // The scan's request is sent but never answered (a connection the browser does not report
+    // as lost): its send holds the queue for up to 20 s.
+    const shoppingPage = (url: URL) => url.pathname === '/shopping';
+    await page.route(shoppingPage, async (route) => {
+      if (route.request().method() !== 'POST') await route.continue();
+    });
+    try {
+      await open(page, `/shopping?list=${LIST_ID}`, 'Shopping Center');
+      await scanIntoAddItem(page, UNKNOWN);
+      await expect(page.getByTestId('waiting-scans')).toContainText('E2E Sign Out', { timeout: 15_000 });
+      await page.getByRole('button', { name: 'Account menu' }).click();
+      await page.getByTestId('header-sign-out').click();
+      await page.getByRole('alertdialog', { name: 'Sign out on this device?' }).getByRole('button', { name: 'Sign out' }).click();
+      await expect(page.getByRole('button', { name: /sign in/i }).first()).toBeVisible({ timeout: 15_000 });
+      const waitingOnDevice = () => page.evaluate(() => new Promise<number>((resolve, reject) => {
+        const request = indexedDB.open('homehub-personal');
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains('queue')) { db.close(); resolve(0); return; }
+          const count = db.transaction('queue').objectStore('queue').count();
+          count.onsuccess = () => { db.close(); resolve(count.result); };
+          count.onerror = () => { db.close(); reject(count.error); };
+        };
+      }));
+      // Removed by the time sign-out is done, not after the hung request's 20 s limit.
+      expect(await waitingOnDevice()).toBe(0);
+    } finally {
+      // The hung request is never answered: drop the route without waiting for it.
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+    }
+    expect((await listRef.collection('items').where('name', '==', 'E2E Sign Out').get()).size).toBe(0);
   });
 
   test('allergens and Nutri-Score come with a saved product and show on its row and card (BL-22)', async ({ page }, testInfo) => {
