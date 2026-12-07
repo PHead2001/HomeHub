@@ -266,6 +266,19 @@ describe('a question belongs to the draft it was asked about (SH3-4)', () => {
     assert.match(source, /dialogChoice && sameDraft\(dialogChoice\.values, \{ name: typedName, quantity: currentQuantity, category: typedCategory \}\)/);
     assert.doesNotMatch(source, /onAddItemSubmit\(dialogChoice\.values/);
   });
+
+  test('quick add answers only the text it asked about; a late failure put back in the field retires the question', () => {
+    const source = readFileSync(join(__dirname, '..', '..', 'src', 'components', 'shopping', 'quick-add-bar.tsx'), 'utf8');
+    // The question shown, and the one answered, is the round for the field's current text.
+    assert.match(source, /const asking = round && round\.text === value \? round : null;/);
+    assert.match(source, /\{asking && \(/);
+    assert.doesNotMatch(source, /\{round && \(/, 'a round for other text is never rendered');
+    assert.match(source, /const answer = \([^)]*\) => \{\s*if \(!asking\) \{\s*setRound\(null\);\s*return;/);
+    assert.match(source, /void save\(asking\.entries\.map\(/);
+    assert.doesNotMatch(source, /save\(round\.entries/, 'never the entries captured for text that has since changed');
+    // A late failure retires the question before its entries go back into the field.
+    assert.match(source, /if \(lateFailed\.length > 0\) \{[^}]*setRound\(null\);[^}]*setValue\(\(current\) => mergeRetryText\(lateFailed, current\)\)/);
+  });
 });
 
 describe('suggestion copy (SH3-4)', () => {

@@ -106,6 +106,10 @@ export function QuickAddBar({
   const [busy, setBusy] = useState(false);
   const [chips, setChips] = useState<PendingChip[]>([]);
   const [round, setRound] = useState<ChoiceRound | null>(null);
+  // A question applies only to the text it was asked about: any change to the field,
+  // typed or put back after a late failure, retires it, so an answer never saves the
+  // captured entries over (and clears) different text.
+  const asking = round && round.text === value ? round : null;
   // The first typed entry that matches a still-needed item (SH3-4): deterministic, no AI.
   const typing = useMemo(() => {
     const first = products ? firstSuggestion(parseQuickAdd(value), products) : null;
@@ -137,7 +141,7 @@ export function QuickAddBar({
       return;
     }
     // A question is open for this text: it waits for the answers.
-    if (round && round.text === value) return;
+    if (asking) return;
     // Ask once, before anything is saved, about entries that only resemble a needed item.
     const pending = products && !isBrowserOffline() ? choicesToAsk(entries, products) : [];
     if (pending.length > 0) {
@@ -150,14 +154,17 @@ export function QuickAddBar({
 
   /** One answer; once every question has one, the submission is saved with them. */
   const answer = (index: number, mergeTargetId: string | null) => {
-    if (!round) return;
-    const answers = { ...round.answers, [index]: mergeTargetId };
-    if (round.pending.some((choice) => !(choice.index in answers))) {
-      setRound({ ...round, answers });
+    if (!asking) {
+      setRound(null);
+      return;
+    }
+    const answers = { ...asking.answers, [index]: mergeTargetId };
+    if (asking.pending.some((choice) => !(choice.index in answers))) {
+      setRound({ ...asking, answers });
       return;
     }
     setRound(null);
-    void save(round.entries.map((entry, at) => (at in answers ? { ...entry, mergeTargetId: answers[at] } : entry)));
+    void save(asking.entries.map((entry, at) => (at in answers ? { ...entry, mergeTargetId: answers[at] } : entry)));
   };
 
   const save = async (entries: QuickAddSubmission[]) => {
@@ -203,6 +210,8 @@ export function QuickAddBar({
       }
       setChips((current) => current.filter((chip) => chip.id !== id));
       if (lateFailed.length > 0) {
+        // The field changes under an open question: it no longer applies (asked again on Enter).
+        setRound(null);
         setValue((current) => mergeRetryText(lateFailed, current));
         setError(quickAddFailureMessage(lateFailed));
       }
@@ -245,9 +254,9 @@ export function QuickAddBar({
         </Button>
       </div>
       <FieldError id={fieldId} className="mt-1.5 px-1">{error}</FieldError>
-      {round && (
+      {asking && (
         <div className="mt-2 space-y-2" role="group" aria-label="Already on the list" data-testid="quick-add-choices">
-          {round.pending.filter((choice) => !(choice.index in round.answers)).map((choice) => (
+          {asking.pending.filter((choice) => !(choice.index in asking.answers)).map((choice) => (
             <ProductChoice
               key={choice.index}
               entryName={choice.entry.name}
@@ -261,7 +270,7 @@ export function QuickAddBar({
           ))}
         </div>
       )}
-      {typing && !round && !error && <p role="status" aria-live="polite" className="mt-1.5 px-1 text-sm text-muted-foreground" data-testid="quick-add-suggestion">{typing}</p>}
+      {typing && !asking && !error && <p role="status" aria-live="polite" className="mt-1.5 px-1 text-sm text-muted-foreground" data-testid="quick-add-suggestion">{typing}</p>}
       {hint && !error && <p role="status" aria-live="polite" className="mt-1.5 px-1 text-sm text-muted-foreground" data-testid="quick-add-hint">{hint}</p>}
       {loading && <p role="status" className="mt-1.5 px-1 text-sm text-muted-foreground" data-testid="quick-add-loading">{loadingText ?? `Loading ${listName}…`}</p>}
       {chips.length > 0 && (
