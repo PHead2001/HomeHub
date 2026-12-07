@@ -21,10 +21,9 @@ import {
 import { getMemberPermissions } from '../../src/lib/permissions';
 import { clearJournal, forgetHouseholdJournal, readJournal, UNDO_JOURNAL_KEY, type UndoEntry } from '../../src/lib/shopping/undo';
 import type { HouseholdMember, User } from '../../src/lib/types';
-import { readLocalTicks, readRecentGrocery, recordLocalTick, rememberRecentGrocery } from '../../src/lib/shopping/overview';
+import { readLocalTicks, recordLocalTick } from '../../src/lib/shopping/overview';
+import { readStationList, rememberStationList } from '../../src/lib/barcode/station';
 import { forgetHouseholdKeys, forgetHouseholdMapEntries, HOUSEHOLD_KEY_PREFIXES, HOUSEHOLD_MAP_KEYS, mapEntryOfHousehold } from '../../src/lib/auth/household-scope';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 
 const H = 'house-a';
 const UID = 'uid-1';
@@ -366,7 +365,7 @@ describe('household data on this device', () => {
     group: 'shopping-tick', uid: UID, householdId, listId: 'l', itemId: 'i', name: 'Milk', opId, expiresAt: 10_000,
   });
 
-  test('per-household keys (the pantry recent list) are forgotten for one household, or all', () => {
+  test('per-household keys (the pantry recent list older builds kept) are forgotten for one household, or all', () => {
     const values = new Map<string, string>([
       ['homehub.pantry.recentList.house-a', 'l1'],
       ['homehub.pantry.recentList.house-b', 'l2'],
@@ -381,9 +380,7 @@ describe('household data on this device', () => {
     assert.deepEqual([...values.keys()], ['homehub.pantry.recentList.house-b', 'homehub.appearance']);
     forgetHouseholdKeys(storage, null);
     assert.deepEqual([...values.keys()], ['homehub.appearance']);
-    // The prefix is the one the pantry (and its recipe card) writes.
-    const pantry = readFileSync(resolve(__dirname, '../../src/lib/shopping/recent-list.ts'), 'utf8');
-    for (const prefix of HOUSEHOLD_KEY_PREFIXES) assert.ok(pantry.includes(`\`${prefix}\${householdId}\``), prefix);
+    assert.deepEqual([...HOUSEHOLD_KEY_PREFIXES], ['homehub.pantry.recentList.']);
   });
 
   test('the shopping device maps (recent Grocery list, own recent ticks) forget one household, or everything at sign-out', () => {
@@ -416,10 +413,10 @@ describe('household data on this device', () => {
     assert.equal(mapEntryOfHousehold(`${H}/l`, H), true);
     assert.equal(mapEntryOfHousehold(H, H), true);
     assert.equal(mapEntryOfHousehold(`${H}2`, H), false);
-    assert.deepEqual([...HOUSEHOLD_MAP_KEYS], ['homehub.shopping.recentGrocery.v1', 'homehub.shopping.localTicks.v1']);
+    assert.deepEqual([...HOUSEHOLD_MAP_KEYS], ['homehub.shopping.recentGrocery.v1', 'homehub.shopping.localTicks.v1', 'homehub.scanStation.v1']);
   });
 
-  test('the real Shopping stores (overview.ts) are forgotten for one household, pending ticks included', () => {
+  test('the real Shopping and scan station stores are forgotten for one household, pending ticks included', () => {
     const values = new Map<string, string>();
     const storage = {
       get length() { return values.size; },
@@ -429,13 +426,13 @@ describe('household data on this device', () => {
       removeItem: (key: string) => { values.delete(key); },
     };
     const now = 1_000_000;
-    rememberRecentGrocery(storage, H, 'list-1');
-    rememberRecentGrocery(storage, 'house-b', 'list-9');
+    rememberStationList(storage, H, 'list-1');
+    rememberStationList(storage, 'house-b', 'list-9');
     assert.ok(recordLocalTick(storage, H, 'list-1', 'op-a', now, 'item-1'));
     assert.ok(recordLocalTick(storage, 'house-b', 'list-3', 'op-b', now));
     forgetHouseholdMapEntries(storage, H);
-    assert.equal(readRecentGrocery(storage, H), null);
-    assert.equal(readRecentGrocery(storage, 'house-b'), 'list-9');
+    assert.equal(readStationList(storage, H), null);
+    assert.equal(readStationList(storage, 'house-b'), 'list-9');
     assert.deepEqual([...readLocalTicks(storage, H, 'list-1', now).opIds], []);
     assert.deepEqual([...readLocalTicks(storage, 'house-b', 'list-3', now).opIds], ['op-b']);
   });

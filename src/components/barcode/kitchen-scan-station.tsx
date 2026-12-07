@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ListPlus, Loader2, PackageMinus, PackagePlus } from 'lucide-react';
 import { getAiActionContext, unwrapAiActionResult } from '@/ai/client';
@@ -16,7 +16,10 @@ import { countLibraryScan } from '@/lib/barcode/library-save';
 import { lookupErrorMiss, lookupMissCopy, type LookupMiss } from '@/lib/barcode/lookup-outcome';
 import { saveToLibraryHref } from '@/lib/barcode/library-writes';
 import { onListCopy, putOnList, restockOne, takeOneOf, undoPackageChanges, type ListTarget, type PackageDelta } from '@/lib/barcode/product-stock';
-import { restockLine, STATION_MODES, stationModeFrom, stationProduct, usedUpLine, type StationMode, type StationProduct } from '@/lib/barcode/station';
+import { readStationList, readStationMode, rememberStationList, rememberStationMode, restockLine, STATION_MODES, stationModeFrom, stationProduct, usedUpLine, type StationMode, type StationProduct } from '@/lib/barcode/station';
+import { readGroceryDestination } from '@/lib/shopping/destination-reads';
+import { browserStorage } from '@/lib/shopping/overview';
+import { readShoppingLists } from '@/lib/shopping/pantry-batch-writes';
 import { USED_UP_UNDO_MS, packageChangeToast } from '@/lib/shopping/pantry-batches';
 import type { ShoppingList } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -35,6 +38,13 @@ type Line = { tone: 'ok' | 'warn'; text: string };
  * in) or Add to list. Writes go through the pantry's and list's own paths
  * (`product-stock.ts`), with the pantry's 10 s Undo. Members without
  * `shopping.edit` are told they cannot change stock.
+ *
+ * BL3-1: the chosen action and the destination list stay until someone changes
+ * them. The destination follows the shared order (`resolveGroceryDestination`):
+ * the list chosen on this station with Change (remembered per household on this
+ * device), then the household default, then the Grocery list used most recently
+ * by anyone. The list's name and a Change control are shown before any scan, so a
+ * scan never stops to ask which list.
  */
 export function KitchenScanStation() {
   const { currentUser, household, permissions } = useAuth();
@@ -45,7 +55,37 @@ export function KitchenScanStation() {
   const library = useLibraryPhotos(householdId);
   const librarySave = useLibrarySaveOffer(householdId, uid);
   // The address picks the starting action (`/library/scan?mode=restock`); the station renders only once signed in, on the client.
-  const [mode, setMode] = useState<StationMode>(() => (typeof window === 'undefined' ? 'used' : stationModeFrom(window.location.search)));
+  // The address picks the action (`?mode=`), else the one last chosen on this device.
+  const [mode, setModeState] = useState<StationMode>(() => (typeof window === 'undefined' ? 'used' : stationModeFrom(window.location.search, readStationMode(browserStorage()))));
+  const setMode = useCallback((next: StationMode) => {
+    setModeState(next);
+    rememberStationMode(browserStorage(), next);
+  }, []);
+  // Where "Add to list" sends items: resolved once when the station opens (never
+  // swapped mid-run by someone else's add), changed only by Change.
+  const [destination, setDestination] = useState<{ list: ShoppingList | null; lists: ShoppingList[]; failed?: boolean } | null>(null);
+  const [changing, setChanging] = useState(false);
+  const [destinationAttempt, setDestinationAttempt] = useState(0);
+  useEffect(() => {
+    if (!householdId || !canEdit) return;
+    let cancelled = false;
+    readShoppingLists(householdId)
+      .then(async (lists) => ({ lists, choice: await readGroceryDestination(householdId, lists, { stationId: readStationList(browserStorage(), householdId) }) }))
+      .then(({ lists, choice }) => {
+        if (!cancelled) setDestination({ list: choice.list, lists: choice.groceries });
+      }, () => {
+        // Unreadable: Add to list resolves (or asks) when a scan needs it.
+        if (!cancelled) setDestination({ list: null, lists: [], failed: true });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [householdId, canEdit, destinationAttempt]);
+  const chooseDestination = useCallback((list: ShoppingList) => {
+    rememberStationList(browserStorage(), householdId, list.id);
+    setDestination((current) => ({ list, lists: current?.lists ?? [list] }));
+    setChanging(false);
+  }, [householdId]);
   const [busy, setBusy] = useState(false);
   const [line, setLine] = useState<Line | null>(null);
   const [miss, setMiss] = useState<{ miss: LookupMiss; barcode: string } | null>(null);
@@ -84,9 +124,13 @@ export function KitchenScanStation() {
     undoDismiss.current = handle.dismiss;
   }, [context, toast, toastError]);
 
+  const destinationList = destination?.list ?? null;
   const addToList = useCallback(async (name: string, list?: ListTarget) => {
     if (!context) return;
-    const answer = await putOnList(name, { ...context, list });
+    const target = list ?? destinationList ?? undefined;
+    const answer = await putOnList(name, { ...context, list: target });
+    // No Grocery list yet: putOnList created "Groceries"; read the destination again.
+    if (!target && answer.kind === 'added') setDestinationAttempt((value) => value + 1);
     if (answer.kind === 'pick') {
       setPick({ name, lists: answer.lists });
       return;
@@ -95,7 +139,7 @@ export function KitchenScanStation() {
     const copy = onListCopy(name, answer.result);
     toast(copy);
     setLine({ tone: 'ok', text: copy.description });
-  }, [context, toast]);
+  }, [context, toast, destinationList]);
 
   const apply = useCallback(async (product: StationProduct, action: StationMode) => {
     if (!context) return;
@@ -192,6 +236,41 @@ export function KitchenScanStation() {
           })}
         </div>
         <p className="text-sm text-muted-foreground">{STATION_MODES.find((option) => option.id === mode)?.hint}</p>
+        {/* Where Add to list sends items, visible before any scan (BL3-1). */}
+        {(mode === 'list' || askAdd || notStocked) && destination && !destination.failed && (
+          <div className="space-y-2" data-testid="scan-station-destination">
+            <p className="flex flex-wrap items-center gap-x-2 text-base">
+              <span>{destination.list ? <>Adding to <span className="font-semibold">{destination.list.name}</span></> : 'Adding to a new Groceries list'}</span>
+              {destination.lists.length > 1 && (
+                <>
+                  <span aria-hidden>·</span>
+                  <Button variant="link" className="h-auto min-h-11 p-0 text-base" aria-expanded={changing} onClick={() => setChanging((value) => !value)}>
+                    Change
+                  </Button>
+                </>
+              )}
+            </p>
+            {changing && (
+              <div role="radiogroup" aria-label="Where Add to list sends items" className="grid gap-2">
+                {destination.lists.map((list) => (
+                  <button
+                    key={list.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={list.id === destination.list?.id}
+                    onClick={() => chooseDestination(list)}
+                    className={cn(
+                      'min-h-12 rounded-xl border-2 px-3 text-left text-base font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      list.id === destination.list?.id ? 'border-primary bg-primary/10' : 'border-border bg-card',
+                    )}
+                  >
+                    {list.name}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         <div aria-live="polite" className="min-h-12" data-testid="scan-station-line">
           {busy ? (
             <p className="flex items-center gap-2 text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Working…</p>
@@ -220,7 +299,7 @@ export function KitchenScanStation() {
           <div className="space-y-2">
             <p className="font-medium">Which list for {pick.name}?</p>
             {pick.lists.map((list) => (
-              <Button key={list.id} variant="outline" className="min-h-12 w-full justify-start" onClick={() => void addToList(pick.name, list).catch((error: unknown) => toastError(error, 'Could not add to the shopping list'))}>
+              <Button key={list.id} variant="outline" className="min-h-12 w-full justify-start" onClick={() => { chooseDestination(list); void addToList(pick.name, list).catch((error: unknown) => toastError(error, 'Could not add to the shopping list')); }}>
                 {list.name}
               </Button>
             ))}

@@ -186,7 +186,9 @@ export type QuickAddDecision =
 
 /**
  * What the `?quickAdd=1` shortcut does with the lists: wait for confirmed lists;
- * then open the add dialog on the only list, or else the first Grocery list; ask
+ * then open the add dialog on the only list, or else the shared destination (the
+ * Grocery list the overview shows, SH3-15; waiting while it is unknown), or else the
+ * first Grocery list; ask
  * the member to choose when there are lists but no such target. A household
  * with no lists is `empty` (the screen explains and offers a Groceries list,
  * SH-10h) and a member who cannot edit is `read-only` (the screen says so):
@@ -197,16 +199,25 @@ export const quickAddDecision = ({
   confirmed,
   canEdit,
   lists,
+  destinationId,
+  destinationWaiting = false,
 }: {
   requested: boolean;
   confirmed: boolean;
   canEdit: boolean;
   lists: ReadonlyArray<{ id: string; type?: unknown }>;
+  /** The shared destination (`resolveGroceryDestination`, SH3-15): the Grocery list opened when there are several. */
+  destinationId?: string | null;
+  /** The destination is not known yet (the household default or the lists' use still loading). */
+  destinationWaiting?: boolean;
 }): QuickAddDecision | null => {
   if (!requested) return null;
   if (!confirmed) return { kind: 'wait' };
   if (!canEdit) return { kind: 'read-only' };
-  const target = lists.length === 1 ? lists[0] : lists.find((list) => list.type === 'Grocery');
+  if (lists.length !== 1 && destinationWaiting) return { kind: 'wait' };
+  const target = lists.length === 1
+    ? lists[0]
+    : lists.find((list) => list.id === destinationId && list.type === 'Grocery') ?? lists.find((list) => list.type === 'Grocery');
   if (target) return { kind: 'open', listId: target.id };
   return lists.length > 0 ? { kind: 'choose' } : { kind: 'empty' };
 };

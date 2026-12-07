@@ -3,14 +3,18 @@
  * suggestion a typed name would, shown in the preview before anything is saved.
  * Pure.
  */
-import type { QuickAddList, ShoppingIntent } from './quick-add';
+import { defaultList, type QuickAddList, type ShoppingIntent } from './quick-add';
 import { normalizeItemName } from '../shopping/items';
 import { lookupErrorMiss, lookupMiss, lookupMissCopy, type LookupSummary } from '../barcode/lookup-outcome';
 
-/** The preview for a scanned product's name, on the Grocery list (else the first list); null without a name or a list. */
-export function scannedShoppingIntent(productName: string | null | undefined, lists: readonly QuickAddList[]): ShoppingIntent | null {
+/**
+ * The preview for a scanned product's name, on the shared destination (`destinationId`,
+ * QA3-3) while it exists, else the first Grocery list, else the first list; null
+ * without a name or a list.
+ */
+export function scannedShoppingIntent(productName: string | null | undefined, lists: readonly QuickAddList[], destinationId?: string | null): ShoppingIntent | null {
   const name = normalizeItemName(productName ?? '');
-  const list = lists.find((candidate) => candidate.type === 'Grocery') ?? lists[0] ?? null;
+  const list = defaultList(lists, destinationId);
   if (!name || !list) return null;
   return { kind: 'shopping', items: [{ name, quantity: 1 }], list, explicit: true };
 }
@@ -22,10 +26,10 @@ const FALLBACK = 'type its name instead';
  * instead. A lookup that could not answer (outage, timeout, rate limit) says so and
  * never claims the product is unknown, as Shopping and Pantry scans do.
  */
-export function scanLookupOutcome(result: LookupSummary, lists: readonly QuickAddList[]): { intent: ShoppingIntent } | { message: string } {
+export function scanLookupOutcome(result: LookupSummary, lists: readonly QuickAddList[], destinationId?: string | null): { intent: ShoppingIntent } | { message: string } {
   const miss = lookupMiss(result);
   if (miss) return { message: lookupMissCopy(miss, FALLBACK, false).description };
-  const intent = scannedShoppingIntent(result.productName, lists);
+  const intent = scannedShoppingIntent(result.productName, lists, destinationId);
   return intent ? { intent } : { message: 'There is no shopping list to add it to yet.' };
 }
 

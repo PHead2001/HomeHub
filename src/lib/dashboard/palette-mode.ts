@@ -76,11 +76,15 @@ export function bareVerbOffer(
   return { kind: 'mode', mode: verb };
 }
 
-/** The lists Item mode offers: the Grocery lists, or every list when there is none; the first is preselected. */
-export function itemModeLists(lists: readonly QuickAddList[]): { choices: QuickAddList[]; initial: QuickAddList | null } {
+/**
+ * The lists Item mode offers: the Grocery lists, or every list when there is none.
+ * Preselected: the shared destination (`destinationId`, SH3-15) when offered, else the first.
+ */
+export function itemModeLists(lists: readonly QuickAddList[], destinationId?: string | null): { choices: QuickAddList[]; initial: QuickAddList | null } {
   const grocery = lists.filter((list) => list.type === 'Grocery');
   const choices = grocery.length > 0 ? grocery : [...lists];
-  return { choices, initial: choices[0] ?? null };
+  const destination = destinationId ? choices.find((list) => list.id === destinationId) : undefined;
+  return { choices, initial: destination ?? choices[0] ?? null };
 }
 
 /**
@@ -163,17 +167,20 @@ export function itemModeState({
   loading,
   failed,
   lists,
+  destinationId,
 }: {
   canAdd: boolean;
   canViewLists: boolean;
   loading: boolean;
   failed: boolean;
   lists: readonly QuickAddList[];
+  /** The shared destination resolver's list (SH3-15), preselected when offered. */
+  destinationId?: string | null;
 }): ItemModeState {
   if (!canAdd) return { status: 'denied', message: MODE_COPY.item.denied };
   if (!canViewLists) return { status: 'denied', message: "Shopping lists aren't shared with you, so there is no list to add to." };
   if (loading) return { status: 'loading' };
   if (failed) return { status: 'failed', message: "Couldn't load your shopping lists." };
   if (lists.length === 0) return { status: 'empty', message: 'No shopping list yet. Create one in Shopping first.' };
-  return { status: 'ready', ...itemModeLists(lists) };
+  return { status: 'ready', ...itemModeLists(lists, destinationId) };
 }

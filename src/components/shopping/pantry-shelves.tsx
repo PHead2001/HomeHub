@@ -244,7 +244,8 @@ export function PantryShelves({
                           isPicked && 'opacity-40',
                         )}
                       />
-                      <div className="relative flex min-h-[9.5rem] flex-col items-center gap-1 p-3 text-center">
+                      {/* With controls, the tile's top row holds them (the "⋮" menu and the move handle side by side) and the photo and name start below it, so nothing sits on the name (SH3-6). */}
+                      <div className={cn('relative flex min-h-[9.5rem] flex-col items-center gap-1 p-3 text-center', (canEdit || canDelete) && 'pt-9')}>
                         <button
                           type="button"
                           className="flex w-full flex-1 flex-col items-center gap-1 rounded-lg disabled:cursor-default"
@@ -286,7 +287,7 @@ export function PantryShelves({
                           </div>
                         )}
                         {(canEdit || canDelete) && (
-                          <div className="absolute right-1 top-1 flex flex-col">
+                          <div className="absolute right-1 top-1 flex flex-row-reverse items-center gap-0.5" data-testid="pantry-tile-controls">
                             <TabDropdownMenu>
                               <DropdownMenuTrigger asChild>
                                 <Button variant="ghost" size="icon" className="h-7 w-7" aria-label={`More actions for ${item.name}`}>

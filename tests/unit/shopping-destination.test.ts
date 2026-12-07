@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { eligibleGroceryLists, itemActivityMillis, listActivityMillis, resolveGroceryDestination } from '../../src/lib/shopping/destination';
+import { addedRaisedCopy } from '../../src/lib/shopping/items';
+import { itemModeLists } from '../../src/lib/dashboard/palette-mode';
+
+const weekly = { id: 'weekly', name: 'Weekly Groceries', type: 'Grocery' };
+const costco = { id: 'costco', name: 'Costco Run', type: 'Grocery' };
+const party = { id: 'party', name: 'Party Supplies', type: 'Grocery' };
+const hardware = { id: 'hardware', name: 'Hardware', type: 'Hardware' };
+const lists = [weekly, costco, party, hardware];
+const ts = (ms: number) => ({ toMillis: () => ms });
+
+describe('the shared destination order (SH3-15, QA3-3, BL3-1)', () => {
+  test('eligible lists are the Grocery lists, by name', () => {
+    assert.deepEqual(eligibleGroceryLists(lists).map((list) => list.id), ['costco', 'party', 'weekly']);
+  });
+
+  test('an explicit choice wins, then the station\'s, then the household default, then the most recently used', () => {
+    const activity = { costco: 1, weekly: 2, party: 3 };
+    const base = { lists, defaultListId: 'weekly', activity };
+    assert.deepEqual(
+      [
+        resolveGroceryDestination({ ...base, explicitId: 'costco', stationId: 'party' }),
+        resolveGroceryDestination({ ...base, stationId: 'party' }),
+        resolveGroceryDestination(base),
+        resolveGroceryDestination({ ...base, defaultListId: null }),
+      ].map((choice) => [choice.list?.id, choice.source]),
+      [['costco', 'explicit'], ['party', 'station'], ['weekly', 'default'], ['party', 'recent']],
+    );
+  });
+
+  test('ids that are not Grocery lists (or gone) are skipped', () => {
+    const choice = resolveGroceryDestination({ lists, explicitId: 'hardware', stationId: 'deleted', defaultListId: 'hardware', activity: { weekly: 10 } });
+    assert.equal(choice.list?.id, 'weekly');
+    assert.equal(choice.source, 'recent');
+  });
+
+  test('a household with one Grocery list always gets it; none gets nothing', () => {
+    assert.equal(resolveGroceryDestination({ lists: [weekly, hardware], defaultKnown: false, activityKnown: false }).list?.id, 'weekly');
+    assert.equal(resolveGroceryDestination({ lists: [weekly], defaultListId: 'weekly' }).source, 'default');
+    assert.deepEqual(resolveGroceryDestination({ lists: [hardware] }), { list: null, source: 'none', groceries: [], waiting: false });
+  });
+
+  test('waits while the default (or, without one, the use) is unknown, never guessing first by name', () => {
+    assert.equal(resolveGroceryDestination({ lists, defaultKnown: false }).waiting, true);
+    assert.equal(resolveGroceryDestination({ lists, activityKnown: false }).waiting, true);
+    assert.equal(resolveGroceryDestination({ lists, activityKnown: false }).list, null);
+    // Explicit and station choices need neither.
+    assert.equal(resolveGroceryDestination({ lists, stationId: 'costco', defaultKnown: false, activityKnown: false }).list?.id, 'costco');
+  });
+
+  test('nothing known about any list: the first by name', () => {
+    const choice = resolveGroceryDestination({ lists, activity: { costco: null } });
+    assert.deepEqual([choice.list?.id, choice.source], ['costco', 'first']);
+  });
+
+  test('another surface adding to the party list does not move an explicit, station or default destination', () => {
+    const afterParty = { costco: 1, weekly: 2, party: 999 };
+    assert.equal(resolveGroceryDestination({ lists, stationId: 'weekly', activity: afterParty }).list?.id, 'weekly');
+    assert.equal(resolveGroceryDestination({ lists, defaultListId: 'weekly', activity: afterParty }).list?.id, 'weekly');
+  });
+
+  test('a list\'s use is its newest add, tick, edit or restore', () => {
+    assert.equal(itemActivityMillis({ createdAt: new Date(5), purchasedAt: ts(9), editedAt: null }), 9);
+    assert.equal(itemActivityMillis({ createdAt: '1970-01-01T00:00:00.007Z' }), 7);
+    assert.equal(itemActivityMillis({}), null);
+    assert.equal(listActivityMillis([{ createdAt: ts(3) }, { restoredAt: ts(11) }, { editedAt: ts(4) }]), 11);
+    assert.equal(listActivityMillis([]), null);
+  });
+
+  test('the palette\'s Item mode preselects the resolved destination when it offers it', () => {
+    assert.equal(itemModeLists(lists, 'weekly').initial?.id, 'weekly');
+    assert.equal(itemModeLists(lists, 'hardware').initial?.id, 'weekly', 'not offered: the first offered list');
+    assert.equal(itemModeLists(lists).initial?.id, 'weekly');
+  });
+});
+
+describe('the add toast counts new items and raised quantities apart (SH3-5)', () => {
+  test('only new, only raised, and both', () => {
+    assert.deepEqual(addedRaisedCopy(3, 0), { title: '3 items added' });
+    assert.deepEqual(addedRaisedCopy(0, 3), { title: 'Quantities raised', description: 'Raised 3 items already on the list.' });
+    assert.deepEqual(addedRaisedCopy(1, 2), { title: 'Added 1, raised 2', description: '1 new item added; 2 items already on the list had the quantity raised.' });
+  });
+});

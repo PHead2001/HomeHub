@@ -44,6 +44,8 @@ export type QuickAddContext = {
   members: QuickAddMember[];
   pets: QuickAddPet[];
   lists: QuickAddList[];
+  /** Where an add with no list named goes (the shared destination resolver, SH3-15); absent or stale: the first Grocery list. */
+  shoppingDestinationId?: string | null;
   rooms?: QuickAddRoom[];
   vehicles?: QuickAddVehicle[];
   assets?: QuickAddAsset[];
@@ -426,7 +428,10 @@ export function findList(phrase: string, lists: QuickAddList[]): QuickAddList | 
   return null;
 }
 
-const defaultList = (lists: QuickAddList[]) => lists.find((list) => list.type === 'Grocery') ?? lists[0] ?? null;
+/** The list an add with no list named goes to: the resolved destination (QA3-3) while it still exists, else the first Grocery list, else the first list. */
+export const defaultList = (lists: readonly QuickAddList[], destinationId?: string | null): QuickAddList | null =>
+  (destinationId ? lists.find((list) => list.id === destinationId) : undefined)
+  ?? lists.find((list) => list.type === 'Grocery') ?? lists[0] ?? null;
 
 /**
  * Splits "2 milk, eggs and bread x3" into items. The whole words "and", "&" and "+"
@@ -614,7 +619,7 @@ function readShopping(text: string, context: QuickAddContext): { intent: Shoppin
     // "to the list", "on my shopping list": the default list, and the words never
     // stay in the item's name (QA-3).
     const generic = /^(?:the\s+|my\s+|our\s+)?(?:shopping\s+)?list$|^shopping$/i.test(target[1].trim());
-    const found = generic ? defaultList(context.lists) : findList(target[1], context.lists);
+    const found = generic ? defaultList(context.lists, context.shoppingDestinationId) : findList(target[1], context.lists);
     if (found) {
       list = found;
       explicitList = true;
@@ -623,7 +628,7 @@ function readShopping(text: string, context: QuickAddContext): { intent: Shoppin
   }
   const items = splitItems(body);
   if (items.length === 0) return null;
-  return { intent: { kind: 'shopping', items, list: list ?? defaultList(context.lists), explicit: Boolean(verb) || explicitList }, listNamed: explicitList };
+  return { intent: { kind: 'shopping', items, list: list ?? defaultList(context.lists, context.shoppingDestinationId), explicit: Boolean(verb) || explicitList }, listNamed: explicitList };
 }
 
 /** What a command verb asks for: a feeding, a shopping item or a chore. */

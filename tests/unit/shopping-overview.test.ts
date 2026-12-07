@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
-  RECENT_GROCERY_KEY,
   SHOPPING_WINDOW_MS,
   chooseOverviewList,
   LOCAL_TICKS_CAP,
@@ -21,25 +20,23 @@ import {
   neededAisleGroups,
   neededEmptyCopy,
   preferencesKnown,
-  readRecentGrocery,
-  rememberRecentGrocery,
   shoppingActivity,
 } from '../../src/lib/shopping/overview';
 import { readCategoryConfig } from '../../src/lib/shopping/category-order';
 import { DEFAULT_SHOPPING_CATEGORIES } from '../../src/lib/shopping-items';
 import { errorToState, loadingState, quickAddDecision, snapshotToState } from '../../src/lib/shopping/live-state';
 
-const weekly = { id: 'weekly', type: 'Grocery' as const };
-const costco = { id: 'costco', type: 'Grocery' as const };
-const hardware = { id: 'hardware', type: 'Hardware' as const };
+const weekly = { id: 'weekly', name: 'Weekly Groceries', type: 'Grocery' as const };
+const costco = { id: 'costco', name: 'Costco Run', type: 'Grocery' as const };
+const hardware = { id: 'hardware', name: 'Hardware', type: 'Hardware' as const };
 
-describe('overview: which Grocery list it shows (SH-11a)', () => {
+describe('overview: which Grocery list it shows (SH-11a, SH3-15)', () => {
   test('only Grocery lists count', () => {
     assert.deepEqual(groceryListsOf([hardware, weekly, costco]).map((list) => list.id), ['weekly', 'costco']);
   });
 
   test('no Grocery list: nothing, and nothing to wait for', () => {
-    assert.deepEqual(chooseOverviewList({ lists: [hardware], defaultListId: null, defaultKnown: false }), { list: null, groceries: [], waiting: false });
+    assert.deepEqual(chooseOverviewList({ lists: [hardware], defaultListId: null, defaultKnown: false }), { list: null, groceries: [], waiting: false, source: 'none' });
   });
 
   test('the only Grocery list is shown at once, whatever the default says', () => {
@@ -47,21 +44,29 @@ describe('overview: which Grocery list it shows (SH-11a)', () => {
     assert.equal(chooseOverviewList({ lists: [weekly], defaultListId: 'gone', defaultKnown: true }).list, weekly);
   });
 
-  test('several: the household default while it is still a Grocery list', () => {
-    const choice = chooseOverviewList({ lists: [costco, hardware, weekly], defaultListId: 'weekly', defaultKnown: true, recentId: 'costco' });
+  test('several: the household default while it is still a Grocery list, whatever was used last', () => {
+    const choice = chooseOverviewList({ lists: [costco, hardware, weekly], defaultListId: 'weekly', defaultKnown: true, activity: { costco: 9_000, weekly: 1_000 } });
     assert.equal(choice.list, weekly);
+    assert.equal(choice.source, 'default');
     assert.equal(choice.groceries.length, 2);
   });
 
-  test('a default that is no longer a Grocery list (or gone) falls back to the most recently used, then the first', () => {
-    assert.equal(chooseOverviewList({ lists: [costco, hardware, weekly], defaultListId: 'hardware', defaultKnown: true, recentId: 'weekly' }).list, weekly);
-    assert.equal(chooseOverviewList({ lists: [costco, weekly], defaultListId: 'gone', defaultKnown: true, recentId: null }).list, costco);
-    assert.equal(chooseOverviewList({ lists: [costco, weekly], defaultListId: null, defaultKnown: true, recentId: 'deleted' }).list, costco);
+  test('no usable default: the Grocery list anyone used most recently, then the first by name', () => {
+    assert.equal(chooseOverviewList({ lists: [costco, hardware, weekly], defaultListId: 'hardware', defaultKnown: true, activity: { costco: 1_000, weekly: 5_000 } }).list, weekly);
+    const recent = chooseOverviewList({ lists: [costco, weekly], defaultListId: null, defaultKnown: true, activity: { costco: 1_000, weekly: 5_000 } });
+    assert.equal(recent.list, weekly, 'not the alphabetically first Costco Run');
+    assert.equal(recent.source, 'recent');
+    const nothingKnown = chooseOverviewList({ lists: [costco, weekly], defaultListId: 'gone', defaultKnown: true, activity: { costco: null, weekly: null } });
+    assert.equal(nothingKnown.list, costco);
+    assert.equal(nothingKnown.source, 'first');
   });
 
-  test('while the default is unknown nothing is chosen, unless the member picked one', () => {
-    assert.deepEqual(chooseOverviewList({ lists: [costco, weekly], defaultListId: null, defaultKnown: false, recentId: 'weekly' }).list, null);
+  test('while the default, or without one the lists\' use, is unknown nothing is chosen, unless the member picked one', () => {
+    assert.deepEqual(chooseOverviewList({ lists: [costco, weekly], defaultListId: null, defaultKnown: false, activity: { weekly: 5 } }).list, null);
     assert.equal(chooseOverviewList({ lists: [costco, weekly], defaultListId: null, defaultKnown: false }).waiting, true);
+    assert.equal(chooseOverviewList({ lists: [costco, weekly], defaultListId: null, defaultKnown: true, activityKnown: false }).waiting, true);
+    // A known default does not wait for the activity.
+    assert.equal(chooseOverviewList({ lists: [costco, weekly], defaultListId: 'weekly', defaultKnown: true, activityKnown: false }).list, weekly);
     assert.equal(chooseOverviewList({ lists: [costco, weekly], defaultListId: 'weekly', defaultKnown: true, pickedId: 'costco' }).list, costco);
     // A pick of a list that is no longer a Grocery list is ignored.
     assert.equal(chooseOverviewList({ lists: [costco, weekly, hardware], defaultListId: 'weekly', defaultKnown: true, pickedId: 'hardware' }).list, weekly);
@@ -74,34 +79,6 @@ describe('overview: which Grocery list it shows (SH-11a)', () => {
     assert.equal(preferencesKnown({ status: 'ready', fromCache: true, offline: true, defaultListId: null }), true);
     assert.equal(preferencesKnown({ status: 'ready', fromCache: false, offline: false, defaultListId: null }), true);
     assert.equal(preferencesKnown({ status: 'error', fromCache: true, offline: false, defaultListId: null }), true);
-  });
-});
-
-describe('overview: the most recently used Grocery list on this device', () => {
-  const memory = () => {
-    const data = new Map<string, string>();
-    return { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => void data.set(key, value), data };
-  };
-
-  test('remembered per household', () => {
-    const storage = memory();
-    rememberRecentGrocery(storage, 'house-a', 'weekly');
-    rememberRecentGrocery(storage, 'house-b', 'costco');
-    assert.equal(readRecentGrocery(storage, 'house-a'), 'weekly');
-    assert.equal(readRecentGrocery(storage, 'house-b'), 'costco');
-    assert.equal(readRecentGrocery(storage, 'house-c'), null);
-  });
-
-  test('blocked or corrupt storage reads as nothing and never throws', () => {
-    const throwing = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } };
-    assert.equal(readRecentGrocery(throwing, 'house-a'), null);
-    assert.doesNotThrow(() => rememberRecentGrocery(throwing, 'house-a', 'weekly'));
-    const storage = memory();
-    storage.data.set(RECENT_GROCERY_KEY, '{not json');
-    assert.equal(readRecentGrocery(storage, 'house-a'), null);
-    rememberRecentGrocery(storage, 'house-a', 'weekly');
-    assert.equal(readRecentGrocery(storage, 'house-a'), 'weekly');
-    assert.equal(readRecentGrocery(null, 'house-a'), null);
   });
 });
 
@@ -268,6 +245,11 @@ describe('overview: expiring pantry chips on Pantry v2 batches (SH-11c)', () => 
 describe('quick-add shortcut is never a silent no-op (SH-10h)', () => {
   test('no lists: empty (the screen offers a Groceries list); a viewer: read-only', () => {
     assert.deepEqual(quickAddDecision({ requested: true, confirmed: true, canEdit: true, lists: [] }), { kind: 'empty' });
+    // Several Grocery lists: the shared destination, not the first (SH3-15); wait while it is unknown.
+    const several = [{ id: 'costco', type: 'Grocery' }, { id: 'weekly', type: 'Grocery' }];
+    assert.deepEqual(quickAddDecision({ requested: true, confirmed: true, canEdit: true, lists: several, destinationId: 'weekly' }), { kind: 'open', listId: 'weekly' });
+    assert.deepEqual(quickAddDecision({ requested: true, confirmed: true, canEdit: true, lists: several, destinationWaiting: true }), { kind: 'wait' });
+    assert.deepEqual(quickAddDecision({ requested: true, confirmed: true, canEdit: true, lists: several, destinationId: 'gone' }), { kind: 'open', listId: 'costco' });
     assert.deepEqual(quickAddDecision({ requested: true, confirmed: true, canEdit: false, lists: [] }), { kind: 'read-only' });
   });
 });

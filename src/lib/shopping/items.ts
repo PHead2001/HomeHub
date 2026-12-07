@@ -242,6 +242,20 @@ export function pluralize(count: number, singular: string, plural = `${singular}
   return `${count} ${count === 1 ? singular : plural}`;
 }
 
+/**
+ * The toast after adding several entries to a list (SH3-5): new items and items
+ * whose quantity went up because they were already on the list are counted
+ * apart, so items that were only raised are never reported as added.
+ */
+export function addedRaisedCopy(added: number, raised: number): { title: string; description?: string } {
+  if (raised === 0) return { title: `${pluralize(added, 'item')} added` };
+  if (added === 0) return { title: 'Quantities raised', description: `Raised ${pluralize(raised, 'item')} already on the list.` };
+  return {
+    title: `Added ${added}, raised ${raised}`,
+    description: `${pluralize(added, 'new item')} added; ${pluralize(raised, 'item')} already on the list had the quantity raised.`,
+  };
+}
+
 /** Fields a restore never writes back: stamps that only the writer of the moment may set (rules: request.time, own uid). */
 const RESTORE_DROPS = ['purchasedByUid', 'purchasedAt', 'editedByUid', 'editedAt', 'undoOpId', 'restoreOpId', 'restoredAt', 'pantryCreditedAt', 'creditTripId', 'deviceAttribution', 'purchaseDeviceAttribution'] as const;
 

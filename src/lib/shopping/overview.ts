@@ -10,6 +10,7 @@ import { groupItemsByAisle, type AisleGroup } from './items';
 import { groupingOrder, type CategoryConfig } from './category-order';
 import { toMillis } from './attribution';
 import { daysUntilDay, groupPantryBatches, readPantryBatch } from './pantry-batches';
+import { resolveGroceryDestination, type DestinationSource } from './destination';
 
 /** The household's Grocery lists, in the order the lists are shown (by name). */
 export const groceryListsOf = <T extends Pick<ShoppingList, 'type'>>(lists: readonly T[]): T[] =>
@@ -20,41 +21,41 @@ export type OverviewListChoice<T> = {
   list: T | null;
   /** Every Grocery list (more than one: the overview offers a switcher). */
   groceries: T[];
-  /** The household default is not known yet: nothing is chosen, so no other list flashes first. */
+  /** The household default (or, without one, the lists' recent use) is not known yet: nothing is chosen, so no other list flashes first. */
   waiting: boolean;
+  /** Which rule chose it (`resolveGroceryDestination`). */
+  source: DestinationSource;
 };
 
 /**
- * Which Grocery list the overview shows: the one picked in the switcher on this
+ * Which Grocery list the overview shows, through the shared destination resolver
+ * (`resolveGroceryDestination`, SH3-15): the one picked in the switcher on this
  * screen, else the household default (`shopping-settings/preferences`
  * `defaultGroceryListId`) while it is still a Grocery list, else the only Grocery
- * list, else the one most recently used on this device, else the first by name.
- * While the default is still loading nothing is chosen (unless the member picked).
+ * list, else the one anyone in the household added to or ticked on most recently
+ * (`activity`, from each list's items), else the first by name. While the
+ * default, or without one the activity, is still loading nothing is chosen
+ * (unless the member picked).
  */
-export function chooseOverviewList<T extends Pick<ShoppingList, 'id' | 'type'>>({
+export function chooseOverviewList<T extends Pick<ShoppingList, 'id' | 'type' | 'name'>>({
   lists,
   defaultListId,
   defaultKnown,
   pickedId,
-  recentId,
+  activity,
+  activityKnown = true,
 }: {
   lists: readonly T[];
   defaultListId: string | null | undefined;
   /** The default is known (`preferencesKnown`). */
   defaultKnown: boolean;
   pickedId?: string | null;
-  recentId?: string | null;
+  /** Each Grocery list's latest use (ms, null: none). */
+  activity?: Readonly<Record<string, number | null | undefined>>;
+  activityKnown?: boolean;
 }): OverviewListChoice<T> {
-  const groceries = groceryListsOf(lists);
-  const find = (id: string | null | undefined) => (id ? groceries.find((list) => list.id === id) ?? null : null);
-  const picked = find(pickedId);
-  if (picked) return { list: picked, groceries, waiting: false };
-  if (groceries.length === 0) return { list: null, groceries, waiting: false };
-  // The only Grocery list is the answer whatever the default says.
-  if (groceries.length === 1) return { list: groceries[0], groceries, waiting: false };
-  if (!defaultKnown) return { list: null, groceries, waiting: true };
-  const chosen = find(defaultListId) ?? find(recentId) ?? groceries[0];
-  return { list: chosen, groceries, waiting: false };
+  const { list, groceries, waiting, source } = resolveGroceryDestination({ lists, explicitId: pickedId, defaultListId, defaultKnown, activity, activityKnown });
+  return { list, groceries, waiting, source };
 }
 
 /**
@@ -227,40 +228,14 @@ export function expiringChips(
   return { chips: soon.slice(0, limit), more: Math.max(0, soon.length - limit) };
 }
 
-/** Where this device remembers the Grocery list it used last, per household. */
+/**
+ * Where older builds remembered the Grocery list this device used last, per
+ * household. Nothing reads or writes it any more (the overview follows the shared
+ * destination order, SH3-15); it is only cleared with the household.
+ */
 export const RECENT_GROCERY_KEY = 'homehub.shopping.recentGrocery.v1';
 
 type KeyValueStorage = Pick<Storage, 'getItem' | 'setItem'>;
-
-/** The stored map (household id -> list id); a missing, blocked or corrupt entry reads as empty. */
-function readRecentMap(storage: KeyValueStorage): Record<string, unknown> {
-  try {
-    const parsed: unknown = JSON.parse(storage.getItem(RECENT_GROCERY_KEY) ?? '{}');
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { ...(parsed as Record<string, unknown>) } : {};
-  } catch {
-    return {};
-  }
-}
-
-/** The Grocery list this device used last in `householdId`, or null (also when storage is blocked). */
-export function readRecentGrocery(storage: KeyValueStorage | null, householdId: string | null | undefined): string | null {
-  if (!storage || !householdId) return null;
-  const value = readRecentMap(storage)[householdId];
-  return typeof value === 'string' && value ? value : null;
-}
-
-/** Remembers `listId` as this device's most recently used Grocery list in `householdId`. */
-export function rememberRecentGrocery(storage: KeyValueStorage | null, householdId: string | null | undefined, listId: string): void {
-  if (!storage || !householdId || !listId) return;
-  const map = readRecentMap(storage);
-  if (map[householdId] === listId) return;
-  map[householdId] = listId;
-  try {
-    storage.setItem(RECENT_GROCERY_KEY, JSON.stringify(map));
-  } catch {
-    // Storage blocked or full: the overview falls back to the first Grocery list.
-  }
-}
 
 /** `localStorage`, or null where it cannot be reached (private mode, blocked site data). */
 export function browserStorage(): KeyValueStorage | null {

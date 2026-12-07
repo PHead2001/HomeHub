@@ -1,0 +1,115 @@
+/**
+ * Where an addition goes when the person did not name a list (SH3-15, QA3-3,
+ * BL3-1): one resolver for the Shopping overview, the recipe and pantry
+ * "Put on a shopping list", the command palette's Quick Add and the kitchen scan
+ * station. Pure; unit tested in tests/unit/shopping-destination.test.ts.
+ *
+ * Order, first match wins, among the household's Grocery lists only:
+ *   1. the list explicitly chosen on this surface (a picker, the overview switcher);
+ *   2. the scan station's remembered destination (only the station passes it);
+ *   3. the household default (`shopping-settings/preferences` `defaultGroceryListId`);
+ *   4. the only Grocery list;
+ *   5. the Grocery list anyone in the household added to or ticked on most recently
+ *      (from its items' `createdAt`, `purchasedAt`, `editedAt` and `restoredAt`);
+ *   6. the first Grocery list by name (nothing known about any of them).
+ * An addition on one surface never changes another surface's explicit or
+ * remembered choice; only the household-wide fallback (5) follows use.
+ */
+import { toMillis } from './attribution';
+
+/** What the resolver needs of a list (a `ShoppingList`, a command-palette or kitchen list). */
+export type DestinationList = { id: string; name: string; type?: string };
+
+export type DestinationSource = 'explicit' | 'station' | 'default' | 'only' | 'recent' | 'first' | 'none';
+
+export type DestinationChoice<T> = {
+  /** Where an addition goes, or null (no Grocery list, or still deciding). */
+  list: T | null;
+  /** Which rule chose it ('none': no Grocery list). */
+  source: DestinationSource;
+  /** Every Grocery list, by name. */
+  groceries: T[];
+  /** The household default or the recent use is not known yet: nothing is chosen, so no other list flashes first. */
+  waiting: boolean;
+};
+
+/** The household's Grocery lists, by name (then id, so equal names keep one order). */
+export const eligibleGroceryLists = <T extends DestinationList>(lists: readonly T[]): T[] =>
+  lists
+    .filter((list) => list.type === 'Grocery')
+    .sort((a, b) => String(a.name ?? '').localeCompare(String(b.name ?? '')) || a.id.localeCompare(b.id));
+
+type ActivityFields = { createdAt?: unknown; purchasedAt?: unknown; editedAt?: unknown; restoredAt?: unknown };
+
+/** The latest moment an item was added, ticked, edited or restored (ms), or null when none is known. */
+export function itemActivityMillis(item: ActivityFields): number | null {
+  let latest: number | null = null;
+  for (const value of [item.createdAt, item.purchasedAt, item.editedAt, item.restoredAt]) {
+    const at = toMillis(value);
+    if (at !== null && (latest === null || at > latest)) latest = at;
+  }
+  return latest;
+}
+
+/** The latest activity over a list's items (ms), or null for a list with none known. */
+export function listActivityMillis(items: readonly ActivityFields[]): number | null {
+  let latest: number | null = null;
+  for (const item of items) {
+    const at = itemActivityMillis(item);
+    if (at !== null && (latest === null || at > latest)) latest = at;
+  }
+  return latest;
+}
+
+/**
+ * The destination for an addition (see the order above). `activity` maps a list id
+ * to its latest use (ms, null: never used); a list missing from it counts as
+ * unknown, and while `activityKnown` is false the fallback waits rather than guess.
+ */
+export function resolveGroceryDestination<T extends DestinationList>({
+  lists,
+  explicitId,
+  stationId,
+  defaultListId,
+  defaultKnown = true,
+  activity,
+  activityKnown = true,
+}: {
+  lists: readonly T[];
+  explicitId?: string | null;
+  stationId?: string | null;
+  defaultListId?: string | null;
+  /** The household default is known (`preferencesKnown`). */
+  defaultKnown?: boolean;
+  activity?: Readonly<Record<string, number | null | undefined>>;
+  /** Every Grocery list's activity is known. */
+  activityKnown?: boolean;
+}): DestinationChoice<T> {
+  const groceries = eligibleGroceryLists(lists);
+  const find = (id: string | null | undefined) => (id ? groceries.find((list) => list.id === id) ?? null : null);
+  const explicit = find(explicitId);
+  if (explicit) return { list: explicit, source: 'explicit', groceries, waiting: false };
+  const station = find(stationId);
+  if (station) return { list: station, source: 'station', groceries, waiting: false };
+  if (groceries.length === 0) return { list: null, source: 'none', groceries, waiting: false };
+  // The only Grocery list is the answer whatever the default says.
+  if (groceries.length === 1) {
+    const only = groceries[0];
+    return { list: only, source: only.id === defaultListId ? 'default' : 'only', groceries, waiting: false };
+  }
+  if (!defaultKnown) return { list: null, source: 'none', groceries, waiting: true };
+  const fallbackDefault = find(defaultListId);
+  if (fallbackDefault) return { list: fallbackDefault, source: 'default', groceries, waiting: false };
+  if (!activityKnown) return { list: null, source: 'none', groceries, waiting: true };
+  let recent: T | null = null;
+  let recentAt = -Infinity;
+  for (const list of groceries) {
+    const at = activity?.[list.id];
+    if (typeof at === 'number' && Number.isFinite(at) && at > recentAt) {
+      recent = list;
+      recentAt = at;
+    }
+  }
+  if (recent) return { list: recent, source: 'recent', groceries, waiting: false };
+  return { list: groceries[0], source: 'first', groceries, waiting: false };
+}

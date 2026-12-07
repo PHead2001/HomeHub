@@ -16,6 +16,7 @@ import { onDataChanged } from '@/lib/data-changed';
 import { DEFAULT_SHOPPING_CATEGORIES } from '@/lib/shopping-items';
 import type { PantryItem, ShoppingList, ShoppingListItem, ShoppingStore } from '@/lib/types';
 import { readCategoryConfig, type CategoryConfig } from './category-order';
+import { listActivityMillis } from './destination';
 import {
   countItems,
   docsToRecords,
@@ -174,7 +175,12 @@ export function useLivePantry(householdId: string | null | undefined): LiveState
   ));
 }
 
-export type ListCounts = { needed: number; purchased: number };
+/**
+ * A list card's counts. `lastActivity` (ms; null: none) is the latest add, tick,
+ * edit or restore among the items, known only for lists with a live listener: the
+ * overview's "used most recently" fallback (SH3-15) reads it.
+ */
+export type ListCounts = { needed: number; purchased: number; lastActivity?: number | null };
 
 /** Two count queries (one read each per 1000 items): the server's needed and purchased counts. */
 export async function countListItemsOnServer(householdId: string, listId: string): Promise<ListCounts> {
@@ -222,7 +228,8 @@ export function useLiveListCounts(
       itemsCollection(householdId, listId),
       (snapshot) => {
         healthy(snapshot.metadata.fromCache);
-        const next = countItems(snapshot.docs.map((entry) => entry.data()));
+        const docs = snapshot.docs.map((entry) => entry.data());
+        const next: ListCounts = { ...countItems(docs), lastActivity: listActivityMillis(docs) };
         setCounts((previous) => ({ ...previous, [`${householdId}/${listId}`]: next }));
       },
       () => failed(),

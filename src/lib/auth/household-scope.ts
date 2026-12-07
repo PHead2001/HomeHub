@@ -10,6 +10,7 @@ import { clearHouseSnapshot, deviceStorage } from '@/lib/dashboard/house-snapsho
 import { forgetPaletteHistory } from '@/lib/dashboard/command-search';
 import { browserJournalStorage, clearJournal, forgetHouseholdJournal } from '@/lib/shopping/undo';
 import { LOCAL_TICKS_KEY, RECENT_GROCERY_KEY } from '@/lib/shopping/overview';
+import { STATION_MEMORY_KEY } from '@/lib/barcode/station';
 
 export const HOUSEHOLD_FORGOTTEN_EVENT = 'homehub:household-forgotten';
 
@@ -17,20 +18,24 @@ export const HOUSEHOLD_FORGOTTEN_EVENT = 'homehub:household-forgotten';
 export type HouseholdForgottenDetail = { householdId: string | null };
 
 /**
- * Per-household keys of the form `<prefix><householdId>` (`src/lib/shopping/recent-list.ts`:
- * the Grocery list the pantry and its recipe card last added to).
+ * Per-household keys of the form `<prefix><householdId>`: the Grocery list the pantry
+ * and its recipe card last added to, which older builds kept on the device. Nothing
+ * writes it any more (the shared destination resolver, SH3-15, replaced it); leftover
+ * copies are still removed.
  */
 export const HOUSEHOLD_KEY_PREFIXES = ['homehub.pantry.recentList.'] as const;
 
 /**
  * Device keys that hold one JSON object for every household, with entries keyed by
  * the household id (`<householdId>`) or by `<householdId>/<listId>`: Shopping's
- * last-used Grocery list (`RECENT_GROCERY_KEY`) and this device's own recent ticks
- * (`LOCAL_TICKS_KEY`, entries of `{ opId, at, ackAt, itemId? }` ticks), both in
- * `src/lib/shopping/overview.ts`. A forgotten household's entries go whole, pending
- * ticks included: this device no longer shows its lists.
+ * last-used Grocery list from older builds (`RECENT_GROCERY_KEY`, no longer written),
+ * this device's own recent ticks (`LOCAL_TICKS_KEY`, entries of
+ * `{ opId, at, ackAt, itemId? }` ticks), both in `src/lib/shopping/overview.ts`, and
+ * the kitchen scan station's chosen destination (`STATION_MEMORY_KEY`,
+ * `src/lib/barcode/station.ts`, BL3-1). A forgotten household's entries go whole,
+ * pending ticks included: this device no longer shows its lists.
  */
-export const HOUSEHOLD_MAP_KEYS = [RECENT_GROCERY_KEY, LOCAL_TICKS_KEY] as const;
+export const HOUSEHOLD_MAP_KEYS = [RECENT_GROCERY_KEY, LOCAL_TICKS_KEY, STATION_MEMORY_KEY] as const;
 
 type KeyStorage = Pick<Storage, 'removeItem' | 'key' | 'length'> & Partial<Pick<Storage, 'getItem' | 'setItem'>>;
 

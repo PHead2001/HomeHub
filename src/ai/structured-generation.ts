@@ -4,6 +4,7 @@ import { HomeHubAiError, normalizeAiError } from '@/ai/errors';
 import { getOpenAiClient } from '@/ai/openai-client';
 import { toStrictOutputSchema } from '@/ai/strict-output-schema';
 import { buildUntrustedDataPrompt, HOMEHUB_AI_SYSTEM_INSTRUCTION } from '@/ai/system-instruction';
+import { formatQuantity } from '@/lib/quantity';
 
 export type ModelBackedFlowName = 'categorization' | 'categorization-batch' | 'recipe' | 'maintenance-summary' | 'maintenance-receipt' | 'overview' | 'command-parse';
 
@@ -122,8 +123,9 @@ const deterministicOutput = (flowName: ModelBackedFlowName, input: unknown) => {
       description: `A simple skillet meal built around ${firstName} and ${secondName}.`,
       ingredients: {
         used: [
-          { pantryItem: firstName, line: `${first?.quantity ?? 1} ${first?.unit ?? ''} ${firstName}`.replace(/\s+/g, ' ') },
-          { pantryItem: secondName, line: `${second?.quantity ?? 1} ${second?.unit ?? ''} ${secondName}`.replace(/\s+/g, ' ') },
+          // "1 item", not "1 items" (SH3-16, the shared formatter).
+          { pantryItem: firstName, line: `${formatQuantity(first?.quantity ?? 1, first?.unit ?? '')} ${firstName}`.replace(/\s+/g, ' ') },
+          { pantryItem: secondName, line: `${formatQuantity(second?.quantity ?? 1, second?.unit ?? '')} ${secondName}`.replace(/\s+/g, ' ') },
           { pantryItem: 'Fresh basil', line: 'A handful of fresh basil' },
         ],
         needed: [

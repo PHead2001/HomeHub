@@ -16,6 +16,7 @@
  * older page still open somewhere shows something sensible.
  */
 
+import { formatQuantity, unitForCount } from '@/lib/quantity';
 import { addDays, diffDays, isDayString, localDay, localMinutes, safeTimeZone, toDay } from '../../../functions/src/shared/calendar';
 import type { PantryItemLocation, PantryItemUnit } from '@/lib/types';
 import { pantryItemUnitCategories } from '../types';
@@ -501,9 +502,10 @@ const restateSmall = (quantity: number, unit: PantryItemUnit): { quantity: numbe
 export function batchAmountLabel(batch: Pick<PantryBatch, 'packages' | 'packageSize' | 'unit'> & Partial<Pick<PantryBatch, 'needsRepair' | 'repairAmount'>>): string {
   if (batch.needsRepair) return `${batch.repairAmount ?? '?'} ${batch.unit}, too large for one package: edit to fix`;
   const count = formatAmount(batch.packages);
-  if (isCountUnit(batch.unit)) return `${count} ${batch.unit}`;
+  // "1 item", "3 cans" (SH3-16, the shared formatter).
+  if (isCountUnit(batch.unit)) return formatQuantity(batch.packages, batch.unit, count);
   if (batch.packageSize !== null) return `${count} × ${formatAmount(batch.packageSize)} ${batch.unit}`;
-  return `${count} ${batch.packages === 1 ? 'pack' : 'packs'} (${batch.unit})`;
+  return `${formatQuantity(batch.packages, 'packs', count)} (${batch.unit})`;
 }
 
 /** Larger units a repair edit restates an oversized amount in (150,000 g is 150 kg). */
@@ -572,7 +574,7 @@ export const RECIPE_MAX_ITEMS = 60;
 
 /** The recipe unit for packages of a measured product whose size is unknown: "packs of unknown size (g)". */
 export const unknownSizeRecipeUnit = (unit: PantryItemUnit, packages: number) =>
-  `${packages === 1 ? 'pack' : 'packs'} of unknown size (${unit})`;
+  `${unitForCount(packages, 'packs')} of unknown size (${unit})`;
 
 const soonerDay = (a: string | null, b: string | null) => (a === null ? b : b === null ? a : a < b ? a : b);
 
@@ -643,35 +645,31 @@ export function usableRecipeItems(products: readonly PantryProduct[], today: str
     .map(({ item }) => item);
 }
 
-// --- Where "Put on a shopping list" goes (SH-6) -------------------------
-
-/** The household's default Grocery list: one named "Groceries", else the first Grocery list by name. */
-export function defaultGroceryList<T extends { id: string; name: string; type?: string }>(lists: readonly T[]): T | undefined {
-  const grocery = lists.filter((list) => list.type === 'Grocery').sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
-  return grocery.find((list) => itemNameKey(list.name) === 'groceries') ?? grocery[0];
-}
+// --- Where "Put on a shopping list" goes (SH-6, SH3-15) ------------------
 
 export type GroceryListChoice<T> =
   /** No Grocery list: create "Groceries" and add to it. */
   | { kind: 'create' }
   /** Exactly one Grocery list: add straight to it (one tap). */
   | { kind: 'direct'; list: T }
-  /** Several: show the picker, preselecting the most recently used list, else the default. */
+  /** Several: show the picker, preselecting the shared destination (`resolveGroceryDestination`). */
   | { kind: 'pick'; lists: T[]; preselectId: string };
 
 /**
- * Where "Put on a shopping list" (SH-6) and the zero prompt's Add go. A list
- * remembered as most recently used wins over the default when it still exists.
+ * Where "Put on a shopping list" (SH-6) and the zero prompt's Add go.
+ * `preferredId` is the shared destination resolver's answer (the household
+ * default, else the Grocery list used most recently by anyone); the picker opens
+ * on it, or on the first Grocery list by name when it is not one of them.
  */
 export function groceryListChoice<T extends { id: string; name: string; type?: string }>(
   lists: readonly T[],
-  recentId?: string | null,
+  preferredId?: string | null,
 ): GroceryListChoice<T> {
   const grocery = lists.filter((list) => list.type === 'Grocery').sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   if (grocery.length === 0) return { kind: 'create' };
   if (grocery.length === 1) return { kind: 'direct', list: grocery[0] };
-  const recent = recentId ? grocery.find((list) => list.id === recentId) : undefined;
-  return { kind: 'pick', lists: grocery, preselectId: (recent ?? defaultGroceryList(grocery)!).id };
+  const preferred = preferredId ? grocery.find((list) => list.id === preferredId) : undefined;
+  return { kind: 'pick', lists: grocery, preselectId: (preferred ?? grocery[0]).id };
 }
 
 // --- Write shapes (no Firebase types; the writer adds increments and server time) ---
