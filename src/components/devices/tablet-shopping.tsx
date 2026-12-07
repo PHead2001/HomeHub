@@ -285,7 +285,7 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
    * "Who's here?" (asked when no face is active). Null when it cannot answer (offline, a budget
    * spent, Open Food Facts down): the card is then named by hand.
    */
-  const lookUp = async (code: string): Promise<{ answer: Record<string, unknown> | null; failed: boolean }> => {
+  const lookUp = async (code: string): Promise<{ answer: Record<string, unknown> | null; failed: boolean; dropped?: boolean }> => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return { answer: null, failed: true };
     let answer: Record<string, unknown> | null = null;
     let failed = false;
@@ -307,7 +307,8 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
         return reply;
       },
     });
-    if (!outcome.ok) return { answer: null, failed: true };
+    // Nobody chosen (Who's here? closed) or refused: nothing was looked up, so no card.
+    if (!outcome.ok) return { answer: null, failed: false, dropped: true };
     return { answer, failed };
   };
 
@@ -340,6 +341,10 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
     if (!local) {
       setLine('Looking it up…');
       const looked = await lookUp(code);
+      if (looked.dropped) {
+        setLine(`Not looked up: scan ${code} again.`);
+        return false;
+      }
       failed = looked.failed;
       const answer = looked.answer;
       if (answer?.source === 'household' && answer.libraryItem) library = answer.libraryItem as Record<string, unknown>;

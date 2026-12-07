@@ -72,6 +72,8 @@ const deterministicFixtures: Record<string, OpenFoodFactsProduct | null | 'timeo
   '0008500002111': { product_name: 'E2E Card Zork Cups', quantity: '3 x 150 g' },
   '000000000404': null,
   '000000000408': 'timeout',
+  // A checked GTIN that times out: the tablet asks Open Food Facts only for checked codes.
+  '0008500002098': 'timeout',
   '000000000429': 'rate-limit',
   '000000000422': 'malformed',
 };
