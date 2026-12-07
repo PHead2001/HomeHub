@@ -1,8 +1,8 @@
 /**
  * Counting library scans (BL-23). Saving an Open Food Facts find to the library (BL-19) is
  * the server's create-only library save (audit 3 EH-23, `saveProductToLibraryAction`),
- * queued as `library.save` in the personal scanner queue; the scan card remembers a product inside
- * its own action instead (BL3-3).
+ * `library.save` in the personal scanner queue, kept to replay saves an older page queued; every
+ * scanner screen now remembers a product inside the scan card's own action (BL3-3).
  */
 import { doc, increment, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';

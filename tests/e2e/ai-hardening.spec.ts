@@ -215,8 +215,10 @@ test.describe('AI isolation, overview, and barcode hardening', () => {
     const pantry = adminDb.collection('households').doc(householdA).collection('pantry-inventory');
     const codes = ['008500001280', '0008500001280', '007700000006', '0007700000006'];
     const batchesOf = async () => (await pantry.where('barcode', 'in', codes).get()).docs.map((entry) => entry.data());
+    const library = adminDb.collection('households').doc(householdA).collection('barcode-library');
     const cleanUp = async () => {
       for (const entry of (await pantry.where('barcode', 'in', codes).get()).docs) await entry.ref.delete();
+      for (const name of ['E2E Family Juice', 'E2E Odd Measure']) for (const entry of (await library.where('name', '==', name).get()).docs) await entry.ref.delete();
     };
     await cleanUp();
     try {
@@ -232,7 +234,7 @@ test.describe('AI isolation, overview, and barcode hardening', () => {
       // barcode" replaces the old separate Save to library step (BL3-3).
       await expect(scanner.getByTestId('scan-card-name')).toHaveValue('E2E Family Juice');
       await expect(scanner.getByTestId('scan-card-pantry')).toHaveClass(/bg-primary/);
-      await expect(page.getByTestId('library-save-offer')).toHaveCount(0);
+      await expect(page.getByText(/Save to (your )?library/)).toHaveCount(0);
       const remember = scanner.getByTestId('scan-card-remember');
       if ((await remember.count()) > 0 && (await remember.getAttribute('aria-checked')) === 'true') await remember.click();
       await scanner.getByTestId('scan-card-pantry').click();
@@ -242,14 +244,21 @@ test.describe('AI isolation, overview, and barcode hardening', () => {
         .toEqual([['E2E Family Juice', 1, 128, 'fl oz']]);
       await expect(scanner.getByTestId('scan-card-line')).toContainText('E2E Family Juice');
 
-      // The scanner keeps scanning: no supported amount is one item, the counted default.
+      // The scanner keeps scanning: no supported amount is one item, the counted default. With
+      // "Remember this barcode" on, the product is saved with the Put in pantry itself.
       await scanner.getByLabel('Barcode number').fill('007700000006');
       await scanner.getByRole('button', { name: 'Use barcode' }).click();
       await expect(scanner.getByTestId('scan-card-name')).toHaveValue('E2E Odd Measure');
-      if ((await remember.count()) > 0 && (await remember.getAttribute('aria-checked')) === 'true') await remember.click();
+      await expect(remember).toHaveAttribute('aria-checked', 'true');
       await scanner.getByTestId('scan-card-pantry').click();
       await expect.poll(async () => (await batchesOf()).filter((batch) => batch.name === 'E2E Odd Measure').map((batch) => [batch.packages, batch.unit]), { timeout: 15_000 })
         .toEqual([[1, 'items']]);
+      // 007700000006 has no valid check digit, so the product is saved under the code as scanned.
+      await expect.poll(async () => (await library.where('name', '==', 'E2E Odd Measure').get()).docs.map((entry) => entry.id), { timeout: 15_000 }).toEqual(['007700000006']);
+      await expect(scanner.getByTestId('scan-card-line')).toContainText('Remembered in the library');
+      // No separate step offered after the action, in the scanner or the form behind it.
+      await expect(page.getByText(/Save to (your )?library/)).toHaveCount(0);
+      expect((await library.where('name', '==', 'E2E Family Juice').get()).size).toBe(0);
     } finally {
       await cleanUp();
     }
