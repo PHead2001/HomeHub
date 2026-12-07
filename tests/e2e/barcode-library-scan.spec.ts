@@ -230,6 +230,40 @@ test.describe('barcode library: save from a scan and scan to tick', () => {
     }
   });
 
+  test('a scan still waiting when its scanner closed is dropped, never opened in a later scanner (SH3-22)', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    const slowLookups = async (route: import('@playwright/test').Route) => {
+      if (route.request().method() === 'POST' && route.request().headers()['next-action']) await new Promise((resolve) => setTimeout(resolve, 4_000));
+      await route.continue();
+    };
+    const openScanner = async () => {
+      await page.getByRole('button', { name: 'Add Item' }).click();
+      await page.getByRole('dialog', { name: 'Add Item to List' }).getByRole('button', { name: 'Scan Barcode' }).click();
+      return page.getByRole('dialog', { name: 'Scan Barcode' });
+    };
+    const type = async (scanner: import('@playwright/test').Locator, code: string) => {
+      await scanner.getByLabel('Barcode number').fill(code);
+      await scanner.getByRole('button', { name: 'Use barcode' }).click();
+    };
+    try {
+      await open(page, `/shopping?list=${LIST_ID}`, 'Shopping Center');
+      await page.route('**/*', slowLookups);
+      // A's lookup is slow; the scanner closes and opens again, B is scanned behind it, and that scanner closes too.
+      await type(await openScanner(), NAMED);
+      await closeDialogs(page);
+      await type(await openScanner(), JUICE);
+      await closeDialogs(page);
+      await page.waitForTimeout(9_000);
+      await page.unroute('**/*', slowLookups);
+      const scanner = await openScanner();
+      await expect(scanner.getByLabel('Barcode number')).toBeVisible();
+      await page.waitForTimeout(1_500);
+      await expect(scanner.getByTestId('scan-card')).toHaveCount(0);
+    } finally {
+      await page.unroute('**/*', slowLookups);
+    }
+  });
+
   test('Add never replaces an existing product: it offers to edit it (BL-3)', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
     await library.doc(UNKNOWN).set({ name: 'E2E Saved First', imageUrl: '', createdAt: fixedNow.toISOString() });

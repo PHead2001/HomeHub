@@ -25,6 +25,11 @@ test('useListScanCard keeps repeats per product and scopes the photo to its card
   // Items still loading: Add to list reads the list and asks about a similar item before sending.
   assert.match(source, /itemsReady === false\r?\n\s*\? listMatch\(draft, shoppingCandidates\(await readListItems\(householdId, list\.id\), list\.id\)\)/);
   assert.match(source, /if \(currentMatch\.kind === 'ask' && !choice\) \{/);
+  // A scan is tied to the scanner it was made on when it is queued: one still queued (or about to
+  // be drained) when that scanner closed is dropped before any host callback or lookup.
+  assert.match(source, /const started = generation\.current;\r?\n\s*queue\.current = queue\.current\.then\(\(\) => handleOne\(barcode, started\)\);/);
+  assert.match(source, /async \(barcode: string, started: number\) => \{\r?\n\s*if \(started !== generation\.current\) return;/);
+  assert.match(source, /if \(session === generation\.current\) handleScanRef\.current\(/);
   // Closing the scanner mid-action never lets the old action close a card opened after it.
   assert.equal((source.match(/if \(started === generation\.current\) closeCard\(\);/g) ?? []).length, 2);
 });

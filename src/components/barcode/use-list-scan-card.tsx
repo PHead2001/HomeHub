@@ -112,7 +112,9 @@ export function useListScanCard(options: ListScanCardOptions): {
 
   const drainWaiting = useCallback(() => {
     const next = waitingCodes.current.shift();
-    if (next) setTimeout(() => handleScanRef.current(next.code, 'typed', next.more), 0);
+    // A scanner closed before it runs drops it (its waiting list went with it).
+    const session = generation.current;
+    if (next) setTimeout(() => { if (session === generation.current) handleScanRef.current(next.code, 'typed', next.more); }, 0);
   }, []);
   const closeCard = useCallback(() => {
     repeat.current = cardClosed(repeat.current, Date.now());
@@ -140,9 +142,11 @@ export function useListScanCard(options: ListScanCardOptions): {
     setLastUndo(null);
   }, [cardPhoto]);
 
-  const handleOne = useCallback(async (barcode: string) => {
+  // `started`: the scanner the scan was made on (taken when it was queued). A scan still queued
+  // when that scanner closed is dropped before anything runs: no lookup, no tick, no card.
+  const handleOne = useCallback(async (barcode: string, started: number) => {
+    if (started !== generation.current) return;
     const host = latest.current;
-    const started = generation.current;
     let opened = false;
     try {
       if (!host.householdId || ((host.highlighted ?? 'list') === 'list' && !host.list)) return;
@@ -223,7 +227,8 @@ export function useListScanCard(options: ListScanCardOptions): {
     repeat.current = cardOpened(repeat.current, key);
     // The repeats it waited with are its card's (or more Used ups).
     if (carried > 0) pendingMore.current = { code: key, count: carried };
-    queue.current = queue.current.then(() => handleOne(barcode));
+    const started = generation.current;
+    queue.current = queue.current.then(() => handleOne(barcode, started));
   }, [handleOne]);
   useEffect(() => { handleScanRef.current = onScan; }, [onScan]);
 
