@@ -7,8 +7,10 @@ import {
   undoShoppingAddFromTablet,
   undoShoppingTickFromTablet,
   saveProductToLibraryFromTablet,
+  updateLibraryProductFromTablet,
 } from '@/lib/server/device-shopping';
 import {
+  putInPantryFromTablet,
   restockPantryItemFromTablet,
   undoPantryRestockFromTablet,
   undoPantryTakeFromTablet,
@@ -17,6 +19,7 @@ import {
 import { lookupBarcodeFromTablet } from '@/lib/server/device-barcode';
 import { clientAddress, trustedProxyHopsFromEnv, UNKNOWN_CLIENT } from '@/lib/devices/client-address';
 import type { DeviceRefusal } from '@/lib/devices/action-policy';
+import type { CardPutInput, CardRemember, LibraryCorrection } from '@/lib/scanner/card-intents';
 
 // Shopping actions a registered wall tablet calls with its own ID token and the selected
 // person (docs/modules/devices/README.md, "Device actions: shopping"). Each passes the device
@@ -49,7 +52,15 @@ const run = async <T>(label: string, work: (address: string) => Promise<T>): Pro
 
 type Request = { idToken: string; householdId: string; actorUid: string; pinSessionId?: string; opId: string; queued?: { createdAt: string; generation: number } };
 
-export async function addShoppingItemsFromTabletAction(input: Request & { listId: string; entries: Array<{ name: string; quantity: number }> }) {
+export async function addShoppingItemsFromTabletAction(input: Request & {
+  listId: string;
+  entries: Array<{ name: string; quantity: number; size?: number; sizeUnit?: string; mergeInto?: string; forceNew?: true }>;
+  /** The scan card's Add to list (SH3-22). */
+  barcode?: string;
+  imageUrl?: string;
+  selectedCategory?: string;
+  remember?: CardRemember | null;
+}) {
   return run('Tablet shopping add', (address) => addShoppingItemsFromTablet(input, { clientAddress: address }));
 }
 
@@ -97,4 +108,15 @@ export async function saveProductToLibraryFromTabletAction(input: Request & { ba
 
 export async function lookupBarcodeFromTabletAction(input: { idToken: string; householdId: string; actorUid: string; pinSessionId?: string; barcode: string }) {
   return run('Tablet barcode lookup', (address) => lookupBarcodeFromTablet(input, { clientAddress: address }));
+}
+
+// The scan card (SH3-22): Put in pantry (face once proven, recorded as `pantry.restock`, so its
+// Undo is undoPantryRestockFromTabletAction) and a correction to a saved product (PIN level).
+
+export async function putInPantryFromTabletAction(input: Request & CardPutInput) {
+  return run('Tablet put in pantry', (address) => putInPantryFromTablet(input, { clientAddress: address }));
+}
+
+export async function updateLibraryProductFromTabletAction(input: Request & LibraryCorrection) {
+  return run('Tablet library correction', (address) => updateLibraryProductFromTablet(input, { clientAddress: address }));
 }

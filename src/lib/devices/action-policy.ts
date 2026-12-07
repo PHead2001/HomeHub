@@ -194,6 +194,10 @@ export const DEVICE_ACTION_POLICY = {
   // level: it writes nothing a person could need to undo. The server spends the tablet's
   // durable lookup budgets before each outbound request (src/lib/server/device-barcode.ts).
   'barcode.lookup': { section: 'shopping', levelClass: 'face', permissions: ['shopping.view'], readOnly: true },
+  // Correcting a product saved in the library (SH3-22): editing an existing product stays PIN
+  // level on a tablet (the scan card's own actions, and the product their "Remember" saves, are
+  // face level through pantry.restock and shopping.add). No Undo; no tablet screen offers it yet.
+  'library.update': pin('shopping', SHOP_EDIT),
 
   // --- Maintenance (M8a; supersedes D-T8, which kept maintenance off tablets) -----
   // Done, Log service and Snooze are face* for the selected member with their own
@@ -292,7 +296,11 @@ export const UNDO_PROVEN: ReadonlySet<DeviceCapability> = new Set<DeviceCapabili
   'shopping.tick',
   'shopping.tick.undo',
   // The pantry on tablets (BL-20): tests/server/device-pantry-undo.test.ts, the seven cases of
-  // 10.4 for pantry.useUp and pantry.restock (an added package and a created batch).
+  // 10.4 for pantry.useUp and pantry.restock (an added package and a created batch). The scan
+  // card's Put in pantry and Add to list (SH3-22), recorded as pantry.restock and shopping.add
+  // with "Remember this barcode" in the same transaction: tests/server/scanner-card-ops.test.ts
+  // (Undo takes back the stock and the product it created, keeps a product used or corrected
+  // since, is refused after a later change, by another person and after the window).
   'pantry.useUp',
   'pantry.useUp.undo',
   'pantry.restock',

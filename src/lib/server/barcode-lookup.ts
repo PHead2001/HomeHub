@@ -11,6 +11,7 @@ import {
   type UnavailableReason,
 } from '@/lib/barcode/lookup-outcome';
 import { lookupIds, normalizeGtin } from '@/lib/barcode/gtin';
+import { cardProductFields } from '@/lib/barcode/library-writes';
 import { parseAllergens, parseNutriScore, storedNutrition, type NutriScore } from '@/lib/barcode/nutrition';
 
 // The barcode lookup itself (docs/modules/barcode-library/README.md, "Lookup"): the household
@@ -120,6 +121,9 @@ const sanitizeLibraryItem = (id: string, data: Record<string, unknown>): Barcode
   ...(typeof data.imagePath === 'string' ? { imagePath: data.imagePath } : {}),
   createdAt: typeof data.createdAt === 'string' ? data.createdAt : new Date(0).toISOString(),
   ...nutritionOf(data),
+  // SH3-22: the household's own brand, variant, package text, aisle and shelf, so the scan card's
+  // prefill reads a correction back on every later scan (stored values, read leniently).
+  ...cardProductFields(data),
 });
 
 /** Stored allergens and Nutri-Score, only when present (BL-22). */

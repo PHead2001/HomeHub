@@ -2,8 +2,8 @@
 // queue"; audit 3 EH-23). The personal counterpart of a wall tablet's face-action queue
 // (src/lib/devices/offline-queue.ts), with the same rules:
 //
-// - Every scanner write (a shopping add, a pantry Used up or Restock, a library save, and
-//   their Undo) is written to IndexedDB (`homehub-personal`, store `queue`) before it is
+// - Every scanner write (a shopping add, a pantry Used up or Restock, a library save, the scan
+//   card's Put in pantry, Add to list and library correction, and their Undo) is written to IndexedDB (`homehub-personal`, store `queue`) before it is
 //   sent, so a scan made offline, or one whose answer never came, survives a reload. Its
 //   intent is immutable: the account, household, operation and payload never change; only
 //   the send fields (attempts, state, last error, next attempt) do.
@@ -24,6 +24,14 @@
 
 import type { PersonalScanRefusal } from './refusals';
 
+/**
+ * The kinds of queued scanner intent. Most are the server operation's own name. The scan
+ * card's (SH3-22) are their own kinds, one intent per card tap, each sent through its own
+ * server action and recorded by the server under an existing operation, whose Undo it shares:
+ * `card.pantry` (Put in pantry, with "Remember this barcode") is recorded as `pantry.restock`,
+ * `card.list` (Add to list, with "Remember") as `shopping.add`. `library.update` is a correction
+ * to a saved product (no Undo). The payloads are built by src/lib/scanner/card-intents.ts.
+ */
 export type ScannerCapability =
   | 'shopping.add'
   | 'shopping.add.undo'
@@ -31,18 +39,27 @@ export type ScannerCapability =
   | 'pantry.useUp.undo'
   | 'pantry.restock'
   | 'pantry.restock.undo'
-  | 'library.save';
+  | 'library.save'
+  | 'card.pantry'
+  | 'card.list'
+  | 'library.update';
 
 const CAPABILITIES: ReadonlySet<string> = new Set<ScannerCapability>([
   'shopping.add', 'shopping.add.undo', 'pantry.useUp', 'pantry.useUp.undo', 'pantry.restock', 'pantry.restock.undo', 'library.save',
+  'card.pantry', 'card.list', 'library.update',
 ]);
 
-/** The Undo of each undoable scanner operation. */
+/** The Undo of each undoable scanner operation (a card kind's is its server operation's Undo). */
 export const SCANNER_UNDO_OF: Readonly<Partial<Record<ScannerCapability, ScannerCapability>>> = {
   'shopping.add': 'shopping.add.undo',
   'pantry.useUp': 'pantry.useUp.undo',
   'pantry.restock': 'pantry.restock.undo',
+  'card.pantry': 'pantry.restock.undo',
+  'card.list': 'shopping.add.undo',
 };
+
+/** The kinds whose server operation is a shopping add (a scan add, or the card's Add to list). */
+export const isShoppingAddKind = (capability: ScannerCapability): boolean => capability === 'shopping.add' || capability === 'card.list';
 
 export type QueueSendState = 'pending' | 'inflight' | 'uncertain';
 
@@ -345,6 +362,9 @@ const ACTION_WORDS: Record<ScannerCapability, string> = {
   'pantry.restock': 'a Restock',
   'pantry.restock.undo': 'an Undo of a Restock',
   'library.save': 'a library save',
+  'card.pantry': 'a Put in pantry',
+  'card.list': 'an addition to the shopping list',
+  'library.update': 'a library correction',
 };
 
 /** The one plain notice for scanner changes refused when they synced. */

@@ -5,7 +5,7 @@
  * was removed, or the item an addition named changed. Applied changes say nothing more (the
  * scan already said "saved on this device"). Pure; unit tested.
  */
-import type { QueuedScannerIntent } from './personal-queue';
+import { isShoppingAddKind, type QueuedScannerIntent } from './personal-queue';
 
 const nameOf = (entry: Pick<QueuedScannerIntent, 'intent'>, data: Record<string, unknown>): string => {
   const fromAnswer = typeof data.name === 'string' ? data.name : null;
@@ -27,7 +27,14 @@ export function lateAnswerNotice(entry: Pick<QueuedScannerIntent, 'capability' |
     case 'pantry.restock':
       if (answer.status === 'needs_phone') return `Your Restock of ${name} was not applied: change that batch on the Pantry page.`;
       return null;
+    case 'card.pantry':
+      if (answer.status === 'needs_phone') return `Your Put in pantry of ${name} was not applied: change that batch on the Pantry page.`;
+      return null;
+    case 'library.update':
+      if (answer.status === 'gone') return `Your correction was not saved: ${name} was removed from the library before it synced.`;
+      return null;
     case 'shopping.add':
+    case 'card.list':
       if (answer.status === 'gone') return `${name} was not added: that list was removed before it synced.`;
       if (answer.status === 'target_changed') return `${name} was not added: the item it was meant for changed before it synced.`;
       return null;
@@ -49,7 +56,7 @@ export function lateAddsToCategorize(
 ): LateAddToCategorize[] {
   const late: LateAddToCategorize[] = [];
   for (const [key, { entry, outcome, result }] of results) {
-    if (handed.has(key) || outcome !== 'delete' || !result.ok || entry.capability !== 'shopping.add') continue;
+    if (handed.has(key) || outcome !== 'delete' || !result.ok || !isShoppingAddKind(entry.capability)) continue;
     const data = result.data as { status?: unknown; listId?: unknown; items?: unknown } | null;
     if (!data || data.status !== 'added' || !Array.isArray(data.items)) continue;
     const listId = typeof data.listId === 'string' ? data.listId : typeof entry.intent.listId === 'string' ? entry.intent.listId : null;

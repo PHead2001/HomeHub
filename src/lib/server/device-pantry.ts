@@ -8,10 +8,12 @@ import { DeviceActionError, asDeviceError } from '@/lib/server/device-errors';
 import { deviceOperationContext, deviceUndoContext } from '@/lib/server/operation-context';
 import type { DeviceCapability } from '@/lib/devices/action-policy';
 import {
+  putInPantryAs,
   restockPantryItemAs,
   undoPantryRestockAs,
   undoPantryTakeAs,
   takePantryItemAs,
+  type PantryPutInput,
   type PantryRestockResult,
   type PantryUndoResult,
   type PantryUseResult,
@@ -79,6 +81,22 @@ export async function restockPantryItemFromTablet(input: DevicePantryRequest & S
   sized(input);
   const authority = await authorize('pantry.restock', input, options);
   const result = await restockPantryItemAs(adminDb, authority.householdId, scanOf(input), deviceOperationContext(authority)).catch(asDeviceError);
+  return { result: answer(result), level: levelOf(authority) };
+}
+
+/**
+ * The scan card's Put in pantry (SH3-22) for the selected person, recorded as `pantry.restock`
+ * (face once proven, with its Undo `undoPantryRestockFromTablet`): the batch the card
+ * describes, and with "Remember this barcode" on the product saved to the library in the same
+ * transaction (create-only; correcting a saved product stays PIN level, `library.update`).
+ */
+export async function putInPantryFromTablet(input: DevicePantryRequest & PantryPutInput, options: DevicePantryOptions = {}): Promise<{ result: PantryRestockResult; level: 'face' | 'pin' }> {
+  sized(input);
+  const authority = await authorize('pantry.restock', input, options);
+  const result = await putInPantryAs(adminDb, authority.householdId, {
+    barcode: input.barcode, name: input.name, location: input.location, expiryDate: input.expiryDate, packages: input.packages,
+    packageSize: input.packageSize, unit: input.unit, remember: input.remember,
+  }, deviceOperationContext(authority)).catch(asDeviceError);
   return { result: answer(result), level: levelOf(authority) };
 }
 
