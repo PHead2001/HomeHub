@@ -1,5 +1,6 @@
 'use server';
 
+import { timeServerAction } from '@/lib/server/action-timing';
 import { AuthorizationError } from '@/lib/server/auth';
 import { OperationError } from '@/lib/server/operation-errors';
 import {
@@ -19,50 +20,52 @@ import type { PersonalScanRefusal } from '@/lib/scanner/refusals';
 // scan add, and "Save to library". Each authorizes the person (`authorizeMember`, revocation
 // aware) and runs the shared operation a wall tablet runs, with the personal op ledger.
 // Answers carry a refusal code the client's queue and screens act on (`PersonalScanRefusal`).
-// Logic: src/lib/server/personal-scanner.ts.
+// Logic: src/lib/server/personal-scanner.ts. Each call logs one timing line (PF-7,
+// `timeServerAction`) as `scanner.<action>` with its outcome code.
 
 export type ScannerActionResult<T> = { ok: true; data: T } | { ok: false; code: PersonalScanRefusal };
 
 type Request = { idToken: string; householdId: string; uid: string; opId: string; queued?: { createdAt: string } };
 
-const run = async <T>(label: string, work: () => Promise<T>): Promise<ScannerActionResult<T>> => {
-  try {
-    return { ok: true, data: await work() };
-  } catch (error) {
-    if (error instanceof AuthorizationError) return { ok: false, code: error.code };
-    if (error instanceof OperationError) return { ok: false, code: error.code };
-    if (error instanceof PersonalScanError) return { ok: false, code: error.code };
-    console.error(`${label} failed`, error instanceof Error ? error.message : String(error));
-    return { ok: false, code: 'failed' };
-  }
-};
+const run = <T>(action: string, label: string, work: () => Promise<T>): Promise<ScannerActionResult<T>> =>
+  timeServerAction(`scanner.${action}`, async (): Promise<ScannerActionResult<T>> => {
+    try {
+      return { ok: true, data: await work() };
+    } catch (error) {
+      if (error instanceof AuthorizationError) return { ok: false, code: error.code };
+      if (error instanceof OperationError) return { ok: false, code: error.code };
+      if (error instanceof PersonalScanError) return { ok: false, code: error.code };
+      console.error(`${label} failed`, error instanceof Error ? error.message : String(error));
+      return { ok: false, code: 'failed' };
+    }
+  });
 
 type AddEntry = { name: string; quantity: number; size?: number; sizeUnit?: string; mergeInto?: string; forceNew?: true };
 
 export async function addScannedItemsAction(input: Request & { listId: string; entries: AddEntry[]; barcode?: string; imageUrl?: string; selectedCategory?: string; categorize?: 'later' }) {
-  return run('Scanner shopping add', () => addShoppingItemsForMember(input));
+  return run('addScannedItems', 'Scanner shopping add', () => addShoppingItemsForMember(input));
 }
 
 export async function undoScannedAddAction(input: Request) {
-  return run('Scanner shopping add Undo', () => undoShoppingAddForMember(input));
+  return run('undoScannedAdd', 'Scanner shopping add Undo', () => undoShoppingAddForMember(input));
 }
 
 export async function usePantryItemAction(input: Request & { barcode: string; name: string }) {
-  return run('Scanner pantry used up', () => takePantryItemForMember(input));
+  return run('usePantryItem', 'Scanner pantry used up', () => takePantryItemForMember(input));
 }
 
 export async function undoPantryUseAction(input: Request) {
-  return run('Scanner pantry used up Undo', () => undoPantryTakeForMember(input));
+  return run('undoPantryUse', 'Scanner pantry used up Undo', () => undoPantryTakeForMember(input));
 }
 
 export async function restockPantryItemAction(input: Request & { barcode: string; name: string }) {
-  return run('Scanner pantry restock', () => restockPantryItemForMember(input));
+  return run('restockPantryItem', 'Scanner pantry restock', () => restockPantryItemForMember(input));
 }
 
 export async function undoPantryRestockAction(input: Request) {
-  return run('Scanner pantry restock Undo', () => undoPantryRestockForMember(input));
+  return run('undoPantryRestock', 'Scanner pantry restock Undo', () => undoPantryRestockForMember(input));
 }
 
 export async function saveProductToLibraryAction(input: Request & { barcode: string; name: string; imageUrl?: string; allergens?: string[]; nutriScore?: string }) {
-  return run('Scanner library save', () => saveProductToLibraryForMember(input));
+  return run('saveProductToLibrary', 'Scanner library save', () => saveProductToLibraryForMember(input));
 }
