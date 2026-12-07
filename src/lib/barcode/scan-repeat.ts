@@ -12,7 +12,8 @@
  * - Shortly after the card closes (`AFTER_CLOSE_MS`) the camera reading the same barcode is still
  *   the package that was just handled, so it is ignored; after that, or typed at once, it opens a
  *   new card (a second identical product).
- * - Another barcode while a card is open waits its turn: its card opens when this one closes.
+ * - Another barcode while a card is open waits its turn: its card opens when this one closes
+ *   (`queueWaiting`: once per product, a deliberate repeat of it while it waits is one more).
  */
 export type ScanSource = 'camera' | 'typed';
 
@@ -68,3 +69,23 @@ export const cardOpened = (state: RepeatState, code: string): RepeatState => ({ 
 /** The open card closed (an action, Skip or Undo) at `now`. */
 export const cardClosed = (state: RepeatState, now: number): RepeatState =>
   state.open === null ? state : { open: null, closed: { code: state.open, at: now } };
+
+/**
+ * A product read while another product's card is open (`wait`), queued for its turn. `more`:
+ * the deliberate repeats of it that came while it waited (its card opens with them, or, in Used
+ * up, each is one more Used up).
+ */
+export type WaitingScan = { code: string; key: string; more: number };
+
+/**
+ * `entry` queued behind the open card: a product already waiting is not queued twice. A deliberate
+ * repeat of it (typed, or the scanner's "Use barcode" pressed again) is one more on its entry,
+ * with any repeats the entry carries itself; the camera reading it again is the same package and
+ * changes nothing.
+ */
+export function queueWaiting<T extends WaitingScan>(queue: readonly T[], entry: T, source: ScanSource): T[] {
+  const index = queue.findIndex((waiting) => waiting.key === entry.key);
+  if (index < 0) return [...queue, entry];
+  if (source !== 'typed') return [...queue];
+  return queue.map((waiting, at) => (at === index ? { ...waiting, more: waiting.more + 1 + entry.more } : waiting));
+}
