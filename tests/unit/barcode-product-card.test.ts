@@ -73,6 +73,20 @@ describe('package text: what one purchase holds', () => {
     assert.deepEqual(parsePackageText('1 bag (2 lb)'), { count: 1, size: size(2, 'lbs'), containerUnit: null });
   });
 
+  test('a bracketed total is never taken as one container of a multipack (Codex review)', () => {
+    // The individual size, wherever it is written, wins over the total.
+    assert.deepEqual(parsePackageText('450 g (3 x 150 g)'), { count: 3, size: size(150, 'g'), containerUnit: null });
+    assert.deepEqual(parsePackageText('4 x 125 g (500 g)'), { count: 4, size: size(125, 'g'), containerUnit: null });
+    assert.deepEqual(parsePackageText('1.98 l (6 x 330 ml)'), { count: 6, size: size(330, 'ml'), containerUnit: null });
+    // A multipack named but no individual size readable: unknown, never the total.
+    for (const value of ['3 pots of 150 grams each (450 g)', '3 pots (450 g)', 'multipack (450 g)', '6 cups per pack (600 g)', '2 x 3 pots (900 g)', '12 bars (480 g)']) {
+      assert.equal(parsePackageText(value), null, value);
+    }
+    // No multipack in sight: the bracketed measure is the one container.
+    assert.deepEqual(parsePackageText('1 bag (2 lb)'), { count: 1, size: size(2, 'lbs'), containerUnit: null });
+    assert.deepEqual(parsePackageText('family size (500 g)'), { count: 1, size: size(500, 'g'), containerUnit: null });
+  });
+
   test('missing and odd text is unknown (null), never guessed', () => {
     for (const value of [undefined, null, '', '   ', 42, '1 bushel', 'abc', 'family size', '6 x', 'x 330 ml', '0 g', '-5 g', '0 x 330 ml',
       '6 x 330', '99999 x 330 ml', '1 gal 2 gal', 'about', '1/2 gal',
@@ -302,6 +316,14 @@ describe('the card', () => {
     assert.deepEqual(buildProductCard({ barcode: '1', openFoodFacts: { productName: 'Rice', quantity: 2, unit: 'lbs' } }).package,
       { count: 1, size: size(2, 'lbs'), containerUnit: null });
     assert.equal(buildProductCard({ barcode: '1', openFoodFacts: { productName: 'Rice', quantity: 'x', unit: 'lbs' } }).package, null);
+  });
+
+  test('photo URLs are kept whole (a Storage download URL is longer than any name; Codex review)', () => {
+    const storageUrl = `https://firebasestorage.googleapis.com/v0/b/homehub-j91jb.firebasestorage.app/o/households%2F${'h'.repeat(28)}%2Fbarcode-library%2F${'0123abcd-'.repeat(4)}photo.jpg?alt=media&token=${'a1b2c3d4-'.repeat(4)}e5f6`;
+    assert.ok(storageUrl.length > 160);
+    assert.equal(buildProductCard({ barcode: '1', library: { name: 'Ours', imageUrl: storageUrl } }).photo, storageUrl);
+    assert.equal(buildProductCard({ barcode: '1', library: { name: 'Ours', imageUrl: '  ' }, openFoodFacts: { productName: 'X', imageUrl: storageUrl } }).photo, storageUrl);
+    assert.equal(buildProductCard({ barcode: '1', library: { name: 'Ours', imageUrl: `https://x/${'p'.repeat(3000)}` } }).photo, null);
   });
 
   test('a library location that is not a shelf is ignored; bad nutrition values are dropped', () => {

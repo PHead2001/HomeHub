@@ -213,24 +213,36 @@ export function parsePackageText(raw: unknown): PackageInfo | null {
   if (/\d[.,]\d{3}(?!\d)/.test(raw)) return null;
   const full = normalisePackageText(raw.slice(0, 120));
   if (!full) return null;
-  // A bracketed alternative ("1 gal (3.78 l)", "4 x 125 g (500 g)"): the main text first, then the brackets.
+  // A bracketed alternative ("1 gal (3.78 l)", "4 x 125 g (500 g)", "450 g (3 x 150 g)"): each part is
+  // read, and a multipack's individual size always wins over its total. When any part speaks of a
+  // multipack but no part gives the size of one container, the package is unknown: a total is never
+  // taken as one container's size ("3 pots of 150 grams each (450 g)").
   const outside = full.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
   const inside = [...full.matchAll(/\(([^)]*)\)/g)].map((match) => match[1].trim());
-  for (const candidate of [outside, ...inside]) {
-    if (!candidate) continue;
-    const direct = parseCore(candidate);
-    if (direct) return direct;
-    // "12 fl oz cans, 6 pack", "6-pack 330 ml", "pack of 4 x 125 g" (the pack count times what the rest holds).
-    const phrase = candidate.match(PACK_PHRASE);
-    if (phrase) {
-      const packs = containers(phrase[1] ?? phrase[2]);
-      const rest = candidate.replace(PACK_PHRASE, ' ').replace(/^[\s,x-]+|[\s,x-]+$/g, '').replace(/\s+/g, ' ').trim();
-      const inner = rest ? parseCore(rest) : null;
-      if (packs !== null && rest === '') return { count: packs, size: null, containerUnit: null };
-      if (packs !== null && inner) {
-        const count = containers(packs * inner.count);
-        if (count !== null) return { count, size: inner.size, containerUnit: inner.containerUnit };
-      }
+  const parsed = [outside, ...inside].map((candidate) => (candidate ? parseCandidate(candidate) : null));
+  const multipack = parsed.find((info) => info && info.count > 1);
+  if (multipack) return multipack;
+  if ([outside, ...inside].some((candidate) => MULTIPACK_CONTEXT.test(candidate))) return null;
+  return parsed.find((info) => info) ?? null;
+}
+
+/** Words that say a package holds several containers, even when the text is not understood. */
+const MULTIPACK_CONTEXT = /\d\s*x\s*\d|\beach\b|\bper\b|multi-?pack|\bpacks?\b|\bpk\b|\b(?:[2-9]|\d{2,})\s+(?:pots?|cups?|cans?|tins?|bottles?|bars?|pieces?|pcs|sachets?|packets?|tubs?|pouch(?:es)?|units?|items?|rolls?|eggs?|slices?|portions?|servings?|bags?|boxes|jars?|cartons?|sticks?|biscuits?|cookies?)\b/;
+
+/** One part of the package text (no brackets). */
+function parseCandidate(candidate: string): PackageInfo | null {
+  const direct = parseCore(candidate);
+  if (direct) return direct;
+  // "12 fl oz cans, 6 pack", "6-pack 330 ml", "pack of 4 x 125 g" (the pack count times what the rest holds).
+  const phrase = candidate.match(PACK_PHRASE);
+  if (phrase) {
+    const packs = containers(phrase[1] ?? phrase[2]);
+    const rest = candidate.replace(PACK_PHRASE, ' ').replace(/^[\s,x-]+|[\s,x-]+$/g, '').replace(/\s+/g, ' ').trim();
+    const inner = rest ? parseCore(rest) : null;
+    if (packs !== null && rest === '') return { count: packs, size: null, containerUnit: null };
+    if (packs !== null && inner) {
+      const count = containers(packs * inner.count);
+      if (count !== null) return { count, size: inner.size, containerUnit: inner.containerUnit };
     }
   }
   return null;
@@ -403,6 +415,11 @@ const LOCATIONS: readonly PantryItemLocation[] = ['Pantry', 'Fridge', 'Freezer']
 
 const firstText = (...values: unknown[]): string => values.map((value) => text(value)).find(Boolean) ?? '';
 
+/** The first non-empty URL, whole: a Storage download URL with its path and token is longer than a name. */
+const MAX_URL = 2048;
+const firstUrl = (...values: unknown[]): string | null =>
+  values.map((value) => (typeof value === 'string' ? value.trim() : '')).find((value) => value && value.length <= MAX_URL) ?? null;
+
 /**
  * The card's prefill for one barcode. `library`: the household's saved product (its fields win);
  * `openFoodFacts`: a lookup that found the product (`source: 'open_food_facts'`); either may be
@@ -447,7 +464,7 @@ export function buildProductCard(input: {
   const savedShelf = LOCATIONS.find((location) => location === library?.location) ?? null;
   const shelf = savedShelf ?? shelfForTags(off?.categories, name || fullName);
 
-  const photo = firstText(library?.imageUrl, off?.imageUrl) || null;
+  const photo = firstUrl(library?.imageUrl, off?.imageUrl);
   const saved = storedNutrition(library ?? {});
   const found = storedNutrition(off ?? {});
   const allergens = saved.allergens.length > 0 ? saved.allergens : found.allergens.length > 0 ? found.allergens : null;
