@@ -129,6 +129,17 @@ export type ScanCardDraft = {
 export const MAX_CARD_QUANTITY = 99;
 const MAX_NAME = 120;
 
+/**
+ * The package as editable text: the source's own words, else (a parsed size with no words, such as
+ * Open Food Facts' `quantity: 2, unit: 'lbs'`) one container of that size, "2 lbs", which reads back
+ * as the same package. Empty when nothing is known.
+ */
+export function packageTextOf(prefill: Pick<ProductCardPrefill, 'package' | 'packageText'>): string {
+  if (prefill.packageText) return prefill.packageText;
+  const pkg = prefill.package;
+  return pkg && pkg.count === 1 && pkg.size ? `${pkg.size.amount} ${pkg.size.unit}` : '';
+}
+
 const asShelf = (value: unknown): CardShelf | null => (CARD_SHELVES as readonly unknown[]).includes(value) ? value as CardShelf : null;
 
 /**
@@ -146,7 +157,7 @@ export function cardDraft(prefill: ProductCardPrefill, options: { lastShelf?: Ca
     name: prefill.name,
     shelf,
     quantity: 1,
-    packageText: prefill.packageText ?? '',
+    packageText: packageTextOf(prefill),
     aisle: prefill.aisle,
     expiry: { kind: 'none' },
     remember: prefill.source !== 'library',
@@ -357,8 +368,11 @@ export function withAcceptedPhoto(input: CardListInput, householdId: string): Ca
 export function cardCorrection(draft: ScanCardDraft): LibraryCorrection | null {
   if (draft.source !== 'library' || !draft.saved) return null;
   const correction: LibraryCorrection = { barcode: draft.barcode };
+  // Only a name the person changed: a saved name longer than the card sends (a legacy one, up to
+  // the library's own limit) is not corrected by a tap that left it alone.
   const name = cleanName(draft.name);
-  if (name && name !== draft.saved.name) correction.name = name;
+  const edited = draft.name.replace(/\s+/g, ' ').trim() !== draft.saved.name.replace(/\s+/g, ' ').trim();
+  if (edited && name && name !== draft.saved.name) correction.name = name;
   if (draft.shelf !== draft.saved.shelf) correction.location = draft.shelf;
   if ((draft.aisle ?? null) !== (draft.saved.aisle ?? null)) correction.category = draft.aisle ?? null;
   const packageText = cleanText(draft.packageText);

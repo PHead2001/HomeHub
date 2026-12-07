@@ -4,6 +4,7 @@ import { buildProductCard } from '../../src/lib/barcode/product-card';
 import {
   cardCorrection,
   cardDraft,
+  cardPackage,
   cardProblem,
   expiryChips,
   expiryDay,
@@ -14,6 +15,7 @@ import {
   listMatch,
   oneMore,
   packageHint,
+  packageTextOf,
   putInput,
   readLastShelf,
   rememberLastShelf,
@@ -236,6 +238,36 @@ describe('scan card view-model (SH3-22, SH3-23, BL3-3)', () => {
     assert.equal(readLastShelf(blocked), null);
     assert.doesNotThrow(() => rememberLastShelf(blocked, 'Pantry'));
     assert.equal(readLastShelf(null), null);
+  });
+});
+
+describe('a parsed package without its words, and a legacy saved name (SH3-22)', () => {
+  test('Open Food Facts\' quantity and unit with no text keep the package, as text that reads back the same', () => {
+    const rice = buildProductCard({ barcode: '0008500002050', openFoodFacts: { productName: 'Rice', quantity: 2, unit: 'lbs' } });
+    assert.equal(rice.packageText, null);
+    const draft = cardDraft(rice);
+    assert.equal(draft.packageText, '2 lbs');
+    assert.deepEqual(putInput(draft, '2026-12-07'), { barcode: '0008500002050', name: 'Rice', location: 'Pantry', packages: 1, packageSize: { amount: 2, unit: 'lbs' }, remember: { location: 'Pantry', packageText: '2 lbs' } });
+    assert.equal(listInput(draft, 'list-1', { kind: 'none' }).size, 2);
+    assert.equal(listInput(draft, 'list-1', { kind: 'none' }).sizeUnit, 'lbs');
+    for (const unit of ['g', 'kg', 'oz', 'lbs', 'ml', 'L', 'fl oz'] as const) {
+      const prefill = buildProductCard({ barcode: '1', openFoodFacts: { productName: 'X', quantity: 1.5, unit } });
+      assert.deepEqual(cardPackage({ ...cardDraft(prefill) }), prefill.package, unit);
+    }
+    assert.equal(packageTextOf({ package: null, packageText: null }), '');
+    assert.equal(packageTextOf({ package: null, packageText: '6 x 330 ml' }), '6 x 330 ml');
+  });
+
+  test('a saved name longer than the card sends is not "corrected" by a tap that left it alone', () => {
+    const long = 'Long '.repeat(30).trim();
+    assert.ok(long.length > 120);
+    const draft = cardDraft(buildProductCard({ barcode: '0008500002067', library: { name: long, location: 'Pantry' } }));
+    assert.equal(cardCorrection(draft), null);
+    assert.equal(cardCorrection({ ...draft, name: `  ${long}  ` }), null);
+    assert.deepEqual(cardCorrection({ ...draft, name: 'Short' }), { barcode: '0008500002067', name: 'Short' });
+    // A doubled space is not an edit either.
+    const spaced = cardDraft(buildProductCard({ barcode: '0008500002074', library: { name: 'Our oats', location: 'Pantry' } }));
+    assert.equal(cardCorrection({ ...spaced, name: 'Our  oats' }), null);
   });
 });
 
