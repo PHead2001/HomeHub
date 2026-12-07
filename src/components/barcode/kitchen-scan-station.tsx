@@ -18,7 +18,7 @@ import { lookupErrorMiss, lookupMissCopy, type LookupMiss } from '@/lib/barcode/
 import { saveToLibraryHref } from '@/lib/barcode/library-writes';
 import { chooseList, type ListTarget } from '@/lib/barcode/product-stock';
 import { runScannerIntent, undoScannerIntent, type ScannerAnswer } from '@/lib/scanner/scanner-client';
-import { scannerRefusalCopy, scannerUndoCopy } from '@/lib/scanner/copy';
+import { KEEP_PAGE_OPEN, scannerRefusalCopy, scannerUndoCopy, storedOnDevice } from '@/lib/scanner/copy';
 import { addAnswerCopy, stationChangeConfirmed, forgetStationList, readStationList, readStationMode, rememberStationList, restockAnswerLine, stationDestinationGone, rememberStationMode, STATION_MODES, stationModeFrom, stationProduct, usedUpAnswerLine, type StationAddAnswer, type StationMode, type StationProduct, type StationRestockAnswer, type StationUseAnswer } from '@/lib/barcode/station';
 import { readGroceryDestination } from '@/lib/shopping/destination-reads';
 import { eligibleGroceryLists } from '@/lib/shopping/destination';
@@ -177,9 +177,10 @@ export function KitchenScanStation() {
     if (answer.state === 'saved' && answer.data.status === 'gone') setDestinationAttempt((value) => value + 1);
     // BL3-1: the success sound and buzz follow a confirmed add (or raised quantity), never the read.
     if (answer.state === 'saved' && answer.data.status === 'added' && stationChangeConfirmed(answer.state)) playFeedback('add');
-    const copy = addAnswerCopy(name, choice.list.name, answer as { state: 'saved'; data: StationAddAnswer } | { state: 'queued' });
+    const copy = addAnswerCopy(name, choice.list.name, answer as { state: 'saved'; data: StationAddAnswer } | { state: 'queued'; durable: boolean });
     toast(copy);
-    setLine({ tone: answer.state === 'saved' && answer.data.status !== 'added' ? 'warn' : 'ok', text: copy.description });
+    const warn = (answer.state === 'saved' && answer.data.status !== 'added') || (answer.state === 'queued' && !storedOnDevice(answer));
+    setLine({ tone: warn ? 'warn' : 'ok', text: copy.description });
   }, [context, toast, destinationList, sayRefused]);
 
   const apply = useCallback(async (product: StationProduct, action: StationMode) => {
@@ -193,8 +194,8 @@ export function KitchenScanStation() {
       const answer = await runScannerIntent<StationRestockAnswer>({ session: context.session, capability: 'pantry.restock', intent: scan });
       if (sayRefused('Not restocked', answer)) return;
       if (answer.state === 'queued') {
-        const text = `Restock of ${product.name} saved on this device.`;
-        setLine({ tone: 'ok', text });
+        const text = storedOnDevice(answer) ? `Restock of ${product.name} saved on this device.` : `Restock of ${product.name} is waiting to send. ${KEEP_PAGE_OPEN}`;
+        setLine({ tone: storedOnDevice(answer) ? 'ok' : 'warn', text });
         offerUndo(`Restocked ${product.name}`, text, 'queued', 'pantry.restock', answer.opId);
         return;
       }
@@ -212,8 +213,8 @@ export function KitchenScanStation() {
     const answer = await runScannerIntent<StationUseAnswer>({ session: context.session, capability: 'pantry.useUp', intent: scan });
     if (sayRefused('Not used up', answer)) return;
     if (answer.state === 'queued') {
-      const text = `Used one ${product.name}: saved on this device.`;
-      setLine({ tone: 'ok', text });
+      const text = storedOnDevice(answer) ? `Used one ${product.name}: saved on this device.` : `Used one ${product.name}: waiting to send. ${KEEP_PAGE_OPEN}`;
+      setLine({ tone: storedOnDevice(answer) ? 'ok' : 'warn', text });
       offerUndo(`Used one ${product.name}`, text, 'queued', 'pantry.useUp', answer.opId);
       return;
     }

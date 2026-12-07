@@ -39,7 +39,7 @@ import { addItemsToList, categorizeSavedItems, type AddEntry, type Categorizatio
 import { categorizationNotice, createSubmissionGuard, dialogAfterSave, isPendingState, isSettledForInput, newSubmissionId, offlineTickNote, once, pendingSaveStatus, saveStateLabel, settledTickFollowUp, summarizeStates, tickFollowUp, trackWrite, type DialogDraft } from '@/lib/shopping/save-status';
 import { scanToShoppingEntry, type ScanEntry } from '@/lib/shopping/scan';
 import { currentItemForToggle } from '@/lib/shopping/scan-tick';
-import { addScannedProduct, createScanAddGuard, dialogAfterScan, scanAddKey, scannedAddOutcomes, withScanGuard, type ScannerAddAnswer } from '@/lib/shopping/scan-add';
+import { addScannedProduct, createScanAddGuard, dialogAfterScan, scanAddKey, scannedAddOutcomes, scannerAddIntent, withScanGuard, type ScannerAddAnswer } from '@/lib/shopping/scan-add';
 import { runScannerIntent } from '@/lib/scanner/scanner-client';
 import { WaitingScans } from './shopping/waiting-scans';
 import { lookupMiss } from '@/lib/barcode/lookup-outcome';
@@ -956,14 +956,7 @@ export function ShoppingListClient({
     const answer = await runScannerIntent<ScannerAddAnswer>({
       session: { uid, householdId },
       capability: 'shopping.add',
-      intent: {
-        listId: list.id,
-        entries: entries.map(({ name, quantity, size, sizeUnit }) => ({ name, quantity, ...(size ? { size } : {}), ...(sizeUnit ? { sizeUnit } : {}) })),
-        ...(barcode ? { barcode } : {}),
-        ...(libraryItem?.imageUrl ? { imageUrl: libraryItem.imageUrl } : {}),
-        ...(selectedCategory ? { selectedCategory } : {}),
-        categorize: 'later',
-      },
+      intent: scannerAddIntent({ householdId, listId: list.id, entries, barcode, imageUrl: libraryItem?.imageUrl, selectedCategory }),
     });
     return scannedAddOutcomes(entries, answer, {
       onSaved: (items) => {

@@ -13,8 +13,12 @@ import {
   neverSent,
   removeIfNeverSent,
   retryDelay,
+  SCANNER_STOPPED,
+  createChangeHub,
+  createStopSignal,
   scannerDropNotice,
   sendsAsQueued,
+  settlesWithin,
   syncOrder,
   syncScannerQueue,
   undoKey,
@@ -23,10 +27,10 @@ import {
   type ScannerSender,
   type SendResult,
 } from '../../src/lib/scanner/personal-queue';
-import { lateAnswerNotice } from '../../src/lib/scanner/late-notices';
+import { lateAddsToCategorize, lateAnswerNotice } from '../../src/lib/scanner/late-notices';
 import { waitingScanNames } from '../../src/lib/scanner/waiting';
-import { scannerRefusalCopy, scannerUndoCopy } from '../../src/lib/scanner/copy';
-import { ScannerAddError, scannedAddOutcomes } from '../../src/lib/shopping/scan-add';
+import { KEEP_PAGE_OPEN, scannerRefusalCopy, scannerUndoCopy } from '../../src/lib/scanner/copy';
+import { ScannerAddError, addScannedProduct, scannedAddOutcomes, scannerAddIntent, type ScannedAddAnswer } from '../../src/lib/shopping/scan-add';
 import { addAnswerCopy, restockAnswerLine, usedUpAnswerLine } from '../../src/lib/barcode/station';
 
 const SAM = { uid: 'sam', householdId: 'h1' };
@@ -346,5 +350,147 @@ describe('scanner answers on screen', () => {
     assert.equal(addAnswerCopy('Milk', 'Groceries', { state: 'saved', data: { status: 'added', items: [{ name: 'milk', created: false }] } }).description, 'milk was already on Groceries; it now needs 1 more.');
     assert.equal(addAnswerCopy('Milk', 'Groceries', { state: 'saved', data: { status: 'gone' } }).title, 'Not added');
     assert.equal(addAnswerCopy('Milk', 'Groceries', { state: 'queued' }).title, 'Saved, will sync');
+  });
+});
+
+describe('scanner queue: review fixes (EH-23)', () => {
+  const never = new Promise<never>(() => undefined);
+
+  test('an addition waiting on this device\'s own unsettled writes (a list still on its way) is not sent: it stays queued, never sent, and goes once they settle', async () => {
+    assert.equal(await settlesWithin(Promise.resolve(), 50), true);
+    assert.equal(await settlesWithin(Promise.reject(new Error('cleared')), 50), true, 'a rejected wait is settled');
+    assert.equal(await settlesWithin(never, 10), false);
+    const store = memoryStore<QueuedScannerIntent>();
+    const server = fakeServer();
+    let ownWrites: Promise<unknown> = never;
+    // As scanner-client's send: the list must reach the server before the addition.
+    const send: ScannerSender = async (entry, options) => {
+      if (!(await settlesWithin(ownWrites, 10))) throw new Error('scanner-own-writes-pending');
+      return server.send(entry, options);
+    };
+    await enqueueIntent(store, add(1), lock);
+    const first = await syncScannerQueue({ store, send, session: SAM, now: () => T0.getTime() + 1000, lock });
+    assert.equal(first.results.get(uuid(1))?.outcome, 'retry');
+    assert.equal(server.sent.length, 0, 'the server never answered "gone" for it');
+    assert.equal((await store.all()).length, 1, 'still queued');
+    ownWrites = Promise.resolve();
+    const second = await syncScannerQueue({ store, send, session: SAM, now: () => T0.getTime() + 60_000, lock });
+    assert.equal(second.results.get(uuid(1))?.outcome, 'delete');
+    assert.equal(server.quantities.get('Milk'), 1);
+  });
+
+  test('sign-out stops a hung send at once: the lock is free, the purge removes everything and nothing comes back', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    const signal = createStopSignal();
+    await enqueueIntent(store, add(1), lock);
+    await enqueueIntent(store, add(2, SAM, new Date(T0.getTime() + 1)), lock);
+    let calls = 0;
+    const since = signal.generation();
+    const sync = syncScannerQueue({
+      store,
+      send: async () => { calls += 1; return signal.race(never, since); },
+      session: SAM,
+      now: () => T0.getTime() + 1000,
+      lock,
+      stopped: () => signal.stoppedSince(since),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    signal.stop();
+    const started = Date.now();
+    const purged = await forgetIntents(store, null, lock);
+    assert.ok(Date.now() - started < 1000, 'the purge did not wait for the request limit');
+    const report = await sync;
+    assert.equal(calls, 1, 'the next entry was not sent after the stop');
+    assert.equal(report.results.get(uuid(1))?.outcome, 'retry');
+    assert.equal(purged, 2);
+    assert.equal((await store.all()).length, 0, 'the stopped send did not put its entry back');
+    await assert.rejects(signal.race(Promise.resolve(1), since), new RegExp(SCANNER_STOPPED));
+    assert.equal(await signal.race(Promise.resolve(1), signal.generation()), 1, 'a sync started after the stop runs normally');
+  });
+
+  test('a queue change in one tab is told to the other tabs once (no echo back)', () => {
+    type Listener = () => void;
+    const tabs: Array<{ listeners: Listener[]; posted: number }> = [{ listeners: [], posted: 0 }, { listeners: [], posted: 0 }];
+    const channelOf = (index: number) => ({
+      postMessage: () => { tabs[index].posted += 1; tabs.forEach((tab, other) => { if (other !== index) tab.listeners.forEach((listener) => listener()); }); },
+      addEventListener: (_type: 'message', listener: Listener) => { tabs[index].listeners.push(listener); },
+    });
+    const a = createChangeHub(channelOf(0));
+    const b = createChangeHub(channelOf(1));
+    let seenA = 0;
+    let seenB = 0;
+    a.subscribe(() => { seenA += 1; });
+    const stop = b.subscribe(() => { seenB += 1; });
+    a.emit();
+    assert.deepEqual([seenA, seenB, tabs[0].posted, tabs[1].posted], [1, 1, 1, 0]);
+    stop();
+    a.emit();
+    assert.equal(seenB, 1);
+    const alone = createChangeHub(null);
+    let seen = 0;
+    alone.subscribe(() => { seen += 1; });
+    alone.emit();
+    assert.equal(seen, 1);
+  });
+
+  test('an addition answered late (or synced later) with items under Other is categorised; one answered in time or refused is not', () => {
+    const entry = add(1);
+    const added = { ok: true, data: { status: 'added', listId: 'groceries', items: [
+      { itemId: 'i1', name: 'Quinoa', created: true, pendingCategory: true },
+      { itemId: 'i2', name: 'Milk', created: true, category: 'Dairy' },
+      { itemId: 'i3', name: 'Bread', created: false },
+    ] } };
+    const results = new Map([
+      [uuid(1), { entry, outcome: 'delete', result: added }],
+      [uuid(2), { entry: add(2), outcome: 'delete', result: added }],
+      [uuid(3), { entry: add(3), outcome: 'drop', result: { ok: false } }],
+      [uuid(4), { entry: add(4), outcome: 'delete', result: { ok: true, data: { status: 'gone', listId: 'groceries' } } }],
+    ]);
+    assert.deepEqual(lateAddsToCategorize(results, new Set([uuid(2)])), [
+      { uid: 'sam', householdId: 'h1', listId: 'groceries', items: [{ itemId: 'i1', name: 'Quinoa' }] },
+    ]);
+  });
+
+  test('a scan held only by this page (no IndexedDB) stays pending with the keep-open warning until its answer comes', async () => {
+    const milk = [{ name: 'Milk', quantity: 1 }];
+    let answer!: (value: ScannedAddAnswer) => void;
+    const final = new Promise<ScannedAddAnswer>((resolve) => { answer = resolve; });
+    const [held] = scannedAddOutcomes(milk, { state: 'queued', durable: false, final });
+    assert.equal(held.state, 'sending', 'never "Saved, will sync"');
+    assert.equal(held.note, KEEP_PAGE_OPEN);
+    const [stored] = scannedAddOutcomes(milk, { state: 'queued', durable: true });
+    assert.equal(stored.state, 'stored-locally');
+
+    const pending: string[] = [];
+    const reported: string[] = [];
+    const run = addScannedProduct({ name: 'Milk', quantity: 1 }, { barcode: '5000000000001' }, {
+      add: async () => scannedAddOutcomes(milk, { state: 'queued', durable: false, final }),
+      report: (outcomes) => outcomes.forEach((outcome) => reported.push(outcome.state)),
+      fail: () => assert.fail('not a failure'),
+      pending: (status) => pending.push(status),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(reported.length, 0, 'not reported saved while only this page holds it');
+    assert.match(pending[0], /Still sending/);
+    assert.ok(pending[0].endsWith(KEEP_PAGE_OPEN));
+    answer({ state: 'saved', data: { status: 'added', listId: 'l', items: [{ itemId: 'i1', name: 'Milk', created: true }] } });
+    assert.equal(await run, 'saved');
+    assert.deepEqual(reported, ['saved']);
+
+    const [refusedLater] = scannedAddOutcomes(milk, { state: 'queued', durable: false, final: Promise.resolve({ state: 'refused', code: 'forbidden' }) });
+    assert.equal(await refusedLater.settled, 'failed');
+    assert.equal(addAnswerCopy('Milk', 'Groceries', { state: 'queued', durable: false }).title, 'Waiting to send');
+    assert.match(addAnswerCopy('Milk', 'Groceries', { state: 'queued', durable: false }).description, /Keep this page open/);
+    assert.equal(addAnswerCopy('Milk', 'Groceries', { state: 'queued', durable: true }).title, 'Saved, will sync');
+    assert.equal(scannerUndoCopy({ state: 'queued', durable: false })?.title, 'Undo waiting to send');
+  });
+
+  test('a saved product with a legacy photo is still added, without a photo the server would refuse', () => {
+    const entries = [{ name: 'Milk', quantity: 1, size: 1, sizeUnit: 'l' as const }];
+    const legacy = scannerAddIntent({ householdId: 'h1', listId: 'groceries', entries, barcode: '5000000000001', imageUrl: 'https://example.com/old-photo.jpg', selectedCategory: 'Dairy' });
+    assert.deepEqual(legacy, { listId: 'groceries', entries: [{ name: 'Milk', quantity: 1, size: 1, sizeUnit: 'l' }], barcode: '5000000000001', selectedCategory: 'Dairy', categorize: 'later' });
+    const off = 'https://images.openfoodfacts.org/images/products/500/0000/000001/front.jpg';
+    assert.equal(scannerAddIntent({ householdId: 'h1', listId: 'groceries', entries, imageUrl: off }).imageUrl, off);
+    assert.equal('imageUrl' in scannerAddIntent({ householdId: 'h1', listId: 'groceries', entries, imageUrl: null }), false);
   });
 });

@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { ToastAction } from '@/components/ui/toast';
 import { useToast } from '@/hooks/use-toast';
 import { runScannerIntent } from '@/lib/scanner/scanner-client';
-import { scannerRefusalCopy } from '@/lib/scanner/copy';
+import { KEEP_PAGE_OPEN, scannerRefusalCopy, storedOnDevice } from '@/lib/scanner/copy';
 import type { LibraryOffer } from '@/lib/barcode/library-fill';
 
 /**
@@ -44,7 +44,9 @@ export function useLibrarySaveOffer(householdId: string | null, uid: string | nu
         return;
       }
       toast(answer.state === 'queued'
-        ? { title: 'Saved on this device', description: `${target.name} reaches your library when the connection is back.` }
+        ? storedOnDevice(answer)
+          ? { title: 'Saved on this device', description: `${target.name} reaches your library when the connection is back.` }
+          : { title: 'Waiting to send', description: `${target.name} reaches your library when the connection is back. ${KEEP_PAGE_OPEN}` }
         : answer.data.status === 'saved'
           ? { title: 'Saved to your library', description: `${target.name} will fill in at once next time.` }
           : { title: 'Already in your library', description: 'Someone saved this barcode meanwhile.' });

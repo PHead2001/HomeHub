@@ -335,6 +335,78 @@ test.describe('barcode library: save from a scan and scan to tick', () => {
     }
   });
 
+  test('a saved product with a photo from an older source is still added by a scan, without that photo (EH-23)', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await library.doc(UNKNOWN).set({ name: 'E2E Legacy Photo', imageUrl: 'https://example.com/e2e-old-photo.jpg', createdAt: fixedNow.toISOString(), createdByUid: ownerUid });
+    await open(page, `/shopping?list=${LIST_ID}`, 'Shopping Center');
+    await scanIntoAddItem(page, UNKNOWN);
+    await expect.poll(async () => (await listRef.collection('items').where('name', '==', 'E2E Legacy Photo').get()).docs
+      .map((document) => [document.data().quantity, document.data().imageUrl ?? null]), { timeout: 15_000 }).toEqual([[1, null]]);
+    await expect(page.getByTestId('waiting-scans')).toHaveCount(0);
+  });
+
+  test('a scan waiting in one tab leaves its "Waiting to sync" line once another tab sends it (EH-23)', async ({ page, context }, testInfo) => {
+    desktopOnly(testInfo);
+    await library.doc(UNKNOWN).set({ name: 'E2E Two Tabs', imageUrl: '', createdAt: fixedNow.toISOString(), createdByUid: ownerUid });
+    // This tab cannot reach the server: its scan waits on the device (shared IndexedDB).
+    await page.route((url) => url.pathname === '/shopping', async (route) => {
+      if (route.request().method() === 'POST') await route.abort('failed');
+      else await route.continue();
+    });
+    await open(page, `/shopping?list=${LIST_ID}`, 'Shopping Center');
+    await scanIntoAddItem(page, UNKNOWN);
+    await expect(page.getByTestId('waiting-scans')).toContainText('E2E Two Tabs', { timeout: 15_000 });
+    // Another tab (later, past the retry's backoff) can reach the server and sends it.
+    const other = await context.newPage();
+    try {
+      await other.clock.setFixedTime(new Date(fixedNow.getTime() + 10 * 60_000));
+      await other.goto(`/shopping?list=${LIST_ID}`);
+      await expect.poll(async () => (await listRef.collection('items').where('name', '==', 'E2E Two Tabs').get()).size, { timeout: 20_000 }).toBe(1);
+      await expect(other.getByTestId('waiting-scans')).toHaveCount(0);
+      // The first tab is told through the queue's broadcast, without a reload.
+      await expect(page.getByTestId('waiting-scans')).toHaveCount(0, { timeout: 10_000 });
+    } finally {
+      await other.close();
+    }
+  });
+
+  test('signing out while a scan\'s send hangs removes the waiting scan at once, before sign-out finishes (EH-23)', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await library.doc(UNKNOWN).set({ name: 'E2E Sign Out', imageUrl: '', createdAt: fixedNow.toISOString(), createdByUid: ownerUid });
+    // The scan's request is sent but never answered (a connection the browser does not report
+    // as lost): its send holds the queue for up to 20 s.
+    const shoppingPage = (url: URL) => url.pathname === '/shopping';
+    await page.route(shoppingPage, async (route) => {
+      if (route.request().method() !== 'POST') await route.continue();
+    });
+    try {
+      await open(page, `/shopping?list=${LIST_ID}`, 'Shopping Center');
+      await scanIntoAddItem(page, UNKNOWN);
+      await expect(page.getByTestId('waiting-scans')).toContainText('E2E Sign Out', { timeout: 15_000 });
+      await page.getByRole('button', { name: 'Account menu' }).click();
+      await page.getByTestId('header-sign-out').click();
+      await page.getByRole('alertdialog', { name: 'Sign out on this device?' }).getByRole('button', { name: 'Sign out' }).click();
+      await expect(page.getByRole('button', { name: /sign in/i }).first()).toBeVisible({ timeout: 15_000 });
+      const waitingOnDevice = () => page.evaluate(() => new Promise<number>((resolve, reject) => {
+        const request = indexedDB.open('homehub-personal');
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains('queue')) { db.close(); resolve(0); return; }
+          const count = db.transaction('queue').objectStore('queue').count();
+          count.onsuccess = () => { db.close(); resolve(count.result); };
+          count.onerror = () => { db.close(); reject(count.error); };
+        };
+      }));
+      // Removed by the time sign-out is done, not after the hung request's 20 s limit.
+      expect(await waitingOnDevice()).toBe(0);
+    } finally {
+      // The hung request is never answered: drop the route without waiting for it.
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+    }
+    expect((await listRef.collection('items').where('name', '==', 'E2E Sign Out').get()).size).toBe(0);
+  });
+
   test('allergens and Nutri-Score come with a saved product and show on its row and card (BL-22)', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
     await library.doc(PEANUT_BAR).delete();

@@ -12,9 +12,10 @@
  * scanning the same product again meanwhile does not queue a second addition.
  */
 import type { AddEntry, EntryOutcome } from './add-items';
-import { dialogAfterSave, isPendingState, pendingSaveStatus, type DialogDraft } from './save-status';
+import { dialogAfterSave, isPendingState, pendingSaveStatus, type DialogDraft, type SettledState } from './save-status';
 import type { ScanEntry } from './scan';
-import { scannerRefusalCopy } from '@/lib/scanner/copy';
+import { KEEP_PAGE_OPEN, scannerRefusalCopy, storedOnDevice } from '@/lib/scanner/copy';
+import { photoUrlAcceptedOnCreate } from '@/lib/barcode/library-writes';
 import type { PersonalScanRefusal } from '@/lib/scanner/refusals';
 
 export type ScanAddDeps<L> = {
@@ -51,7 +52,8 @@ export async function addScannedProduct<L>(
     return 'failed';
   }
   if (isPendingState(outcome.state)) {
-    deps.pending(pendingSaveStatus(outcome.state, outcome.name));
+    const status = pendingSaveStatus(outcome.state, outcome.name);
+    deps.pending(outcome.note ? `${status} ${outcome.note}` : status);
     const final = await outcome.settled;
     if (final === 'saved') deps.report([{ ...outcome, state: 'saved' }]);
     return final;
@@ -140,6 +142,38 @@ export type ScannerAddAnswer =
   | { status: 'gone'; listId: string }
   | { status: 'target_changed'; listId: string; itemIds: string[] };
 
+/** A scanner add's answer as `runScannerIntent` gives it (`final`: see its `queued`). */
+export type ScannedAddAnswer =
+  | { state: 'saved'; data: ScannerAddAnswer }
+  | { state: 'queued'; durable?: boolean; final?: Promise<ScannedAddAnswer> }
+  | { state: 'refused'; code: PersonalScanRefusal };
+
+/**
+ * The intent of a scan's addition (`shopping.add` with `categorize: 'later'`). A saved
+ * product's photo goes along only when the server accepts it for a new item (the household
+ * library's Storage folder or Open Food Facts, `photoUrlAcceptedOnCreate`): a product saved
+ * earlier with a photo from anywhere else is still added, without that photo, rather than
+ * refused as a whole.
+ */
+export function scannerAddIntent(input: {
+  householdId: string;
+  listId: string;
+  entries: readonly AddEntry[];
+  barcode?: string;
+  imageUrl?: string | null;
+  selectedCategory?: string;
+}): Record<string, unknown> {
+  const imageUrl = input.imageUrl && photoUrlAcceptedOnCreate(input.householdId, input.imageUrl) ? input.imageUrl : null;
+  return {
+    listId: input.listId,
+    entries: input.entries.map(({ name, quantity, size, sizeUnit }) => ({ name, quantity, ...(size ? { size } : {}), ...(sizeUnit ? { sizeUnit } : {}) })),
+    ...(input.barcode ? { barcode: input.barcode } : {}),
+    ...(imageUrl ? { imageUrl } : {}),
+    ...(input.selectedCategory ? { selectedCategory: input.selectedCategory } : {}),
+    categorize: 'later',
+  };
+}
+
 /** A refused or not-applied scanner add, as an error the save path's `fail` reports. */
 export class ScannerAddError extends Error {
   constructor(message: string) {
@@ -156,13 +190,23 @@ export class ScannerAddError extends Error {
  */
 export function scannedAddOutcomes(
   entries: readonly AddEntry[],
-  answer: { state: 'saved'; data: ScannerAddAnswer } | { state: 'queued' } | { state: 'refused'; code: PersonalScanRefusal },
+  answer: ScannedAddAnswer,
   hooks: { onSaved?: (items: Extract<ScannerAddAnswer, { status: 'added' }>['items']) => void } = {},
 ): EntryOutcome[] {
   const failed = (error: Error): EntryOutcome[] => entries.map((entry) => ({
     entry, name: entry.name, merged: false, state: 'failed', category: 'Other', error, settled: Promise.resolve('failed'),
   }));
   if (answer.state === 'refused') return failed(new ScannerAddError(scannerRefusalCopy(answer.code)));
+  if (answer.state === 'queued' && !storedOnDevice(answer)) {
+    // Held by this page only (no IndexedDB): never "Saved, will sync". It stays pending,
+    // with the keep-the-page-open warning, until its answer comes (`final`).
+    const settled: Promise<SettledState> = answer.final
+      ? answer.final.then((final) => (final.state === 'saved' && final.data.status === 'added' ? 'saved' : 'failed'), () => 'failed')
+      : new Promise<SettledState>(() => undefined);
+    return entries.map((entry) => ({
+      entry, name: entry.name, merged: false, state: 'sending', category: 'Other', settled, note: KEEP_PAGE_OPEN,
+    }));
+  }
   if (answer.state === 'queued') {
     return entries.map((entry) => ({
       entry, name: entry.name, merged: false, state: 'stored-locally', category: 'Other', settled: Promise.resolve('saved'),

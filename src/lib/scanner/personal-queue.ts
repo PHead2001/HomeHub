@@ -245,6 +245,8 @@ export async function syncScannerQueue(deps: {
   session: ScannerSession;
   now: () => number;
   lock: Lock;
+  /** True once this sync must send nothing more (sign-out, a forgotten household). */
+  stopped?: () => boolean;
 }): Promise<SyncReport> {
   return deps.lock(async () => {
     const report: SyncReport = { sent: 0, results: new Map(), dropped: [], halted: false, waiting: 0, otherSession: 0 };
@@ -257,7 +259,7 @@ export async function syncScannerQueue(deps: {
       }
       // A backoff further ahead than the longest one is a clock that went back: due now.
       const waitLeft = stored.nextAttemptAt === null ? 0 : stored.nextAttemptAt - deps.now();
-      if (stopped || (waitLeft > 0 && waitLeft <= RETRY_CAP_MS)) {
+      if (stopped || deps.stopped?.() || (waitLeft > 0 && waitLeft <= RETRY_CAP_MS)) {
         stopped = true;
         report.waiting += 1;
         continue;
@@ -329,4 +331,83 @@ export function scannerDropNotice(dropped: ReadonlyArray<{ entry: QueuedScannerI
     }
   })();
   return `${what[0].toUpperCase()}${what.slice(1)} from this device couldn't be saved: ${reason}`;
+}
+
+// ---------------------------------------------------------------------------
+// Send helpers (pure; the browser wiring is in scanner-client.ts and personal-store.ts)
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether `wait` settles (resolves or rejects) within `ms`. A scanner addition waits for
+ * this device's own Firestore writes first (a list the station created offline); when they
+ * have not reached the server in time the send does not go out (it is retried later),
+ * because the server would answer `gone` for a list that is still on its way.
+ */
+export async function settlesWithin(wait: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      wait.then(() => true, () => true),
+      new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), ms); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export const SCANNER_STOPPED = 'scanner-stopped';
+
+/**
+ * The stop signal of the sends on this page: `stop()` (sign-out, a household forgotten)
+ * ends every send in flight at once (`race` rejects, so the sync releases the queue lock
+ * with the entry kept for a resend) and makes a sync that started before it send nothing
+ * more (`stoppedSince`). A sync started afterwards runs normally.
+ */
+export function createStopSignal() {
+  let generation = 0;
+  const listeners = new Set<() => void>();
+  return {
+    generation: () => generation,
+    stoppedSince: (since: number) => generation !== since,
+    stop() {
+      generation += 1;
+      [...listeners].forEach((listener) => listener());
+    },
+    race<T>(work: Promise<T>, since: number): Promise<T> {
+      if (generation !== since) return Promise.reject(new Error(SCANNER_STOPPED));
+      let listener: (() => void) | undefined;
+      const stopped = new Promise<never>((_, reject) => {
+        listener = () => reject(new Error(SCANNER_STOPPED));
+        listeners.add(listener);
+      });
+      return Promise.race([work, stopped]).finally(() => { if (listener) listeners.delete(listener); });
+    },
+  };
+}
+
+export type ChangeChannel = {
+  postMessage(message: unknown): void;
+  addEventListener(type: 'message', listener: () => void): void;
+};
+
+/**
+ * Queue-change fan-out: `emit` tells this page's listeners and, through `channel` (a
+ * BroadcastChannel in the browser), every other tab of this origin, whose listeners then
+ * re-read the shared IndexedDB queue. A message from another tab is told to this page's
+ * listeners only, never sent on (no echo between tabs).
+ */
+export function createChangeHub(channel: ChangeChannel | null) {
+  const listeners = new Set<() => void>();
+  const tell = () => listeners.forEach((listener) => { try { listener(); } catch { /* a listener's own problem */ } });
+  channel?.addEventListener('message', tell);
+  return {
+    emit() {
+      tell();
+      try { channel?.postMessage('changed'); } catch { /* a closed channel: this page is told anyway */ }
+    },
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
 }

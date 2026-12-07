@@ -35,3 +35,29 @@ export function lateAnswerNotice(entry: Pick<QueuedScannerIntent, 'capability' |
       return null;
   }
 }
+
+export type LateAddToCategorize = { uid: string; householdId: string; listId: string; items: Array<{ itemId: string; name: string }> };
+
+/**
+ * The late answers (not handed to a waiting scan) of additions the server applied with new
+ * items saved under Other for the caller's AI call (`pendingCategory`): the scan's screen
+ * never saw them, so the scanner client asks for their categories itself. Pure; unit tested.
+ */
+export function lateAddsToCategorize(
+  results: ReadonlyMap<string, { entry: Pick<QueuedScannerIntent, 'capability' | 'uid' | 'householdId' | 'intent'>; outcome: string; result: { ok: boolean; data?: unknown } }>,
+  handed: ReadonlySet<string>,
+): LateAddToCategorize[] {
+  const late: LateAddToCategorize[] = [];
+  for (const [key, { entry, outcome, result }] of results) {
+    if (handed.has(key) || outcome !== 'delete' || !result.ok || entry.capability !== 'shopping.add') continue;
+    const data = result.data as { status?: unknown; listId?: unknown; items?: unknown } | null;
+    if (!data || data.status !== 'added' || !Array.isArray(data.items)) continue;
+    const listId = typeof data.listId === 'string' ? data.listId : typeof entry.intent.listId === 'string' ? entry.intent.listId : null;
+    if (!listId) continue;
+    const items = (data.items as Array<{ itemId?: unknown; name?: unknown; created?: unknown; pendingCategory?: unknown }>)
+      .filter((item) => item.created === true && item.pendingCategory === true && typeof item.itemId === 'string' && typeof item.name === 'string')
+      .map((item) => ({ itemId: item.itemId as string, name: item.name as string }));
+    if (items.length > 0) late.push({ uid: entry.uid, householdId: entry.householdId, listId, items });
+  }
+  return late;
+}

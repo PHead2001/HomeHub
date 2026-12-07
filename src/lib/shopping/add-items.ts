@@ -61,6 +61,8 @@ export type EntryOutcome = {
   error?: unknown;
   /** Final answer for entries that were still pending (resolves at once otherwise). */
   settled: Promise<SettledState>;
+  /** Said with the pending status (a scan held only by this page: keep it open). */
+  note?: string;
   /**
    * Where the entry ended up once `settled` says saved: the created item, or the
    * still-needed item it merged into (a timed-out merge may end as a create).

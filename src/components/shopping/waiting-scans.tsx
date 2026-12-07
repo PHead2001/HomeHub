@@ -24,10 +24,15 @@ export function WaitingScans({ uid, householdId, listId }: { uid: string | null;
       });
     };
     read();
+    // A change in another tab (its sync sent these) arrives through the queue's broadcast;
+    // the page shown again re-reads too, in case a message was missed while it was hidden.
     const unsubscribe = onScannerQueueChange(read);
+    const visible = () => { if (document.visibilityState === 'visible') read(); };
+    document.addEventListener('visibilitychange', visible);
     return () => {
       cancelled = true;
       unsubscribe();
+      document.removeEventListener('visibilitychange', visible);
     };
   }, [uid, householdId, listId, key]);
   const names = read && read.key === key ? read.names : [];

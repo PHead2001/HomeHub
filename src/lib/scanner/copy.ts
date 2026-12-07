@@ -4,6 +4,15 @@
  */
 import type { PersonalScanRefusal } from './refusals';
 
+/**
+ * Said with a change held only by this page (a browser without IndexedDB): it is not on the
+ * device, so closing or reloading the page loses it. Never "saved on this device" then.
+ */
+export const KEEP_PAGE_OPEN = "Keep this page open until it syncs: this browser can't store it on the device.";
+
+/** Whether a queued answer is stored on this device (an answer without the flag is). */
+export const storedOnDevice = (answer: { durable?: boolean }): boolean => answer.durable !== false;
+
 export function scannerRefusalCopy(code: PersonalScanRefusal): string {
   switch (code) {
     case 'unauthenticated':
@@ -32,10 +41,14 @@ export function scannerRefusalCopy(code: PersonalScanRefusal): string {
 }
 
 /** The toast after an Undo of a scanner write, or null when it needs none (it was undone). */
-export function scannerUndoCopy(answer: { state: 'removed' } | { state: 'saved'; data: { status: string } } | { state: 'refused'; code: PersonalScanRefusal } | { state: 'queued' }): { title: string; description?: string } | null {
+export function scannerUndoCopy(answer: { state: 'removed' } | { state: 'saved'; data: { status: string } } | { state: 'refused'; code: PersonalScanRefusal } | { state: 'queued'; durable?: boolean }): { title: string; description?: string } | null {
   if (answer.state === 'removed') return null;
   if (answer.state === 'saved') return null;
-  if (answer.state === 'queued') return { title: 'Undo saved on this device', description: 'It is undone when the connection is back, if nothing changed meanwhile.' };
+  if (answer.state === 'queued') {
+    return storedOnDevice(answer)
+      ? { title: 'Undo saved on this device', description: 'It is undone when the connection is back, if nothing changed meanwhile.' }
+      : { title: 'Undo waiting to send', description: `It is undone when the connection is back, if nothing changed meanwhile. ${KEEP_PAGE_OPEN}` };
+  }
   if (answer.code === 'already_undone') return null;
   return { title: 'Not undone', description: scannerRefusalCopy(answer.code) };
 }

@@ -8,6 +8,7 @@
  * zero the station asks "Add to list?" (Add / Not now) and adds nothing by itself.
  * The chosen action and destination list stay until someone changes them (BL3-1).
  */
+import { KEEP_PAGE_OPEN, storedOnDevice } from '@/lib/scanner/copy';
 import { lookupMiss, type LookupMiss, type LookupSummary } from './lookup-outcome';
 import { normalizeGtin } from './gtin';
 
@@ -191,8 +192,12 @@ export function restockAnswerLine(answer: StationRestockAnswer): string {
 }
 
 /** The toast after Add to list: what the server answered, or that it waits on this device. */
-export function addAnswerCopy(name: string, listName: string, answer: { state: 'saved'; data: StationAddAnswer } | { state: 'queued' }): { title: string; description: string } {
-  if (answer.state === 'queued') return { title: 'Saved, will sync', description: `${name} is saved on this device and reaches ${listName} when the connection is back.` };
+export function addAnswerCopy(name: string, listName: string, answer: { state: 'saved'; data: StationAddAnswer } | { state: 'queued'; durable?: boolean }): { title: string; description: string } {
+  if (answer.state === 'queued') {
+    return storedOnDevice(answer)
+      ? { title: 'Saved, will sync', description: `${name} is saved on this device and reaches ${listName} when the connection is back.` }
+      : { title: 'Waiting to send', description: `${name} reaches ${listName} when the connection is back. ${KEEP_PAGE_OPEN}` };
+  }
   const data = answer.data;
   if (data.status === 'gone') return { title: 'Not added', description: `${listName} was removed meanwhile.` };
   if (data.status === 'target_changed') return { title: 'Not added', description: `The item on ${listName} changed meanwhile.` };
