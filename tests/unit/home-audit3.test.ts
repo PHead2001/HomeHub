@@ -5,6 +5,7 @@ import { computeChoreFacts, SECTION_LIMITS, type ChoreEntry, type DashboardFacts
 import { calendarTimeline, choresFinished, FINISHED_NEXT } from '../../src/lib/devices/tablet-sections';
 import { defaultSections } from '../../src/lib/devices/settings';
 import { ribbonNames } from '../../src/lib/chores/ribbon-names';
+import { fitHouse, HOUSE_GEOMETRY, layoutHouse, PET_HEIGHT, PET_STRIP, placePets, roomFloorStrips, stripPadding } from '../../src/lib/dashboard/house-layout';
 
 // Audit 3, Home and Chores on the wall tablet: HP3-1 (one clock), CH3-2 (the finished
 // Chores view), CH3-3 (the ribbon's names and copy) and CA3-1 (one date-sorted Calendar).
@@ -161,5 +162,70 @@ describe('HP3-1: one clock on the wall tablet', () => {
     assert.ok(nameOnly.length > 0);
     assert.doesNotMatch(nameOnly, /dashboard-(time|date|weather-line)/);
     assert.match(nameOnly, /data-testid="dashboard-household-name"/);
+  });
+});
+
+describe('HP3-5 and PF-1: pets walk in a floor strip under the room text, on a compositor layer', () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => `room-${i}`);
+  const petsOf = (fed: number, hungry: number, unknown: number) => [
+    ...Array.from({ length: fed }, (_, i) => ({ id: `fed-${i}`, fed: true as const })),
+    ...Array.from({ length: hungry }, (_, i) => ({ id: `hungry-${i}`, fed: false as const, needsMeal: true })),
+    ...Array.from({ length: unknown }, (_, i) => ({ id: `unknown-${i}`, fed: null })),
+  ];
+
+  it('every pet, at rest or on its walk, stays inside its room\'s strip, below where the text ends', () => {
+    for (const n of [1, 2, 3, 4, 5, 6]) {
+      for (const fit of [{}, fitHouse(n, { width: 560, height: 700 })]) {
+        const layout = layoutHouse(ids(n), fit);
+        for (const [fed, hungry, unknown] of [[2, 1, 1], [3, 4, 0], [1, 6, 1]]) {
+          const pets = placePets(petsOf(fed, hungry, unknown), layout, { 'room-0': 'Kitchen' });
+          const strips = roomFloorStrips(layout, pets);
+          for (const room of layout.rooms) {
+            const textBottom = room.y + room.h - strips[room.id];
+            for (const pet of pets) {
+              for (const point of [pet.at, ...pet.path]) {
+                if (point.x < room.x || point.x > room.x + room.w || point.y < room.y || point.y > room.y + room.h) continue;
+                assert.ok(point.y - PET_HEIGHT >= textBottom, `${n} rooms, ${pet.id} in ${room.id}: top ${point.y - PET_HEIGHT} below the text at ${textBottom}`);
+                assert.ok(point.y <= room.y + room.h, 'stands inside the room');
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('keeps the usual strip in rooms without a crowded bowl, and the text padding matches it', () => {
+    const layout = layoutHouse(ids(3));
+    const strips = roomFloorStrips(layout, placePets(petsOf(2, 1, 0), layout, { 'room-1': 'Kitchen' }));
+    assert.deepEqual(Object.values(strips), [PET_STRIP, PET_STRIP, PET_STRIP]);
+    // Percentage padding is of the width: the strip over the room's width.
+    assert.equal(stripPadding(PET_STRIP), `${Math.round((PET_STRIP / HOUSE_GEOMETRY.cellW) * 10_000) / 100}%`);
+    // A phone's three-column room (about 62 px tall at 390 px) keeps room for the name and
+    // the status line: the strip and the top padding stay under a third of the room's height.
+    assert.ok(PET_STRIP + HOUSE_GEOMETRY.cellW * 0.09 <= HOUSE_GEOMETRY.cellH * 0.38);
+    // Five hungry pets need a second row by the bowl: only that room's strip grows.
+    const crowded = roomFloorStrips(layout, placePets(petsOf(0, 5, 0), layout, { 'room-1': 'Kitchen' }));
+    assert.ok(crowded['room-1'] > PET_STRIP);
+    assert.equal(crowded['room-0'], PET_STRIP);
+  });
+
+  it('room text ends at the strip, and pets are an HTML layer moved by transforms only', () => {
+    const house = read('src/components/dashboard/living-house.tsx');
+    const css = read('src/components/dashboard/dashboard.module.css');
+    assert.match(house, /style=\{\{ paddingBottom: stripPadding\(strip, placement\.w\)/);
+    assert.doesNotMatch(house, /pb-\[14%\]/);
+    // Pets, snow and the tree lights are no longer SVG elements.
+    assert.doesNotMatch(house, /<g\s+data-pet-figure/);
+    assert.doesNotMatch(house, /<circle[^>]*styles\.(snow|twinkle)/);
+    assert.match(house, /<div aria-hidden className=\{styles\.sceneLayer\}/);
+    assert.match(css, /\.sceneLayer \{[^}]*container-type: inline-size;/);
+    for (const name of ['pet-walk', 'leave-bowl', 'hop', 'snow-fall']) {
+      const at = css.indexOf(`@keyframes ${name} {`);
+      assert.ok(at >= 0, name);
+      const body = css.slice(at, css.indexOf('\n}\n', at));
+      const properties = [...body.matchAll(/([a-z-]+):/g)].map((match) => match[1]);
+      assert.ok(properties.every((property) => property === 'transform' || property === 'opacity'), `${name}: ${properties.join(', ')}`);
+    }
   });
 });

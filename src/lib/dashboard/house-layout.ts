@@ -184,10 +184,46 @@ export function layoutHouse(roomIds: readonly string[], options: Partial<HouseFi
   };
 }
 
-/** A point on a room's floor, `t` from 0 (left) to 1 (right). */
+/**
+ * HP3-5: the floor strip. Pets walk along the bottom `PET_STRIP` units of every room and the
+ * room's text (name, status, inline chores) stays above it, so a pet never sits on the
+ * status line. A pet figure is `PET_HEIGHT` units tall and stands on `floorPoint`, one unit
+ * above the room's bottom edge, so it fits the strip with a unit to spare.
+ */
+export const PET_HEIGHT = 16;
+export const PET_STRIP = 18;
+
+/**
+ * The strip each room keeps free for its pets, in units: `PET_STRIP`, or more in a room
+ * whose pets stand higher (the second row of pets waiting by a crowded bowl, HP-11d).
+ */
+export function roomFloorStrips(layout: Pick<HouseLayout, 'rooms'>, pets: ReadonlyArray<Pick<PetPlacement, 'at' | 'path'>>): Record<string, number> {
+  const strips: Record<string, number> = {};
+  for (const room of layout.rooms) {
+    const bottom = room.y + room.h;
+    let strip = PET_STRIP;
+    for (const pet of pets) {
+      for (const point of [pet.at, ...pet.path]) {
+        if (point.x < room.x || point.x > room.x + room.w || point.y < room.y || point.y > bottom) continue;
+        strip = Math.max(strip, bottom - (point.y - PET_HEIGHT) + 1);
+      }
+    }
+    strips[room.id] = strip;
+  }
+  return strips;
+}
+
+/**
+ * The room text's bottom padding for a strip, as a CSS percentage. Percentage padding is
+ * measured against the width, so it is the strip over the room's width (the scene scales
+ * evenly, so units are the same size both ways).
+ */
+export const stripPadding = (strip: number, roomWidth: number = HOUSE_GEOMETRY.cellW) => `${Math.round((strip / roomWidth) * 10_000) / 100}%`;
+
+/** A point on a room's floor (where a pet stands), `t` from 0 (left) to 1 (right). */
 export function floorPoint(room: Pick<RoomPlacement, 'x' | 'y' | 'w' | 'h'>, t: number): Point {
   const margin = 16;
-  return { x: Math.round(room.x + margin + t * (room.w - margin * 2)), y: room.y + room.h - 6 };
+  return { x: Math.round(room.x + margin + t * (room.w - margin * 2)), y: room.y + room.h - 1 };
 }
 
 export type NavKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' | 'Home' | 'End';
@@ -220,8 +256,8 @@ export function roomNeighbor(layout: Pick<HouseLayout, 'rooms'>, id: string, key
 
 export type PetMode = 'wander' | 'bowl' | 'idle';
 
-/** A pet figure's radius, the spacing between hungry pets and between their rows (HP-11d). */
-const PET_RADIUS = 9;
+/** A pet figure's radius (half of `PET_HEIGHT`), the spacing between hungry pets and between their rows (HP-11d). */
+const PET_RADIUS = PET_HEIGHT / 2;
 const PET_GAP = 16;
 const BOWL_ROWS = 2;
 const BOWL_ROW_GAP = 20;
