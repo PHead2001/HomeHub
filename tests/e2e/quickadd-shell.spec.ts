@@ -68,8 +68,8 @@ test.describe('QA3-1: questions, requests and negations in quick add', () => {
     const add = palette.getByTestId('palette-quick-add');
     await expect(add).toContainText('Add Milk');
     await expect(add).toContainText('Weekly Groceries');
+    // An explicit add stays first (QA3-2); an item already needed (SH3-4) is offered after it.
     await expect(palette.getByRole('option').first()).toHaveAttribute('data-testid', 'palette-quick-add');
-
     await input.fill("Don't add milk");
     await expect(palette.getByTestId('palette-reading-note')).toHaveText('Nothing will be added.');
     await expect(palette.getByTestId('palette-quick-add')).toHaveCount(0);

@@ -22,6 +22,8 @@ import { choresRoomHref, PANTRY_HREF, shoppingListHref } from '@/lib/dashboard/l
 import { feedingPlan } from '@/lib/pets/care';
 import type { PetProfile } from '@/lib/pets/types';
 import { publicDisplayName } from '@/lib/member-directory';
+import { pantryCandidates, shoppingCandidates, type ProductCandidate } from '@/lib/products/matching';
+import { readPantryBatch } from '@/lib/shopping/pantry-batches';
 import type { ChoreSource } from '@/lib/dashboard/command-reading';
 
 export type IndexEntry = {
@@ -71,12 +73,18 @@ export type CommandIndex = {
    * empty", so a preview never treats "no vehicles" as "none could be read".
    */
   failed: IndexSection[];
+  /**
+   * The needed shopping items of every list (each with its `listId`) and the
+   * pantry batches, as product-matching candidates (SH3-4): quick add says
+   * "Whole milk is already on the list · +1" from these, with no extra read.
+   */
+  products: ProductCandidate[];
   loading: boolean;
   /** Reads the index again (after a failure). */
   retry: () => void;
 };
 
-const EMPTY: Omit<CommandIndex, 'retry'> = { entries: [], members: [], pets: [], lists: [], shoppingDestinationId: null, rooms: [], vehicles: [], assets: [], choreSource: null, unreadItemLists: [], failed: [], loading: false };
+const EMPTY: Omit<CommandIndex, 'retry'> = { entries: [], members: [], pets: [], lists: [], shoppingDestinationId: null, rooms: [], vehicles: [], assets: [], choreSource: null, unreadItemLists: [], failed: [], products: [], loading: false };
 const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 const str = (value: unknown, fallback = '') => (typeof value === 'string' && value.trim() ? value.trim() : fallback);
 const rows = (snapshot: QuerySnapshot<DocumentData>) => snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Record<string, unknown> & { id: string }));
@@ -238,6 +246,19 @@ export function useCommandIndex(open: boolean): CommandIndex {
           : null,
         unreadItemLists,
         failed,
+        products: [
+          ...items.flatMap(({ item, list }) => shoppingCandidates([{
+            id: item.id,
+            name: str(item.name),
+            status: 'needed',
+            quantity: num(item.quantity),
+            barcode: str(item.barcode) || undefined,
+            size: num(item.size),
+            sizeUnit: str(item.sizeUnit) || undefined,
+          }], list.id)),
+          // Read as Pantry v2 batches: a legacy measured amount is never counted as packages.
+          ...(pantry ? pantryCandidates(rows(pantry).map((item) => readPantryBatch(item.id, item))) : []),
+        ],
         loading: false,
       };
       // Pantry is search only and templates and list items only answer questions, but a

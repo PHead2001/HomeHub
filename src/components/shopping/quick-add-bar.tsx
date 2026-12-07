@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Loader2, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -8,6 +8,16 @@ import { FieldError, fieldErrorProps } from '@/components/field-error';
 import { toast } from '@/hooks/use-toast';
 import { MAX_QUICK_ADD_ITEMS, mergeRetryText, parseQuickAdd, quickAddFailureMessage, type QuickAddEntry } from '@/lib/shopping/items';
 import { failedEntries, notAddedNotice, type QuickAddOutcome } from '@/lib/shopping/quick-add-outcome';
+import { isBrowserOffline } from '@/lib/firestore-offline';
+import type { ProductCandidate } from '@/lib/products/matching';
+import { choicesToAsk, firstSuggestion, typingLine, type PendingChoice } from '@/lib/products/suggestion';
+import { ProductChoice } from './product-choice';
+
+/** A quick-add entry with the member's answer to a product-match question (SH3-4; see `AddEntry`). */
+export type QuickAddSubmission = QuickAddEntry & { mergeTargetId?: string | null };
+
+/** The question asked once for a submission: its entries and an answer per entry that needs one. */
+type ChoiceRound = { text: string; entries: QuickAddEntry[]; pending: PendingChoice<QuickAddEntry>[]; answers: Record<number, string | null> };
 
 export type { QuickAddOutcome };
 
@@ -36,6 +46,16 @@ type PendingChip = { id: number; names: string; label: string };
  *   saving (another list or page was opened), failed entries are reported in a
  *   toast instead, since there is no field to put them back into.
  *
+ * - Product matching (SH3-4), with `products` (the list's items and the pantry):
+ *   while typing, the first entry that matches a still-needed item says so
+ *   under the field ("Whole milk is already on the list · +1"). On submit, an
+ *   entry that only resembles a needed item ("milk" for "Whole milk") is asked
+ *   about once, before anything is saved or the field is cleared: "Increase
+ *   quantity" or "Add as a new item", for every such entry in one panel.
+ *   Names that differ only in case, punctuation or plurals merge on their own,
+ *   as same-name merges always did. Offline nothing merges, so
+ *   nothing is asked. Typing again drops the question.
+ *
  * The Undo snackbar (SH-15a) is passed as `above` and drawn in the same sticky
  * dock, directly above the field (outside the form).
  */
@@ -56,9 +76,12 @@ export function QuickAddBar({
   onTextChange,
   hint,
   loadingText,
+  products,
 }: {
   listName: string;
-  onAdd: (entries: QuickAddEntry[]) => Promise<QuickAddOutcome>;
+  onAdd: (entries: QuickAddSubmission[]) => Promise<QuickAddOutcome>;
+  /** The household's products to match against (SH3-4): the list's items and the pantry. Without it nothing is suggested or asked. */
+  products?: readonly ProductCandidate[];
   above?: ReactNode;
   /** Replaces the sticky dock's placement (the overview places the field itself). */
   className?: string;
@@ -82,6 +105,16 @@ export function QuickAddBar({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [chips, setChips] = useState<PendingChip[]>([]);
+  const [round, setRound] = useState<ChoiceRound | null>(null);
+  // A question applies only to the text it was asked about: any change to the field,
+  // typed or put back after a late failure, retires it, so an answer never saves the
+  // captured entries over (and clears) different text.
+  const asking = round && round.text === value ? round : null;
+  // The first typed entry that matches a still-needed item (SH3-4): deterministic, no AI.
+  const typing = useMemo(() => {
+    const first = products ? firstSuggestion(parseQuickAdd(value), products) : null;
+    return first ? typingLine(first.suggestion.match, first.entry.quantity) : null;
+  }, [products, value]);
   const busyRef = useRef(false);
   const chipIdRef = useRef(0);
   const mountedRef = useRef(true);
@@ -107,6 +140,35 @@ export function QuickAddBar({
       inputRef.current?.focus();
       return;
     }
+    // A question is open for this text: it waits for the answers.
+    if (asking) return;
+    // Ask once, before anything is saved, about entries that only resemble a needed item.
+    const pending = products && !isBrowserOffline() ? choicesToAsk(entries, products) : [];
+    if (pending.length > 0) {
+      setError(null);
+      setRound({ text: value, entries, pending, answers: {} });
+      return;
+    }
+    await save(entries);
+  };
+
+  /** One answer; once every question has one, the submission is saved with them. */
+  const answer = (index: number, mergeTargetId: string | null) => {
+    if (!asking) {
+      setRound(null);
+      return;
+    }
+    const answers = { ...asking.answers, [index]: mergeTargetId };
+    if (asking.pending.some((choice) => !(choice.index in answers))) {
+      setRound({ ...asking, answers });
+      return;
+    }
+    setRound(null);
+    void save(asking.entries.map((entry, at) => (at in answers ? { ...entry, mergeTargetId: answers[at] } : entry)));
+  };
+
+  const save = async (entries: QuickAddSubmission[]) => {
+    if (busyRef.current) return;
     // The submitted entries are a snapshot; the field is free for new input.
     setValue('');
     onTextChange?.('');
@@ -148,6 +210,8 @@ export function QuickAddBar({
       }
       setChips((current) => current.filter((chip) => chip.id !== id));
       if (lateFailed.length > 0) {
+        // The field changes under an open question: it no longer applies (asked again on Enter).
+        setRound(null);
         setValue((current) => mergeRetryText(lateFailed, current));
         setError(quickAddFailureMessage(lateFailed));
       }
@@ -170,6 +234,8 @@ export function QuickAddBar({
           value={value}
           onChange={(event) => {
             setValue(event.target.value);
+            // New text is a new submission: an open question no longer applies.
+            if (round) setRound(null);
             // Only what the member types filters the list: entries put back after a
             // failed save are shown with their error, never as a filter.
             onTextChange?.(event.target.value);
@@ -188,6 +254,23 @@ export function QuickAddBar({
         </Button>
       </div>
       <FieldError id={fieldId} className="mt-1.5 px-1">{error}</FieldError>
+      {asking && (
+        <div className="mt-2 space-y-2" role="group" aria-label="Already on the list" data-testid="quick-add-choices">
+          {asking.pending.filter((choice) => !(choice.index in asking.answers)).map((choice) => (
+            <ProductChoice
+              key={choice.index}
+              entryName={choice.entry.name}
+              quantity={choice.entry.quantity}
+              suggestion={choice.suggestion}
+              // Focus stays in the field (the phone keyboard stays up); the answers are a tap away.
+              disabled={busy}
+              onIncrease={() => answer(choice.index, choice.suggestion.match.candidate.id)}
+              onAddNew={() => answer(choice.index, null)}
+            />
+          ))}
+        </div>
+      )}
+      {typing && !asking && !error && <p role="status" aria-live="polite" className="mt-1.5 px-1 text-sm text-muted-foreground" data-testid="quick-add-suggestion">{typing}</p>}
       {hint && !error && <p role="status" aria-live="polite" className="mt-1.5 px-1 text-sm text-muted-foreground" data-testid="quick-add-hint">{hint}</p>}
       {loading && <p role="status" className="mt-1.5 px-1 text-sm text-muted-foreground" data-testid="quick-add-loading">{loadingText ?? `Loading ${listName}…`}</p>}
       {chips.length > 0 && (

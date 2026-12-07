@@ -136,6 +136,8 @@ sections:
         module: pantry-recipes
       - page: Reference-Barcode-Library
         module: barcode-library
+      - page: Reference-Product-Matching
+        module: product-matching
       - page: Reference-Pets
         module: pets
       - page: Reference-Maintenance

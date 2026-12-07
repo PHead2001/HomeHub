@@ -5,7 +5,12 @@
  */
 
 import type { ShoppingListItem } from '@/lib/types';
+import { itemNameKey } from '@/lib/products/normalise';
+import { autoMergeTarget } from '@/lib/products/matching';
 import { STORE_WALK_ORDER, categoryKey, cleanCategoryName } from './category-order';
+
+// The stored name key lives with the product-matching service (SH3-4); its output is unchanged.
+export { itemNameKey };
 
 /** Longest item name accepted from quick-add and the add-item dialog. */
 export const MAX_ITEM_NAME_LENGTH = 120;
@@ -28,19 +33,34 @@ export function normalizeItemName(value: string): string {
   return collapsed;
 }
 
-/** Case- and whitespace-insensitive key used to merge duplicates ("milk" == " Milk "). */
-export function itemNameKey(value: string): string {
-  return value.replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+/**
+ * The still-needed item an added name merges into without asking, if any: the
+ * product-matching service's `autoMergeTarget` (SH3-4). A needed item with the
+ * same stored key ("milk" and " Milk ") is found first, exactly as before; then
+ * one whose name differs only in case, accents, punctuation or plurals
+ * ("Eggs." and "egg"). A merely similar name ("milk" and "Whole milk") or one
+ * that differs in a size, number or packaging word is never merged here: the
+ * add flows ask.
+ * Purchased items are left alone: they belong to the trip in progress.
+ */
+export function findMergeTarget<T extends Pick<ShoppingListItem, 'name' | 'status'>>(items: readonly T[], name: string): T | undefined {
+  return autoMergeTarget(items, name);
 }
 
 /**
- * The still-needed item an added name should merge into, if any. Purchased items
- * are left alone: they belong to the trip in progress.
+ * Where one added entry goes once the member has answered (SH3-4): `mergeTargetId`
+ * names the still-needed item they chose with "Increase quantity", null means
+ * "Add as a new item" (never merged), and without it the automatic merge
+ * (`findMergeTarget`) decides. A chosen item that is gone or no longer needed
+ * gets a new item instead; the merge transaction checks again when it writes.
  */
-export function findMergeTarget<T extends Pick<ShoppingListItem, 'name' | 'status'>>(items: readonly T[], name: string): T | undefined {
-  const key = itemNameKey(name);
-  if (!key) return undefined;
-  return items.find((item) => item.status === 'needed' && itemNameKey(item.name) === key);
+export function mergeTargetFor<T extends Pick<ShoppingListItem, 'id' | 'name' | 'status'>>(
+  items: readonly T[],
+  entry: { name: string; mergeTargetId?: string | null },
+): T | undefined {
+  if (entry.mergeTargetId === null) return undefined;
+  if (entry.mergeTargetId !== undefined) return items.find((item) => item.id === entry.mergeTargetId && item.status === 'needed');
+  return findMergeTarget(items, entry.name);
 }
 
 export type QuickAddEntry = { name: string; quantity: number };

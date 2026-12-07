@@ -102,6 +102,7 @@ Storage rules accept barcode-image creates and updates only when the object is 5
 - [Shopping](../shopping/README.md) consumes lookup results for list items (one package per scan, size kept as `size`/`sizeUnit`) and for Scan to tick.
 - [Pantry Inventory and Recipes](../pantry-recipes/README.md) consumes lookup results for inventory and product photos for its shelf tiles.
 - [Application Shell](../application-shell/README.md) supplies `EmptyState`, `FieldError` and `toastError`.
+- [Product Identity and Matching](../product-matching/README.md) uses `sameBarcode` so a product's UPC-A, EAN-13, UPC-E and EAN-8 forms match as one product (`barcode` matches), and can take library products as candidates (`libraryCandidates`).
 - [AI and OpenAI](../ai-genkit/README.md) supplies shared server authorization and sanitized action errors; barcode lookup itself is model-free.
 - [Identity and Profile](../identity-profile/README.md) and [Household Governance](../household-governance/README.md) supply household context.
 - [Firebase Platform](../firebase-platform/README.md) owns Firestore and Storage configuration.

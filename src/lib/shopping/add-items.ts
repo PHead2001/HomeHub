@@ -9,7 +9,10 @@
  *    name's remembered category, else the local keyword map, else `Other` marked
  *    `pending` (online) or `fallback` (offline). Nothing waits for AI.
  * 2. Online, a name still needed on the list merges into that item in a
- *    transaction (adds the entry's quantity; a scan adds 1). Offline nothing merges.
+ *    transaction (adds the entry's quantity; a scan adds 1). "Still needed" is
+ *    the product-matching service's automatic match (`findMergeTarget`), or
+ *    the item the member chose for the entry (`mergeTargetId`, SH3-4; null
+ *    never merges). Offline nothing merges.
  * 3. Each write is classified by `trackWrite` (saved / stored-locally / sending /
  *    uncertain / failed), so the caller says only what is known.
  * 4. Then ONE batched AI call per submission (up to 40 names) for the `pending`
@@ -30,11 +33,20 @@ import { buildShoppingListItem } from '@/lib/shopping-items';
 import type { ShoppingListItem } from '@/lib/types';
 import { mergeIntoNeededItem } from './item-transactions';
 import { mergeStampOf } from '@/lib/dashboard/quick-add-undo';
-import { findMergeTarget, itemNameKey, type QuickAddEntry } from './items';
+import { itemNameKey, mergeTargetFor, type QuickAddEntry } from './items';
 import { initialCategory, lateResultTarget, rememberedCategories, shouldApplyLateCategory, type CategorySource } from './local-categories';
 import { peekSettled, settleTimedOutMerge, trackWrite, type SaveState, type SettledState, type TrackWriteDeps } from './save-status';
 
-export type AddEntry = QuickAddEntry & { size?: number; sizeUnit?: string };
+export type AddEntry = QuickAddEntry & {
+  size?: number;
+  sizeUnit?: string;
+  /**
+   * The member's answer to a product-match question (SH3-4): the id of the
+   * still-needed item to raise ("Increase quantity"), or null to add a new item
+   * ("Add as a new item"). Absent: the automatic same-product merge decides.
+   */
+  mergeTargetId?: string | null;
+};
 
 export type EntryOutcome = {
   entry: AddEntry;
@@ -178,7 +190,7 @@ export async function addItemsToList({
   };
 
   const saveEntry = async (entry: AddEntry): Promise<EntryOutcome> => {
-    const target = allowMerge && !offline ? findMergeTarget(knownItems, entry.name) : undefined;
+    const target = allowMerge && !offline ? mergeTargetFor(knownItems, entry) : undefined;
     if (!target) return create(entry, !offline);
     // The item's version as the merge read it: Undo keeps the item if someone edits, restores or ticks it after (QA-9).
     let editStamp: string | null = null;

@@ -68,6 +68,10 @@ import { undoFeed } from '@/lib/pets/feed-operation';
 import { GO_TARGETS, isComposingKey } from '@/lib/dashboard/shortcuts';
 import { householdWallClock } from '@/lib/household-zone';
 import { useCommandIndex } from './use-command-index';
+import { isBrowserOffline } from '@/lib/firestore-offline';
+import type { ProductCandidate } from '@/lib/products/matching';
+import { choicesToAsk, firstSuggestion, forList, mergePreview, requestedLine, typingLine } from '@/lib/products/suggestion';
+import { ProductChoice } from '@/components/shopping/product-choice';
 import { exactResultHidesGuess, groupContiguous, resultsAnnouncement, recentItemsKey, recentPicksKey, recentUse, searchScore } from '@/lib/dashboard/command-search';
 import { highlightRowWhenShown } from './search-hit';
 import { addShoppingItems, createOneTimeChore, createRepeatingChore, feedingPreviewLine, logFeeding, logMaintenance, undoOneTimeChore, undoQuickMaintenance, undoShoppingAdd } from './quick-add-actions';
@@ -535,8 +539,36 @@ export function CommandPalette({
       setPending(entry);
     };
     const trailing: Option[] = [];
+    // An item already needed on the list is pointed at next to the add (SH3-4): "Whole milk
+    // is already on the list · +1", matched deterministically from the index (no AI). It
+    // opens the preview; for a match that merges on its own the target is set, otherwise
+    // the preview asks (Increase quantity / Add as a new item), so Enter, Enter never raises
+    // a merely similar item. It keeps QA3-2's order: an explicit add stays first with the
+    // match right after it; for a bare-words guess the records lead and the match comes
+    // just before the add, which stays last. It is never offered when an exact record
+    // result hides the guess (QA-2).
+    let match: Option | null = null;
+    if (intent?.kind === 'shopping' && intent.list && permissions['shopping.edit']) {
+      const first = firstSuggestion(intent.items, forList(index.products, intent.list.id));
+      if (first) {
+        const targetId = first.suggestion.match.candidate.id;
+        const raised: QuickAddIntent = first.suggestion.match.auto
+          ? { ...intent, items: intent.items.map((item, at) => (at === first.index ? { ...item, mergeTargetId: targetId } : item)) }
+          : intent;
+        match = {
+          id: 'quick-add-match',
+          group: 'Already on the list',
+          label: typingLine(first.suggestion.match, first.entry.quantity),
+          detail: requestedLine(first.suggestion.match.candidate),
+          icon: Plus,
+          run: previewOf(raised),
+        };
+      }
+    }
     if (intent && !(intent.kind === 'shopping' && !intent.explicit && exactResultHidesGuess(search, [...records, ...pageOptions]))) {
       const guess = intent.kind === 'shopping' && !intent.explicit && records.length > 0;
+      // A guess: the match goes before the trailing adds (the add stays last).
+      if (match && guess) trailing.push(match);
       const pantry = guess && intent.kind === 'shopping' && intent.items.length === 1
         ? found.filter((entry) => entry.group === 'Pantry').slice(0, 2)
         : [];
@@ -558,6 +590,8 @@ export function CommandPalette({
           run: previewOf(intent),
         });
       }
+      // An explicit add (or a guess with nothing found): the add stays first, the match right after it.
+      if (match && !guess) quick.push(match);
     }
     // An empty palette offers what is added often ("Add again", QA-18) and the
     // tile actions; a tap goes straight to the preview or the mode.
@@ -603,7 +637,7 @@ export function CommandPalette({
     }] : [];
     // Group, then rank: each group's options stay together (QA-5).
     return groupContiguous([...answers, ...quick, ...records, ...pageOptions, ...trailing, ...ai]);
-  }, [text, reading, sheet, permissions, index.entries, index.loading, index.choreSource, index.lists, index.unreadItemLists, intent, self, navigate, offerAi, readWithAi, invalidateAi, bareOffer, quickContext, picks, recentItems, clauses, assignable, currentUser, household?.timeZone, fedLines]);
+  }, [text, reading, sheet, permissions, index.entries, index.products, index.loading, index.choreSource, index.lists, index.unreadItemLists, intent, self, navigate, offerAi, readWithAi, invalidateAi, bareOffer, quickContext, picks, recentItems, clauses, assignable, currentUser, household?.timeZone, fedLines]);
 
   const active = Math.min(activeChoice, Math.max(0, options.length - 1));
 
@@ -1113,6 +1147,11 @@ export function CommandPalette({
   // Item mode: Enter saves at once through the same shopping save as Confirm; the
   // preview shows its status (still sending, failures to retry) when there is one.
   const saveFromMode = (entry: QuickAddIntent) => {
+    // An item that only resembles a needed one is asked about first (SH3-4): the preview asks.
+    if (entry.kind === 'shopping' && entry.list && !isBrowserOffline() && choicesToAsk(entry.items, forList(index.products, entry.list.id)).length > 0) {
+      toPreview(entry);
+      return;
+    }
     invalidateAi();
     setPendingFromAi(false);
     setRetryMessage(null);
@@ -1158,7 +1197,7 @@ export function CommandPalette({
         id={optionId(i)}
         role="option"
         aria-selected={i === active}
-        data-testid={option.id === 'quick-add' ? 'palette-quick-add' : undefined}
+        data-testid={option.id === 'quick-add' ? 'palette-quick-add' : option.id === 'quick-add-match' ? 'palette-quick-add-match' : undefined}
         onPointerMove={() => setActive(i)}
         onClick={() => option.run()}
         className={cn(
@@ -1297,6 +1336,7 @@ export function CommandPalette({
               window.setTimeout(() => inputRef.current?.focus(), 0);
             }}
             intent={pending}
+            products={pending.kind === 'shopping' && pending.list ? forList(index.products, pending.list.id) : undefined}
             self={self}
             members={assignable}
             rooms={index.rooms}
@@ -1549,7 +1589,10 @@ function QuickAddPreview({
   onBack,
   onConfirm,
   onEdit,
+  products,
 }: {
+  /** The list's items and the pantry (SH3-4): entries that only resemble a needed item are asked about here. */
+  products?: readonly ProductCandidate[];
   /** The member edited the suggestion in place (split, join or remove items: QA-19). */
   onEdit?: (intent: QuickAddIntent) => void;
   /** Context shown before saving (the feeding's "Last fed 10 min ago by Sam (wet)"). */
@@ -1606,7 +1649,22 @@ function QuickAddPreview({
   })();
   // A mileage belongs to a vehicle: with vehicles to choose from, pick one first.
   const needsVehicle = !indexLoading && intent.kind === 'maintenance' && intent.mileage !== null && vehicles.length > 0 && target?.kind !== 'vehicle';
-  const blocker = quickAddConfirmBlocker({ intent, indexLoading, vehicleCount: vehicles.length, chosenTarget: target, chosenAssignee: assignee, failedSections });
+  // Product matching (SH3-4): entries that only resemble a needed item wait for an answer.
+  // Offline nothing merges, so nothing is asked.
+  const shoppingItems = intent.kind === 'shopping' ? intent.items : [];
+  const choices = products && onEdit && !isBrowserOffline() ? choicesToAsk(shoppingItems, products) : [];
+  const answerChoice = (index: number, mergeTargetId: string | null) => {
+    if (intent.kind !== 'shopping' || !onEdit) return;
+    onEdit({ ...intent, items: intent.items.map((item, at) => (at === index ? { ...item, mergeTargetId } : item)) });
+  };
+  const answered = products ? shoppingItems.flatMap((item) => {
+    if (item.mergeTargetId === null) return [`${item.name} is added as a new item.`];
+    if (!item.mergeTargetId) return [];
+    const candidate = products.find((entry) => entry.source === 'shopping' && entry.id === item.mergeTargetId);
+    return candidate ? [`Increase quantity: ${mergePreview(candidate, item.quantity)}`] : [];
+  }) : [];
+  const blocker = quickAddConfirmBlocker({ intent, indexLoading, vehicleCount: vehicles.length, chosenTarget: target, chosenAssignee: assignee, failedSections })
+    ?? (choices.length > 0 ? 'Choose Increase quantity or Add as a new item first.' : null);
   const indexFailed = !indexLoading && failedSectionsFor(intent, failedSections).length > 0;
   const shown: QuickAddIntent = intent.kind === 'chore'
     ? { ...intent, assignee: assignee ?? resolved.assignee, room }
@@ -1659,6 +1717,26 @@ function QuickAddPreview({
             </Button>
           )}
         </div>
+      )}
+      {choices.length > 0 && !saving && (
+        <div className="mt-2 space-y-2" role="group" aria-label="Already on the list" data-testid="quick-add-choices">
+          {choices.map((choice, at) => (
+            <ProductChoice
+              key={choice.index}
+              entryName={choice.entry.name}
+              quantity={choice.entry.quantity}
+              suggestion={choice.suggestion}
+              focusQuestion={at === 0}
+              onIncrease={() => answerChoice(choice.index, choice.suggestion.match.candidate.id)}
+              onAddNew={() => answerChoice(choice.index, null)}
+            />
+          ))}
+        </div>
+      )}
+      {answered.length > 0 && (
+        <ul className="mt-2 space-y-0.5 text-sm text-muted-foreground" data-testid="quick-add-merges">
+          {answered.map((line) => <li key={line}>{line}</li>)}
+        </ul>
       )}
       {intent.kind === 'feeding' && intent.alsoPets && intent.alsoPets.length > 0 && (
         <p className="mt-2 text-sm text-muted-foreground" data-testid="quick-add-also-pets">
