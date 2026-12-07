@@ -461,11 +461,18 @@ test('scan: Used up takes one package for the face chosen, with Undo; the last o
     // Undo puts the package back.
     await page.getByTestId('tablet-undo').first().click();
     await expect.poll(async () => (await stock.get()).get('packages'), { timeout: 15_000 }).toBe(2);
-    // Two more scans (the face is remembered): the last one asks, and nothing is added until Add.
+    // Two more scans (the face is remembered), the second typed while the first is still being sent
+    // (the server slowed down): each is one Used up (BL3-1). The last one asks, and nothing is
+    // added until Add.
+    const slowActions = async (route: import('@playwright/test').Route) => {
+      if (route.request().method() === 'POST' && route.request().headers()['next-action']) await new Promise((resolve) => setTimeout(resolve, 1_500));
+      await route.continue();
+    };
+    await page.route('**/*', slowActions);
     await scan();
-    await expect.poll(async () => (await stock.get()).get('packages'), { timeout: 15_000 }).toBe(1);
     await scan();
     await expect.poll(async () => (await stock.get()).get('packages'), { timeout: 15_000 }).toBe(0);
+    await page.unroute('**/*', slowActions);
     await expect(panel.getByTestId('tablet-scan-ask')).toContainText('Add to');
     expect((await itemsNamed('e2e tablet beans')).length).toBe(0);
     await panel.getByTestId('tablet-scan-ask').getByRole('button', { name: 'Add', exact: true }).click();
