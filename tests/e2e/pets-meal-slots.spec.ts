@@ -215,8 +215,37 @@ test.describe('pets: meal slots (P2)', () => {
     await expect(page.getByTestId('meal-plan-list')).toContainText('Snack · 8:00 am · 0.5 cups');
     const week = page.getByTestId('feeding-week');
     await expect(week.locator('[data-day-state]')).toHaveCount(7);
-    await expect(week.locator('[data-day-state="missed"]')).toHaveCount(6);
+    // Biscuit has no feedings logged: the days before today are not tracked, never a miss (PE3-2).
+    await expect(week.locator('[data-day-state="untracked"]')).toHaveCount(6);
     await expect(week.locator('[data-day-state="today"]')).toHaveCount(1);
+  });
+
+  test('the seven-day strip starts where tracking began and says "not logged", never "not fed" (PE3-2)', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await seedSlotPet([
+      { id: 'breakfast', name: 'Breakfast', time: '07:00', amount: 1, unit: 'Cups' },
+      { id: 'dinner', name: 'Dinner', time: '18:00', amount: 1, unit: 'Cans' },
+    ]);
+    // The first feeding ever logged: Friday July 31, breakfast (07:05 Chicago = 12:05 UTC).
+    await household.collection('pets').doc(SLOT_PET).collection('feeding-logs').doc('first-breakfast').set({
+      date: Timestamp.fromDate(new Date(Date.UTC(2026, 6, 31, 12, 5))),
+      foodType: 'Dry', amount: 1, unit: 'Cups', slotId: 'breakfast', notes: '',
+      loggedByUid: ownerUid, loggedByName: 'Alex', loggedAt: Timestamp.fromDate(new Date(Date.UTC(2026, 6, 31, 12, 5))),
+    });
+    await page.clock.setFixedTime(chicago('12:00'));
+    await page.goto(`/pets/${SLOT_PET}`);
+    await expect(page.getByRole('heading', { name: 'Biscuit', level: 1 })).toBeVisible();
+    const week = page.getByTestId('feeding-week');
+    const marks = week.locator('[data-day-state]');
+    await expect(marks).toHaveCount(7);
+    // Wed and Thu: before tracking began. Fri: one of two meals logged. Sat to Mon: expected, not logged. Tue: today.
+    expect(await marks.evaluateAll((items) => items.map((item) => item.getAttribute('data-day-state')))).toEqual(
+      ['untracked', 'untracked', 'partial', 'not-logged', 'not-logged', 'not-logged', 'today'],
+    );
+    await expect(marks.nth(0)).toHaveAttribute('title', 'Wed: not tracked yet');
+    await expect(marks.nth(3)).toHaveAttribute('title', 'Sat: 2 meals expected, none logged');
+    await expect(week).not.toContainText('✕');
+    await expect(week).not.toContainText(/not fed/i);
   });
 
   test('feeding the due meal marks it fed with its portion; a repeat asks "Feed again?" (D-P5)', async ({ page }, testInfo) => {

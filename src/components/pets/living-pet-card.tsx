@@ -414,7 +414,7 @@ function BoardCard({ pet, householdId, canEdit, onEdit, onDelete, priority, inde
         <div id={statusId} className="min-w-0" data-testid={slots ? 'meal-slots-status' : undefined}>
           <p className={cn('break-words font-semibold leading-snug text-foreground', roomy ? 'text-xl' : 'text-lg')} data-testid="pet-status-line" data-meal-state={slots ? mealStateOf(slots) : undefined}>{board.line}</p>
           {(board.detail || hint) && (
-            <p className="break-words text-sm text-muted-foreground">
+            <p className="break-words text-sm text-muted-foreground" data-testid="pet-status-detail">
               {board.detail}
               {board.detail && hint ? <> <span aria-hidden>·</span> </> : null}
               {/* PE-10b (D-P18): a neutral hint from the parsed schedule, never a "due" claim. */}

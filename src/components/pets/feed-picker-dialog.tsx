@@ -4,7 +4,7 @@ import * as React from 'react';
 import { ChevronLeft, Utensils } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { feedingCountLabel, feedingHeadline, formatPortion } from '@/lib/pets/care';
+import { feedingSummaryLine, formatPortion } from '@/lib/pets/care';
 import { feedTarget, mealCountLabel, mealHeadline } from '@/lib/pets/meal-plan';
 import type { PetProfile } from '@/lib/pets/types';
 import { usePetCare, type PetCare } from './pet-care-summary';
@@ -20,8 +20,7 @@ function fedStatusLine(care: PetCare): string {
   if (care.feedings.loading) return 'Checking last feeding…';
   if (!care.status || !care.meal) return 'Last feeding unavailable';
   if (care.meal.kind === 'slots') return `${mealHeadline(care.meal)} · ${mealCountLabel(care.meal)}`;
-  const headline = feedingHeadline(care.status, care.now, care.timeZone);
-  return care.status.last ? `${headline} · ${feedingCountLabel(care.status)}` : headline;
+  return feedingSummaryLine(care.status, care.now, care.timeZone);
 }
 
 function ConfirmStep({ pet, householdId, onDone }: { pet: PetProfile; householdId: string; onDone: () => void }) {

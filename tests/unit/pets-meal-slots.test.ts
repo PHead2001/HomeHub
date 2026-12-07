@@ -29,6 +29,7 @@ import { feedConfirmOf, planFeed, type FeedSnapshot } from '../../src/lib/pets/f
 import { feedAgainPrompt, type FeedingStateView } from '../../src/lib/pets/feed-decision';
 import type { MealSlot, PetProfile } from '../../src/lib/pets/types';
 import { auditPetMealPlan, MEAL_PLAN_AUDIT_NEEDS } from '../../src/lib/pets/meal-plan-audit';
+import { newPetData } from '../../src/lib/pets/profile-transaction';
 
 const CHI = 'America/Chicago';
 /** A Chicago wall-clock time in November 2026 (CST, UTC-6). */
@@ -443,15 +444,18 @@ describe('schedule history: past days use the plan in force that day (PE-22g, PE
     assert.equal(today.kind === 'slots' && today.slots.length, 1);
     // The strip: Nov 11 had two meals planned and one fed; it stays "1 of 2" after the edit to one meal.
     const week = feedingWeek(pet, [
+      // Tracking began before the window, so every day in it is judged (PE3-2).
+      feeding('first', nov(7, '07:00')),
       feeding('a', nov(11, '07:10')),
       feeding('b', nov(13, '07:00'), { slotId: 'breakfast' }),
       feeding('c', nov(13, '07:20'), { slotId: 'breakfast' }),
     ], nov(14, '06:00'), CHI, { complete: true });
     const byDay = Object.fromEntries(week.map((mark) => [mark.day, mark]));
     assert.equal(byDay['2026-11-11'].state, 'partial');
-    assert.equal(byDay['2026-11-11'].label, 'Wed: 1 of 2 fed');
-    assert.equal(byDay['2026-11-09'].state, 'missed');
+    assert.equal(byDay['2026-11-11'].label, 'Wed: 1 of 2 meals logged');
+    assert.equal(byDay['2026-11-09'].state, 'not-logged');
     assert.equal(byDay['2026-11-09'].planned, 3);
+    assert.equal(byDay['2026-11-09'].label, 'Mon: 3 meals expected, none logged');
     assert.equal(byDay['2026-11-13'].state, 'met');
     assert.equal(byDay['2026-11-13'].extra, 1, 'a double feed is visible (PE-25b)');
     assert.equal(byDay['2026-11-14'].state, 'today');
@@ -466,10 +470,66 @@ describe('schedule history: past days use the plan in force that day (PE-22g, PE
     assert.equal(byDay['2026-11-12'].state, 'unknown');
     assert.equal(byDay['2026-11-13'].state, 'unknown');
     assert.equal(byDay['2026-11-14'].state, 'today');
-    const sundays = feedingWeek(petWith([{ ...BREAKFAST, offDays: [0] }]), [], nov(14, '12:00'), CHI, { complete: true });
+    // A feeding before the window: the whole week is tracked.
+    const tracked = [feeding('first', nov(2, '07:00'), { slotId: 'breakfast' })];
+    const sundays = feedingWeek(petWith([{ ...BREAKFAST, offDays: [0] }]), tracked, nov(14, '12:00'), CHI, { complete: true });
     assert.equal(sundays.find((mark) => mark.day === '2026-11-08')?.state, 'off');
-    const nonDaily = feedingWeek({ foodSchedule: 'every other day' }, [], nov(14, '12:00'), CHI, { complete: true });
-    assert.ok(nonDaily.every((mark) => mark.state === 'off'));
+    assert.equal(sundays.find((mark) => mark.day === '2026-11-09')?.state, 'not-logged');
+    const nonDaily = feedingWeek({ foodSchedule: 'every other day' }, tracked, nov(14, '12:00'), CHI, { complete: true });
+    assert.ok(nonDaily.slice(0, 6).every((mark) => mark.state === 'off'));
+    assert.equal(nonDaily[6].state, 'off', 'today on a non-daily plan with nothing logged');
+  });
+
+  it('days before tracking began are not tracked, never "not logged" (PE3-2)', () => {
+    const legacy: Pet = { foodSchedule: '1.5 cups twice daily' };
+    // The whole history is one feeding this morning: the six days before it are not tracked.
+    const fresh = feedingWeek(legacy, [feeding('a', nov(14, '07:00'))], nov(14, '12:00'), CHI, { complete: true });
+    assert.deepEqual(fresh.map((mark) => mark.state), ['untracked', 'untracked', 'untracked', 'untracked', 'untracked', 'untracked', 'today']);
+    assert.equal(fresh[0].label, 'Sun: not tracked yet');
+    assert.equal(fresh[6].label, 'Sat (today): 1 of 2 meals logged so far');
+    // Nothing logged ever: no past day is judged, today is still in progress.
+    const none = feedingWeek(petWith([BREAKFAST, DINNER]), [], nov(14, '12:00'), CHI, { complete: true });
+    assert.deepEqual(none.map((mark) => mark.state), ['untracked', 'untracked', 'untracked', 'untracked', 'untracked', 'untracked', 'today']);
+    // Tracking began on Wednesday: Wed is judged, Thu and Fri had expected meals that were not logged.
+    const midweek = feedingWeek(legacy, [feeding('a', nov(11, '07:00')), feeding('b', nov(11, '18:00')), feeding('c', nov(14, '07:00'))], nov(14, '12:00'), CHI, { complete: true });
+    assert.deepEqual(midweek.map((mark) => mark.state), ['untracked', 'untracked', 'untracked', 'met', 'not-logged', 'not-logged', 'today']);
+    assert.equal(midweek[3].label, 'Wed: goal met, 2 meals logged');
+    // No label anywhere says a day was not fed.
+    for (const mark of [...fresh, ...none, ...midweek]) assert.doesNotMatch(mark.label, /not fed|none of .* fed/i);
+  });
+
+  it('a plan the pet was created with sets no goal for earlier days (PE3-2)', () => {
+    // Created with meal times on Thursday (no earlier plan recorded); a backdated feeding on Tuesday.
+    const created = petWith([BREAKFAST, DINNER], { mealPlan: { slots: [BREAKFAST, DINNER], effectiveFrom: '2026-11-12' }, feedingsPerDay: 2 });
+    const week = feedingWeek(created, [feeding('old', nov(9, '08:00')), feeding('a', nov(12, '07:00'), { slotId: 'breakfast' })], nov(14, '12:00'), CHI, { complete: true });
+    const byDay = Object.fromEntries(week.map((mark) => [mark.day, mark]));
+    assert.equal(byDay['2026-11-08'].state, 'untracked', 'before the first feeding');
+    assert.equal(byDay['2026-11-09'].state, 'fed', 'logged before the plan existed: no goal to judge against');
+    assert.equal(byDay['2026-11-09'].label, 'Mon: logged once, no daily goal');
+    assert.equal(byDay['2026-11-10'].state, 'untracked', 'nothing expected before the plan existed');
+    assert.equal(byDay['2026-11-11'].state, 'untracked');
+    assert.equal(byDay['2026-11-12'].state, 'partial');
+    assert.equal(byDay['2026-11-13'].state, 'not-logged');
+  });
+
+  it('editing the meal times of a pet created with them keeps the days before its first plan without a goal (PE3-2, Codex on #325)', () => {
+    // Added with meal times on Thursday Nov 12 (Chicago), with a feeding backdated to Monday.
+    const fields = { name: 'Biscuit', type: 'Dog', dataAiHint: 'dog', foodSchedule: '', feedingsPerDay: null, portionAmount: null, portionUnit: null, slots: [BREAKFAST, DINNER], vetName: null, vetClinic: null, vetPhone: null, weightUnit: null };
+    const data = newPetData(fields, '', { uid: 'sam', name: 'Sam', timeZone: CHI }, nov(12, '12:00'));
+    assert.deepEqual(data.mealPlanHistory, [{ until: '2026-11-12', perDay: null }], 'the new pet records that no goal applied before its first plan');
+    const created: Pet = { foodSchedule: '', feedingsPerDay: 2, mealPlan: { slots: [BREAKFAST, DINNER], effectiveFrom: '2026-11-12' }, mealPlanHistory: data.mealPlanHistory as Pet['mealPlanHistory'] };
+    const logs = [feeding('old', nov(9, '08:00')), feeding('a', nov(12, '07:00'), { slotId: 'breakfast' })];
+    const states = (pet: Pet) => Object.fromEntries(feedingWeek(pet, logs, nov(14, '12:00'), CHI, { complete: true }).map((mark) => [mark.day, mark.state]));
+    const before = states(created);
+    // The meal times change on Saturday Nov 14: the original slots go to the history after the no-goal entry.
+    const edit = confirmMealPlan(created, [BREAKFAST], '2026-11-14')!;
+    assert.deepEqual(edit.mealPlanHistory, [{ until: '2026-11-12', perDay: null }, { until: '2026-11-14', slots: [BREAKFAST, DINNER] }]);
+    const after = states({ ...created, mealPlan: edit.mealPlan, mealPlanHistory: edit.mealPlanHistory, feedingsPerDay: 1 });
+    for (const day of ['2026-11-08', '2026-11-09', '2026-11-10', '2026-11-11', '2026-11-12', '2026-11-13']) {
+      assert.equal(after[day], before[day], `${day} is judged the same after the edit`);
+    }
+    assert.deepEqual([after['2026-11-09'], after['2026-11-10'], after['2026-11-11']], ['fed', 'untracked', 'untracked']);
+    assert.equal(after['2026-11-13'], 'not-logged', 'the original plan still judges its own days');
   });
 
   it('confirming keeps the plan that applied before, and a same-day edit adds no entry', () => {

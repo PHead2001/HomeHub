@@ -276,7 +276,10 @@ test.describe('pets: living cards (H09, D17, section 3)', () => {
     });
     await openPets(page);
     const card = page.getByTestId(`pet-card-${TEST_PET}`);
-    await expect(card).toContainText('No feeding planned daily'); // PE-18b: a non-daily schedule has no daily target
+    // PE-18b: a non-daily schedule has no daily target. On the board (this 1440 px desktop) the band says so
+    // once and the lines under it do not repeat it (PE3-1); the grid and rows say "No feeding planned daily".
+    await expect(card.getByTestId('pet-status-band')).toHaveText('No daily plan');
+    await expect(card).not.toContainText('Not fed today');
     await expect(card).not.toContainText('of 2 today');
 
     await card.getByRole('button', { name: `Open actions for ${legacyName}` }).click();

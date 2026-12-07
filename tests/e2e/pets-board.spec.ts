@@ -261,6 +261,37 @@ test.describe('pets: board, rows, touch and targets (P4)', () => {
     }
   });
 
+  for (const { viewport, touch } of [{ viewport: { width: 1280, height: 800 }, touch: false }, { viewport: { width: 1263, height: 818 }, touch: true }]) {
+    test(`board at ${viewport.width}x${viewport.height}: a pet without a daily goal states its status once and its feedings as times fed (PE3-1, PE3-3)`, async ({ browser }, testInfo) => {
+      desktopOnly(testInfo);
+      const petId = EXTRA[0];
+      const pet = household.collection('pets').doc(petId);
+      // No structured count and no number in the schedule: no daily goal.
+      await pet.set({ name: 'Nemo', type: 'Fish', photoUrl: '', dataAiHint: 'fish', foodSchedule: 'a pinch of flakes' });
+      const { context, page } = await (touch ? touchContext : mouseContext)(browser, viewport);
+      try {
+        await openPets(page);
+        const card = page.getByTestId(`pet-card-${petId}`);
+        await expect(card.getByTestId('pet-status-band')).toHaveText('Not fed today');
+        await expect(card.getByTestId('pet-status-line')).toHaveText('No feedings logged yet');
+        await expect(card.getByTestId('pet-status-detail')).toContainText('No daily goal set');
+        // The state shows once on the card.
+        expect((await card.innerText()).match(/Not fed today/g)?.length).toBe(1);
+
+        const at = Timestamp.now();
+        await pet.collection('feeding-logs').doc('e2e-board-nemo').set({
+          date: at, loggedAt: at, foodType: 'Wet', amount: 1, unit: 'Other', notes: '', loggedByUid: 'e2e-kid-uid', loggedByName: 'Mia Kid',
+        });
+        await expect(card.getByTestId('pet-status-band')).toHaveText('Fed today');
+        await expect(card.getByTestId('pet-status-line')).toHaveText(/^Fed once today, (just now|1 min ago) by Mia Kid$/);
+        await expect(card.getByTestId('pet-status-detail')).toContainText('No daily goal set');
+        await expect(card).not.toContainText(/\b1 today\b/);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
   test('board with a mouse at 1263 x 818: the actions menu, Details chevron and medication chip are at least 44 x 44 (production matrix)', async ({ browser }, testInfo) => {
     desktopOnly(testInfo);
     await seedExtraPets(1);

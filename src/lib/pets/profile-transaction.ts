@@ -95,7 +95,11 @@ export function newPetData(fields: PetProfileFields, photoUrl: string, confirmer
   if (fields.weightUnit) data.weightUnit = fields.weightUnit;
   if (fields.slots && confirmer) {
     // A new pet has no earlier plan to keep; the count and portion follow the plan for older clients.
-    data.mealPlan = { slots: fields.slots, effectiveFrom: householdToday(confirmer.timeZone, now), ...confirmation(confirmer) };
+    const effectiveFrom = householdToday(confirmer.timeZone, now);
+    data.mealPlan = { slots: fields.slots, effectiveFrom, ...confirmation(confirmer) };
+    // No goal before the first plan (PE3-2): kept first through later edits, so a
+    // changed plan never judges the days before the pet had meal times.
+    data.mealPlanHistory = [{ until: effectiveFrom, perDay: null }];
     data.feedingsPerDay = fields.slots.length;
     data.portionAmount = fields.slots[0].amount;
     data.portionUnit = fields.slots[0].unit;

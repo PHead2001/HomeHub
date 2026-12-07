@@ -82,20 +82,22 @@ function slotTone(state: SlotState): string {
 const MARK_CLASSES: Record<DayMark['state'], string> = {
   met: 'border-success bg-success text-success-foreground',
   partial: 'border-warning bg-warning/10 text-foreground',
-  missed: 'border-destructive/60 bg-destructive/10 text-foreground',
+  'not-logged': 'border-warning bg-transparent text-foreground',
   off: 'border-dashed border-border bg-transparent text-muted-foreground',
   fed: 'border-primary/50 bg-primary/10 text-foreground',
   today: 'border-primary bg-background text-foreground',
+  untracked: 'border-transparent bg-muted/40 text-muted-foreground',
   unknown: 'border-dashed border-border bg-muted/40 text-muted-foreground',
 };
 
 const MARK_SYMBOL: Record<DayMark['state'], string> = {
   met: '✓',
   partial: '½',
-  missed: '✕',
+  'not-logged': '○',
   off: '–',
   fed: '•',
   today: '…',
+  untracked: '·',
   unknown: '?',
 };
 
@@ -103,7 +105,9 @@ const MARK_SYMBOL: Record<DayMark['state'], string> = {
  * Seven-day feeding strip (PE-25): one mark per household day, each judged by
  * the plan in force that day (PE-25d), from the logs the card already loaded
  * (PE-25c). A double feed carries a "+N" badge (PE-25b); an off-day is a dashed
- * dash, never a miss. Each mark has its full text for screen readers and as a
+ * dash, never a miss. A day before tracking began is a neutral dot, and a day
+ * whose expected meals were not logged is an empty circle with that sentence,
+ * never a red cross or "not fed" (PE3-2: HomeHub only knows what was logged). Each mark has its full text for screen readers and as a
  * title (no hover-only information: the list reads the same with a keyboard).
  */
 export function FeedingWeekStrip({

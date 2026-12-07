@@ -297,7 +297,8 @@ function TabletPetRow({ pet, onCare, onOpen }: { pet: PetState; onCare: (pet: Pe
         <span className="min-w-0">
           <span className="block text-lg font-medium">{pet.name}</span>
           <span className={cn('block text-sm', pet.fed === false ? 'font-semibold text-destructive' : pet.fed ? 'text-primary' : 'text-muted-foreground')}>
-            {[pet.mealLine ?? pet.countLabel, pet.headline].filter(Boolean).join(' · ')}
+            {/* Without a daily goal one fact line carries the count and who fed, so "Fed" never reads twice (PE3-3). */}
+            {pet.factLine ?? [pet.mealLine ?? pet.countLabel, pet.headline].filter(Boolean).join(' · ')}
           </span>
           {action.allowed && <TabletMedicationChips petId={pet.id} onGive={(courseId) => onOpen(pet, courseId)} />}
         </span>

@@ -97,12 +97,16 @@ function PetIcon({ type, ...props }: { type: string } & LucideProps) {
 
 /**
  * "1 of 2 meals today. Fed 2 h ago by Sam", "waiting by the bowl, Dinner due
- * 6:00 pm. …" only when a confirmed meal slot is due (D-P3), or the Pets
- * module's unavailable line.
+ * 6:00 pm. …" only when a confirmed meal slot is due (D-P3), the one fact line
+ * of a pet without a daily goal ("Fed once today, just now by Sam", PE3-3), or
+ * the Pets module's unavailable line.
  */
-const petStatus = (pet: PetState) => (pet.fed === null
-  ? pet.headline
-  : `${pet.needsMeal ? `waiting by the bowl, ${pet.mealLine ?? pet.countLabel}` : pet.countLabel}. ${pet.headline}${pet.feedingHint ? ` (${pet.feedingHint})` : ''}`);
+const petStatus = (pet: PetState) => {
+  if (pet.fed === null) return pet.headline;
+  const hint = pet.feedingHint ? ` (${pet.feedingHint})` : '';
+  if (pet.needsMeal) return `waiting by the bowl, ${pet.mealLine ?? pet.countLabel}. ${pet.headline}${hint}`;
+  return pet.factLine ? `${pet.factLine}${hint}` : `${pet.countLabel}. ${pet.headline}${hint}`;
+};
 
 /* ------------------------------------------------------------------------- */
 /* SVG layers (decorative)                                                    */

@@ -419,3 +419,22 @@ test('Codex #190: history merges both date shapes; Log weight tapped twice saves
   expect((await pet('tab-care').collection('weights').get()).size).toBe(2);
   await closeDialogs(page);
 });
+
+test('a pet without a daily goal reads "Fed once today", with who fed, on one line (PE3-3)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  // No structured count and no number in the schedule: no daily goal.
+  await seedPet('tab-nogoal', { foodSchedule: 'a pinch of flakes', feedingsPerDay: null });
+  try {
+    await openPets(page);
+    const row = page.getByTestId('tablet-pet-tab-nogoal');
+    await expect(row).toContainText('No feedings logged yet');
+    const at = Timestamp.now();
+    await feedings('tab-nogoal').doc('e2e-nogoal').set({ date: at, loggedAt: at, foodType: 'Wet', amount: 1, unit: 'Other', notes: '', loggedByUid: KID.uid, loggedByName: 'Mia Kid' });
+    await expect(row).toContainText(/Fed once today, (just now|1 min ago) by Mia Kid/);
+    await expect(row).not.toContainText(/\b1 today\b/);
+    await expect(row).not.toContainText('· Fed');
+  } finally {
+    await householdRef.firestore.recursiveDelete(pet('tab-nogoal')).catch(() => undefined);
+  }
+});

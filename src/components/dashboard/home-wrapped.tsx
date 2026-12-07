@@ -58,7 +58,7 @@ function buildCards(summary: WrappedSummary, householdName: string, unavailable:
     });
   }
   if (summary.feedings !== null) {
-    cards.push({ eyebrow: `Pet meals logged in ${summary.year}`, headline: String(summary.feedings), detail: summary.feedings > 0 ? 'Nobody went hungry on your watch.' : 'Log feedings to see them here next time.' });
+    cards.push({ eyebrow: `Pet meals logged in ${summary.year}`, headline: String(summary.feedings), detail: summary.feedings > 0 ? 'Every meal your household logged for its pets.' : 'Log feedings to see them here next time.' });
   }
   if (summary.maintenanceSpend !== null) {
     cards.push({
