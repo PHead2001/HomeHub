@@ -19,7 +19,8 @@ import { escapeRegExp } from '../regexp';
 import { foldAccents, namedPets, petsOfKind, type QuickAddList, type QuickAddMember, type QuickAddPet } from './quick-add';
 import { computeChoreFacts, recurringTemplateIdsFrom, SECTION_LIMITS, type ChoreEntry, type DashboardViewer, type RawDoc } from './facts';
 import { cadencesByTemplate } from '../chores/series';
-import { householdDayZone, householdToday } from '../household-day';
+import { householdDayStart, householdDayZone, householdToday } from '../household-day';
+import { addDaysToKey } from '../chores/dates';
 
 export type QuestionTopic = 'chores' | 'feeding' | 'shopping' | 'other';
 export type QuestionDay = 'today' | 'tomorrow' | 'overdue';
@@ -186,18 +187,35 @@ export type ChoreSource = { chores: RawDoc[]; rooms: RawDoc[]; templates: RawDoc
  * The open chores that are overdue or due on the day asked about, exactly as the
  * dashboard lists them (`computeChoreFacts`: the household's day, repeating chores
  * folded into one series, hidden daily chores as there). "Tomorrow" is the same facts
- * a day later, of which only the ones due that day are used.
+ * on the household's next calendar day (its date key plus one, read at that day's
+ * midday, so a daylight-saving change can neither repeat today nor skip tomorrow), of
+ * which only the ones due that day are used.
  */
 export function choreWork(source: ChoreSource, viewer: DashboardViewer, now: Date, timeZone: string | null | undefined, day: QuestionDay): ChoreEntry[] {
-  const at = day === 'tomorrow' ? new Date(now.getTime() + 86_400_000) : now;
   const zone = householdDayZone(timeZone);
+  const at = day === 'tomorrow' ? nextHouseholdDay(zone, now) : now;
   const today = householdToday(zone, at);
   const facts = computeChoreFacts(source.chores, source.rooms, viewer, at, recurringTemplateIdsFrom(source.templates, today), zone, source.members, SECTION_LIMITS, cadencesByTemplate(source.templates, today));
   return facts.todayWork ?? [];
 }
 
-/** A shopping question's answer for one list: "4 items on Weekly Groceries", the names as detail. */
-export function shoppingAnswer(listName: string, items: readonly string[]): ReadingAnswer {
+/**
+ * An instant inside the household's next calendar day: tomorrow's date key, at its
+ * local midday (12 hours after its midnight, which a one-hour clock change cannot move
+ * out of the day).
+ */
+export function nextHouseholdDay(timeZone: string | null | undefined, now: Date): Date {
+  const zone = householdDayZone(timeZone);
+  const tomorrow = addDaysToKey(householdToday(zone, now), 1);
+  return new Date(householdDayStart(zone, tomorrow).getTime() + 12 * 3_600_000);
+}
+
+/**
+ * A shopping question's answer for one list: "4 items on Weekly Groceries", the names as
+ * detail. When the list's items could not be read it says so instead of "Nothing needed".
+ */
+export function shoppingAnswer(listName: string, items: readonly string[], unreadable = false): ReadingAnswer {
+  if (unreadable) return { title: `Couldn't read ${listName}`, detail: 'Open the list to see what is needed' };
   if (items.length === 0) return { title: `Nothing needed on ${listName}` };
   return { title: `${count(items.length, 'item', 'items')} on ${listName}`, detail: listNames(items, 6) };
 }

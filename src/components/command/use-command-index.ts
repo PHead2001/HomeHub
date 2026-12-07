@@ -52,6 +52,12 @@ export type CommandIndex = {
    */
   choreSource: ChoreSource | null;
   /**
+   * Lists whose needed items could not be read (the read failed, or the offline cache
+   * came back empty and cannot prove there are none). Their items are unknown, never
+   * "nothing needed", so a shopping question about one says so (QA3-1).
+   */
+  unreadItemLists: string[];
+  /**
    * Sections the member may view whose read failed. Kept apart from "loaded and
    * empty", so a preview never treats "no vehicles" as "none could be read".
    */
@@ -61,7 +67,7 @@ export type CommandIndex = {
   retry: () => void;
 };
 
-const EMPTY: Omit<CommandIndex, 'retry'> = { entries: [], members: [], pets: [], lists: [], rooms: [], vehicles: [], assets: [], choreSource: null, failed: [], loading: false };
+const EMPTY: Omit<CommandIndex, 'retry'> = { entries: [], members: [], pets: [], lists: [], rooms: [], vehicles: [], assets: [], choreSource: null, unreadItemLists: [], failed: [], loading: false };
 const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 const str = (value: unknown, fallback = '') => (typeof value === 'string' && value.trim() ? value.trim() : fallback);
 const rows = (snapshot: QuerySnapshot<DocumentData>) => snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Record<string, unknown> & { id: string }));
@@ -126,12 +132,14 @@ export function useCommandIndex(open: boolean): CommandIndex {
       const results: Record<IndexSection, QuerySnapshot<DocumentData> | null> = { members, lists, pets, rooms, vehicles, assets };
       const failed = INDEX_SECTIONS.filter((section) => requested[section] && sectionUnreadable(results[section]));
       const listRows = lists ? rows(lists) : [];
-      const items = permissions['shopping.view']
-        ? (await Promise.all(listRows.map(async (list) => {
+      const itemReads = permissions['shopping.view']
+        ? await Promise.all(listRows.map(async (list) => {
             const snapshot = await safe(getDocsOfflineAware(query(base('shopping-lists', list.id, 'items'), where('status', '==', 'needed'))));
-            return snapshot ? rows(snapshot).map((item) => ({ item, list })) : [];
-          }))).flat()
+            return { list, unreadable: sectionUnreadable(snapshot), items: snapshot ? rows(snapshot).map((item) => ({ item, list })) : [] };
+          }))
         : [];
+      const items = itemReads.flatMap((read) => read.items);
+      const unreadItemLists = itemReads.filter((read) => read.unreadable).map((read) => read.list.id);
       if (cancelled) return;
 
       const roomRows = rooms ? rows(rooms) : [];
@@ -213,12 +221,13 @@ export function useCommandIndex(open: boolean): CommandIndex {
         choreSource: chores && rooms && templates && members
           ? { chores: rows(chores), rooms: roomRows, templates: rows(templates), members: rows(members) }
           : null,
+        unreadItemLists,
         failed,
         loading: false,
       };
-      // Pantry is search only and templates only answer questions, but a failed read of
-      // either still keeps the index out of the cache.
-      if (failed.length === 0 && (!permissions['shopping.view'] || pantry) && (!permissions['chores.view'] || templates) && cacheKey) cache = { key: cacheKey, at: Date.now(), value };
+      // Pantry is search only and templates and list items only answer questions, but a
+      // failed read of any of them still keeps the index out of the cache.
+      if (failed.length === 0 && unreadItemLists.length === 0 && (!permissions['shopping.view'] || pantry) && (!permissions['chores.view'] || templates) && cacheKey) cache = { key: cacheKey, at: Date.now(), value };
       setIndex(value);
       setLoaded(true);
     })().catch(() => {

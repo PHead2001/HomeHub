@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { choreAnswer, contentWords, readCommand, shoppingAnswer, type ReadingContext } from '../../src/lib/dashboard/command-reading';
+import { choreAnswer, choreWork, contentWords, nextHouseholdDay, readCommand, shoppingAnswer, type ReadingContext } from '../../src/lib/dashboard/command-reading';
+import { householdToday } from '../../src/lib/household-day';
 import { parseQuickAdd, parseQuickAddClauses, petsOfKind, type QuickAddContext } from '../../src/lib/dashboard/quick-add';
 import type { ChoreEntry } from '../../src/lib/dashboard/facts';
 
@@ -176,5 +177,38 @@ describe('choreAnswer and shoppingAnswer (QA3-1)', () => {
   it('lists a shopping list', () => {
     assert.deepEqual(shoppingAnswer('Weekly Groceries', ['Milk', 'Eggs']), { title: '2 items on Weekly Groceries', detail: 'Milk, Eggs' });
     assert.deepEqual(shoppingAnswer('Costco Run', []), { title: 'Nothing needed on Costco Run' });
+    // A list whose items could not be read is unknown, never "nothing needed".
+    assert.deepEqual(shoppingAnswer('Costco Run', [], true), { title: "Couldn't read Costco Run", detail: 'Open the list to see what is needed' });
+  });
+});
+
+describe('"tomorrow" is the household\'s next calendar day (QA3-1)', () => {
+  const zone = 'America/New_York';
+  it('steps by a date key across daylight-saving changes, never by 24 hours', () => {
+    // 00:30 on the day clocks fall back (Nov 1, 2026): 24 hours later is still Nov 1.
+    const fallBack = new Date('2026-11-01T04:30:00Z');
+    assert.equal(householdToday(zone, fallBack), '2026-11-01');
+    assert.equal(householdToday(zone, nextHouseholdDay(zone, fallBack)), '2026-11-02');
+    // 23:30 the evening before clocks spring forward (Mar 7, 2026): 24 hours later is Mar 9.
+    const springForward = new Date('2026-03-08T04:30:00Z');
+    assert.equal(householdToday(zone, springForward), '2026-03-07');
+    assert.equal(householdToday(zone, nextHouseholdDay(zone, springForward)), '2026-03-08');
+    // An ordinary day and a year end.
+    assert.equal(householdToday(zone, nextHouseholdDay(zone, new Date('2026-12-31T23:00:00Z'))), '2027-01-01');
+  });
+
+  it('answers tomorrow with the chores due on that date, not today\'s', () => {
+    const source = {
+      chores: [
+        { id: 'today', task: 'Water plants', dueDate: '2026-11-01', originalDueDate: '2026-11-01', isCompleted: false },
+        { id: 'tomorrow', task: 'Take bins out', dueDate: '2026-11-02', originalDueDate: '2026-11-02', isCompleted: false },
+      ],
+      rooms: [], templates: [], members: [],
+    };
+    const viewer = { uid: 'owner', email: 'alex@example.test' };
+    const at = new Date('2026-11-01T04:30:00Z');
+    const due = (day: 'today' | 'tomorrow') => choreWork(source, viewer, at, zone, day).filter((entry) => entry.due === 'today').map((entry) => entry.task);
+    assert.deepEqual(due('today'), ['Water plants']);
+    assert.deepEqual(due('tomorrow'), ['Take bins out']);
   });
 });

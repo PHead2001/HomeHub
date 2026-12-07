@@ -460,7 +460,7 @@ export function CommandPalette({
         const lists = reading.list ? [reading.list] : index.lists.slice(0, 3);
         for (const list of lists) {
           const items = index.entries.filter((entry) => entry.group === 'Shopping' && entry.hitId && entry.href === shoppingListHref(list.id)).map((entry) => entry.label);
-          const reply = shoppingAnswer(list.name, items);
+          const reply = shoppingAnswer(list.name, items, index.unreadItemLists.includes(list.id));
           answer(`list-${list.id}`, reply.title, reply.detail, shoppingListHref(list.id), ShoppingCart);
         }
       }
@@ -601,7 +601,7 @@ export function CommandPalette({
     }] : [];
     // Group, then rank: each group's options stay together (QA-5).
     return groupContiguous([...answers, ...quick, ...records, ...pageOptions, ...trailing, ...ai]);
-  }, [text, reading, sheet, permissions, index.entries, index.loading, index.choreSource, index.lists, intent, self, navigate, offerAi, readWithAi, invalidateAi, bareOffer, quickContext, picks, recentItems, clauses, assignable, currentUser, household?.timeZone, fedLines]);
+  }, [text, reading, sheet, permissions, index.entries, index.loading, index.choreSource, index.lists, index.unreadItemLists, intent, self, navigate, offerAi, readWithAi, invalidateAi, bareOffer, quickContext, picks, recentItems, clauses, assignable, currentUser, household?.timeZone, fedLines]);
 
   const active = Math.min(activeChoice, Math.max(0, options.length - 1));
 
