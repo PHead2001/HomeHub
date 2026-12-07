@@ -385,6 +385,42 @@ export function createStopSignal() {
   };
 }
 
+export type StopSignal = ReturnType<typeof createStopSignal>;
+
+export const SCANNER_SEND_TIMEOUT = 'scanner-send-timeout';
+
+/**
+ * One send in two steps under the stop signal and one time limit: `prepare` (this device's
+ * own writes, the sign-in token) and then `invoke` (the server action). A stop (sign-out, a
+ * household forgotten) or the limit ends whichever step is running at once, so the queue
+ * lock is never held past them, and `invoke` is never started once the send was stopped or
+ * ran out of time: a forgotten scan never reaches the server, however late its token comes.
+ */
+export async function stoppableSend<P, R>(
+  signal: StopSignal,
+  since: number,
+  timeoutMs: number,
+  prepare: () => Promise<P>,
+  invoke: (prepared: P) => Promise<R>,
+): Promise<R> {
+  if (signal.stoppedSince(since)) throw new Error(SCANNER_STOPPED);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let expired = false;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { expired = true; reject(new Error(SCANNER_SEND_TIMEOUT)); }, timeoutMs);
+  });
+  deadline.catch(() => undefined);
+  try {
+    const prepared = await signal.race(Promise.race([prepare(), deadline]), since);
+    // Checked again right before the call: nothing is sent after a stop or the limit.
+    if (signal.stoppedSince(since)) throw new Error(SCANNER_STOPPED);
+    if (expired) throw new Error(SCANNER_SEND_TIMEOUT);
+    return await signal.race(Promise.race([invoke(prepared), deadline]), since);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export type ChangeChannel = {
   postMessage(message: unknown): void;
   addEventListener(type: 'message', listener: () => void): void;

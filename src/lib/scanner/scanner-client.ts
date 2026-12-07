@@ -29,6 +29,7 @@ import {
   removeIfNeverSent,
   scannerDropNotice,
   settlesWithin,
+  stoppableSend,
   syncScannerQueue,
   type QueuedScannerIntent,
   type ScannerCapability,
@@ -89,30 +90,23 @@ const send = async (entry: QueuedScannerIntent, options: { queued: boolean }, si
   // reach the server before an addition to it, or the server answers `gone` and the scan
   // would be lost: wait for this device's own Firestore writes first. Not settled in time,
   // the addition is not sent now (no answer: it stays queued and is retried later).
-  if (entry.capability === 'shopping.add') {
-    const settled = await scannerSends.race(settlesWithin(waitForPendingWrites(db), OWN_WRITES_WAIT_MS), since);
-    if (!settled) throw new Error('scanner-own-writes-pending');
-  }
-  const idToken = await user.getIdToken();
-  const request = {
+  // Everything, the token included, runs under the stop signal and one limit: a call that
+  // never settles (a dropped connection the browser does not report, a token refresh that
+  // hangs) never holds the queue's lock past it (a send without an answer, resent later),
+  // and the action is never called once a sign-out or a forgotten household stopped it.
+  return stoppableSend(scannerSends, since, SEND_TIMEOUT_MS, async () => {
+    if (entry.capability === 'shopping.add' && !(await settlesWithin(waitForPendingWrites(db), OWN_WRITES_WAIT_MS))) {
+      throw new Error('scanner-own-writes-pending');
+    }
+    return user.getIdToken();
+  }, (idToken) => ACTIONS[entry.capability]({
     ...entry.intent,
     idToken,
     householdId: entry.householdId,
     uid: entry.uid,
     opId: entry.serverOpId,
     ...(options.queued ? { queued: { createdAt: entry.createdAt } } : {}),
-  };
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    // A call that never settles (a dropped connection the browser does not report) must
-    // not hold the queue's lock: past the limit it is a send without an answer, resent later.
-    return await scannerSends.race(Promise.race([
-      ACTIONS[entry.capability](request as never),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('scanner-send-timeout')), SEND_TIMEOUT_MS); }),
-    ]), since);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
+  } as never));
 };
 
 const OWN_WRITES_WAIT_MS = 8_000;

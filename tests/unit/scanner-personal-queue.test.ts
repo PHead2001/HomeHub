@@ -13,7 +13,9 @@ import {
   neverSent,
   removeIfNeverSent,
   retryDelay,
+  SCANNER_SEND_TIMEOUT,
   SCANNER_STOPPED,
+  stoppableSend,
   createChangeHub,
   createStopSignal,
   scannerDropNotice,
@@ -492,5 +494,75 @@ describe('scanner queue: review fixes (EH-23)', () => {
     const off = 'https://images.openfoodfacts.org/images/products/500/0000/000001/front.jpg';
     assert.equal(scannerAddIntent({ householdId: 'h1', listId: 'groceries', entries, imageUrl: off }).imageUrl, off);
     assert.equal('imageUrl' in scannerAddIntent({ householdId: 'h1', listId: 'groceries', entries, imageUrl: null }), false);
+  });
+});
+
+describe('scanner sends: the token step is stoppable too (EH-23)', () => {
+  const later = <T,>() => {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => { resolve = done; });
+    return { promise, resolve };
+  };
+
+  test('a sign-out while the sign-in token is still coming ends the send at once, and the action is never called, even when the token arrives', async () => {
+    const signal = createStopSignal();
+    const token = later<string>();
+    let invoked = 0;
+    const since = signal.generation();
+    const sending = stoppableSend(signal, since, 20_000, () => token.promise, async () => { invoked += 1; return 'sent'; });
+    signal.stop();
+    await assert.rejects(sending, new RegExp(SCANNER_STOPPED));
+    token.resolve('a-still-valid-token');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(invoked, 0);
+  });
+
+  test('a token that never comes is a send without an answer at the limit; the action is never called', async () => {
+    const signal = createStopSignal();
+    let invoked = 0;
+    await assert.rejects(
+      stoppableSend(signal, signal.generation(), 10, () => new Promise<string>(() => undefined), async () => { invoked += 1; return 'sent'; }),
+      new RegExp(SCANNER_SEND_TIMEOUT),
+    );
+    assert.equal(invoked, 0);
+  });
+
+  test('a send started after a stop prepares nothing; one not stopped calls the action once with the token', async () => {
+    const signal = createStopSignal();
+    const before = signal.generation();
+    signal.stop();
+    let prepared = 0;
+    await assert.rejects(stoppableSend(signal, before, 1000, async () => { prepared += 1; return 't'; }, async () => 'sent'), new RegExp(SCANNER_STOPPED));
+    assert.equal(prepared, 0);
+    const tokens: string[] = [];
+    assert.equal(await stoppableSend(signal, signal.generation(), 1000, async () => 't2', async (token) => { tokens.push(token); return 'sent'; }), 'sent');
+    assert.deepEqual(tokens, ['t2']);
+  });
+
+  test('sign-out during a pending token refresh: the queue is free at once, the purge removes the scan and nothing reaches the server', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    const signal = createStopSignal();
+    const token = later<string>();
+    await enqueueIntent(store, add(1), lock);
+    const reached: string[] = [];
+    const since = signal.generation();
+    const sync = syncScannerQueue({
+      store,
+      send: (entry) => stoppableSend(signal, since, 20_000, () => token.promise, async () => { reached.push(entry.serverOpId); return { ok: true, data: { status: 'added' } } as SendResult; }),
+      session: SAM,
+      now: () => T0.getTime() + 1000,
+      lock,
+      stopped: () => signal.stoppedSince(since),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    signal.stop();
+    const started = Date.now();
+    assert.equal(await forgetIntents(store, null, lock), 1);
+    assert.ok(Date.now() - started < 1000, 'the purge did not wait for the token');
+    await sync;
+    token.resolve('a-still-valid-token');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual(reached, [], 'the forgotten scan never reached the server');
+    assert.equal((await store.all()).length, 0);
   });
 });
