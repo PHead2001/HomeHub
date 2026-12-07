@@ -33,9 +33,11 @@ export type BarcodeLookupOutput = {
   /** BL-22: Open Food Facts allergens (English tag words) and Nutri-Score, when it knows them. */
   allergens?: string[];
   nutriScore?: NutriScore;
-  /** SH3-22: Open Food Facts brands (as listed, comma separated) and category tags, when it knows them. */
+  /** SH3-22: Open Food Facts brands (as listed, comma separated), category tags and generic name, when it knows them. */
   brands?: string;
   categories?: string[];
+  /** Open Food Facts' generic name ("Cola"), when it knows one. */
+  genericName?: string;
 };
 
 export type OpenFoodFactsProduct = {
@@ -48,6 +50,7 @@ export type OpenFoodFactsProduct = {
   nutriscore_grade?: unknown;
   brands?: unknown;
   categories_tags?: unknown;
+  generic_name?: unknown;
 };
 
 /** One Open Food Facts request: the product, "not found", or why it could not answer. */
@@ -185,6 +188,7 @@ export async function lookupBarcodeForHousehold(householdId: string, raw: string
   });
   const brands = typeof productData.brands === 'string' ? productData.brands.trim().slice(0, 160) : '';
   const categories = categoryTags(productData.categories_tags);
+  const genericName = typeof productData.generic_name === 'string' ? productData.generic_name.trim().slice(0, 160) : '';
   return {
     productName,
     libraryItem: null,
@@ -195,5 +199,6 @@ export async function lookupBarcodeForHousehold(householdId: string, raw: string
     ...nutritionOf({ allergens: parseAllergens(productData.allergens_tags), nutriScore: parseNutriScore(productData.nutriscore_grade) }),
     ...(brands ? { brands } : {}),
     ...(categories.length > 0 ? { categories } : {}),
+    ...(genericName ? { genericName } : {}),
   };
 }

@@ -106,13 +106,38 @@ describe('purchased quantity is never the package size', () => {
 describe('display name', () => {
   test('brand and size stripped; variants kept', () => {
     assert.equal(displayName('Horizon Organic Whole Milk, 1 gal', 'Horizon Organic, Danone', '1 gal'), 'Whole Milk');
-    assert.equal(displayName('Coca-Cola Zero Sugar 6 x 330 ml', 'Coca-Cola', '6 x 330 ml'), 'Zero Sugar');
     assert.equal(displayName('Fairlife 2% Reduced Fat Milk 52 fl oz', 'Fairlife', '52 fl oz'), '2% Reduced Fat Milk');
     assert.equal(displayName('Barilla Spaghetti n.5 (500g)', 'Barilla', '500 g'), 'Spaghetti n.5');
     assert.equal(displayName('Whole Milk by Horizon', 'Horizon', ''), 'Whole Milk');
     assert.equal(displayName('Lacroix Sparkling Water 12-pack', 'LaCroix', ''), 'Sparkling Water');
     assert.equal(displayName("Annie's Mac & Cheese", "Annie's", ''), 'Mac & Cheese');
   });
+  test('the brand stays when what is left would not say what the product is (only variant or claim words)', () => {
+    const colaTags = ['en:beverages', 'en:sodas', 'en:colas'];
+    assert.equal(displayName('Coca-Cola Zero Sugar 6 x 330 ml', 'Coca-Cola', '6 x 330 ml'), 'Coca-Cola Zero Sugar');
+    assert.equal(displayName('Coca-Cola Zero Sugar', 'Coca-Cola', '', { categories: colaTags, genericName: 'Cola' }), 'Coca-Cola Zero Sugar');
+    assert.equal(displayName('Coca-Cola Original', 'COCA-COLA SERVICES SA/NV, Coca-Cola', '330 ml', { categories: colaTags }), 'Coca-Cola Original');
+    assert.equal(displayName('Pepsi Max', 'Pepsi', '', { categories: colaTags }), 'Pepsi Max');
+    assert.equal(displayName('Oreo Original', 'Oreo', ''), 'Oreo Original');
+    assert.equal(displayName('Ben & Jerry\'s Cherry Garcia', 'Ben & Jerry\'s', ''), 'Ben & Jerry\'s Cherry Garcia');
+    assert.equal(displayName('Activia Light Strawberry', 'Activia', ''), 'Activia Light Strawberry');
+  });
+
+  test('the brand goes when what is left names the product (a category word, the generic name, or a common product noun)', () => {
+    assert.equal(displayName('Coca-Cola Zero Sugar Cola', 'Coca-Cola', '', { categories: ['en:colas'] }), 'Zero Sugar Cola');
+    assert.equal(displayName('Heinz Tomato Ketchup', 'Heinz', ''), 'Tomato Ketchup');
+    // A word only Open Food Facts' categories know.
+    assert.equal(displayName('Kikkoman Tamari', 'Kikkoman', '', { categories: ['en:condiments', 'en:tamari-sauces'] }), 'Tamari');
+    assert.equal(displayName('Kikkoman Tamari', 'Kikkoman', ''), 'Kikkoman Tamari');
+    // Or its generic name.
+    assert.equal(displayName('Yakult Original Light', 'Yakult', '', { genericName: 'Fermented milk drink' }), 'Yakult Original Light');
+    assert.equal(displayName('Yakult Probiotic Drink', 'Yakult', '', { genericName: 'Fermented milk drink' }), 'Probiotic Drink');
+    // Broad tags ("plant-based foods") never count.
+    assert.equal(displayName('Alpro Original', 'Alpro', '', { categories: ['en:plant-based-foods-and-beverages', 'en:plant-based-foods'] }), 'Alpro Original');
+    // Non-English tags are ignored.
+    assert.equal(displayName('Lu Petit Écolier', 'Lu', '', { categories: ['fr:petit-ecolier'] }), 'Lu Petit Écolier');
+  });
+
   test('a name that is only its brand (or only a size) is kept', () => {
     assert.equal(displayName('Nutella', 'Nutella, Ferrero', '750 g'), 'Nutella');
     assert.equal(displayName('Nutella 750 g', 'Nutella', '750 g'), 'Nutella');
@@ -159,6 +184,7 @@ describe('aisle and shelf from Open Food Facts categories', () => {
     assert.deepEqual(parsePackageText('18.5 oz.'), { count: 1, size: size(18.5, 'oz'), containerUnit: null });
     assert.equal(displayName('Nutella', 'Ferrero, Nutella', '400 g e'), 'Nutella');
     assert.equal(displayName('Ristorante Pizza Mozzarella', 'Dr. Oetker', '335 g'), 'Ristorante Pizza Mozzarella');
+    assert.equal(displayName('Coca-Cola Original', 'COCA-COLA SERVICES SA/NV', '330 ml', { categories: cola }), 'Coca-Cola Original');
   });
 
   test('no or unknown categories: no aisle', () => {
@@ -217,6 +243,18 @@ describe('the card', () => {
     assert.equal(card.photo, 'https://images.openfoodfacts.org/milk.jpg');
     assert.deepEqual(card.allergens, ['milk']);
     assert.deepEqual(card.package, { count: 1, size: size(128, 'fl oz'), containerUnit: null });
+  });
+
+  test('the card keeps a cola recognisable: brand kept in the name and as its own field', () => {
+    const card = buildProductCard({
+      barcode: '5449000214911',
+      openFoodFacts: { productName: 'Coca-Cola Zero Sugar', brands: 'Coca-Cola', genericName: 'Cola', rawQuantity: '6 x 330 ml', categories: ['en:beverages', 'en:sodas', 'en:colas'] },
+      householdAisles: aisles,
+    });
+    assert.equal(card.name, 'Coca-Cola Zero Sugar');
+    assert.equal(card.brand, 'Coca-Cola');
+    assert.equal(card.aisle, 'Drinks');
+    assert.deepEqual(card.package, { count: 6, size: size(330, 'ml'), containerUnit: null });
   });
 
   test('a library product alone: its name as saved; the rest unknown, nothing invented', () => {

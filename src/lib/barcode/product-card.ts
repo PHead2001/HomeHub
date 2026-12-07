@@ -7,9 +7,9 @@
  * Rules (OD-3):
  * - The household's library product wins over Open Food Facts, field by field: a name (or any
  *   other field) the household saved or corrected is never replaced by a later lookup.
- * - The display name drops the brand and the package size ("Horizon Organic Whole Milk, 1 gal"
- *   shows "Whole Milk"); the brand is kept as its own field and the name as the source gave it
- *   (`fullName`), so variants ("Whole", "Zero Sugar", "2%") are never lost.
+ * - The display name drops the package size, and the brand only when what is left still says what
+ *   the product is ("Horizon Organic Whole Milk, 1 gal" shows "Whole Milk"; "Coca-Cola Zero Sugar"
+ *   stays whole). The brand is also its own field and the name as the source gave it is `fullName`.
  * - The package (what one purchase holds) is kept apart from how many are bought: "1 gal" is one
  *   container of 128 fl oz; "6 x 330 ml" is one purchase of 6 containers of 330 ml; two of
  *   those are 12 containers (`pantryAmount`). A size is never read from a multipack's total.
@@ -88,6 +88,8 @@ export type CardLibraryProduct = {
 /** An Open Food Facts answer, as the lookup returns it (`LookupBarcodeOutput` fields). */
 export type CardOpenFoodFacts = {
   productName?: unknown;
+  /** Open Food Facts' generic name ("Cola", "Whole milk"), a hint for the display name. */
+  genericName?: unknown;
   brands?: unknown;
   rawQuantity?: unknown;
   /** The lookup's parsed size, used only when there is no package text at all. */
@@ -268,12 +270,69 @@ export function primaryBrand(brands: unknown): string | null {
   return first ? first.slice(0, 80) : null;
 }
 
+/** Hints that say what a product is: Open Food Facts' category tags and generic name. */
+export type NameHints = { categories?: unknown; genericName?: unknown };
+
+const singularWord = (word: string) => {
+  if (word.length <= 3) return word;
+  if (word.endsWith('ies')) return `${word.slice(0, -3)}y`;
+  if (word.endsWith('oes')) return word.slice(0, -2);
+  if (/(ch|sh|ss|x)es$/.test(word)) return word.slice(0, -2);
+  if (word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1);
+  return word;
+};
+const wordsOf = (value: string): string[] =>
+  value.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean).map(singularWord);
+
 /**
- * The display name: the product name without its brand (at the start or the end) and without a
- * package size ("1 gal", "6 x 330 ml", "12-pack"). A name that would be left without a letter
- * keeps its brand (a product called only by its brand), and failing that is kept as given.
+ * Words that never say what a product is on their own: variants, claims and flavour notes
+ * ("Zero Sugar", "Original", "Light", "Organic"). A name left with only these keeps its brand.
  */
-export function displayName(name: unknown, brands?: unknown, packageText?: unknown): string {
+const DESCRIPTORS = new Set([
+  'zero', 'sugar', 'free', 'no', 'diet', 'light', 'lite', 'original', 'classic', 'regular', 'organic', 'natural',
+  'whole', 'reduced', 'low', 'fat', 'skim', 'semi', 'full', 'extra', 'max', 'plus', 'mini', 'big', 'family', 'size',
+  'fresh', 'plain', 'unsweetened', 'sweetened', 'salted', 'unsalted', 'new', 'edition', 'flavour', 'flavor', 'flavored',
+  'flavoured', 'taste', 'style', 'cherry', 'vanilla', 'lemon', 'lime', 'orange', 'strawberry', 'chocolate', 'caffeine',
+  'decaf', 'premium', 'gold', 'red', 'blue', 'green', 'black', 'white', 'the', 'and', 'with', 'of', 'a', 'n',
+]);
+
+/** Category-tag words that are too broad to name a product ("en:plant-based-foods-and-beverages"). */
+const BROAD_TAG_WORDS = new Set(['food', 'product', 'based', 'and', 'plant', 'preparation', 'meal', 'non', 'other', 'their', 'of', 'en']);
+
+/** Common product nouns, used with the hints (a name with none of these and no hint keeps its brand). */
+const PRODUCT_NOUNS = new Set([
+  'milk', 'cheese', 'yogurt', 'yoghurt', 'butter', 'cream', 'egg', 'kefir', 'juice', 'water', 'soda', 'cola', 'tea', 'coffee',
+  'beer', 'wine', 'lemonade', 'drink', 'bread', 'bagel', 'tortilla', 'bun', 'roll', 'cereal', 'oat', 'oatmeal', 'granola',
+  'pasta', 'spaghetti', 'penne', 'noodle', 'rice', 'flour', 'oil', 'vinegar', 'sauce', 'ketchup', 'mustard', 'mayonnaise',
+  'mayo', 'soup', 'broth', 'stock', 'bean', 'lentil', 'tuna', 'salmon', 'chicken', 'beef', 'pork', 'bacon', 'ham', 'sausage',
+  'turkey', 'pizza', 'chip', 'crisp', 'cracker', 'cookie', 'biscuit', 'bar', 'candy', 'popcorn', 'pretzel', 'nut', 'peanut',
+  'almond', 'spread', 'jam', 'honey', 'syrup', 'ice', 'dessert', 'pudding', 'cake', 'muffin', 'waffle', 'pancake', 'mix',
+  'snack', 'seasoning', 'spice', 'salt', 'pepper', 'dressing', 'salsa', 'hummus', 'tofu', 'fruit', 'vegetable', 'apple',
+  'banana', 'tomato', 'potato', 'peach', 'pear', 'corn', 'pea', 'soap', 'detergent', 'shampoo', 'toothpaste', 'tissue',
+  'towel', 'paper', 'mac', 'macaroni', 'lasagna', 'burrito', 'dumpling', 'sandwich', 'wrap', 'creamer',
+]);
+
+/** Whether the words left after stripping the brand still say what the product is. */
+const identifiesProduct = (remainder: string, hints: NameHints): boolean => {
+  const known = new Set(PRODUCT_NOUNS);
+  const tags = Array.isArray(hints.categories) ? hints.categories : [];
+  for (const tag of tags) {
+    if (typeof tag !== 'string' || !/^en:/i.test(tag.trim())) continue;
+    for (const word of wordsOf(tag.trim().slice(3).replace(/-/g, ' '))) if (!BROAD_TAG_WORDS.has(word)) known.add(word);
+  }
+  for (const word of wordsOf(text(hints.genericName))) known.add(word);
+  return wordsOf(remainder).some((word) => known.has(word) && !DESCRIPTORS.has(word));
+};
+
+/**
+ * The display name: the product name without its package size ("1 gal", "6 x 330 ml", "12-pack")
+ * and, only when what is left still says what the product is, without its brand ("Horizon Organic
+ * Whole Milk" shows "Whole Milk"). A remainder of only variant or claim words ("Zero Sugar",
+ * "Original") keeps the brand ("Coca-Cola Zero Sugar"); so does a name that is only its brand.
+ * "Says what it is" means a word of the product's Open Food Facts categories or generic name, or a
+ * common product noun, that is not a variant word. When unsure, the full name (without its size) stays.
+ */
+export function displayName(name: unknown, brands?: unknown, packageText?: unknown, hints: NameHints = {}): string {
   const original = text(name);
   if (!original) return '';
   let withoutSize = original;
@@ -288,7 +347,8 @@ export function displayName(name: unknown, brands?: unknown, packageText?: unkno
       .replace(new RegExp(`^${b}(?:'s)?(?=${SEPARATORS}|$)`, 'i'), ' ')
       .replace(new RegExp(`(?<=${SEPARATORS}|^)(?:by\\s+)?${b}$`, 'i'), ' '));
   }
-  return /\p{L}/u.test(withoutBrand) ? withoutBrand : withoutSize;
+  if (withoutBrand === withoutSize) return withoutSize;
+  return /\p{L}/u.test(withoutBrand) && identifiesProduct(withoutBrand, hints) ? withoutBrand : withoutSize;
 }
 
 // --- Aisle and shelf ----------------------------------------------------------------------------
@@ -364,7 +424,7 @@ export function buildProductCard(input: {
   const brand = primaryBrand(library?.brand) ?? primaryBrand(off?.brands);
   const fullName = firstText(library?.name, off?.productName) || null;
   // The household's name is shown as saved; Open Food Facts' name is simplified.
-  const name = library ? text(library.name) : displayName(off?.productName, off?.brands, offPackageText);
+  const name = library ? text(library.name) : displayName(off?.productName, off?.brands, offPackageText, { categories: off?.categories, genericName: off?.genericName });
 
   let pkg: PackageInfo | null = null;
   let packageText: string | null = null;
