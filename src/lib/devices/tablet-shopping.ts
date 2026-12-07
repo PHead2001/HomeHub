@@ -70,6 +70,8 @@ export type KitchenItem = Pick<ShoppingListItem, 'id' | 'name' | 'quantity' | 'c
   barcode?: string;
   size?: number;
   sizeUnit?: string;
+  /** Containers in one package ("3 × 150 g", SH3-22). */
+  packCount?: number;
   /** The tick was made on a wall tablet (its purchase attribution is bound to this purchase). */
   tickedOnTablet: boolean;
 };
@@ -90,7 +92,7 @@ export const kitchenItems = (docs: ReadonlyArray<{ id: string } & Record<string,
     purchaseOpId,
     tickedOnTablet: Boolean(purchaseOpId && deviceTick && deviceTick.purchaseOpId === purchaseOpId),
     ...(typeof doc.barcode === 'string' && doc.barcode ? { barcode: doc.barcode } : {}),
-    ...(typeof doc.size === 'number' && Number.isFinite(doc.size) && doc.size > 0 ? { size: doc.size, ...(typeof doc.sizeUnit === 'string' ? { sizeUnit: doc.sizeUnit } : {}) } : {}),
+    ...(typeof doc.size === 'number' && Number.isFinite(doc.size) && doc.size > 0 ? { size: doc.size, ...(typeof doc.sizeUnit === 'string' ? { sizeUnit: doc.sizeUnit } : {}), ...(typeof doc.packCount === 'number' ? { packCount: doc.packCount } : {}) } : {}),
   };
 });
 

@@ -135,6 +135,8 @@ const TIN_ID = '0008500002074';
 const YOGURT = '008500002050';
 const YOGURT_ID = '0008500002050';
 const NOBODY = '008500002081';
+// A multipack Open Food Facts finds without a category (fixture): 3 x 150 g.
+const CUPS = '008500002111';
 const NOBODY_ID = '0008500002081';
 const libraryDoc = (id: string) => householdRef.collection('barcode-library').doc(id);
 const batchesOf = async (...codes: string[]) => (await householdRef.collection('pantry-inventory').where('barcode', 'in', codes).get()).docs;
@@ -380,6 +382,29 @@ test('scan card: when the product lookup cannot answer, the card is named by han
   await expect(panel.getByTestId('scan-card-name')).toHaveValue('');
   await expect(panel.getByTestId('scan-card-remember')).toHaveAttribute('aria-checked', 'true');
   await closeScan(page);
+});
+
+test('scan card: a multipack goes on the list as 3 × 150 g (never a total or a quantity); with no aisle it stays deterministic (SH3-22)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  try {
+    await forget(page);
+    await openKitchen(page);
+    const panel = await openScan(page, 'list');
+    await typeCode(page, CUPS);
+    await pick(page, OWNER_UID);
+    await expect(panel.getByTestId('scan-card-package')).toHaveValue('3 x 150 g');
+    await panel.getByTestId('scan-card-remember').click();
+    await panel.getByTestId('scan-card-list').click();
+    await expect.poll(async () => (await itemsNamed('e2e card zork cups')).map((doc) => [doc.get('quantity'), doc.get('size'), doc.get('sizeUnit'), doc.get('packCount'), doc.get('categorySource')]), { timeout: 15_000 })
+      .toEqual([[1, 150, 'g', 3, 'fallback']]);
+    const [cups] = await itemsNamed('e2e card zork cups');
+    await expect(page.getByTestId(`tablet-shopping-package-${cups.id}`)).toHaveText(' · 3 × 150 g');
+    await expect(panel.getByTestId('scan-card')).toHaveCount(0, { timeout: 15_000 });
+    await closeScan(page);
+  } finally {
+    for (const doc of await itemsNamed('e2e card zork cups')) await doc.ref.delete();
+  }
 });
 
 test('scan card: the three buttons are on screen at every wall size', async ({}, testInfo) => {
