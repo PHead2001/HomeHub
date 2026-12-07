@@ -36,8 +36,13 @@ const UNKNOWN = '008500002036';
 const UNKNOWN_ID = '0008500002036';
 const UNKNOWN_NAME = 'E2E Card Tortillas';
 
-const ALL_CODES = [CODE, CODE_ID, MILK, MILK_ID, CRACKERS, CRACKERS_ID, UNKNOWN, UNKNOWN_ID];
-const ALL_NAMES = [NAME, MILK_NAME, CRACKERS_NAME, UNKNOWN_NAME, 'Milk'];
+/** A multipack Open Food Facts finds without a category (no aisle on the card). */
+const CUPS = '008500002111';
+const CUPS_ID = '0008500002111';
+const CUPS_NAME = 'E2E Card Zork Cups';
+
+const ALL_CODES = [CODE, CODE_ID, MILK, MILK_ID, CRACKERS, CRACKERS_ID, UNKNOWN, UNKNOWN_ID, CUPS, CUPS_ID];
+const ALL_NAMES = [NAME, MILK_NAME, CRACKERS_NAME, UNKNOWN_NAME, 'Milk', CUPS_NAME];
 
 async function scan(page: Page, code: string) {
   const station = page.getByTestId('scan-station');
@@ -317,6 +322,20 @@ test.describe('kitchen scan station', () => {
     await expect.poll(() => packagesOf(CODE, CODE_ID), { timeout: 30_000 }).toEqual([1]);
     await page.waitForTimeout(2_000);
     expect(await packagesOf(CODE, CODE_ID)).toEqual([1]);
+  });
+
+  test('a multipack goes on the list as 3 × 150 g, never 450 g or a quantity of 3; with no aisle it is sorted afterwards (SH3-22)', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await openStation(page, 'list');
+    await scan(page, CUPS);
+    await expect(page.getByTestId('scan-card-name')).toHaveValue(CUPS_NAME);
+    await expect(page.getByTestId('scan-card-package')).toHaveValue('3 x 150 g');
+    await page.getByTestId('scan-card-remember').click();
+    await page.getByTestId('scan-card-list').click();
+    await expect.poll(async () => (await onLists(CUPS_NAME)).map((entry) => [entry.data().quantity, entry.data().size, entry.data().sizeUnit, entry.data().packCount]), { timeout: 15_000 })
+      .toEqual([[1, 150, 'g', 3]]);
+    // No aisle on the card: saved as pending and sorted by the typed add's AI call, never left pending.
+    await expect.poll(async () => (await onLists(CUPS_NAME))[0]?.data().categorySource, { timeout: 20_000 }).toBe('ai');
   });
 
   test('Add to list asks about a similar item on the list, never merging it blindly (SH3-4)', async ({ page }, testInfo) => {

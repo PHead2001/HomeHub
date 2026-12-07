@@ -22,6 +22,7 @@
 import type { CardListInput, CardPutInput, CardRemember, CardShelf, LibraryCorrection } from '@/lib/scanner/card-intents';
 import { matchProducts, type ProductCandidate } from '@/lib/products/matching';
 import { typingLine } from '@/lib/products/suggestion';
+import { packCountOf } from '@/lib/shopping/scan';
 import { pantryAmount, parsePackageText, type PackageInfo, type ProductCardPrefill, type ProductCardSource } from './product-card';
 
 export const CARD_SHELVES: readonly CardShelf[] = ['Pantry', 'Fridge', 'Freezer'];
@@ -247,8 +248,10 @@ export type ListMatch =
 export function listMatch(draft: ScanCardDraft, items: readonly ProductCandidate[]): ListMatch {
   const name = cleanName(draft.name);
   if (!name && !draft.barcode) return { kind: 'none' };
+  // Compared by what one purchase holds in total (a multipack's "3 x 150 g" as 450 g), as the
+  // list's candidates are (`shoppingCandidates`).
   const info = cardPackage(draft);
-  const size = info && info.count === 1 && info.size ? info.size : null;
+  const size = info && info.size ? { amount: Math.round(info.size.amount * info.count * 1000) / 1000, unit: info.size.unit } : null;
   const needed = items.filter((item) => item.source === 'shopping' && item.status !== 'purchased');
   const match = matchProducts({ name, barcode: draft.barcode, size: size?.amount ?? null, unit: size?.unit ?? null }, needed)[0];
   if (!match) return { kind: 'none' };
@@ -259,8 +262,9 @@ export function listMatch(draft: ScanCardDraft, items: readonly ProductCandidate
 }
 
 /**
- * Add to list: one item, `quantity` purchases, one container's size when a purchase is one
- * container (a multipack's size stays in its name and package text). `choice`: the answer to
+ * Add to list: one item, `quantity` purchases, and the package as the card has it: one
+ * container's size with `packCount` containers for a multipack ("3 x 150 g" is 3 of 150 g, shown
+ * "3 × 150 g"; never collapsed to a total, never the quantity). `choice`: the answer to
  * the matcher (`merge` one more of the matched item, `new` a separate item); a sure match
  * merges into its item by its id.
  */
@@ -273,9 +277,10 @@ export function listInput(
 ): CardListInput {
   const info = cardPackage(draft);
   const input: CardListInput = { listId, name: cleanName(draft.name), quantity: draft.quantity, barcode: draft.barcode };
-  if (info && info.count === 1 && info.size) {
+  if (info && info.size && (info.count === 1 || packCountOf(info.count))) {
     input.size = info.size.amount;
     input.sizeUnit = info.size.unit;
+    if (info.count > 1) input.packCount = info.count;
   }
   const imageUrl = photo?.imageUrl ?? draft.photo;
   if (imageUrl) input.imageUrl = imageUrl;
@@ -286,6 +291,24 @@ export function listInput(
   const remember = rememberOf(draft, photo);
   if (remember) input.remember = remember;
   return input;
+}
+
+/**
+ * A card's Add to list with no aisle, sent while online, asks the server to save a new item as
+ * pending for this phone's AI sort (`categorize: 'later'`, as the scan add always did); offline it
+ * keeps the list's fallback aisle. The wall tablet never asks (no AI on tablets).
+ */
+export function withLateSort(input: CardListInput, online: boolean): CardListInput {
+  return !input.aisle && online ? { ...input, categorize: 'later' } : input;
+}
+
+/** The new items an add answer saved as pending for the caller's AI sort. */
+export function pendingSortItems(data: unknown): Array<{ itemId: string; name: string }> {
+  const items = (data as { status?: unknown; items?: unknown } | null)?.items;
+  if (!Array.isArray(items)) return [];
+  return (items as Array<{ itemId?: unknown; name?: unknown; created?: unknown; pendingCategory?: unknown }>)
+    .filter((item) => item.created === true && item.pendingCategory === true && typeof item.itemId === 'string' && typeof item.name === 'string')
+    .map((item) => ({ itemId: item.itemId as string, name: item.name as string }));
 }
 
 /**

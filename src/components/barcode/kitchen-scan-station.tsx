@@ -17,12 +17,12 @@ import { lookupErrorMiss } from '@/lib/barcode/lookup-outcome';
 import { chooseList, type ListTarget } from '@/lib/barcode/product-stock';
 import { normalizeGtin } from '@/lib/barcode/gtin';
 import { buildProductCard } from '@/lib/barcode/product-card';
-import { cardCorrection, cardDraft, highlightedAction, listInput, listMatch, oneMore, putInput, readLastShelf, rememberLastShelf, type ScanCardDraft } from '@/lib/barcode/scan-card';
+import { cardCorrection, cardDraft, highlightedAction, listInput, listMatch, oneMore, pendingSortItems, putInput, readLastShelf, rememberLastShelf, withLateSort, type ScanCardDraft } from '@/lib/barcode/scan-card';
 import { cardClosed, cardOpened, decideScan, NO_CARD, type RepeatState } from '@/lib/barcode/scan-repeat';
 import { uploadLibraryPhoto } from '@/lib/barcode/library-photo-upload';
 import { downscaleErrorCopy, downscaleImage, PRODUCT_PHOTO_MAX_BYTES } from '@/lib/images/downscale';
 import { shoppingCandidates } from '@/lib/products/matching';
-import { addToListFromCard, correctLibraryProduct, putInPantryFromCard, runScannerIntent, undoScannerIntent, type ScannerAnswer } from '@/lib/scanner/scanner-client';
+import { addToListFromCard, categorizeLate, correctLibraryProduct, putInPantryFromCard, runScannerIntent, undoScannerIntent, type ScannerAnswer } from '@/lib/scanner/scanner-client';
 import type { ScannerCapability } from '@/lib/scanner/personal-queue';
 import { KEEP_PAGE_OPEN, scannerRefusalCopy, scannerUndoCopy, storedOnDevice } from '@/lib/scanner/copy';
 import { addAnswerCopy, stationChangeConfirmed, forgetStationList, readStationList, readStationMode, rememberStationList, restockAnswerLine, stationDestinationGone, rememberStationMode, STATION_MODES, stationModeFrom, usedUpAnswerLine, type StationAddAnswer, type StationMode, type StationProduct, type StationRestockAnswer, type StationUseAnswer } from '@/lib/barcode/station';
@@ -476,7 +476,7 @@ export function KitchenScanStation() {
       if (target.created) setDestinationAttempt((value) => value + 1);
       const photo = await uploadedPhoto(draft, picked);
       const currentMatch = target.list.id === destinationList?.id ? listMatch(draft, candidates) : ({ kind: 'none' } as const);
-      const input = listInput(draft, target.list.id, currentMatch, choice, photo);
+      const input = withLateSort(listInput(draft, target.list.id, currentMatch, choice, photo), !isBrowserOffline());
       sendCorrection(draft);
       closeCard();
       closed = true;
@@ -485,6 +485,11 @@ export function KitchenScanStation() {
       const answer = await addToListFromCard({ session: context.session, card: input });
       if (sayRefused('Not added', answer)) return;
       if (answer.state === 'saved' && answer.data.status === 'gone') setDestinationAttempt((value) => value + 1);
+      // No aisle: the AI sort a typed add gets, for the item the server saved as pending.
+      if (answer.state === 'saved') {
+        const pending = pendingSortItems(answer.data);
+        if (pending.length > 0) void categorizeLate({ uid: context.uid, householdId: context.householdId, listId: target.list.id, items: pending });
+      }
       const copy = addAnswerCopy(name, target.list.name, answer as { state: 'saved'; data: StationAddAnswer } | { state: 'queued'; durable: boolean });
       const remembered = answer.state === 'saved' && answer.data.status === 'added' && answer.data.library?.status === 'saved';
       const description = remembered ? `${copy.description} Remembered in the library.` : copy.description;

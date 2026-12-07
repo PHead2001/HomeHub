@@ -132,6 +132,8 @@ export type ShoppingListItem = {
   size?: number;
   /** Unit of `size` ("g", "fl oz"). */
   sizeUnit?: string;
+  /** Containers in one package ("3 x 150 g" is 3 of 150 g), with `size` one container's; never the quantity (SH3-22). */
+  packCount?: number;
   /** Who ticked it (the writer's uid) and when (server time); cleared by an un-tick or Undo (S3). */
   purchasedByUid?: string | null;
   purchasedAt?: unknown;

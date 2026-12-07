@@ -10,6 +10,13 @@
 export const MAX_PACKAGE_SIZE = 100_000;
 /** Longest stored size unit (matches the rules). */
 export const MAX_SIZE_UNIT_LENGTH = 16;
+/** Most containers in one package (matches the rules). */
+export const MAX_PACK_COUNT = 99;
+
+/** A package's container count worth keeping (2 to 99 whole), or null (one container, or out of shape). */
+export function packCountOf(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 2 && value <= MAX_PACK_COUNT ? value : null;
+}
 
 export type ScannedProduct = {
   productName?: string | null;
@@ -44,9 +51,11 @@ export function scanToShoppingEntry(result: ScannedProduct): ScanEntry | null {
   return size ? { name, quantity: 1, ...size } : { name, quantity: 1 };
 }
 
-/** Row note for a package size: "450 g", "1.5 L". Empty without a size. */
-export function formatPackageSize(size: unknown, sizeUnit: unknown): string {
+/** Row note for a package size: "450 g", "1.5 L", a multipack as "3 × 150 g". Empty without a size. */
+export function formatPackageSize(size: unknown, sizeUnit: unknown, packCount?: unknown): string {
   const parsed = packageSize(size, sizeUnit);
   if (!parsed) return '';
-  return `${parsed.size.toLocaleString('en-US', { maximumFractionDigits: 3 })} ${parsed.sizeUnit}`;
+  const one = `${parsed.size.toLocaleString('en-US', { maximumFractionDigits: 3 })} ${parsed.sizeUnit}`;
+  const count = packCountOf(packCount);
+  return count ? `${count} × ${one}` : one;
 }

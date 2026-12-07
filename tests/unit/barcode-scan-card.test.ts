@@ -18,6 +18,8 @@ import {
   readLastShelf,
   rememberLastShelf,
   rememberOf,
+  pendingSortItems,
+  withLateSort,
   withQuantity,
   withShelf,
 } from '../../src/lib/barcode/scan-card';
@@ -155,7 +157,7 @@ describe('scan card view-model (SH3-22, SH3-23, BL3-3)', () => {
     assert.equal(packageHint(cardDraft(nobody())), null);
   });
 
-  test('Add to list: quantity is purchases, size only for a single container, with the barcode and aisle', () => {
+  test('Add to list: quantity is purchases, the package as the card has it (a multipack keeps its containers), with the barcode and aisle', () => {
     const none = { kind: 'none' } as const;
     assert.deepEqual(listInput(withQuantity(cardDraft(milk()), 2), 'list-1', none), {
       listId: 'list-1', name: 'Whole Milk', quantity: 2, barcode: '0008500002012', size: 128, sizeUnit: 'fl oz', aisle: 'Dairy',
@@ -163,7 +165,7 @@ describe('scan card view-model (SH3-22, SH3-23, BL3-3)', () => {
     });
     const pack = listInput(cardDraft(cola()), 'list-1', none);
     assert.equal(pack.quantity, 1);
-    assert.equal(pack.size, undefined);
+    assert.deepEqual([pack.size, pack.sizeUnit, pack.packCount], [330, 'ml', 6]);
   });
 
   test('the matcher: the same barcode is one more of it; a similar name is asked, never merged blindly', () => {
@@ -213,5 +215,31 @@ describe('scan card view-model (SH3-22, SH3-23, BL3-3)', () => {
     assert.equal(readLastShelf(blocked), null);
     assert.doesNotThrow(() => rememberLastShelf(blocked, 'Pantry'));
     assert.equal(readLastShelf(null), null);
+  });
+});
+
+describe('a multipack and the late AI sort on the list (SH3-22)', () => {
+  test('the matcher compares what one purchase holds in total; the item keeps the containers', () => {
+    const draft = { ...cardDraft(cola()), barcode: '' };
+    const same = shoppingCandidates([{ id: 'c', name: draft.name, status: 'needed', quantity: 1, size: 330, sizeUnit: 'ml', packCount: 6 }], 'list-1');
+    assert.equal(listMatch(draft, same).kind, 'same');
+    const other = shoppingCandidates([{ id: 'c', name: draft.name, status: 'needed', quantity: 1, size: 330, sizeUnit: 'ml' }], 'list-1');
+    assert.notEqual(listMatch(draft, other).kind, 'same');
+  });
+
+  test('no aisle online asks for the AI sort; an aisle, or offline, keeps it deterministic', () => {
+    const base = { listId: 'l1', name: 'Tin', quantity: 1 };
+    assert.equal(withLateSort(base, true).categorize, 'later');
+    assert.equal(withLateSort(base, false).categorize, undefined);
+    assert.equal(withLateSort({ ...base, aisle: 'Pantry' }, true).categorize, undefined);
+  });
+
+  test('only new items the server left pending are sorted', () => {
+    assert.deepEqual(pendingSortItems({ status: 'added', items: [
+      { itemId: 'a', name: 'Tin', created: true, pendingCategory: true },
+      { itemId: 'b', name: 'Milk', created: true },
+      { itemId: 'c', name: 'Cola', created: false, pendingCategory: true },
+    ] }), [{ itemId: 'a', name: 'Tin' }]);
+    assert.deepEqual(pendingSortItems(null), []);
   });
 });

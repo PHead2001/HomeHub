@@ -283,6 +283,15 @@ for (const surface of [personal, device]) {
       await surface.refused(surface.add(sam, opId(), { entries: [{ name: 'Milk', quantity: 1 }, { name: 'Bread', quantity: 1 }], barcode: EAN, remember: MILK_CARD }, { when: later(5000) }), 'invalid');
     });
 
+    test('a multipack keeps its containers on the list item: 3 x 150 g is 3 of 150 g, never 450 g or a quantity of 3 (SH3-22)', async () => {
+      const result = await surface.add(sam, opId(), { entries: [{ name: 'Yogurt cups', quantity: 1, size: 150, sizeUnit: 'g', packCount: 3 }], barcode: UPC }, { when: later(500) });
+      assert.ok(result.status === 'added');
+      const stored = (await item(result.items[0].itemId).get()).data()!;
+      assert.deepEqual([stored.quantity, stored.size, stored.sizeUnit, stored.packCount], [1, 150, 'g', 3]);
+      await surface.refused(surface.add(sam, opId(), { entries: [{ name: 'Yogurt cups', quantity: 1, packCount: 3 }] }, { when: later(600) }), 'invalid');
+      for (const doc of await itemsNamed('Yogurt cups')) await doc.ref.delete();
+    });
+
     test('a product already saved is never overwritten (a household correction survives later scans), and its Undo leaves it', async () => {
       await product(EAN).set({ name: 'Our milk', imageUrl: '', createdAt: '2026-11-01T00:00:00.000Z', createdByUid: max.uid, brand: 'Store brand' });
       const op = opId();

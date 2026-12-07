@@ -68,6 +68,8 @@ const deterministicFixtures: Record<string, OpenFoodFactsProduct | null | 'timeo
   '0008500002029': { product_name: 'E2E Card Crackers', quantity: '200 g', categories_tags: ['en:snacks', 'en:crackers'] },
   '0008500002050': { product_name: 'E2E Tablet Card Yogurt', quantity: '500 g', categories_tags: ['en:dairies', 'en:yogurts'] },
   '0008500002067': { product_name: 'E2E Tablet Card Rice', quantity: '1 kg', categories_tags: ['en:cereals-and-potatoes', 'en:rices'] },
+  // A multipack with no category (the card's aisle stays empty): the list keeps "3 × 150 g".
+  '0008500002111': { product_name: 'E2E Card Zork Cups', quantity: '3 x 150 g' },
   '000000000404': null,
   '000000000408': 'timeout',
   '000000000429': 'rate-limit',

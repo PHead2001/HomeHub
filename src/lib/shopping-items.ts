@@ -3,7 +3,7 @@ import { slugify } from '@/lib/utils';
 import { dedupeCategories, isOtherCategory, readCategoryConfig } from '@/lib/shopping/category-order';
 import { itemNameKey } from '@/lib/shopping/items';
 import type { CategorySource } from '@/lib/shopping/local-categories';
-import { packageSize } from '@/lib/shopping/scan';
+import { packCountOf, packageSize } from '@/lib/shopping/scan';
 
 export const DEFAULT_SHOPPING_CATEGORIES = ['Produce', 'Dairy', 'Meat', 'Bakery', 'Pantry', 'Frozen', 'Snacks', 'Drinks', 'Household', 'Other'];
 
@@ -55,6 +55,7 @@ export function buildShoppingListItem({
   sourceUrl,
   size,
   sizeUnit,
+  packCount,
 }: {
   name: string;
   quantity: number;
@@ -66,8 +67,11 @@ export function buildShoppingListItem({
   sourceUrl?: string;
   size?: number;
   sizeUnit?: string;
+  /** Containers in one package (with a size only). */
+  packCount?: number;
 }): { itemId: string; data: Omit<ShoppingListItem, 'id'> } {
   const packaged = packageSize(size, sizeUnit);
+  const containers = packaged ? packCountOf(packCount) : null;
   return {
     itemId: slugify(name),
     data: {
@@ -82,6 +86,7 @@ export function buildShoppingListItem({
       ...(barcode ? { barcode } : {}),
       ...(sourceUrl ? { sourceUrl } : {}),
       ...(packaged ? packaged : {}),
+      ...(containers ? { packCount: containers } : {}),
       status: 'needed',
     },
   };

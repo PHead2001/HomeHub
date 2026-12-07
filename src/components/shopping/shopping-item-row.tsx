@@ -138,7 +138,7 @@ export const ShoppingItemRow = memo(forwardRef<HTMLDivElement, RowProps>(functio
   };
 
   // A scanned package size is a note, never the count (BL-1).
-  const packageNote = formatPackageSize(item.size, item.sizeUnit);
+  const packageNote = formatPackageSize(item.size, item.sizeUnit, item.packCount);
   // BL-22: allergens and Nutri-Score of the saved product this item was scanned as.
   const chips = useBarcodeChips(item.barcode);
   const text = (

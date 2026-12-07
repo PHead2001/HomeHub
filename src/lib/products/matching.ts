@@ -165,7 +165,7 @@ export function autoMergeTarget<T extends { name: string; status: string }>(item
 
 /** Shopping-list items as candidates (any status; the ranking puts needed ones first). */
 export function shoppingCandidates(
-  items: ReadonlyArray<{ id: string; name: string; status?: string; quantity?: number; barcode?: string; size?: number; sizeUnit?: string }>,
+  items: ReadonlyArray<{ id: string; name: string; status?: string; quantity?: number; barcode?: string; size?: number; sizeUnit?: string; packCount?: number }>,
   listId?: string,
 ): ProductCandidate[] {
   return items.filter((item) => typeof item.name === 'string' && item.name.trim()).map((item) => ({
@@ -175,7 +175,8 @@ export function shoppingCandidates(
     status: item.status === 'purchased' ? 'purchased' : 'needed',
     ...(typeof item.quantity === 'number' ? { quantity: item.quantity } : {}),
     ...(item.barcode ? { barcode: item.barcode } : {}),
-    ...(typeof item.size === 'number' ? { size: item.size, unit: item.sizeUnit ?? null } : {}),
+    // A multipack is compared by what one purchase holds in total (3 x 150 g as 450 g).
+    ...(typeof item.size === 'number' ? { size: Math.round(item.size * (typeof item.packCount === 'number' && item.packCount > 1 ? item.packCount : 1) * 1000) / 1000, unit: item.sizeUnit ?? null } : {}),
     ...(listId ? { listId } : {}),
   }));
 }
