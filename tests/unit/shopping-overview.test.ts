@@ -3,6 +3,7 @@ import { describe, test } from 'node:test';
 import {
   SHOPPING_WINDOW_MS,
   chooseOverviewList,
+  overviewGroceryActivity,
   LOCAL_TICKS_CAP,
   LOCAL_TICKS_KEEP_MS,
   LOCAL_TICK_SYNC_GRACE_MS,
@@ -416,5 +417,32 @@ describe("overview: this device's own ticks survive a reload (SH-28c)", () => {
       shoppingActivity({ items, now, uid: 'me', localOpIds: unavailable.opIds, names, selfKnown: false })?.label,
       'Alex is shopping · all in the cart',
     );
+  });
+});
+
+describe('the overview decides on confirmed activity only (SH3-15)', () => {
+  const lists = [{ id: 'costco', type: 'Grocery' as const }, { id: 'weekly', type: 'Grocery' as const }, { id: 'tools', type: 'Hardware' as const }];
+  const liveIds = new Set(['costco', 'weekly', 'tools']);
+  const base = { lists, liveIds, graceOver: false, offline: false };
+  test('a cached answer while online is not enough: the overview waits rather than latch yesterday\'s list', () => {
+    const cached = { costco: { lastActivity: 9, fromCache: true }, weekly: { lastActivity: 1, fromCache: false } };
+    assert.equal(overviewGroceryActivity({ ...base, counts: cached }).known, false);
+    const confirmed = { costco: { lastActivity: 2, fromCache: false }, weekly: { lastActivity: 5, fromCache: false } };
+    assert.deepEqual(overviewGroceryActivity({ ...base, counts: confirmed }), { activity: { costco: 2, weekly: 5 }, known: true });
+  });
+  test('offline the cache decides; after the grace what is there decides; unanswered lists wait until then', () => {
+    const cached = { costco: { lastActivity: 9, fromCache: true }, weekly: { lastActivity: 1, fromCache: true } };
+    assert.equal(overviewGroceryActivity({ ...base, counts: cached, offline: true }).known, true);
+    assert.equal(overviewGroceryActivity({ ...base, counts: cached, graceOver: true }).known, true);
+    assert.equal(overviewGroceryActivity({ ...base, counts: { costco: { lastActivity: 9 } } }).known, false);
+    // A list without a live listener has no activity and never holds the choice up.
+    assert.equal(overviewGroceryActivity({ ...base, liveIds: new Set(['costco']), counts: { costco: { lastActivity: 9 } } }).known, true);
+  });
+  test('the cached activity a waiting overview holds never picks the list; the confirmed one does', () => {
+    const lists2 = [{ id: 'costco', name: 'Costco', type: 'Grocery' as const }, { id: 'weekly', name: 'Weekly', type: 'Grocery' as const }];
+    const stale = overviewGroceryActivity({ ...base, lists: lists2, counts: { costco: { lastActivity: 9, fromCache: true }, weekly: { lastActivity: 1, fromCache: true } } });
+    assert.equal(chooseOverviewList({ lists: lists2, defaultListId: null, defaultKnown: true, activity: stale.activity, activityKnown: stale.known }).waiting, true);
+    const fresh = overviewGroceryActivity({ ...base, lists: lists2, counts: { costco: { lastActivity: 9, fromCache: false }, weekly: { lastActivity: 20, fromCache: false } } });
+    assert.equal(chooseOverviewList({ lists: lists2, defaultListId: null, defaultKnown: true, activity: fresh.activity, activityKnown: fresh.known }).list?.id, 'weekly');
   });
 });

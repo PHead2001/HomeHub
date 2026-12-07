@@ -149,3 +149,28 @@ export function resolveListDestination<T extends DestinationList>(options: Param
   if (recent) return { list: recent, source: 'recent', groceries: [], waiting: false };
   return { list: all[0], source: 'first', groceries: [], waiting: false };
 }
+
+/**
+ * `resolveListDestination` for a surface without live list data (the command
+ * palette): reads only what the order needs, in order: nothing when an explicit
+ * list, the only list or the only Grocery list decides; then the household default;
+ * then each candidate's latest use (the Grocery lists, or every list when there is
+ * no Grocery list), so the palette and the wall tablet agree for the same household.
+ */
+export async function resolveListDestinationWith<T extends DestinationList>(
+  lists: readonly T[],
+  options: { explicitId?: string | null },
+  read: {
+    defaultListId: () => Promise<string | null>;
+    activity: (listIds: string[]) => Promise<Record<string, number | null>>;
+  },
+): Promise<DestinationChoice<T>> {
+  const first = resolveListDestination({ lists, ...options, defaultKnown: false, activityKnown: false });
+  if (!first.waiting) return first;
+  const groceries = eligibleGroceryLists(lists);
+  const defaultListId = groceries.length > 1 ? await read.defaultListId() : null;
+  const withDefault = resolveListDestination({ lists, ...options, defaultListId, activityKnown: false });
+  if (!withDefault.waiting) return withDefault;
+  const activity = await read.activity((groceries.length > 0 ? groceries : lists).map((list) => list.id));
+  return resolveListDestination({ lists, ...options, defaultListId, activity });
+}

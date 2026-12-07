@@ -12,7 +12,7 @@ import { db } from '@/lib/firebase';
 import { getDocOfflineAware, getDocsOfflineAware } from '@/lib/firestore-offline';
 import type { ShoppingList } from '@/lib/types';
 import { groceryListChoice, type GroceryListChoice } from './pantry-batches';
-import { eligibleGroceryLists, ITEM_ACTIVITY_FIELDS, itemActivityMillis, resolveGroceryDestination, type DestinationChoice, type DestinationList } from './destination';
+import { eligibleGroceryLists, ITEM_ACTIVITY_FIELDS, itemActivityMillis, resolveGroceryDestination, resolveListDestinationWith, type DestinationChoice, type DestinationList } from './destination';
 
 const preferencesDoc = (householdId: string) => doc(db, 'households', householdId, 'shopping-settings', 'preferences');
 
@@ -68,6 +68,18 @@ export async function readGroceryDestination<T extends DestinationList>(
   if (!withDefault.waiting) return withDefault;
   const activity = await readListActivity(householdId, eligibleGroceryLists(lists).map((list) => list.id));
   return resolveGroceryDestination({ lists, ...options, defaultListId, activity });
+}
+
+/**
+ * Where an addition that may go to a list of any kind goes (the command palette,
+ * QA3-3): `resolveListDestination` with the reads it needs, including each list's
+ * use when the household has no Grocery list.
+ */
+export function readListDestination<T extends DestinationList>(householdId: string, lists: readonly T[], options: { explicitId?: string | null } = {}): Promise<DestinationChoice<T>> {
+  return resolveListDestinationWith(lists, options, {
+    defaultListId: () => readDefaultGroceryListId(householdId),
+    activity: (listIds) => readListActivity(householdId, listIds),
+  });
 }
 
 /**

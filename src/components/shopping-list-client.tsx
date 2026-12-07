@@ -78,7 +78,7 @@ import { attributionLabel } from '@/lib/shopping/attribution';
 import { useMemberNames } from '@/lib/shopping/member-names';
 import type { ItemEditChanges, ItemSaveResult } from '@/lib/shopping/edit';
 import { countAllOnServer, countNeededOnServer, useLiveCategoryConfig, useLiveListCounts, useLiveListItems, useLiveShoppingLists, useLiveShoppingPreferences, useLiveStores } from '@/lib/shopping/live';
-import { browserStorage, chooseOverviewList, neededAisleGroups, neededEmptyCopy, preferencesKnown, writeWait, writeWaitText, readLocalTicks, syncLocalTicks } from '@/lib/shopping/overview';
+import { browserStorage, chooseOverviewList, overviewGroceryActivity, neededAisleGroups, neededEmptyCopy, preferencesKnown, writeWait, writeWaitText, readLocalTicks, syncLocalTicks } from '@/lib/shopping/overview';
 import { makeDefaultGroceryList } from '@/lib/shopping/destination-reads';
 import { assignedStore, storesListed } from '@/lib/shopping/assigned-store';
 import { clearIdsFor, deletionSettled, isListLinkMissing, isOpenListDeleted, listsConfirmed, planCountSources, quickAddDecision, type ClearTarget } from '@/lib/shopping/live-state';
@@ -216,24 +216,24 @@ export function ShoppingListClient({
   const [pickedGrocery, setPickedGrocery] = useState<{ householdId: string; listId: string } | null>(null);
   const [latchedFallback, setLatchedFallback] = useState<{ householdId: string; listId: string } | null>(null);
   const counts = useLiveListCounts(householdId, lists.map((list) => list.id), selectedListId ?? '');
-  // A list's use is known once its card listener answered. Lists past the live
-  // listeners count as unused, and after a short grace (a listener that fails or
-  // never answers) the lists not heard from do too, so the overview never waits forever.
+  // A list's use is known once its card listener answered from the server (or the
+  // cache offline: `overviewGroceryActivity`), so a stale cache never latches
+  // yesterday's list. Lists past the live listeners count as unused, and after a
+  // short grace (a listener that fails, never answers or stays on the cache) the
+  // lists not confirmed count with what they have, so the overview never waits forever.
   const [activityGrace, setActivityGrace] = useState<string | null>(null);
   useEffect(() => {
     if (!householdId) return;
     const timer = window.setTimeout(() => setActivityGrace(householdId), ACTIVITY_GRACE_MS);
     return () => window.clearTimeout(timer);
   }, [householdId]);
-  const liveCountIds = new Set(planCountSources(lists.map((list) => list.id)).live);
-  const groceryActivity: Record<string, number | null | undefined> = {};
-  let groceryActivityKnown = true;
-  for (const list of lists) {
-    if (list.type !== 'Grocery') continue;
-    const entry = counts[list.id];
-    if (!entry && liveCountIds.has(list.id) && activityGrace !== householdId) groceryActivityKnown = false;
-    groceryActivity[list.id] = entry?.lastActivity;
-  }
+  const { activity: groceryActivity, known: groceryActivityKnown } = overviewGroceryActivity({
+    lists,
+    counts,
+    liveIds: new Set(planCountSources(lists.map((list) => list.id)).live),
+    graceOver: activityGrace === householdId,
+    offline: isBrowserOffline(),
+  });
   const resolvedChoice = chooseOverviewList({
     lists,
     defaultListId: preferencesState.value.defaultGroceryListId,

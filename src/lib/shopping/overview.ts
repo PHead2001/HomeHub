@@ -59,6 +59,34 @@ export function chooseOverviewList<T extends Pick<ShoppingList, 'id' | 'type' | 
 }
 
 /**
+ * Each Grocery list's latest use for the overview's fallback (SH3-15), and whether
+ * it is known enough to choose (and so latch) a list: a list with a live card
+ * listener is known once that listener answered from the server, or from the
+ * cache when offline. A cached answer while online may be yesterday's, so the
+ * overview waits for the server, at most until `graceOver` (then a list not
+ * confirmed counts with what it has, or as unused). Lists past the live listeners
+ * have no activity and count as unused.
+ */
+export function overviewGroceryActivity({ lists, counts, liveIds, graceOver, offline }: {
+  lists: ReadonlyArray<Pick<ShoppingList, 'id' | 'type'>>;
+  counts: Readonly<Record<string, { lastActivity?: number | null; fromCache?: boolean } | undefined>>;
+  liveIds: ReadonlySet<string>;
+  graceOver: boolean;
+  offline: boolean;
+}): { activity: Record<string, number | null | undefined>; known: boolean } {
+  const activity: Record<string, number | null | undefined> = {};
+  let known = true;
+  for (const list of lists) {
+    if (list.type !== 'Grocery') continue;
+    const entry = counts[list.id];
+    const confirmed = Boolean(entry) && (!entry!.fromCache || offline);
+    if (!confirmed && liveIds.has(list.id) && !graceOver) known = false;
+    activity[list.id] = entry?.lastActivity;
+  }
+  return { activity, known };
+}
+
+/**
  * Whether the household default is known: the preferences listener failed (then
  * there is none), or answered from the server, or from the cache when offline
  * or when the cache already names a default. A cached "no document" alone is not

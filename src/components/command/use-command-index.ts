@@ -14,7 +14,7 @@ import { collection, query, where, type DocumentData, type QuerySnapshot } from 
 import { db } from '@/lib/firebase';
 import { householdCollectionQuery } from '@/lib/household/listed-members';
 import { getDocsOfflineAware } from '@/lib/firestore-offline';
-import { readGroceryDestination } from '@/lib/shopping/destination-reads';
+import { readListDestination } from '@/lib/shopping/destination-reads';
 import { useAuth } from '@/hooks/use-auth';
 import type { QuickAddAsset, QuickAddList, QuickAddMember, QuickAddPet, QuickAddRoom, QuickAddVehicle } from '@/lib/dashboard/quick-add';
 import { allReadable, INDEX_SECTIONS, sectionUnreadable, type IndexSection } from '@/lib/dashboard/quick-add-preview';
@@ -43,8 +43,9 @@ export type CommandIndex = {
   lists: QuickAddList[];
   /**
    * Where a shopping add goes when no list is named (SH3-15, QA3-3): the shared
-   * destination resolver's answer (the household default, else the Grocery list
-   * used most recently by anyone), or null to let the parser fall back.
+   * destination resolver's answer (`readListDestination`: the household default,
+   * else the Grocery list used most recently by anyone; with no Grocery list, the
+   * list of any kind used most recently), or null to let the parser fall back.
    */
   shoppingDestinationId: string | null;
   rooms: QuickAddRoom[];
@@ -150,7 +151,7 @@ export function useCommandIndex(open: boolean): CommandIndex {
       const unreadItemLists = itemReads.filter((read) => read.unreadable).map((read) => read.list.id);
       const quickLists = listRows.map((list) => ({ id: list.id, name: str(list.name, 'Shopping list'), type: str(list.type) || undefined }));
       const destination = quickLists.length > 1
-        ? await readGroceryDestination(householdId, quickLists).catch(() => null)
+        ? await readListDestination(householdId, quickLists).catch(() => null)
         : null;
       if (cancelled) return;
 

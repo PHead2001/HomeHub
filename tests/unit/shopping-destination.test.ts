@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { eligibleGroceryLists, ITEM_ACTIVITY_FIELDS, itemActivityMillis, listActivityMillis, resolveGroceryDestination, resolveListDestination } from '../../src/lib/shopping/destination';
+import { eligibleGroceryLists, ITEM_ACTIVITY_FIELDS, itemActivityMillis, listActivityMillis, resolveGroceryDestination, resolveListDestination, resolveListDestinationWith } from '../../src/lib/shopping/destination';
 import { defaultList, findList } from '../../src/lib/dashboard/quick-add';
 import { groceryListChoice } from '../../src/lib/shopping/pantry-batches';
 import { quickAddDecision } from '../../src/lib/shopping/live-state';
@@ -130,5 +130,41 @@ describe('both activity readers see the same use (SH3-15)', () => {
   test('the pantry drops a "Put on a shopping list" request after the tab was left during the destination read', () => {
     const source = read('src/components/pantry-inventory-client.tsx');
     assert.match(source, /await readGroceryListChoice\(householdId, lists\);\n(?:\s*\/\/.*\n)*\s*if \(request !== addToListRequestRef\.current\) return;/);
+  });
+});
+
+describe('the palette reads what the order needs, for any kind of list (QA3-3)', () => {
+  const reader = (defaultId: string | null, activity: Record<string, number | null>) => {
+    const calls: string[] = [];
+    return {
+      calls,
+      read: {
+        defaultListId: async () => { calls.push('default'); return defaultId; },
+        activity: async (ids: string[]) => { calls.push(`activity:${ids.join(',')}`); return activity; },
+      },
+    };
+  };
+  const tools = { id: 'tools', name: 'A Tools', type: 'Hardware' };
+  const party = { id: 'party-x', name: 'Party', type: 'Custom' };
+  test('no Grocery list: the list of any kind used most recently, read from every list', async () => {
+    const { calls, read } = reader(null, { tools: 1, 'party-x': 9 });
+    assert.equal((await resolveListDestinationWith([tools, party], {}, read)).list, party);
+    assert.deepEqual(calls, ['activity:tools,party-x']);
+  });
+  test('several Grocery lists: the default first, then their use; one list or an explicit one reads nothing', async () => {
+    const withDefault = reader('weekly', {});
+    assert.equal((await resolveListDestinationWith([weekly, costco, tools], {}, withDefault.read)).list, weekly);
+    assert.deepEqual(withDefault.calls, ['default']);
+    const noDefault = reader(null, { weekly: 1, costco: 5 });
+    assert.equal((await resolveListDestinationWith([weekly, costco, tools], {}, noDefault.read)).list, costco);
+    assert.deepEqual(noDefault.calls, ['default', 'activity:costco,weekly']);
+    const none = reader(null, {});
+    assert.equal((await resolveListDestinationWith([weekly, tools], {}, none.read)).list, weekly);
+    assert.equal((await resolveListDestinationWith([tools, party], { explicitId: 'tools' }, none.read)).list, tools);
+    assert.deepEqual(none.calls, []);
+  });
+  test('the command index resolves through it', () => {
+    const source = readFileSync('src/components/command/use-command-index.ts', 'utf8');
+    assert.match(source, /await readListDestination\(householdId, quickLists\)/);
   });
 });

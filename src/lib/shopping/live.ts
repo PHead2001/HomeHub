@@ -178,9 +178,11 @@ export function useLivePantry(householdId: string | null | undefined): LiveState
 /**
  * A list card's counts. `lastActivity` (ms; null: none) is the latest add, tick,
  * edit or restore among the items, known only for lists with a live listener: the
- * overview's "used most recently" fallback (SH3-15) reads it.
+ * overview's "used most recently" fallback (SH3-15) reads it. `fromCache`: the
+ * live listener's latest snapshot came from this device's cache, so its activity
+ * may be stale and the overview does not decide on it while online.
  */
-export type ListCounts = { needed: number; purchased: number; lastActivity?: number | null };
+export type ListCounts = { needed: number; purchased: number; lastActivity?: number | null; fromCache?: boolean };
 
 /** Two count queries (one read each per 1000 items): the server's needed and purchased counts. */
 export async function countListItemsOnServer(householdId: string, listId: string): Promise<ListCounts> {
@@ -226,10 +228,12 @@ export function useLiveListCounts(
     if (!householdId || !liveSignature) return;
     const stops = liveSignature.split('\n').map((listId) => keepListening(({ healthy, failed }) => onSnapshot(
       itemsCollection(householdId, listId),
+      // Metadata changes too: the server's confirmation of an unchanged cache ends `fromCache`.
+      { includeMetadataChanges: true },
       (snapshot) => {
         healthy(snapshot.metadata.fromCache);
         const docs = snapshot.docs.map((entry) => entry.data());
-        const next: ListCounts = { ...countItems(docs), lastActivity: listActivityMillis(docs) };
+        const next: ListCounts = { ...countItems(docs), lastActivity: listActivityMillis(docs), fromCache: snapshot.metadata.fromCache };
         setCounts((previous) => ({ ...previous, [`${householdId}/${listId}`]: next }));
       },
       () => failed(),
