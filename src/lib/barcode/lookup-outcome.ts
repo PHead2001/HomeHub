@@ -6,7 +6,7 @@
  * tests/unit/barcode-lookup.test.ts.
  */
 
-const OPEN_FOOD_FACTS_FIELDS = 'product_name,quantity,product_quantity,product_quantity_unit,image_front_url,allergens_tags,nutriscore_grade';
+const OPEN_FOOD_FACTS_FIELDS = 'product_name,quantity,product_quantity,product_quantity_unit,image_front_url,allergens_tags,nutriscore_grade,brands,categories_tags,generic_name';
 
 /**
  * The Open Food Facts v3 product URL for a barcode, or null when the code is not

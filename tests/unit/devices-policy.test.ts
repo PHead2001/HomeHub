@@ -148,6 +148,20 @@ describe('policy table', () => {
     assert.equal(requiresOpId('pets.pet.delete'), true);
     assert.equal(requiresOpId('device.comfort'), false);
     assert.equal(requiresOpId('device.settings'), false);
+    // SH3-22: the tablet's product lookup is a read (no ledger entry), so it takes no opId.
+    assert.equal(requiresOpId('barcode.lookup'), false);
+  });
+
+  it('barcode.lookup is a read-only face capability (SH3-22): shopping.view, Shopping section, never queued or undone', () => {
+    const entry = policy('barcode.lookup');
+    assert.equal(entry.levelClass, 'face');
+    assert.equal(entry.readOnly, true);
+    assert.equal(entry.section, 'shopping');
+    assert.deepEqual(entry.permissions, ['shopping.view']);
+    assert.ok(!entry.queueable && !entry.faceNeedsUndoProof && !entry.actorRule && !entry.points);
+    assert.ok(!UNDO_PROVEN.has('barcode.lookup'));
+    // Only this one capability is read-only: a new one is a deliberate change.
+    assert.deepEqual(DEVICE_CAPABILITIES.filter((capability) => policy(capability).readOnly), ['barcode.lookup']);
   });
 
   it('only face actions may queue', () => {
@@ -277,6 +291,8 @@ describe('audit 3 HH-10: face selection is attribution, not authentication', () 
     'pets.care.add', 'pets.care.undo', 'pets.dose.give', 'pets.dose.undo', 'pets.feed', 'pets.feed.backdated', 'pets.feed.undo',
     'pets.note.add', 'pets.note.undo', 'pets.weight.add', 'pets.weight.undo',
     'shopping.add', 'shopping.add.undo', 'shopping.tick', 'shopping.tick.undo',
+    // SH3-22: a read (the kitchen tablet's product lookup); it changes nothing to undo.
+    'barcode.lookup',
   ].sort();
 
   it('exactly the reviewed list is reachable with a face, for every role', () => {
@@ -286,9 +302,13 @@ describe('audit 3 HH-10: face selection is attribution, not authentication', () 
     }
   });
 
-  it('every face entry is face* (PIN until its Undo is proven); there is no plain face level', () => {
+  it('every face entry that writes is face* (PIN until its Undo is proven); only a read-only entry is plain face', () => {
     for (const capability of DEVICE_CAPABILITIES) {
       if (policy(capability).levelClass !== 'face') continue;
+      if (policy(capability).readOnly) {
+        assert.ok(!policy(capability).queueable && !policy(capability).actorRule, capability);
+        continue;
+      }
       assert.equal(policy(capability).faceNeedsUndoProof, true, capability);
       assert.equal(requiredLevel(capability, { pointsPin: 'off', actorRole: 'owner' }, new Set()), 'pin', capability);
     }

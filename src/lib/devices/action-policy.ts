@@ -65,6 +65,12 @@ export type DeviceCapabilityPolicy = {
   faceNeedsUndoProof?: true;
   /** Admin-PIN capabilities: the PIN session must be at most this old (S9). */
   freshPinSec?: number;
+  /**
+   * A read: it changes no household record, writes no op ledger entry and needs no opId,
+   * Undo or Undo proof (SH3-22: `barcode.lookup`). Plain face level (not face*): there is
+   * nothing to undo. Never queueable.
+   */
+  readOnly?: true;
 };
 
 // R5: the same permission names as the personal paths (rules and UI), from one place.
@@ -183,6 +189,11 @@ export const DEVICE_ACTION_POLICY = {
   // a phone's "Save to library" runs. It has no Undo (create-only), so it is PIN level; no
   // tablet screen offers it yet.
   'library.save': pin('shopping', SHOP_EDIT),
+  // The kitchen tablet's product lookup (SH3-22): the household library, then Open Food Facts.
+  // A read with the permission the personal lookup asks for (shopping.view), so plain face
+  // level: it writes nothing a person could need to undo. The server spends the tablet's
+  // durable lookup budgets before each outbound request (src/lib/server/device-barcode.ts).
+  'barcode.lookup': { section: 'shopping', levelClass: 'face', permissions: ['shopping.view'], readOnly: true },
 
   // --- Maintenance (M8a; supersedes D-T8, which kept maintenance off tablets) -----
   // Done, Log service and Snooze are face* for the selected member with their own
@@ -336,9 +347,11 @@ export const undoAccepts = (undo: string, forward: string): boolean => {
   return Object.prototype.hasOwnProperty.call(UNDO_OF, undo) && Boolean(targets?.includes(forward));
 };
 
-/** Mutating face/PIN capabilities carry a client opId (section 10). */
+/** Mutating face/PIN capabilities carry a client opId (section 10); read-only ones do not. */
 export const requiresOpId = (capability: DeviceCapability): boolean => {
   const policy = policyOf(capability);
+  // A read-only capability writes no ledger entry, so it takes no opId.
+  if (policy.readOnly) return false;
   return policy.levelClass === 'face' || policy.levelClass === 'pin';
 };
 
