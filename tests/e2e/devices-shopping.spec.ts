@@ -155,7 +155,13 @@ const openScan = async (page: Page, mode: 'used' | 'restock' | 'list') => {
 };
 const closeScan = async (page: Page) => {
   const panel = page.getByTestId('tablet-scan-panel');
-  if (await panel.getByTestId('scan-card-skip').isVisible().catch(() => false)) await panel.getByTestId('scan-card-skip').click();
+  // A card still sending its action is busy (Skip disabled) and closes by itself once the answer
+  // is back: a Skip that waits on it could outlive the card, so retry until no card is left.
+  await expect(async () => {
+    const skip = panel.getByTestId('scan-card-skip');
+    if (await skip.isEnabled({ timeout: 500 }).catch(() => false)) await skip.click({ timeout: 1_000 });
+    await expect(panel.getByTestId('scan-card')).toHaveCount(0, { timeout: 1_000 });
+  }).toPass({ timeout: 20_000 });
   await panel.getByRole('button', { name: 'Done scanning' }).click();
   await expect(panel).toHaveCount(0);
 };
@@ -223,6 +229,8 @@ test('scan card: a repeat typed while the card\'s add is being sent opens the ne
     await page.unroute('**/*', slowActions);
     await panel.getByTestId('scan-card-list').click();
     await expect.poll(async () => (await itemsNamed('e2e tablet tin')).map((doc) => doc.get('quantity')), { timeout: 15_000 }).toEqual([2]);
+    // The card closes once its add is answered (the item can be written before the answer is back).
+    await expect(panel.getByTestId('scan-card')).toHaveCount(0, { timeout: 15_000 });
     await closeScan(page);
   } finally {
     await page.unroute('**/*', slowActions);
