@@ -2,6 +2,7 @@ import {
   onDocumentCreated, onDocumentUpdated, onDocumentWritten,
 } from "firebase-functions/v2/firestore";
 import {onSchedule} from "firebase-functions/v2/scheduler";
+import {defineSecret} from "firebase-functions/params";
 import {applicationDefault, getApp, initializeApp} from "firebase-admin/app";
 import {
   FieldPath,
@@ -48,6 +49,10 @@ import {
 } from "./shared/push-hold";
 import {safeTimeZone} from "./shared/calendar";
 import {releaseHeldPushes} from "./held-pushes";
+import {
+  ALERT_CHECK_SCHEDULE, sweepHomeAssistantAlerts,
+} from "./home-assistant-alerts";
+import {readTokenKeyring} from "./shared/ha-token-crypto";
 import {mutesCategory, readPushPrefs} from "./shared/push-prefs";
 import {
   memberCanView,
@@ -527,5 +532,37 @@ export const householdUpkeep = onSchedule(
       // Surface partial failure in Error Reporting without retrying the rest.
       logger.error("Household upkeep had failures.", {failed: totals.failed});
     }
+  },
+);
+
+// AU3-10: Home Assistant sensor alerts (leaks, smoke, batteries, filters and
+// the household's rules) checked on the server every few minutes, whether or
+// not any screen is open (./home-assistant-alerts.ts). The token key is the
+// same Secret Manager secret the web app reads (apphosting.yaml,
+// homehubHaTokenKeyK1), bound here under its own name and handed to the
+// shared keyring as key id K1. Rotation: bind the new secret here too, add it
+// below as K2 and make K2 current, keeping K1 until no token uses it.
+const haTokenKeyK1 = defineSecret("homehubHaTokenKeyK1");
+
+export const homeAssistantAlerts = onSchedule(
+  {schedule: ALERT_CHECK_SCHEDULE, timeZone: "UTC", retryCount: 0,
+    timeoutSeconds: 240, secrets: [haTokenKeyK1]},
+  async () => {
+    const key = haTokenKeyK1.value();
+    const keyring = readTokenKeyring({
+      HOMEHUB_HA_TOKEN_KEY_K1: key,
+      HOMEHUB_HA_TOKEN_KEY_CURRENT: "K1",
+      // Tokens still in the first version's form use the same secret.
+      HOMEHUB_HA_TOKEN_KEY: key,
+    });
+    if (keyring.keys.size === 0) {
+      logger.error("Home Assistant sensor check has no token key.");
+      return;
+    }
+    const totals = await sweepHomeAssistantAlerts({
+      db, Timestamp, keyring, now: new Date(),
+      logError: (message, detail) => logger.error(message, detail),
+    });
+    logger.info("Home Assistant sensor check finished.", totals);
   },
 );

@@ -7,7 +7,8 @@ import {
   fetchHomeAssistantSnapshot,
   normalizeHomeAssistantUrl,
 } from '@/lib/server/home-assistant';
-import { changeConfig, deleteCredentials, persistCredentials, readConfig, readConnectedUrl, syncConnectedFlag } from '@/lib/server/home-assistant-store';
+import { changeConfig, deleteCredentials, persistCredentials, readAlertCheck, readConfig, readConnectedUrl, syncConnectedFlag } from '@/lib/server/home-assistant-store';
+import type { AlertCheck } from '@/lib/automation/alert-check';
 import { forgetSnapshot, householdSnapshot } from '@/lib/server/home-assistant-snapshot';
 import { controlEntityAs } from '@/lib/server/home-assistant-control';
 import { maySeeSensitive, visibleEntities, type HomeAssistantEntitySummary } from '@/lib/automation/entities';
@@ -54,12 +55,14 @@ export type HomeAssistantStatus = {
   host: string | null;
   config: AutomationConfig;
   canSeeSensitive: boolean;
+  /** AU3-10: the scheduled sensor check's last outcome; null before its first run. */
+  alertCheck: AlertCheck | null;
 };
 
 export async function getHomeAssistantStatus(context: Context): Promise<Result<HomeAssistantStatus>> {
   return run(context, 'automation.view', async (user) => {
     // A token that can't be read still counts as connected (managers can replace it).
-    const [url, config] = await Promise.all([readConnectedUrl(user.householdId), readConfig(user.householdId)]);
+    const [url, config, alertCheck] = await Promise.all([readConnectedUrl(user.householdId), readConfig(user.householdId), readAlertCheck(user.householdId)]);
     // AU-6: households connected before the flag existed get it now (never fails the read).
     await syncConnectedFlag(user.householdId).catch((error) => console.error('Home Assistant flag sync failed', error));
     let host: string | null = null;
@@ -68,7 +71,10 @@ export async function getHomeAssistantStatus(context: Context): Promise<Result<H
     } catch {
       host = null;
     }
-    return { configured: url !== null, host, config: configFor(user, config), canSeeSensitive: sensitiveFor(user, config) };
+    return {
+      configured: url !== null, host, config: configFor(user, config), canSeeSensitive: sensitiveFor(user, config),
+      alertCheck: url !== null ? alertCheck : null,
+    };
   });
 }
 

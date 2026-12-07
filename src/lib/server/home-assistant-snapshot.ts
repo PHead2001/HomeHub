@@ -4,64 +4,28 @@ import { Timestamp } from 'firebase-admin/firestore';
 import { adminDb } from '@/lib/server/firebase-admin';
 import { HomeAssistantError, fetchHomeAssistantEntity, fetchHomeAssistantSnapshot, type HomeAssistantSnapshot } from '@/lib/server/home-assistant';
 import { isSafeScene } from '@/lib/automation/controls';
-import { readConfig, readCredentials } from '@/lib/server/home-assistant-store';
+import { readCredentials } from '@/lib/server/home-assistant-store';
 import { SnapshotCache } from '@/lib/automation/snapshot-cache';
-import { evaluateAlerts, type AlertNotice } from '@/lib/automation/alerts';
-import { isQuietAt, readQuietHours } from '@/lib/devices/quiet-hours';
-import { safeTimeZone } from '@functions/shared/calendar';
-import { notificationAudience } from '@functions/shared/notification-audience';
+import { runHouseholdAlerts } from '@functions/shared/ha-alert-run';
 
 // AU-10: every read of Home Assistant states goes through this cache, so polling pages,
 // the dashboard card and several tablets cost at most one request per household every
-// 15 s on a server instance. A fresh read also runs the sensor alerts (AU-16, AU-17):
-// there is no background job that can reach Home Assistant, so alerts are checked
-// whenever someone's screen asks for states (the wall tablet's dashboard does, all day).
+// 15 s on a server instance. A fresh read also runs the sensor alerts (AU-16, AU-17) as a
+// bonus: the scheduled sensor check (functions/src/home-assistant-alerts.ts, AU3-10) runs
+// them every few minutes whether or not any screen is open. Both write the same
+// notification ids, so whichever sees an event first notifies and the other does nothing.
 
 const cache = new SnapshotCache<HomeAssistantSnapshot>();
 
 export type HouseholdSnapshot = HomeAssistantSnapshot & { fetchedAt: number };
 
-const NOTIFICATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const ALREADY_EXISTS = 6;
-
-/** Writes each notice once (deterministic id; an existing one is left alone). Quiet hours mute all but urgent ones. */
-export const writeAlertNotices = async (householdId: string, notices: AlertNotice[], quiet: boolean, now: Date) => {
-  const notifications = adminDb.collection('households').doc(householdId).collection('notifications');
-  let created = 0;
-  for (const notice of notices) {
-    try {
-      await notifications.doc(notice.id).create({
-        householdId,
-        category: notice.category,
-        title: notice.title,
-        message: notice.message,
-        createdAt: Timestamp.fromDate(now),
-        expiresAt: Timestamp.fromMillis(now.getTime() + NOTIFICATION_TTL_MS),
-        deepLink: notice.deepLink,
-        sourceType: notice.sourceType,
-        sourceId: notice.sourceId,
-        audience: notificationAudience({}),
-        readBy: {},
-        dismissedBy: {},
-        ...(quiet && !notice.urgent ? { silent: true } : {}),
-      });
-      created += 1;
-    } catch (error) {
-      if ((error as { code?: unknown })?.code !== ALREADY_EXISTS) throw error;
-    }
-  }
-  return created;
-};
-
-/** Runs the household's alerts over fresh states. Never throws: a failed write must not fail a read. */
+/**
+ * Runs the household's alerts over fresh states (functions/src/shared/ha-alert-run.ts: each
+ * notice written once under a deterministic id). Never throws: a failed write must not fail a read.
+ */
 export const runAlerts = async (householdId: string, snapshot: HomeAssistantSnapshot, now = new Date()) => {
   try {
-    const [household, config] = await Promise.all([adminDb.collection('households').doc(householdId).get(), readConfig(householdId)]);
-    if (!household.exists || household.get('deletingAt')) return 0;
-    const timeZone = safeTimeZone(household.get('timeZone'));
-    const notices = evaluateAlerts({ entities: snapshot.entities, rules: config.alerts, timeZone, now });
-    if (!notices.length) return 0;
-    return await writeAlertNotices(householdId, notices, isQuietAt(readQuietHours(household.get('quietHours')), timeZone, now), now);
+    return await runHouseholdAlerts(adminDb, householdId, snapshot.entities, now, Timestamp);
   } catch (error) {
     console.error('Home Assistant alerts failed', error instanceof Error ? error.message : String(error));
     return 0;

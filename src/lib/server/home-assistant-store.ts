@@ -7,6 +7,7 @@ import { getMemberPermissions } from '@/lib/permissions';
 import { applyConfigChange, readAutomationConfig, type AutomationConfig } from '@/lib/automation/config';
 import { readStoredToken, readTokenKeyring, storedTokenFields, TokenKeyUnavailableError, type StoredToken } from '@/lib/automation/token-crypto';
 import type { HouseholdMember } from '@/lib/types';
+import { readAlertCheck as parseAlertCheck, type AlertCheck } from '@/lib/automation/alert-check';
 
 // Home Assistant persistence (docs/modules/home-automation/README.md). Everything under
 // households/{h}/home-automation/* is server-only (the rules deny every client):
@@ -18,6 +19,8 @@ import type { HouseholdMember } from '@/lib/types';
 const householdRef = (householdId: string) => adminDb.collection('households').doc(householdId);
 export const credentialsRef = (householdId: string) => householdRef(householdId).collection('home-automation').doc('credentials');
 export const configRef = (householdId: string) => householdRef(householdId).collection('home-automation').doc('config');
+/** AU3-10: the scheduled sensor check's last outcome (functions/src/home-assistant-alerts.ts). */
+export const alertCheckRef = (householdId: string) => householdRef(householdId).collection('home-automation').doc('alert-check');
 
 /** AU-12, HH-01: the versioned encryption keys, read on every call so a new secret needs no rebuild. */
 const tokenKeyring = () => readTokenKeyring(process.env);
@@ -65,6 +68,10 @@ export const readConnectedUrl = async (householdId: string): Promise<string | nu
   const url = (await credentialsRef(householdId).get()).get('url');
   return typeof url === 'string' ? url : null;
 };
+
+/** AU3-10: the scheduled sensor check's last outcome, or null before its first run. */
+export const readAlertCheck = async (householdId: string): Promise<AlertCheck | null> =>
+  parseAlertCheck((await alertCheckRef(householdId).get()).data());
 
 export const readConfig = async (householdId: string): Promise<AutomationConfig> =>
   readAutomationConfig((await configRef(householdId).get()).data());
@@ -137,6 +144,8 @@ export const persistCredentials = async (
       updatedByUid: uid,
     });
     transaction.update(checked.household, { homeAssistant: { connected: true } });
+    // A new address or token starts with no background check result (AU3-10).
+    transaction.delete(alertCheckRef(householdId));
     audit(transaction, checked, uid, mode === 'replace' ? 'automation.token_replaced' : 'automation.connected', now, {
       host: hostOf(input.url), encrypted: true,
     });
@@ -150,6 +159,7 @@ export const deleteCredentials = async (householdId: string, uid: string, now = 
     const existing = await transaction.get(credentials);
     const checked = await checkManager(transaction, householdId, uid);
     transaction.delete(credentials);
+    transaction.delete(alertCheckRef(householdId));
     transaction.update(checked.household, { homeAssistant: FieldValue.delete() });
     if (existing.exists) audit(transaction, checked, uid, 'automation.disconnected', now, { host: hostOf(String(existing.get('url') ?? '')) });
   });

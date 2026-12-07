@@ -3,6 +3,10 @@
 // dashboard. tests/unit/automation-home-status.test.ts.
 
 import { batteryPercent, entityDomain, entityName, isLowBattery, isSensitiveEntity, type HomeAssistantEntitySummary } from './entities';
+import { isLeak, minutesSince } from '@functions/shared/ha-alerts';
+
+// The leak test and the change age are shared with the sensor alerts (AU3-10).
+export { isLeak, minutesSince } from '@functions/shared/ha-alerts';
 
 /** A door or window open this long is a warning on the card (AU-15). */
 export const DOOR_WARNING_MINUTES = 10;
@@ -21,17 +25,8 @@ export const isOpening = (entity: HomeAssistantEntitySummary): boolean => {
 export const isOpen = (entity: HomeAssistantEntitySummary): boolean =>
   isOpening(entity) && (entity.state === 'on' || entity.state === 'open' || entity.state === 'opening');
 
-export const isLeak = (entity: HomeAssistantEntitySummary): boolean =>
-  entityDomain(entity.entity_id) === 'binary_sensor' && entity.attributes.device_class === 'moisture' && entity.state === 'on';
-
 export const isLightOn = (entity: HomeAssistantEntitySummary): boolean =>
   entityDomain(entity.entity_id) === 'light' && entity.state === 'on';
-
-/** Minutes since the state changed, or null when Home Assistant did not say. */
-export const minutesSince = (entity: HomeAssistantEntitySummary, now: Date): number | null => {
-  const at = entity.last_changed ? Date.parse(entity.last_changed) : NaN;
-  return Number.isFinite(at) ? Math.max(0, Math.floor((now.getTime() - at) / 60000)) : null;
-};
 
 export type HomeStatus = {
   lightsOn: number;
