@@ -14,8 +14,9 @@
  *   stored key, or the strict key: case, accents, punctuation and plurals
  *   only, `strictKey`) and the sizes agree. "Whole milk 1 gallon" and "Whole
  *   milk 128 fl oz" match but are asked about; "Eggs." and "egg" merge.
- * - `alias`: a household alias confirmed before ("oj" means "Orange juice"),
- *   passed in as data. Never `auto`: it is suggested, the member confirms.
+ * - `alias`: a household alias confirmed before ("milk" means "Whole milk"
+ *   here, src/lib/products/aliases.ts), passed in as data. Never `auto`: it
+ *   is suggested (ranked above `similar`), the member confirms with one tap.
  * - `similar`: one name is the other with qualifiers in front ("milk" and
  *   "Whole milk", "eggs" and "Large eggs (dozen)"). Never `auto`. Two names
  *   that both carry their own qualifiers ("whole milk" and "almond milk") are
@@ -50,7 +51,10 @@ export type ProductCandidate = {
 /** What is being added: a typed name, optionally with a scanned barcode or a package size. */
 export type ProductQuery = { name: string; barcode?: string | null; size?: number | null; unit?: string | null };
 
-/** A household alias: typing `alias` means the product called `name`. Persistence is a later step; callers pass them in. */
+/**
+ * A household alias: typing `alias` means the product called `name`. Learned from a confirmed
+ * "Increase quantity" and stored by the server (src/lib/products/aliases.ts); callers pass them in.
+ */
 export type HouseholdAlias = { alias: string; name: string };
 
 export type ProductMatch<C extends ProductCandidate = ProductCandidate> = {

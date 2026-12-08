@@ -141,9 +141,12 @@ export function sameDraft(
     && (asked.category ?? '') === (current.category ?? '');
 }
 
-/** The question for one entry: "Milk: Whole milk is already on the list." */
+/**
+ * The question for one entry: "Milk: Whole milk is already on the list.", or for a household
+ * alias "Milk: you chose Whole milk before. It is already on the list."
+ */
 export function choiceQuestion(entryName: string, match: ProductMatch): string {
-  return match.kind === 'exact' && !match.sizesAgree
-    ? `${match.candidate.name} is already on the list in another size.`
-    : `${entryName}: ${match.candidate.name} is already on the list.`;
+  if (match.kind === 'exact' && !match.sizesAgree) return `${match.candidate.name} is already on the list in another size.`;
+  if (match.kind === 'alias') return `${entryName}: you chose ${match.candidate.name} before. It is already on the list.`;
+  return `${entryName}: ${match.candidate.name} is already on the list.`;
 }

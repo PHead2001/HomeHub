@@ -69,7 +69,7 @@ import { GO_TARGETS, isComposingKey } from '@/lib/dashboard/shortcuts';
 import { householdWallClock } from '@/lib/household-zone';
 import { useCommandIndex } from './use-command-index';
 import { isBrowserOffline } from '@/lib/firestore-offline';
-import type { ProductCandidate } from '@/lib/products/matching';
+import type { HouseholdAlias, ProductCandidate } from '@/lib/products/matching';
 import { choicesToAsk, firstSuggestion, forList, mergePreview, requestedLine, typingLine } from '@/lib/products/suggestion';
 import { ProductChoice } from '@/components/shopping/product-choice';
 import { exactResultHidesGuess, groupContiguous, resultsAnnouncement, recentItemsKey, recentPicksKey, recentUse, searchScore } from '@/lib/dashboard/command-search';
@@ -549,7 +549,7 @@ export function CommandPalette({
     // result hides the guess (QA-2).
     let match: Option | null = null;
     if (intent?.kind === 'shopping' && intent.list && permissions['shopping.edit']) {
-      const first = firstSuggestion(intent.items, forList(index.products, intent.list.id));
+      const first = firstSuggestion(intent.items, forList(index.products, intent.list.id), { aliases: index.aliases });
       if (first) {
         const targetId = first.suggestion.match.candidate.id;
         const raised: QuickAddIntent = first.suggestion.match.auto
@@ -637,7 +637,7 @@ export function CommandPalette({
     }] : [];
     // Group, then rank: each group's options stay together (QA-5).
     return groupContiguous([...answers, ...quick, ...records, ...pageOptions, ...trailing, ...ai]);
-  }, [text, reading, sheet, permissions, index.entries, index.products, index.loading, index.choreSource, index.lists, index.unreadItemLists, intent, self, navigate, offerAi, readWithAi, invalidateAi, bareOffer, quickContext, picks, recentItems, clauses, assignable, currentUser, household?.timeZone, fedLines]);
+  }, [text, reading, sheet, permissions, index.entries, index.products, index.loading, index.choreSource, index.lists, index.unreadItemLists, index.aliases, intent, self, navigate, offerAi, readWithAi, invalidateAi, bareOffer, quickContext, picks, recentItems, clauses, assignable, currentUser, household?.timeZone, fedLines]);
 
   const active = Math.min(activeChoice, Math.max(0, options.length - 1));
 
@@ -1148,7 +1148,7 @@ export function CommandPalette({
   // preview shows its status (still sending, failures to retry) when there is one.
   const saveFromMode = (entry: QuickAddIntent) => {
     // An item that only resembles a needed one is asked about first (SH3-4): the preview asks.
-    if (entry.kind === 'shopping' && entry.list && !isBrowserOffline() && choicesToAsk(entry.items, forList(index.products, entry.list.id)).length > 0) {
+    if (entry.kind === 'shopping' && entry.list && !isBrowserOffline() && choicesToAsk(entry.items, forList(index.products, entry.list.id), { aliases: index.aliases }).length > 0) {
       toPreview(entry);
       return;
     }
@@ -1337,6 +1337,7 @@ export function CommandPalette({
             }}
             intent={pending}
             products={pending.kind === 'shopping' && pending.list ? forList(index.products, pending.list.id) : undefined}
+            aliases={index.aliases}
             self={self}
             members={assignable}
             rooms={index.rooms}
@@ -1590,9 +1591,12 @@ function QuickAddPreview({
   onConfirm,
   onEdit,
   products,
+  aliases,
 }: {
   /** The list's items and the pantry (SH3-4): entries that only resemble a needed item are asked about here. */
   products?: readonly ProductCandidate[];
+  /** The household's product aliases (SH3-4), passed to the matcher with `products`. */
+  aliases?: readonly HouseholdAlias[];
   /** The member edited the suggestion in place (split, join or remove items: QA-19). */
   onEdit?: (intent: QuickAddIntent) => void;
   /** Context shown before saving (the feeding's "Last fed 10 min ago by Sam (wet)"). */
@@ -1652,7 +1656,7 @@ function QuickAddPreview({
   // Product matching (SH3-4): entries that only resemble a needed item wait for an answer.
   // Offline nothing merges, so nothing is asked.
   const shoppingItems = intent.kind === 'shopping' ? intent.items : [];
-  const choices = products && onEdit && !isBrowserOffline() ? choicesToAsk(shoppingItems, products) : [];
+  const choices = products && onEdit && !isBrowserOffline() ? choicesToAsk(shoppingItems, products, { aliases }) : [];
   const answerChoice = (index: number, mergeTargetId: string | null) => {
     if (intent.kind !== 'shopping' || !onEdit) return;
     onEdit({ ...intent, items: intent.items.map((item, at) => (at === index ? { ...item, mergeTargetId } : item)) });

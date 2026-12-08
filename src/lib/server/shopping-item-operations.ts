@@ -6,6 +6,7 @@ import { publicDisplayName } from '@/lib/member-directory';
 import { DEFAULT_SHOPPING_CATEGORIES, buildShoppingListItem, normalizeStoredCategories } from '@/lib/shopping-items';
 import { findMergeTarget } from '@/lib/shopping/items';
 import { parseAddEntries, type AddEntryInput } from '@/lib/shopping/add-entries';
+import { aliasToRemember, aliasesToPrune } from '@/lib/products/aliases';
 import { initialCategory, rememberedCategories } from '@/lib/shopping/local-categories';
 import { photoUrlAcceptedOnCreate } from '@/lib/barcode/library-writes';
 import { isLedgerEntry, undoPlan, type OperationContext, type OperationUndoContext } from '@/lib/server/operation-context';
@@ -18,8 +19,9 @@ import { removeUndonePhoto, type RememberPhotoClaim, type UndonePhoto } from '@/
 // tablets" and "Server operations"; docs/modules/devices/README.md, "Device actions: shopping";
 // audit 3 EH-23). One implementation per operation, shared by every surface: a wall tablet's
 // device actions (src/lib/server/device-shopping.ts) and a person's scans
-// (src/lib/server/personal-scanner.ts). The personal Shopping page still writes typed items
-// with the client SDK under the rules (add-items.ts, tick.ts). Each operation runs with the
+// (src/lib/server/personal-scanner.ts). The personal Shopping page writes most typed items
+// with the client SDK under the rules (add-items.ts, tick.ts); a confirmed merge into an item
+// the automatic match would not pick comes here (confirmed-merge.ts) so its alias is server-only. Each operation runs with the
 // Admin SDK in one transaction, in the order every `…As` operation follows
 // (operation-context.ts): the authority re-check and the context's precheck first, then the
 // reads, then the writes, the finalize last. It knows nothing of the surface: refusals are
@@ -65,8 +67,11 @@ export type AddedItem =
   | { itemId: string; name: string; quantity: number; created: false; before: number; after: number };
 
 export type AddResult =
-  /** `library`: only with the scan card's "Remember this barcode" on (SH3-22): saved by this add, or already saved. */
-  | { status: 'added'; listId: string; items: AddedItem[]; library?: RememberOutcome }
+  /**
+   * `library`: only with the scan card's "Remember this barcode" on (SH3-22): saved by this add, or already saved.
+   * `aliases`: the household aliases this add remembered (SH3-4, entries with `rememberAlias`), by key.
+   */
+  | { status: 'added'; listId: string; items: AddedItem[]; library?: RememberOutcome; aliases?: string[] }
   /** The list was deleted meanwhile: nothing was written. */
   | { status: 'gone'; listId: string }
   /**
@@ -127,6 +132,11 @@ const extrasOf = (householdId: string, input: AddExtras) => {
  * - `mergeInto`: into that item, which must still be a needed item of this list
  *   (`target_changed` otherwise, nothing written);
  * - `forceNew`: always a new needed item (ids carry a random suffix, so a same-name item is never touched).
+ * An entry with `rememberAlias` (a confirmed "Increase quantity", SH3-4) also stores its typed
+ * name as a household alias of the item it raised (`product-aliases/{aliasKey}`), in this
+ * transaction and only when the add writes: never for an item the automatic merge would have
+ * picked anyway, nor for a name that is already the item's own product name. The household keeps
+ * at most `MAX_HOUSEHOLD_ALIASES`; the oldest confirmed are deleted to make room.
  * A merge raises the quantity (several entries into one item add up, capped at the rules'
  * bound) and stamps `mergedAt`; a new item has the actor as `addedByUid` and, on a tablet,
  * its `deviceAttribution`. A list deleted meanwhile is `gone` (nothing is written; the ledger
@@ -154,11 +164,15 @@ export async function addShoppingItemsAs(
       if (replay.targetPath !== listRef.path) throw new OperationError('conflict');
       return replay.summary.result as AddResult;
     }
-    const [list, config, itemsSnapshot, saved] = await Promise.all([
+    // SH3-4: the household's aliases, read only when an entry confirms one (to keep the cap).
+    const aliasesRef = db.collection('households').doc(householdId).collection('product-aliases');
+    const learning = entries.some((entry) => entry.rememberAlias);
+    const [list, config, itemsSnapshot, saved, storedAliases] = await Promise.all([
       tx.get(listRef),
       tx.get(listRef.collection('config').doc('categories')),
       tx.get(listRef.collection('items')),
       rememberRead(tx, db, householdId, rememberProduct),
+      learning ? tx.get(aliasesRef) : Promise.resolve(null),
     ]);
     if (!list.exists) {
       const result: AddResult = { status: 'gone', listId };
@@ -190,10 +204,15 @@ export async function addShoppingItemsAs(
     const actor = ctx.actor;
     const merges = new Map<string, Extract<AddedItem, { created: false }>>();
     const items: AddedItem[] = [];
+    const learned = new Map<string, { alias: string; name: string }>();
     for (const entry of entries) {
       const target = entry.forceNew ? undefined
         : entry.mergeInto !== undefined ? known.find((item) => item.id === entry.mergeInto)
           : findMergeTarget(known, entry.name);
+      if (target && entry.rememberAlias && target.name && findMergeTarget(known, entry.name)?.id !== target.id) {
+        const key = aliasToRemember(entry.name, target.name);
+        if (key) learned.set(key, { alias: entry.name, name: target.name });
+      }
       if (target) {
         const merged = merges.get(target.id);
         const before = merged?.after ?? target.quantity;
@@ -227,7 +246,19 @@ export async function addShoppingItemsAs(
     }
     // Remembered only when the add itself writes (a `gone` or `target_changed` add saves nothing).
     const library = rememberWrite(tx, db, householdId, rememberProduct, saved, ctx);
-    const result: AddResult = { status: 'added', listId, items, ...(library ? { library } : {}) };
+    // SH3-4: the confirmed aliases, and the oldest ones beyond the household's cap removed.
+    if (learned.size > 0 && storedAliases) {
+      const existing = storedAliases.docs.map((doc) => {
+        const at = doc.get('confirmedAt');
+        return { key: doc.id, confirmedMs: at instanceof Timestamp ? at.toMillis() : null };
+      });
+      for (const key of aliasesToPrune(existing, [...learned.keys()])) tx.delete(aliasesRef.doc(key));
+      for (const [key, alias] of learned) {
+        tx.set(aliasesRef.doc(key), { alias: alias.alias, name: alias.name, confirmedByUid: actor.uid, confirmedAt: Timestamp.fromDate(ctx.now) });
+      }
+    }
+    const aliases = learned.size > 0 && storedAliases ? [...learned.keys()] : [];
+    const result: AddResult = { status: 'added', listId, items, ...(library ? { library } : {}), ...(aliases.length > 0 ? { aliases } : {}) };
     ctx.hooks?.finalize(tx, { targetPath: listRef.path, summary: { result }, targetName: typeof list.get('name') === 'string' ? list.get('name') as string : null });
     return result;
   });

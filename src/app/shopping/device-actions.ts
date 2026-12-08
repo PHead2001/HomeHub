@@ -55,7 +55,7 @@ type Request = { idToken: string; householdId: string; actorUid: string; pinSess
 
 export async function addShoppingItemsFromTabletAction(input: Request & {
   listId: string;
-  entries: Array<{ name: string; quantity: number; size?: number; sizeUnit?: string; mergeInto?: string; forceNew?: true }>;
+  entries: Array<{ name: string; quantity: number; size?: number; sizeUnit?: string; mergeInto?: string; forceNew?: true; rememberAlias?: true }>;
   /** The scan card's Add to list (SH3-22). */
   barcode?: string;
   imageUrl?: string;

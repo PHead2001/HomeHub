@@ -6,6 +6,16 @@ import { parseAddEntries } from '../../src/lib/shopping/add-entries';
 // tablet's `deviceAddEntries`): shared by a tablet's quick add and a personal scan.
 
 describe('the entries of an add (parseAddEntries, checked again by the server)', () => {
+  it('keeps a confirmed merge\'s rememberAlias (SH3-4), only with mergeInto', () => {
+    assert.deepEqual(parseAddEntries([{ name: 'milk', quantity: 1, mergeInto: 'item-1', rememberAlias: true }]), [
+      { name: 'Milk', quantity: 1, mergeInto: 'item-1', rememberAlias: true },
+    ]);
+    assert.equal(parseAddEntries([{ name: 'milk', quantity: 1, rememberAlias: true }]), null, 'no item chosen');
+    assert.equal(parseAddEntries([{ name: 'milk', quantity: 1, forceNew: true, rememberAlias: true }]), null, 'a new item teaches nothing');
+    assert.equal(parseAddEntries([{ name: 'milk', quantity: 1, mergeInto: 'item-1', rememberAlias: 'yes' }]), null);
+    assert.deepEqual(parseAddEntries([{ name: 'milk', quantity: 1, mergeInto: 'item-1', rememberAlias: false }]), null, 'only true');
+  });
+
   it('normalizes names as quick add does and adds up repeats', () => {
     assert.deepEqual(parseAddEntries([{ name: '  milk ', quantity: 1 }, { name: 'Bread', quantity: 2 }, { name: 'MILK', quantity: 3 }]), [
       { name: 'Milk', quantity: 4 }, { name: 'Bread', quantity: 2 },

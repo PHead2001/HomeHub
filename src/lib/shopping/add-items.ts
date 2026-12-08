@@ -12,7 +12,11 @@
  *    transaction (adds the entry's quantity; a scan adds 1). "Still needed" is
  *    the product-matching service's automatic match (`findMergeTarget`), or
  *    the item the member chose for the entry (`mergeTargetId`, SH3-4; null
- *    never merges). Offline nothing merges.
+ *    never merges). Offline nothing merges. A chosen item the automatic match
+ *    would not have picked (a confirmed "Increase quantity" on a similar or
+ *    alias match) is raised by the server's add operation instead
+ *    (`mergeConfirmedOnServer`), which remembers the typed name as a
+ *    household alias in the same transaction (SH3-4).
  * 3. Each write is classified by `trackWrite` (saved / stored-locally / sending /
  *    uncertain / failed), so the caller says only what is known.
  * 4. Then ONE batched AI call per submission (up to 40 names) for the `pending`
@@ -33,7 +37,9 @@ import { buildShoppingListItem } from '@/lib/shopping-items';
 import type { ShoppingListItem } from '@/lib/types';
 import { mergeIntoNeededItem } from './item-transactions';
 import { mergeStampOf } from '@/lib/dashboard/quick-add-undo';
-import { itemNameKey, mergeTargetFor, type QuickAddEntry } from './items';
+import { findMergeTarget, itemNameKey, mergeTargetFor, type QuickAddEntry } from './items';
+import { mergeConfirmedOnServer, type ConfirmedMergeOutcome } from './confirmed-merge';
+import { answerWithin, createUnresolvedOps, sendUntilAnswered, unresolvedMergeKey, UnresolvedSendError } from './resend';
 import { initialCategory, lateResultTarget, rememberedCategories, shouldApplyLateCategory, type CategorySource } from './local-categories';
 import { peekSettled, settleTimedOutMerge, trackWrite, type SaveState, type SettledState, type TrackWriteDeps } from './save-status';
 
@@ -106,12 +112,20 @@ const remember = (householdId: string, name: string, category: string) => {
 onHouseholdForgotten((householdId) => {
   if (householdId === null) sessionMemory.clear();
   else sessionMemory.delete(householdId);
+  unresolvedMerges.forget(householdId);
 });
 
 // One batched call at a time per page: the server allows one in-flight request per
 // user and flow, so a second submission waits for the first instead of failing busy.
 let aiQueue: Promise<unknown> = Promise.resolve();
 const AI_CLIENT_TIMEOUT_MS = 20_000;
+/** How long a confirmed merge through the server is waited for before it shows as pending (SH3-4). */
+const CONFIRMED_MERGE_WAIT_MS = 8_000;
+/**
+ * Confirmed merges whose outcome is not known yet (SH3-4), by household, list, item and entry:
+ * adding the same entry to the same item again reuses the held opId until the server answers.
+ */
+const unresolvedMerges = createUnresolvedOps();
 
 const trackDeps = (kind: TrackWriteDeps['kind'], cacheReflectsWrite?: () => Promise<boolean>): TrackWriteDeps => ({
   kind,
@@ -194,6 +208,7 @@ export async function addItemsToList({
   const saveEntry = async (entry: AddEntry): Promise<EntryOutcome> => {
     const target = allowMerge && !offline ? mergeTargetFor(knownItems, entry) : undefined;
     if (!target) return create(entry, !offline);
+    if (entry.mergeTargetId && findMergeTarget(knownItems, entry.name)?.id !== target.id) return mergeConfirmed(entry, target);
     // The item's version as the merge read it: Undo keeps the item if someone edits, restores or ticks it after (QA-9).
     let editStamp: string | null = null;
     const tracked = await trackWrite(mergeIntoNeededItem(itemsRef(target.id), entry.quantity, (data) => {
@@ -226,6 +241,67 @@ export async function addItemsToList({
       return created.itemId ? { itemId: created.itemId, merged: false } : null;
     });
     return { entry, name: target.name, merged: true, state: tracked.state, category: target.category, settled, saveTarget };
+  };
+
+  /**
+   * A confirmed "Increase quantity" (SH3-4), through the server so the alias is remembered with
+   * the merge. Its Undo is quick add's own: the item's edit stamp as this page knew it (a change
+   * since makes Undo keep the item, never take back someone else's edit).
+   */
+  const mergeConfirmed = async (entry: AddEntry, target: KnownItem): Promise<EntryOutcome> => {
+    // One opId for this merge, kept until a definite answer: every resend uses it, and so does a
+    // later add of the same entry to the same item while the outcome is unknown, so the server's
+    // ledger answers it and a merge whose answer was lost is never applied twice.
+    const key = unresolvedMergeKey(householdId, listId, target.id, entry);
+    const opId = unresolvedMerges.opIdFor(key, () => crypto.randomUUID());
+    const editStamp = mergeStampOf(target);
+    const call = sendUntilAnswered((id) => mergeConfirmedOnServer({ opId: id, householdId, listId, targetId: target.id, entry }), opId, {
+      // After a lost send only the ledger's kind of answer is definite; a refusal of the resend
+      // says nothing about whether the lost send was applied.
+      isDefinite: (answer) => answer.status !== 'failed',
+      keepGoing: () => unresolvedMerges.holds(key, opId),
+    }).then((answer) => {
+      unresolvedMerges.settle(key, opId);
+      return answer;
+    });
+    const failedWith = (answer: ConfirmedMergeOutcome) => new Error(answer.status === 'gone' ? 'This list was deleted.' : `Could not add it (${answer.status === 'failed' ? answer.code : 'failed'}).`);
+    const merged = (): EntryOutcome => ({
+      entry, name: target.name, merged: true, itemId: target.id, state: 'saved', category: target.category, editStamp,
+      settled: Promise.resolve('saved'), saveTarget: Promise.resolve({ itemId: target.id, merged: true, editStamp }),
+    });
+    const answer = await answerWithin(call, CONFIRMED_MERGE_WAIT_MS).catch(() => null);
+    if (answer === null) {
+      // No answer in time, or none at all yet: "Checking…" while it is resent with the same opId,
+      // until the server answers. Never a failure while unknown: a failure invites a retry. Only
+      // when the sending stops without an answer (signed out, the household left, the resend
+      // refused) is it told, as unknown ("It may have been saved"), and its opId stays held, so
+      // adding it again is answered from the server's ledger.
+      let fallback: EntryOutcome | null = null;
+      const settled = call.then(async (late): Promise<SettledState> => {
+        if (late.status === 'merged') return 'saved';
+        if (late.status === 'target_changed') {
+          fallback = await create(entry, false);
+          if (fallback.state === 'failed') onLateError?.(entry.name, fallback.error);
+          return fallback.settled;
+        }
+        onLateError?.(entry.name, failedWith(late));
+        return 'failed';
+      }, (caught: unknown): SettledState => {
+        onLateError?.(entry.name, caught instanceof UnresolvedSendError ? caught : new UnresolvedSendError(opId, { cause: caught }));
+        return 'failed';
+      });
+      const saveTarget = settled.then((state): SaveTarget | null => {
+        if (state !== 'saved') return null;
+        const created = fallback as EntryOutcome | null;
+        if (!created) return { itemId: target.id, merged: true, editStamp };
+        return created.itemId ? { itemId: created.itemId, merged: false } : null;
+      });
+      return { entry, name: target.name, merged: true, state: 'uncertain', category: target.category, settled, saveTarget };
+    }
+    if (answer.status === 'merged') return merged();
+    // Bought or removed meanwhile: a new item, as a client merge that finds it gone.
+    if (answer.status === 'target_changed') return create(entry, !offline);
+    return { entry, name: entry.name, merged: false, state: 'failed', category: target.category, error: failedWith(answer), settled: Promise.resolve('failed') };
   };
 
   // Each entry is its own write, so one failure never hides which were saved.

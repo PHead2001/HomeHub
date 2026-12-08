@@ -99,6 +99,8 @@ import { useCartFlight } from './shopping/cart-flight';
 import { QuickAddBar, type QuickAddOutcome } from './shopping/quick-add-bar';
 import { ProductChoice } from './shopping/product-choice';
 import { pantryCandidates, shoppingCandidates, type ProductCandidate } from '@/lib/products/matching';
+import { aliasKeyOf } from '@/lib/products/aliases';
+import { forgetProductAlias, useProductAliases } from '@/lib/shopping/product-aliases';
 import { readPantryBatch } from '@/lib/shopping/pantry-batches';
 import { choicesToAsk, neededSuggestion, sameDraft, typingLine, type PendingChoice } from '@/lib/products/suggestion';
 import { TripReceiptDialog } from './shopping/trip-receipt-dialog';
@@ -259,6 +261,17 @@ export function ShoppingListClient({
     () => [...shoppingCandidates(listItems, itemsListId ?? undefined), ...pantryCandidates((pantryItems ?? []).map((item) => readPantryBatch(item.id, item as unknown as Record<string, unknown>)))],
     [listItems, itemsListId, pantryItems],
   );
+  // The household's product aliases (SH3-4): a name confirmed before is suggested as that product.
+  const aliases = useProductAliases(householdId);
+  // "Not the same? Forget" under an alias question: the server removes the alias.
+  const forgetAlias = (entryName: string) => {
+    const key = aliasKeyOf(entryName);
+    if (!householdId || !key) return;
+    forgetProductAlias(householdId, key).then(
+      () => toast({ title: 'Forgotten', description: `${entryName} is no longer matched to that item.` }),
+      (error: unknown) => toastError(error, 'Could not forget it'),
+    );
+  };
   const categoryConfig = categoriesState.value;
   const categories = categoryConfig.list;
   const loadingItems = Boolean(selectedListId) && (itemsState.status === 'loading' || categoriesState.status === 'loading');
@@ -754,7 +767,7 @@ export function ShoppingListClient({
       // Offline nothing merges, so nothing is asked.
       const { mergeTargetId, ...rest } = extras;
       if (mergeTargetId === undefined && !extras.barcode && !isBrowserOffline()) {
-        const [choice] = choicesToAsk([{ name, quantity: values.quantity, size: extras.size, sizeUnit: extras.sizeUnit }], products);
+        const [choice] = choicesToAsk([{ name, quantity: values.quantity, size: extras.size, sizeUnit: extras.sizeUnit }], products, { aliases });
         if (choice) {
           setDialogChoice({ values, extras: rest, choice });
           return;
@@ -1577,7 +1590,7 @@ export function ShoppingListClient({
                                         </FormControl>
                                         {(() => {
                                           // While typing (SH3-4): the needed item this name points at, if any.
-                                          const suggestion = typedName ? neededSuggestion({ name: typedName }, products) : null;
+                                          const suggestion = typedName ? neededSuggestion({ name: typedName }, products, { aliases }) : null;
                                           return suggestion && !dialogChoice
                                             ? <p role="status" aria-live="polite" className="text-sm text-muted-foreground" data-testid="add-item-suggestion">{typingLine(suggestion.match, Number(currentQuantity) || 1)}</p>
                                             : null;
@@ -1641,6 +1654,12 @@ export function ShoppingListClient({
                                     disabled={dialogStatus !== null}
                                     onIncrease={() => answerDialogChoice(dialogChoice.choice.suggestion.match.candidate.id)}
                                     onAddNew={() => answerDialogChoice(null)}
+                                    onForget={() => {
+                                      // The question came from the alias: Add asks again without it.
+                                      const entryName = dialogChoice.choice.entry.name;
+                                      setDialogChoice(null);
+                                      forgetAlias(entryName);
+                                    }}
                                   />
                                 )}
                                 <DialogFooter className="justify-between gap-2 sm:justify-between">
@@ -1784,6 +1803,8 @@ export function ShoppingListClient({
                             listName={selectedList.name}
                             onAdd={onQuickAdd}
                             products={products}
+                            aliases={aliases}
+                            onForgetAlias={forgetAlias}
                             // Find or add (SH-18c): one typed name filters the needed items; Enter adds it.
                             placeholder="Type to find or add"
                             onTextChange={trip.setFindText}
@@ -1874,6 +1895,8 @@ export function ShoppingListClient({
           writeWait: writeWaitFor(overviewList.id),
           onQuickAdd: (entries) => onQuickAdd(entries, overviewList),
           products,
+          aliases,
+          onForgetAlias: forgetAlias,
           onOpen: () => onSelectList(overviewList.id),
         } : null}
         groceryWaiting={overviewChoice.waiting}

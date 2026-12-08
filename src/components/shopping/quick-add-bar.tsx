@@ -9,7 +9,7 @@ import { toast } from '@/hooks/use-toast';
 import { MAX_QUICK_ADD_ITEMS, mergeRetryText, parseQuickAdd, quickAddFailureMessage, type QuickAddEntry } from '@/lib/shopping/items';
 import { failedEntries, notAddedNotice, type QuickAddOutcome } from '@/lib/shopping/quick-add-outcome';
 import { isBrowserOffline } from '@/lib/firestore-offline';
-import type { ProductCandidate } from '@/lib/products/matching';
+import type { HouseholdAlias, ProductCandidate } from '@/lib/products/matching';
 import { choicesToAsk, firstSuggestion, typingLine, type PendingChoice } from '@/lib/products/suggestion';
 import { ProductChoice } from './product-choice';
 
@@ -54,7 +54,11 @@ type PendingChip = { id: number; names: string; label: string };
  *   quantity" or "Add as a new item", for every such entry in one panel.
  *   Names that differ only in case, punctuation or plurals merge on their own,
  *   as same-name merges always did. Offline nothing merges, so
- *   nothing is asked. Typing again drops the question.
+ *   nothing is asked. Typing again drops the question. With `aliases` (the
+ *   household's, learned from earlier "Increase quantity" answers) a name
+ *   confirmed before is suggested as that product and asked with one tap; its
+ *   question offers "Not the same? Forget" (`onForgetAlias`), which drops the
+ *   question (Enter asks again without the alias).
  *
  * The Undo snackbar (SH-15a) is passed as `above` and drawn in the same sticky
  * dock, directly above the field (outside the form).
@@ -77,11 +81,17 @@ export function QuickAddBar({
   hint,
   loadingText,
   products,
+  aliases,
+  onForgetAlias,
 }: {
   listName: string;
   onAdd: (entries: QuickAddSubmission[]) => Promise<QuickAddOutcome>;
   /** The household's products to match against (SH3-4): the list's items and the pantry. Without it nothing is suggested or asked. */
   products?: readonly ProductCandidate[];
+  /** The household's product aliases (SH3-4), passed to the matcher. */
+  aliases?: readonly HouseholdAlias[];
+  /** "Not the same? Forget" under an alias question: removes the alias typed as `entryName`. */
+  onForgetAlias?: (entryName: string) => void;
   above?: ReactNode;
   /** Replaces the sticky dock's placement (the overview places the field itself). */
   className?: string;
@@ -112,9 +122,9 @@ export function QuickAddBar({
   const asking = round && round.text === value ? round : null;
   // The first typed entry that matches a still-needed item (SH3-4): deterministic, no AI.
   const typing = useMemo(() => {
-    const first = products ? firstSuggestion(parseQuickAdd(value), products) : null;
+    const first = products ? firstSuggestion(parseQuickAdd(value), products, { aliases }) : null;
     return first ? typingLine(first.suggestion.match, first.entry.quantity) : null;
-  }, [products, value]);
+  }, [products, aliases, value]);
   const busyRef = useRef(false);
   const chipIdRef = useRef(0);
   const mountedRef = useRef(true);
@@ -143,7 +153,7 @@ export function QuickAddBar({
     // A question is open for this text: it waits for the answers.
     if (asking) return;
     // Ask once, before anything is saved, about entries that only resemble a needed item.
-    const pending = products && !isBrowserOffline() ? choicesToAsk(entries, products) : [];
+    const pending = products && !isBrowserOffline() ? choicesToAsk(entries, products, { aliases }) : [];
     if (pending.length > 0) {
       setError(null);
       setRound({ text: value, entries, pending, answers: {} });
@@ -266,6 +276,12 @@ export function QuickAddBar({
               disabled={busy}
               onIncrease={() => answer(choice.index, choice.suggestion.match.candidate.id)}
               onAddNew={() => answer(choice.index, null)}
+              onForget={onForgetAlias ? () => {
+                // The question came from the alias: it no longer applies (Enter asks again).
+                setRound(null);
+                inputRef.current?.focus();
+                onForgetAlias(choice.entry.name);
+              } : undefined}
             />
           ))}
         </div>

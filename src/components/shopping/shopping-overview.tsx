@@ -16,7 +16,7 @@ import type { ShoppingList, ShoppingListItem, ShoppingStore } from '@/lib/types'
 import { cn } from '@/lib/utils';
 import { renderListIcon } from './list-icons';
 import { QuickAddBar, type QuickAddOutcome, type QuickAddSubmission } from './quick-add-bar';
-import type { ProductCandidate } from '@/lib/products/matching';
+import type { HouseholdAlias, ProductCandidate } from '@/lib/products/matching';
 import { ShoppingItemRow } from './shopping-item-row';
 import { UndoSnackbar, type SnackbarEntry } from './undo-snackbar';
 import styles from './shopping-overview.module.css';
@@ -48,6 +48,9 @@ export type OverviewGrocery = {
   onQuickAdd: (entries: QuickAddSubmission[]) => Promise<QuickAddOutcome>;
   /** What the quick add matches against (SH3-4): this list's items and the pantry. */
   products?: readonly ProductCandidate[];
+  /** The household's product aliases and "Not the same? Forget" (SH3-4), as the open list's quick add has them. */
+  aliases?: readonly HouseholdAlias[];
+  onForgetAlias?: (entryName: string) => void;
   onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
 };
 
@@ -236,6 +239,8 @@ export function ShoppingOverview({
                 listName={grocery.list.name}
                 onAdd={grocery.onQuickAdd}
                 products={grocery.products}
+                aliases={grocery.aliases}
+                onForgetAlias={grocery.onForgetAlias}
                 large
                 loading={grocery.writeWait !== null}
                 loadingText={grocery.writeWait ? writeWaitText(grocery.writeWait, grocery.list.name) : undefined}

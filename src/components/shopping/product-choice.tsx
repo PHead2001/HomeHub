@@ -12,6 +12,8 @@ import { choiceQuestion, mergePreview, pantryLine, requestedLine, type NeededSug
  * ("Whole milk: 1 → 2"); "Add as a new item" keeps them apart. Nothing is
  * merged without one of these taps. `focusQuestion` moves focus to the
  * question itself (never to a button), so a second Enter answers nothing.
+ * A question that comes from a household alias ("you chose Whole milk before")
+ * also offers "Not the same? Forget" (`onForget`), which removes the alias.
  */
 export function ProductChoice({
   entryName,
@@ -19,6 +21,7 @@ export function ProductChoice({
   suggestion,
   onIncrease,
   onAddNew,
+  onForget,
   focusQuestion = false,
   disabled = false,
 }: {
@@ -27,6 +30,8 @@ export function ProductChoice({
   suggestion: NeededSuggestion<ProductCandidate>;
   onIncrease: () => void;
   onAddNew: () => void;
+  /** Removes the household alias this question came from (shown only for an alias match). */
+  onForget?: () => void;
   focusQuestion?: boolean;
   disabled?: boolean;
 }) {
@@ -52,6 +57,14 @@ export function ProductChoice({
         </Button>
       </div>
       <p className="mt-1.5 text-xs text-muted-foreground" data-testid="product-choice-preview">Increase quantity: {mergePreview(match.candidate, quantity)}</p>
+      {match.kind === 'alias' && onForget && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          Not the same?{' '}
+          <Button type="button" variant="link" size="sm" className="touch-target h-auto px-0 text-xs" disabled={disabled} onClick={onForget} aria-label={`Forget that ${entryName} means ${match.candidate.name}`} data-testid="product-choice-forget">
+            Forget
+          </Button>
+        </p>
+      )}
     </div>
   );
 }

@@ -66,6 +66,8 @@ const shoppingNoop = (capability: DeviceCapability, result: Record<string, unkno
     return by ? `Already in the cart: ${by} ticked it.` : 'Already in the cart.';
   }
   if (result.status === 'gone') return capability === 'shopping.add' ? 'That list was removed meanwhile.' : 'That item was removed meanwhile.';
+  // SH3-4: the item chosen with "Increase quantity" was bought or removed before the add arrived.
+  if (result.status === 'target_changed') return 'That item was bought or removed meanwhile. Press Add again.';
   return "Couldn't save. Try again.";
 };
 

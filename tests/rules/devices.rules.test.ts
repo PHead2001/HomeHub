@@ -94,6 +94,7 @@ const SECTION_DOCS: Array<{ section: 'chores' | 'shopping' | 'pets' | 'maintenan
   { section: 'shopping', path: ['shopping-settings', 'preferences'] },
   { section: 'shopping', path: ['trips', 't1'] },
   { section: 'shopping', path: ['shopping-usuals', 'milk'] },
+  { section: 'shopping', path: ['product-aliases', 'milk'] },
   { section: 'pets', path: ['pets', 'p1'] },
   { section: 'pets', path: ['pets', 'p1', 'feeding-logs', 'f1'] },
   { section: 'pets', path: ['pets', 'p1', 'feeding-state', 'current'] },

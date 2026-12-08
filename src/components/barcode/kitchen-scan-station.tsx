@@ -23,6 +23,7 @@ import { createCardPhoto, NO_CARD_PHOTO, type CardPhotoState } from '@/lib/barco
 import { uploadLibraryPhoto } from '@/lib/barcode/library-photo-upload';
 import { downscaleErrorCopy, downscaleImage, PRODUCT_PHOTO_MAX_BYTES } from '@/lib/images/downscale';
 import { shoppingCandidates } from '@/lib/products/matching';
+import { useProductAliases } from '@/lib/shopping/product-aliases';
 import { addToListFromCard, categorizeLate, correctLibraryProduct, putInPantryFromCard, runScannerIntent, undoScannerIntent, type ScannerAnswer } from '@/lib/scanner/scanner-client';
 import type { ScannerCapability } from '@/lib/scanner/personal-queue';
 import { KEEP_PAGE_OPEN, scannerRefusalCopy, scannerUndoCopy, storedOnDevice } from '@/lib/scanner/copy';
@@ -279,7 +280,8 @@ export function KitchenScanStation() {
   const categoryConfig = useLiveCategoryConfig(canEdit && destinationList ? householdId : null, destinationList?.id ?? null);
   const aisles = useMemo(() => (categoryConfig.status === 'ready' ? categoryConfig.value.list : []), [categoryConfig]);
   const candidates = useMemo(() => shoppingCandidates(listItems.status === 'ready' ? listItems.value : [], destinationList?.id), [listItems, destinationList?.id]);
-  const liveMatch = useMemo(() => (card ? listMatch(card.draft, candidates) : ({ kind: 'none' } as const)), [card, candidates]);
+  const aliases = useProductAliases(canEdit ? householdId : null);
+  const liveMatch = useMemo(() => (card ? listMatch(card.draft, candidates, aliases) : ({ kind: 'none' } as const)), [card, candidates, aliases]);
   const match = askedMatch ?? liveMatch;
 
   const scanKey = (code: string) => {
@@ -511,8 +513,8 @@ export function KitchenScanStation() {
       // loaded, else that list read now (a list just picked, or still loading). A similar item is
       // asked about on the card first, never merged by name alone on the server.
       const currentMatch = target.list.id === destinationList?.id && listItems.status === 'ready'
-        ? listMatch(draft, candidates)
-        : listMatch(draft, shoppingCandidates(await readListItems(context.householdId, target.list.id), target.list.id));
+        ? listMatch(draft, candidates, aliases)
+        : listMatch(draft, shoppingCandidates(await readListItems(context.householdId, target.list.id), target.list.id), aliases);
       if (currentMatch.kind === 'ask' && !choice) {
         setAskedMatch(currentMatch);
         return;

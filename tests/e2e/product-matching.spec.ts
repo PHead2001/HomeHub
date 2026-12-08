@@ -23,6 +23,8 @@ const LIST_ID = 'e2e-product-match';
 const LIST_NAME = 'E2E Match';
 const listRef = lists.doc(LIST_ID);
 const items = listRef.collection('items');
+// SH3-4: the household's aliases, learned by "Increase quantity" (cleared around every test).
+const aliases = firestore.collection('households').doc(householdId).collection('product-aliases');
 
 async function seedList() {
   await firestore.recursiveDelete(listRef);
@@ -45,10 +47,50 @@ async function openList(page: Page) {
 
 test.describe('SH3-4: product matching in the add flows', () => {
   test.beforeEach(async ({}, testInfo) => {
-    if (testInfo.project.name === 'desktop-chromium') await seedList();
+    if (testInfo.project.name === 'desktop-chromium') {
+      await seedList();
+      await firestore.recursiveDelete(aliases);
+    }
   });
   test.afterEach(async ({}, testInfo) => {
-    if (testInfo.project.name === 'desktop-chromium') await firestore.recursiveDelete(listRef);
+    if (testInfo.project.name === 'desktop-chromium') {
+      await firestore.recursiveDelete(listRef);
+      await firestore.recursiveDelete(aliases);
+    }
+  });
+
+  test('household alias: "Increase quantity" once teaches "milk" = Whole milk; next time it is asked as that, and Forget removes it', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await openList(page);
+    const field = page.getByLabel(`Items to add to ${LIST_NAME}`);
+    await field.fill('milk');
+    await field.press('Enter');
+    const choice = page.getByTestId('product-choice');
+    await expect(choice).toHaveCount(1);
+    await expect(choice).toContainText('Milk: Whole milk is already on the list.');
+    // Not an alias yet: nothing to forget.
+    await expect(choice.getByTestId('product-choice-forget')).toHaveCount(0);
+    await choice.getByRole('button', { name: /^Increase quantity/ }).click();
+    await expect.poll(() => quantityOf('whole-milk')).toBe(2);
+    expect(await named('Milk')).toBe(0);
+    // The server remembered the alias with the merge.
+    await expect.poll(async () => (await aliases.doc('milk').get()).get('name')).toBe('Whole milk');
+    // Next time: suggested as Whole milk, asked with one tap.
+    await field.fill('Milk');
+    await expect(page.getByTestId('quick-add-suggestion')).toHaveText('Whole milk is already on the list · +1');
+    await field.press('Enter');
+    await expect(choice).toHaveCount(1);
+    await expect(choice).toContainText('Milk: you chose Whole milk before. It is already on the list.');
+    // Forget: the alias goes, the question is dropped and the text stays.
+    await choice.getByTestId('product-choice-forget').click();
+    await expect(choice).toHaveCount(0);
+    await expect(field).toHaveValue('Milk');
+    await expect.poll(async () => (await aliases.doc('milk').get()).exists).toBe(false);
+    // Asked again without the alias, and nothing was merged meanwhile.
+    await field.press('Enter');
+    await expect(choice).toHaveCount(1);
+    await expect(choice).toContainText('Milk: Whole milk is already on the list.');
+    expect(await quantityOf('whole-milk')).toBe(2);
   });
 
   test('quick add: "milk" points at Whole milk while typing, asks once, and raises it on "Increase quantity"', async ({ page }, testInfo) => {
