@@ -1,6 +1,7 @@
 'use server';
 
 import { DeviceError, recordDeviceHeartbeat } from '@/lib/server/device-management';
+import { timeServerAction } from '@/lib/server/action-timing';
 import { DeviceActionError } from '@/lib/server/device-errors';
 import { devicePinStatus, endPinSession, verifyDevicePin } from '@/lib/server/pins';
 import { updateDeviceComfort } from '@/lib/server/device-comfort';
@@ -57,40 +58,48 @@ const requestAddress = async (): Promise<string> => {
  * (2 idle minutes). Online only: the tablet never queues a verification.
  */
 export async function verifyDevicePinAction(input: { idToken: string; householdId: string; actorUid: string; pin: string }): Promise<TabletActionResult<{ pinSessionId: string; expiresAt: string }>> {
-  try {
-    const result = await verifyDevicePin(input, { clientAddress: await requestAddress() });
-    return { ok: true, data: { pinSessionId: result.pinSessionId, expiresAt: result.expiresAt } };
-  } catch (error) {
-    return refusal(error, 'PIN verification');
-  }
+  return timeServerAction('devices.verifyDevicePinAction', async () => {
+    try {
+      const result = await verifyDevicePin(input, { clientAddress: await requestAddress() });
+      return { ok: true, data: { pinSessionId: result.pinSessionId, expiresAt: result.expiresAt } };
+    } catch (error) {
+      return refusal(error, 'PIN verification');
+    }
+  });
 }
 
 /** "Done" or the tablet's own idle timer ends the PIN session now (best effort). */
 export async function endPinSessionAction(input: { idToken: string; householdId: string; pinSessionId: string }): Promise<TabletActionResult<{ ended: boolean }>> {
-  try {
-    return { ok: true, data: await endPinSession(input, new Date(), { clientAddress: await requestAddress() }) };
-  } catch (error) {
-    return refusal(error, 'Ending a PIN session');
-  }
+  return timeServerAction('devices.endPinSessionAction', async () => {
+    try {
+      return { ok: true, data: await endPinSession(input, new Date(), { clientAddress: await requestAddress() }) };
+    } catch (error) {
+      return refusal(error, 'Ending a PIN session');
+    }
+  });
 }
 
 /** Comfort settings from the tablet (anyone at it): theme, text size, motion, sound. */
 export async function updateDeviceComfortAction(input: { idToken: string; householdId: string; comfort: Record<string, unknown> }): Promise<TabletActionResult<{ changed: string[]; settings: DeviceSettings }>> {
-  try {
-    return { ok: true, data: await updateDeviceComfort(input, { clientAddress: await requestAddress() }) };
-  } catch (error) {
-    return refusal(error, 'Tablet comfort settings');
-  }
+  return timeServerAction('devices.updateDeviceComfortAction', async () => {
+    try {
+      return { ok: true, data: await updateDeviceComfort(input, { clientAddress: await requestAddress() }) };
+    } catch (error) {
+      return refusal(error, 'Tablet comfort settings');
+    }
+  });
 }
 
 /** The tablet's heartbeat: truthful last seen (server time) and its running build. */
 export async function deviceHeartbeatAction(input: { idToken: string; householdId: string; appVersion: string }): Promise<TabletActionResult<{ written: boolean; serverNow: string }>> {
-  try {
-    // `serverNow`: the tablet judges guest-pass ends (WT-21) by the server's clock, not its own.
-    return { ok: true, data: { ...await recordDeviceHeartbeat(input), serverNow: new Date().toISOString() } };
-  } catch (error) {
-    return refusal(error, 'Tablet heartbeat');
-  }
+  return timeServerAction('devices.deviceHeartbeatAction', async () => {
+    try {
+      // `serverNow`: the tablet judges guest-pass ends (WT-21) by the server's clock, not its own.
+      return { ok: true, data: { ...await recordDeviceHeartbeat(input), serverNow: new Date().toISOString() } };
+    } catch (error) {
+      return refusal(error, 'Tablet heartbeat');
+    }
+  });
 }
 
 /**
@@ -98,11 +107,13 @@ export async function deviceHeartbeatAction(input: { idToken: string; householdI
  * (WT-16e): an owner or admin with a fresh PIN session (at most 30 s old).
  */
 export async function updateDeviceSettingsFromTabletAction(input: { idToken: string; householdId: string; actorUid: string; pinSessionId: string; patch: Record<string, unknown> }): Promise<TabletActionResult<{ changed: string[]; settings: DeviceSettings }>> {
-  try {
-    return { ok: true, data: await updateDeviceSettingsFromTablet(input, { clientAddress: await requestAddress() }) };
-  } catch (error) {
-    return refusal(error, 'Tablet settings');
-  }
+  return timeServerAction('devices.updateDeviceSettingsFromTabletAction', async () => {
+    try {
+      return { ok: true, data: await updateDeviceSettingsFromTablet(input, { clientAddress: await requestAddress() }) };
+    } catch (error) {
+      return refusal(error, 'Tablet settings');
+    }
+  });
 }
 
 /**
@@ -111,18 +122,22 @@ export async function updateDeviceSettingsFromTabletAction(input: { idToken: str
  * session; the device credential ends either way.
  */
 export async function exitTabletAction(input: { idToken: string; householdId: string; actorUid: string; pinSessionId: string; exit: TabletExit }): Promise<TabletActionResult<{ status: 'removed' | 'unpaired'; authCleanup: 'done' | 'pending' }>> {
-  try {
-    return { ok: true, data: await exitTablet(input, { clientAddress: await requestAddress() }) };
-  } catch (error) {
-    return refusal(error, 'Tablet exit');
-  }
+  return timeServerAction('devices.exitTabletAction', async () => {
+    try {
+      return { ok: true, data: await exitTablet(input, { clientAddress: await requestAddress() }) };
+    } catch (error) {
+      return refusal(error, 'Tablet exit');
+    }
+  });
 }
 
 /** Whether the chosen person has a tablet PIN (D6): asked before the PIN pad opens. */
 export async function devicePinStatusAction(input: { idToken: string; householdId: string; actorUid: string }): Promise<TabletActionResult<{ hasPin: boolean; locked: boolean }>> {
-  try {
-    return { ok: true, data: await devicePinStatus(input, { clientAddress: await requestAddress() }) };
-  } catch (error) {
-    return refusal(error, 'PIN status');
-  }
+  return timeServerAction('devices.devicePinStatusAction', async () => {
+    try {
+      return { ok: true, data: await devicePinStatus(input, { clientAddress: await requestAddress() }) };
+    } catch (error) {
+      return refusal(error, 'PIN status');
+    }
+  });
 }

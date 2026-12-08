@@ -145,6 +145,67 @@ test.describe('chores wave 2', () => {
     }
   });
 
+  // EH-2: a phone that loaded before a deploy. Every server action is answered the way the new
+  // server answers an action it does not know (409, x-nextjs-action-not-found: 1, nothing run),
+  // so this proves the page-wide fetch detector sees Next's own action requests.
+  test('deploy skew on a phone: it reloads once, shows the update banner, and a typed draft holds the next reload (EH-2)', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile-chromium', 'the phone path');
+    test.setTimeout(120_000);
+    const id = 'chores-ux-deploy-skew';
+    const ref = household.collection('chores').doc(id);
+    await seedChore(id, { task: 'Chores UX deploy skew' });
+    const skewAnswer = { status: 409, headers: { 'x-nextjs-action-not-found': '1', 'content-type': 'text/plain' }, body: 'Server Action unavailable.' };
+    let skewed = 0;
+    const markPage = () => page.evaluate(() => { (window as unknown as { __skewMark?: boolean }).__skewMark = true; });
+    const samePage = () => page.evaluate(() => (window as unknown as { __skewMark?: boolean }).__skewMark === true);
+    try {
+      await open(page, '/chores', 'Chore Chart');
+      await page.route('**/*', async (route) => {
+        const request = route.request();
+        if (request.method() === 'POST' && request.headers()['next-action']) {
+          skewed += 1;
+          await route.fulfill(skewAnswer);
+          return;
+        }
+        await route.fallback();
+      });
+      await markPage();
+      await page.getByRole('checkbox', { name: 'Mark Chores UX deploy skew done' }).click();
+      // Nothing typed, nothing open: the page reloads itself onto the new build.
+      await expect.poll(samePage, { timeout: 15_000 }).toBe(false);
+      await expect(page.getByRole('heading', { name: 'Chore Chart', exact: true })).toBeVisible();
+      expect(skewed).toBeGreaterThan(0);
+      expect(await page.evaluate(() => window.localStorage.getItem('homehub.shell.skew-reload-at'))).not.toBeNull();
+
+      // Still skewed after the reload: the guard holds a second reload and the banner says why.
+      await markPage();
+      await page.getByRole('checkbox', { name: 'Mark Chores UX deploy skew done' }).click();
+      await expect(page.getByTestId('update-required-banner')).toBeVisible();
+      await page.waitForTimeout(5_000);
+      expect(await samePage(), 'no reload loop').toBe(true);
+
+      // Once the guard allows another reload, a typed draft still holds it until it is cleared.
+      // The fixed banner covers the header, so the button is clicked directly.
+      await page.getByRole('main').getByRole('button', { name: 'Add Chore' }).dispatchEvent('click');
+      const dialog = page.getByRole('dialog', { name: 'Add chore' });
+      await dialog.getByLabel('Chore', { exact: true }).fill('Skew draft');
+      await page.evaluate(() => window.localStorage.removeItem('homehub.shell.skew-reload-at'));
+      await page.waitForTimeout(5_000);
+      expect(await samePage(), 'the draft holds the reload').toBe(true);
+      await expect(dialog.getByLabel('Chore', { exact: true })).toHaveValue('Skew draft');
+      await dialog.getByLabel('Chore', { exact: true }).fill('');
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await expect.poll(samePage, { timeout: 15_000 }).toBe(false);
+
+      // The refused completions never ran on the server.
+      expect((await ref.get()).data()?.isCompleted).toBe(false);
+    } finally {
+      await page.unroute('**/*');
+      await ref.delete();
+    }
+  });
+
   test('Add Chore validates inline, defaults to me and does not notify me', async ({ page }) => {
     const taskName = 'Chores UX quick add';
     const existing = await household.collection('chores').where('task', '==', taskName).get();

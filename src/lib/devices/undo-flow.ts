@@ -12,6 +12,7 @@
 // - Only a queue entry that never left the tablet is removed locally (the server never knew).
 
 import type { DeviceRefusal } from './action-policy';
+import { isVersionSkewError, reportVersionSkew } from '@/lib/shell/version-skew';
 import {
   journalEntry,
   journalStep,
@@ -72,6 +73,8 @@ export type PerformDeps = {
   undoableAnswer: (data: unknown) => boolean;
   online: boolean;
   now: () => number;
+  /** Whether a rejected send is version skew (default `isVersionSkewError`). */
+  isSkew?: (error: unknown) => boolean;
 };
 
 export type PerformResult =
@@ -79,8 +82,12 @@ export type PerformResult =
   | { kind: 'applied'; data: unknown }
   /** Answered successfully with nothing to take back (already done by someone, not due, …). */
   | { kind: 'noop'; data: unknown }
-  /** Saved in the queue (never sent, or sent without an answer: `sent`). */
-  | { kind: 'queued'; sent: boolean }
+  /**
+   * Saved in the queue (never sent, or sent without an answer: `sent`). `skew`: the send was
+   * refused for version skew (EH-2): nothing was applied, it waits never sent, and it is sent
+   * once the page has reloaded onto the new build.
+   */
+  | { kind: 'queued'; sent: boolean; skew?: true }
   /** Sent, no answer, and it can't wait in the queue: the server may hold it. Undo stays offered for the window left. */
   | { kind: 'unknown' }
   /** Not saved offline (it needs a PIN, or the queue isn't durable). */
@@ -105,7 +112,26 @@ export async function performAction(deps: PerformDeps): Promise<PerformResult> {
   let answer: UndoAnswer;
   try {
     answer = await deps.send();
-  } catch {
+  } catch (error) {
+    if ((deps.isSkew ?? isVersionSkewError)(error)) {
+      // Version skew (EH-2): the server knew no such action and ran nothing, so this is not an
+      // unknown outcome. It waits in the queue never sent when it can (sent after the reload
+      // onto the new build, same opId), otherwise it is refused with "try again".
+      reportVersionSkew();
+      if (!deps.queueRefusal) {
+        try {
+          await deps.enqueue(false);
+          // Recorded as queued never sent, exactly as the offline branch records it, so an Undo
+          // before the reload removes it from the queue locally instead of sending both.
+          await journal(() => deps.record(journalEntry({ ...deps.entry, at: deps.now(), queued: true })));
+          return { kind: 'queued', sent: false, skew: true };
+        } catch {
+          // Nothing could be stored: refused below (nothing was applied).
+        }
+      }
+      await journal(() => deps.step({ type: 'refused', at: deps.now() }));
+      return { kind: 'refused', code: 'busy' };
+    }
     // No answer: the server may have applied it. The opId is kept either way: in the queue
     // (resent with the same opId) when it can wait, otherwise as an unknown outcome whose
     // Undo stays offered for the window that may remain.
