@@ -92,6 +92,9 @@ export type PantryRestockResult =
   | { status: 'restocked'; itemId: string; name: string; created: false; before: number; after: number; library?: RememberOutcome }
   | { status: 'needs_phone'; name: string };
 
+/** +1 from the tablet's Pantry view: Restock's answers, or the chosen batch removed meanwhile. */
+export type PantryBatchRestockResult = PantryRestockResult | { status: 'gone' };
+
 /** The household's batches, an older ISO expiry read as its day in the household's time zone (as the personal page). */
 const batchesIn = async (tx: FirebaseFirestore.Transaction, db: Firestore, householdId: string): Promise<PantryBatch[]> => {
   const timeZone = safeTimeZone((await tx.get(db.collection('households').doc(householdId))).get('timeZone'));
@@ -392,3 +395,316 @@ export const undoPantryTakeAs = (db: Firestore, householdId: string, ctx: Pantry
 
 /** The Undo of a Restock (`pantry.restock.undo`, a tablet's or a person's): the package off, or the new batch deleted, while untouched since. */
 export const undoPantryRestockAs = (db: Firestore, householdId: string, ctx: PantryUndoContext) => undoCount(db, householdId, ctx, 'restocked');
+
+
+/* -------------------------------------------------------------------------- */
+/* The pantry view on a wall tablet (SH3-1, SH3-9): actions on a chosen batch  */
+/* -------------------------------------------------------------------------- */
+
+// The tablet's Pantry view and its Use soon chips act on the batch on screen, not on a scanned
+// product: the batch id the view chose (the product's soonest-expiring batch, as the phone's
+// "Used one" picks it, `chooseUsedUpBatch`) is the input, and the ledger replays by it
+// (`summary.itemId` / `summary.itemIds`). Used one and +1 record the same results as the scan's
+// Used up and Restock (`used` / `restocked` with the batch's count before and after, the batch as
+// `targetPath`), so their Undo is `undoPantryTakeAs` / `undoPantryRestockAs` unchanged and they
+// are recorded under `pantry.useUp` / `pantry.restock` (the scan card's Put in pantry precedent).
+// Out of this and Log as discarded empty the batches (packages 0, never a delete: deleting is PIN
+// level, WT-6) with an all-or-nothing Undo; a discard is its own capability, so the ledger tells
+// what was thrown away from what was used. Correcting, moving and deleting are PIN level and have
+// no Undo. None of these writes a batch in the older shape or one that needs repair (`needs_phone`).
+
+/** At most this many batches in one Out of this, move or delete (a product's batches on one shelf). */
+export const MAX_BATCHES_PER_ACTION = 50;
+
+/** One batch the view chose (`itemId`, a pantry document id). */
+export type PantryBatchTarget = { itemId?: unknown };
+/** Several batches the view chose (one product's, `itemIds`). */
+export type PantryBatchesTarget = { itemIds?: unknown };
+
+const batchIdOf = (input: PantryBatchTarget | null | undefined): string => {
+  const id = input?.itemId;
+  if (typeof id !== 'string' || !isDocId(id)) throw new PantryOperationError();
+  return id;
+};
+
+const batchIdsOf = (input: PantryBatchesTarget | null | undefined): string[] => {
+  const ids = input?.itemIds;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_BATCHES_PER_ACTION) throw new PantryOperationError();
+  if (ids.some((id) => typeof id !== 'string' || !isDocId(id))) throw new PantryOperationError();
+  const unique = [...new Set(ids as string[])];
+  if (unique.length !== ids.length) throw new PantryOperationError();
+  return unique;
+};
+
+/** The ledger's replay, for the same batch (or batches) only: an opId sent for others is a conflict. */
+const replayForBatches = <T,>(replay: { summary: Record<string, unknown> } | undefined, ids: readonly string[]): T | null => {
+  if (!replay) return null;
+  const stored = Array.isArray(replay.summary.itemIds) ? replay.summary.itemIds : typeof replay.summary.itemId === 'string' ? [replay.summary.itemId] : null;
+  if (!stored || stored.length !== ids.length || stored.some((id, index) => id !== ids[index])) throw new OperationError('conflict');
+  return replay.summary.result as T;
+};
+
+/** The batch's product on its shelf (same name key and location), for "how many are left". */
+const productOf = (batches: readonly PantryBatch[], batch: PantryBatch) =>
+  batches.filter((entry) => entry.nameKey === batch.nameKey && entry.location === batch.location && !entry.needsRepair);
+
+/**
+ * Used one (`pantry.useUp`, the view's form): one package out of the chosen batch, for the actor.
+ * A batch gone or already empty is `not_stocked` and one in the older shape `needs_phone` (no-ops
+ * in the ledger). The answer is the scan's: `remaining` across the product's batches on that
+ * shelf, `askAddToList` at zero (D-8: the tablet asks; nothing is added here).
+ */
+export async function takeOneFromBatchAs(db: Firestore, householdId: string, input: PantryBatchTarget, ctx: OperationContext): Promise<PantryUseResult> {
+  const itemId = batchIdOf(input);
+  const pantry = pantryOf(db, householdId);
+  return db.runTransaction(async (tx): Promise<PantryUseResult> => {
+    await ctx.authorize?.(tx);
+    const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
+    const replayed = replayForBatches<PantryUseResult>(replay, [itemId]);
+    if (replayed) return replayed;
+    const batches = await batchesIn(tx, db, householdId);
+    const batch = batches.find((entry) => entry.id === itemId);
+    const noop = (result: PantryUseResult) => {
+      ctx.hooks?.finalize(tx, { targetPath: pantry.doc(itemId).path, summary: { result, itemId, noop: true } });
+      return result;
+    };
+    if (!batch) return noop({ status: 'not_stocked', name: '' });
+    const after = packagesAfter(batch.packages, -1);
+    if (batch.legacy || batch.needsRepair) return noop({ status: 'needs_phone', name: batch.name });
+    if (batch.packages <= 0 || after === null) return noop({ status: 'not_stocked', name: batch.name });
+    const ref = pantry.doc(batch.id);
+    tx.update(ref, packagesUpdate(batch, after, ctx.actor.uid, ctx.now));
+    const remaining = productOf(batches, batch).reduce((sum, entry) => sum + Math.max(0, entry.packages), 0) - 1;
+    const result: PantryUseResult = { status: 'used', itemId: batch.id, name: batch.name, before: batch.packages, after, remaining: Math.max(0, remaining), askAddToList: remaining <= 0 };
+    ctx.hooks?.finalize(tx, { targetPath: ref.path, summary: { result, itemId }, targetName: batch.name });
+    return result;
+  });
+}
+
+/**
+ * +1 (`pantry.restock`, the view's form): one more package of the chosen batch, for the actor. A
+ * batch gone is `gone`; one full (10,000, the rules' bound), in the older shape or needing repair
+ * is `needs_phone` (no-ops in the ledger).
+ */
+export async function addOneToBatchAs(db: Firestore, householdId: string, input: PantryBatchTarget, ctx: OperationContext): Promise<PantryBatchRestockResult> {
+  const itemId = batchIdOf(input);
+  const pantry = pantryOf(db, householdId);
+  const ref = pantry.doc(itemId);
+  return db.runTransaction(async (tx): Promise<PantryBatchRestockResult> => {
+    await ctx.authorize?.(tx);
+    const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
+    const replayed = replayForBatches<PantryBatchRestockResult>(replay, [itemId]);
+    if (replayed) return replayed;
+    const snapshot = await tx.get(ref);
+    const noop = (result: PantryBatchRestockResult) => {
+      ctx.hooks?.finalize(tx, { targetPath: ref.path, summary: { result, itemId, noop: true } });
+      return result;
+    };
+    if (!snapshot.exists) return noop({ status: 'gone' });
+    const timeZone = safeTimeZone((await tx.get(db.collection('households').doc(householdId))).get('timeZone'));
+    const batch = readPantryBatch(snapshot.id, snapshot.data(), timeZone);
+    const after = packagesAfter(batch.packages, 1);
+    if (batch.legacy || batch.needsRepair || after === null) return noop({ status: 'needs_phone', name: batch.name });
+    tx.update(ref, packagesUpdate(batch, after, ctx.actor.uid, ctx.now));
+    const result: PantryRestockResult = { status: 'restocked', itemId: batch.id, name: batch.name, created: false, before: batch.packages, after };
+    ctx.hooks?.finalize(tx, { targetPath: ref.path, summary: { result, itemId }, targetName: batch.name });
+    return result;
+  });
+}
+
+/** Why batches were emptied: used up (Out of this) or thrown away (Log as discarded). */
+export type PantryEmptyReason = 'used' | 'discarded';
+
+export type PantryEmptyResult =
+  | { status: 'emptied'; reason: PantryEmptyReason; name: string; batches: Array<{ itemId: string; before: number }>; askAddToList: boolean }
+  /** Nothing of these batches is left (gone, or already empty). */
+  | { status: 'not_stocked'; name: string }
+  | { status: 'needs_phone'; name: string };
+
+/**
+ * Out of this (`pantry.outOf`, reason `used`: every stocked batch of a product on its shelf) and
+ * Log as discarded (`pantry.discard`, reason `discarded`: the batch thrown away, often an expired
+ * one): the chosen batches' packages to 0 in one transaction, for the actor. The documents stay
+ * (the phone's page removes an emptied batch after a minute; deleting is PIN level); batches gone
+ * or already empty are skipped; any batch in the older shape or needing repair leaves all of them
+ * to a phone (`needs_phone`). `askAddToList` when the product has nothing left on that shelf.
+ */
+export async function emptyPantryBatchesAs(db: Firestore, householdId: string, input: PantryBatchesTarget, reason: PantryEmptyReason, ctx: OperationContext): Promise<PantryEmptyResult> {
+  const itemIds = batchIdsOf(input);
+  const pantry = pantryOf(db, householdId);
+  return db.runTransaction(async (tx): Promise<PantryEmptyResult> => {
+    await ctx.authorize?.(tx);
+    const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
+    const replayed = replayForBatches<PantryEmptyResult>(replay, itemIds);
+    if (replayed) return replayed;
+    const batches = await batchesIn(tx, db, householdId);
+    const chosen = itemIds.map((id) => batches.find((entry) => entry.id === id)).filter((entry): entry is PantryBatch => Boolean(entry));
+    const name = chosen[0]?.name ?? '';
+    const noop = (result: PantryEmptyResult) => {
+      ctx.hooks?.finalize(tx, { targetPath: pantry.doc(itemIds[0]).path, summary: { result, itemIds, noop: true } });
+      return result;
+    };
+    if (chosen.some((batch) => batch.legacy || batch.needsRepair)) return noop({ status: 'needs_phone', name });
+    const stocked = chosen.filter((batch) => batch.packages > 0);
+    if (stocked.length === 0) return noop({ status: 'not_stocked', name });
+    for (const batch of stocked) tx.update(pantry.doc(batch.id), packagesUpdate(batch, 0, ctx.actor.uid, ctx.now));
+    const emptied = new Set(stocked.map((batch) => batch.id));
+    const left = productOf(batches, stocked[0]).filter((entry) => !emptied.has(entry.id)).reduce((sum, entry) => sum + Math.max(0, entry.packages), 0);
+    const result: PantryEmptyResult = {
+      status: 'emptied', reason, name: stocked[0].name, batches: stocked.map((batch) => ({ itemId: batch.id, before: batch.packages })), askAddToList: left === 0,
+    };
+    ctx.hooks?.finalize(tx, { targetPath: pantry.doc(stocked[0].id).path, summary: { result, itemIds }, targetName: stocked[0].name });
+    return result;
+  });
+}
+
+/**
+ * The Undo of Out of this or Log as discarded (`pantry.outOf.undo`, `pantry.discard.undo`): every
+ * emptied batch gets its packages back, all or nothing, while each is untouched since (its last
+ * write is the action's own and it still holds 0): any change since, by anyone, or a batch the
+ * phone's page removed meanwhile, is `changed_since` and nothing is written (WT-20b).
+ */
+export async function undoPantryEmptyAs(db: Firestore, householdId: string, ctx: PantryUndoContext): Promise<PantryUndoResult> {
+  return db.runTransaction(async (tx): Promise<PantryUndoResult> => {
+    const planned = await undoPlan(tx, ctx);
+    if (!isLedgerEntry(planned)) return planned;
+    const stored = (planned.summary.result ?? {}) as Record<string, unknown>;
+    if (stored.status !== 'emptied' || !Array.isArray(stored.batches) || stored.batches.length === 0) throw new OperationError('not_undoable');
+    const emptied = (stored.batches as Array<Record<string, unknown>>).map((entry) => {
+      const id = entry.itemId;
+      if (typeof id !== 'string' || !isDocId(id) || typeof entry.before !== 'number') throw new OperationError('not_undoable');
+      return { ref: pantryOf(db, householdId).doc(id), before: entry.before };
+    });
+    const ledger = await tx.get(ctx.undo.ledgerRef);
+    const snapshots = await Promise.all(emptied.map((entry) => tx.get(entry.ref)));
+    if (snapshots.some((snapshot) => !untouchedSince(snapshot, ledger, 0))) throw new OperationError('changed_since');
+    emptied.forEach((entry, index) => {
+      tx.update(entry.ref, packagesUpdate({ unit: snapshots[index].get('unit') as PantryBatch['unit'] }, entry.before, ctx.actor.uid, ctx.now));
+    });
+    const result: PantryUndoResult = { status: 'undone' };
+    ctx.hooks!.finalize(tx, { targetPath: emptied[0].ref.path, summary: { result }, undo: 'reversed', targetName: typeof stored.name === 'string' ? stored.name : null });
+    return result;
+  });
+}
+
+/* PIN level: correct, move and delete (no Undo; WT-6: permanent deletes need a PIN) */
+
+/**
+ * A correction to one batch (`pantry.edit`): any of `name` (1 to 120 characters, as the rules),
+ * `packages` (a whole 1 to 10,000) and `expiryDate` (a real `YYYY-MM-DD` day, or null for none).
+ * The shelf changes through `pantry.move`; the unit and package size stay a phone's edit.
+ */
+export type PantryEditInput = PantryBatchTarget & { name?: unknown; packages?: unknown; expiryDate?: unknown };
+
+export type PantryEditResult =
+  | { status: 'saved'; itemId: string; name: string }
+  | { status: 'gone' }
+  | { status: 'needs_phone'; name: string };
+
+const editOf = (input: PantryEditInput | null | undefined) => {
+  const itemId = batchIdOf(input);
+  const changes: { name?: string; packages?: number; expiryDate?: string | null } = {};
+  if (input?.name !== undefined) {
+    const name = typeof input.name === 'string' ? clampPantryName(input.name) : '';
+    if (!name) throw new PantryOperationError();
+    changes.name = name;
+  }
+  if (input?.packages !== undefined) {
+    const packages = input.packages;
+    if (typeof packages !== 'number' || !Number.isInteger(packages) || packages < 1 || packages > MAX_PACKAGES) throw new PantryOperationError();
+    changes.packages = packages;
+  }
+  if (input?.expiryDate !== undefined) {
+    const day = input.expiryDate;
+    if (day !== null && (!isDayString(day) || !realDay(day))) throw new PantryOperationError();
+    changes.expiryDate = day as string | null;
+  }
+  if (Object.keys(changes).length === 0) throw new PantryOperationError();
+  return { itemId, changes };
+};
+
+/** `pantry.edit`: the given fields of one batch, rebuilt with the Pantry page's builder (`pantryBatchFields`). */
+export async function editPantryBatchAs(db: Firestore, householdId: string, input: PantryEditInput, ctx: OperationContext): Promise<PantryEditResult> {
+  const { itemId, changes } = editOf(input);
+  const ref = pantryOf(db, householdId).doc(itemId);
+  return db.runTransaction(async (tx): Promise<PantryEditResult> => {
+    await ctx.authorize?.(tx);
+    const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
+    const replayed = replayForBatches<PantryEditResult>(replay, [itemId]);
+    if (replayed) return replayed;
+    const snapshot = await tx.get(ref);
+    const noop = (result: PantryEditResult) => {
+      ctx.hooks?.finalize(tx, { targetPath: ref.path, summary: { result, itemId, noop: true } });
+      return result;
+    };
+    if (!snapshot.exists) return noop({ status: 'gone' });
+    const timeZone = safeTimeZone((await tx.get(db.collection('households').doc(householdId))).get('timeZone'));
+    const batch = readPantryBatch(snapshot.id, snapshot.data(), timeZone);
+    if (batch.legacy || batch.needsRepair) return noop({ status: 'needs_phone', name: batch.name });
+    const fields = pantryBatchFields({
+      name: changes.name ?? batch.name, location: batch.location, unit: batch.unit, packages: changes.packages ?? batch.packages,
+      packageSize: batch.packageSize, expiryDate: changes.expiryDate !== undefined ? changes.expiryDate : batch.expiryDate,
+    });
+    tx.update(ref, {
+      name: fields.name, nameKey: fields.nameKey, packages: fields.packages, quantity: fields.quantity, expiryDate: fields.expiryDate,
+      updatedByUid: ctx.actor.uid, updatedAt: Timestamp.fromDate(ctx.now),
+    });
+    const result: PantryEditResult = { status: 'saved', itemId, name: fields.name };
+    ctx.hooks?.finalize(tx, { targetPath: ref.path, summary: { result, itemId }, targetName: fields.name });
+    return result;
+  });
+}
+
+export type PantryMoveInput = PantryBatchesTarget & { location?: unknown };
+export type PantryBatchesResult =
+  | { status: 'moved'; name: string; count: number; location: PantryItemLocation }
+  | { status: 'deleted'; name: string; count: number }
+  | { status: 'gone' };
+
+/** `pantry.move`: the chosen batches (one product's) to another shelf, as the phone's `moveBatches`. Batches gone are skipped. */
+export async function movePantryBatchesAs(db: Firestore, householdId: string, input: PantryMoveInput, ctx: OperationContext): Promise<PantryBatchesResult> {
+  const itemIds = batchIdsOf(input);
+  const location = input?.location;
+  if (!(LOCATIONS as readonly unknown[]).includes(location)) throw new PantryOperationError();
+  const pantry = pantryOf(db, householdId);
+  return db.runTransaction(async (tx): Promise<PantryBatchesResult> => {
+    await ctx.authorize?.(tx);
+    const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
+    const replayed = replayForBatches<PantryBatchesResult>(replay, itemIds);
+    if (replayed) return replayed;
+    const snapshots = (await Promise.all(itemIds.map((id) => tx.get(pantry.doc(id))))).filter((snapshot) => snapshot.exists);
+    if (snapshots.length === 0) {
+      const result: PantryBatchesResult = { status: 'gone' };
+      ctx.hooks?.finalize(tx, { targetPath: pantry.doc(itemIds[0]).path, summary: { result, itemIds, noop: true } });
+      return result;
+    }
+    for (const snapshot of snapshots) tx.update(snapshot.ref, { location, updatedByUid: ctx.actor.uid, updatedAt: Timestamp.fromDate(ctx.now) });
+    const name = String(snapshots[0].get('name') ?? '');
+    const result: PantryBatchesResult = { status: 'moved', name, count: snapshots.length, location: location as PantryItemLocation };
+    ctx.hooks?.finalize(tx, { targetPath: snapshots[0].ref.path, summary: { result, itemIds }, targetName: name });
+    return result;
+  });
+}
+
+/** `pantry.delete`: the chosen batches removed for good (PIN level, shopping.delete; no Undo). Batches gone are skipped. */
+export async function deletePantryBatchesAs(db: Firestore, householdId: string, input: PantryBatchesTarget, ctx: OperationContext): Promise<PantryBatchesResult> {
+  const itemIds = batchIdsOf(input);
+  const pantry = pantryOf(db, householdId);
+  return db.runTransaction(async (tx): Promise<PantryBatchesResult> => {
+    await ctx.authorize?.(tx);
+    const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
+    const replayed = replayForBatches<PantryBatchesResult>(replay, itemIds);
+    if (replayed) return replayed;
+    const snapshots = (await Promise.all(itemIds.map((id) => tx.get(pantry.doc(id))))).filter((snapshot) => snapshot.exists);
+    if (snapshots.length === 0) {
+      const result: PantryBatchesResult = { status: 'gone' };
+      ctx.hooks?.finalize(tx, { targetPath: pantry.doc(itemIds[0]).path, summary: { result, itemIds, noop: true } });
+      return result;
+    }
+    for (const snapshot of snapshots) tx.delete(snapshot.ref);
+    const name = String(snapshots[0].get('name') ?? '');
+    const result: PantryBatchesResult = { status: 'deleted', name, count: snapshots.length };
+    ctx.hooks?.finalize(tx, { targetPath: snapshots[0].ref.path, summary: { result, itemIds }, targetName: name });
+    return result;
+  });
+}

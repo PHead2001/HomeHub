@@ -28,6 +28,9 @@ export const UNDO_CAPABILITY_OF: Partial<Record<DeviceCapability, DeviceCapabili
   // The pantry from a scan (BL-20): Used up and Restock.
   'pantry.useUp': 'pantry.useUp.undo',
   'pantry.restock': 'pantry.restock.undo',
+  // The Pantry view (SH3-1, SH3-9): Out of this and Log as discarded.
+  'pantry.outOf': 'pantry.outOf.undo',
+  'pantry.discard': 'pantry.discard.undo',
 };
 
 /**
@@ -49,13 +52,20 @@ export const SENDABLE_CAPABILITIES: ReadonlySet<DeviceCapability> = new Set<Devi
   'shopping.add', 'shopping.add.undo', 'shopping.tick', 'shopping.tick.undo',
   // The pantry from a scan (BL-20): Used up and Restock with their Undo (face).
   'pantry.useUp', 'pantry.useUp.undo', 'pantry.restock', 'pantry.restock.undo',
+  // The Pantry view (SH3-1, SH3-9): Out of this and Log as discarded with their Undo (face);
+  // correct, move and delete (PIN).
+  'pantry.outOf', 'pantry.outOf.undo', 'pantry.discard', 'pantry.discard.undo', 'pantry.edit', 'pantry.move', 'pantry.delete',
 ]);
+
+/** The PIN-level pantry actions (SH3-1): no Undo of their own. */
+export const PANTRY_PIN_CAPABILITIES: ReadonlySet<DeviceCapability> = new Set<DeviceCapability>(['pantry.edit', 'pantry.move', 'pantry.delete']);
 
 /** Plain words for a pantry answer that changed nothing (also the queue's drop notice). */
 const pantryNoop = (result: Record<string, unknown>): string => {
   const name = str(result.name) || 'That product';
   if (result.status === 'not_stocked') return `${name} is not in the pantry.`;
   if (result.status === 'needs_phone') return `${name} needs a phone first: open it in the pantry there.`;
+  if (result.status === 'gone') return 'That was removed meanwhile.';
   return "Couldn't save. Try again.";
 };
 
@@ -309,6 +319,16 @@ export function choreAnswerMeaning(capability: DeviceCapability, data: unknown, 
     if (result.status === 'restocked') return { undoable: true, message: result.created === true ? `${str(result.name)} is in the pantry (1).` : `One more ${str(result.name)} in the pantry.` };
     return { undoable: false, notice: true, message: pantryNoop(result) };
   }
+  if (capability === 'pantry.outOf' || capability === 'pantry.discard') {
+    const result = (value.result ?? {}) as Record<string, unknown>;
+    if (result.status === 'emptied') return { undoable: true, message: capability === 'pantry.discard' ? `Logged ${str(result.name)} as thrown away.` : `Out of ${str(result.name)}.` };
+    return { undoable: false, notice: true, message: pantryNoop(result) };
+  }
+  if (PANTRY_PIN_CAPABILITIES.has(capability)) {
+    const result = (value.result ?? {}) as Record<string, unknown>;
+    if (result.status === 'saved' || result.status === 'moved' || result.status === 'deleted') return { undoable: false, message: `${label}.` };
+    return { undoable: false, notice: true, message: pantryNoop(result) };
+  }
   if (capability === 'chores.complete') {
     const outcome = (value.outcome ?? {}) as Record<string, unknown>;
     if (outcome.status === 'completed') return { undoable: true, message: `${label}: done.` };
@@ -336,9 +356,10 @@ export function choreAnswerMeaning(capability: DeviceCapability, data: unknown, 
  * replay says so (D-8: nothing goes on a list without a tap; this only tells).
  */
 export function queuedFollowUp(capability: DeviceCapability, answer: { ok: true; data: unknown } | { ok: false; code: DeviceRefusal }): string | null {
-  if (capability !== 'pantry.useUp' || !answer.ok) return null;
+  if ((capability !== 'pantry.useUp' && capability !== 'pantry.outOf') || !answer.ok) return null;
   const result = ((answer.data ?? {}) as { result?: Record<string, unknown> }).result;
-  if (!result || result.status !== 'used' || result.askAddToList !== true) return null;
+  // A queued Out of this (SH3-1) could not ask either.
+  if (!result || (result.status !== 'used' && result.status !== 'emptied') || result.askAddToList !== true) return null;
   return `That was the last ${str(result.name) || 'of that product'}. Add it to the shopping list if you need more.`;
 }
 
@@ -413,7 +434,14 @@ export function queuedSendResult(capability: DeviceCapability, answer: { ok: tru
     const why = pantryNoop(result);
     return { ok: false, code: 'invalid_input', reason: `${why.charAt(0).toLowerCase()}${why.slice(1)}` };
   }
-  if (capability === 'pantry.useUp.undo' || capability === 'pantry.restock.undo') {
+  if (capability === 'pantry.outOf' || capability === 'pantry.discard') {
+    // A queued Out of this or discard of batches already empty or removed: dropped with a notice that says why.
+    const result = (value.result ?? {}) as Record<string, unknown>;
+    if (result.status === 'emptied') return { ok: true };
+    const why = pantryNoop(result);
+    return { ok: false, code: 'invalid_input', reason: `${why.charAt(0).toLowerCase()}${why.slice(1)}` };
+  }
+  if (capability === 'pantry.useUp.undo' || capability === 'pantry.restock.undo' || capability === 'pantry.outOf.undo' || capability === 'pantry.discard.undo') {
     return ['undone', 'already', 'not_applied'].includes(str(value.status)) ? { ok: true } : { ok: false, code: 'changed_since' };
   }
   if (capability === 'shopping.add.undo' || capability === 'shopping.tick.undo') {

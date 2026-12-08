@@ -18,6 +18,7 @@ describe('what the tablet sends', () => {
       'maintenance.editSchedules', 'maintenance.log.delete', 'maintenance.record.delete',
       'shopping.add', 'shopping.add.undo', 'shopping.tick', 'shopping.tick.undo',
       'pantry.useUp', 'pantry.useUp.undo', 'pantry.restock', 'pantry.restock.undo',
+      'pantry.outOf', 'pantry.outOf.undo', 'pantry.discard', 'pantry.discard.undo', 'pantry.edit', 'pantry.move', 'pantry.delete',
     ].sort();
     // Attachments are not on tablets: their delete is classified but never sent.
     assert.equal(SENDABLE_CAPABILITIES.has('maintenance.attachment.delete'), false);

@@ -179,8 +179,9 @@ export const DEVICE_ACTION_POLICY = {
   // --- Shopping (supersedes JC-24, which kept the section read-only) ------------
   // Adding and ticking items are face* for the selected member with the personal path's
   // permission (shopping.edit, as the rules ask of a phone) and a verified Undo (only the
-  // original person, as on a phone). Never subject to the points PIN (WT-22d). Removing an
-  // item, put-away, used-up and scanning stay off tablets for now (no device operation).
+  // original person, as on a phone). Never subject to the points PIN (WT-22d). Removing a list
+  // item, put-away and Scan to tick stay off tablets for now (no device operation); the pantry
+  // has its own capabilities below.
   'shopping.add': faceStar('shopping', SHOP_EDIT),
   'shopping.add.undo': faceStar('shopping', SHOP_EDIT, { actorRule: 'original-actor' }),
   'shopping.tick': faceStar('shopping', SHOP_EDIT),
@@ -194,6 +195,18 @@ export const DEVICE_ACTION_POLICY = {
   'pantry.useUp.undo': faceStar('shopping', SHOP_EDIT, { actorRule: 'original-actor' }),
   'pantry.restock': faceStar('shopping', SHOP_EDIT),
   'pantry.restock.undo': faceStar('shopping', SHOP_EDIT, { actorRule: 'original-actor' }),
+  // The tablet's Pantry view and Use soon chips (SH3-1, SH3-9; owner decisions OD-1, OD-9):
+  // consumption at face level with Undo (Used one and +1 are pantry.useUp / pantry.restock on the
+  // chosen batch; Out of this and Log as discarded empty batches, a discard recorded as such);
+  // correcting, moving and permanently deleting a record are PIN level with no Undo (WT-6), a
+  // delete with the permission the pantry rules ask of a phone's delete (shopping.delete).
+  'pantry.outOf': faceStar('shopping', SHOP_EDIT),
+  'pantry.outOf.undo': faceStar('shopping', SHOP_EDIT, { actorRule: 'original-actor' }),
+  'pantry.discard': faceStar('shopping', SHOP_EDIT),
+  'pantry.discard.undo': faceStar('shopping', SHOP_EDIT, { actorRule: 'original-actor' }),
+  'pantry.edit': pin('shopping', SHOP_EDIT),
+  'pantry.move': pin('shopping', SHOP_EDIT),
+  'pantry.delete': pin('shopping', ['shopping.delete']),
   'shopping.scan': notOnTablets('shopping'),
   // Saving a scanned product to the household library (audit 3 EH-23): the shared operation
   // a phone's "Save to library" runs. It has no Undo (create-only), so it is PIN level; no
@@ -320,6 +333,14 @@ export const UNDO_PROVEN: ReadonlySet<DeviceCapability> = new Set<DeviceCapabili
   'pantry.useUp.undo',
   'pantry.restock',
   'pantry.restock.undo',
+  // The tablet's Pantry view (SH3-1, SH3-9): tests/server/device-pantry-view-undo.test.ts, the
+  // seven cases of 10.4 for pantry.outOf and pantry.discard (every emptied batch back, all or
+  // nothing), and for Used one and +1 on a chosen batch (recorded as pantry.useUp and
+  // pantry.restock, the Undo above unchanged).
+  'pantry.outOf',
+  'pantry.outOf.undo',
+  'pantry.discard',
+  'pantry.discard.undo',
 ]);
 
 export const isDeviceCapability = (value: unknown): value is DeviceCapability =>
@@ -361,6 +382,8 @@ export const UNDO_OF = {
   'shopping.tick.undo': ['shopping.tick'],
   'pantry.useUp.undo': ['pantry.useUp'],
   'pantry.restock.undo': ['pantry.restock'],
+  'pantry.outOf.undo': ['pantry.outOf'],
+  'pantry.discard.undo': ['pantry.discard'],
   'notifications.dismiss.undo': ['notifications.dismiss'],
 } as const satisfies Partial<Record<DeviceCapability, readonly DeviceCapability[]>>;
 

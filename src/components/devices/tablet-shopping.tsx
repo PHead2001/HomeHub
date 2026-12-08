@@ -12,7 +12,7 @@
 // the tablet's read rules (the Shopping section switch); every write is a device action.
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
-import { Circle, Clock, Plus, ScanLine, ShoppingBasket, ShoppingCart, X } from 'lucide-react';
+import { Circle, Clock, Plus, Refrigerator, ScanLine, ShoppingBasket, ShoppingCart, X } from 'lucide-react';
 import type { DocumentReference, DocumentSnapshot, Query, QuerySnapshot } from 'firebase/firestore';
 import { Input } from '@/components/ui/input';
 import { useUnsavedInput } from '@/hooks/use-shell-busy';
@@ -35,7 +35,9 @@ import { expiringChips, neededAisleGroups, preferencesKnown } from '@/lib/shoppi
 import { DEFAULT_SHOPPING_CATEGORIES } from '@/lib/shopping-items';
 import { localDay, safeTimeZone } from '@functions/shared/calendar';
 import { cn } from '@/lib/utils';
+import { PANTRY_HREF } from '@/lib/dashboard/links';
 import { useTablet } from './tablet-context';
+import { AskAddPrompt, PantryActionSheet, TabletPantryView, usePantryActions, type PantrySheetTarget } from './tablet-pantry';
 import { BarcodeScanner, type ScanSource } from '../barcode-scanner';
 import { ScanCard } from '../barcode/scan-card';
 import { localLibraryLookup, type LocalLibraryEntry } from '@/lib/barcode/library-fill';
@@ -780,7 +782,7 @@ function KitchenScanPanel({ list, library, items, aliases, aisles, timeZone, onC
   );
 }
 
-export function TabletShoppingView({ listId }: { listId?: string }) {
+export function TabletShoppingView({ listId, pantry: pantryMode = false, focusItemId }: { listId?: string; pantry?: boolean; focusItemId?: string }) {
   const { householdId, household, data, roster, runAction, navigate } = useTablet();
   const now = useMinuteClock();
   const timeZone = safeTimeZone(household?.timeZone ?? 'UTC');
@@ -862,7 +864,11 @@ export function TabletShoppingView({ listId }: { listId?: string }) {
   const activity = useMemo(() => (liveItems ? kitchenActivity(liveItems, names, now) : null), [liveItems, names, now]);
   const inCart = liveItems ? liveItems.filter((item) => item.status === 'purchased').length : 0;
   const pantryDocs = pantry?.value ?? null;
-  const expiring = useMemo(() => (pantryDocs ? expiringChips(pantryDocs, localDay(new Date(now), timeZone), { timeZone, limit: 6 }) : { chips: [], more: 0 }), [pantryDocs, now, timeZone]);
+  const today = localDay(new Date(now), timeZone);
+  const expiring = useMemo(() => (pantryDocs ? expiringChips(pantryDocs, today, { timeZone, limit: 6 }) : { chips: [], more: 0 }), [pantryDocs, today, timeZone]);
+  // SH3-9: a Use soon chip opens the pantry's action sheet for its batch.
+  const pantryActions = usePantryActions(list);
+  const [chipSheet, setChipSheet] = useState<PantrySheetTarget | null>(null);
   const counts = new Map((shoppingListsSection(data.sectionFacts ?? {}) ?? []).map((entry) => [entry.id, entry.needed]));
 
   // One tick per row at a time (a double tap credits once); the live list removes a ticked row.
@@ -898,32 +904,84 @@ export function TabletShoppingView({ listId }: { listId?: string }) {
   const [scanning, setScanning] = useState(false);
   const listsReady = Boolean(lists?.value);
   const status = lists?.failed && !listsReady ? "This couldn't be loaded right now. It tries again on its own." : !listsReady || choice.waiting ? 'Loading…' : null;
+  // The list chips (only with more than one list) and, always last, the Pantry (SH3-1).
+  const nav = (
+    <nav aria-label="Shopping lists and pantry" className="flex flex-wrap gap-2">
+      {(lists?.value?.length ?? 0) > 1 && lists!.value!.map((entry) => {
+        const current = !pantryMode && entry.id === list?.id;
+        return (
+          <button
+            key={entry.id}
+            type="button"
+            aria-current={current ? 'true' : undefined}
+            onClick={() => navigate(`/shopping?list=${encodeURIComponent(entry.id)}`)}
+            className={cn('min-h-12 rounded-full border px-4 text-base', current ? 'border-primary bg-primary/10 font-semibold text-primary' : 'border-border bg-card')}
+            data-testid={`tablet-shopping-list-${entry.id}`}
+          >
+            {entry.name}{counts.has(entry.id) ? <span className="ml-2 text-sm text-muted-foreground">{counts.get(entry.id)}</span> : null}
+          </button>
+        );
+      })}
+      <button
+        type="button"
+        aria-current={pantryMode ? 'true' : undefined}
+        onClick={() => navigate(pantryMode && list ? `/shopping?list=${encodeURIComponent(list.id)}` : PANTRY_HREF)}
+        className={cn('inline-flex min-h-12 items-center gap-2 rounded-full border px-4 text-base', pantryMode ? 'border-primary bg-primary/10 font-semibold text-primary' : 'border-border bg-card')}
+        data-testid="tablet-shopping-pantry"
+      >
+        <Refrigerator aria-hidden className="h-5 w-5" /> Pantry
+      </button>
+    </nav>
+  );
+  const scanPanel = scanning && list && (
+    <KitchenScanPanel
+      key={list.id}
+      list={list}
+      library={library?.value ?? null}
+      items={liveItems ?? []}
+      aliases={aliases}
+      aisles={config?.value?.list ?? []}
+      timeZone={timeZone}
+      onClose={() => setScanning(false)}
+    />
+  );
+  if (pantryMode) {
+    return (
+      <section className="mx-auto max-w-7xl space-y-4 p-6" data-testid="tablet-view-shopping" aria-labelledby="tablet-view-shopping-title">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+          <h1 id="tablet-view-shopping-title" className="flex items-center gap-3 font-headline text-3xl font-bold">
+            <Refrigerator aria-hidden className="h-7 w-7 text-primary" />
+            Pantry
+          </h1>
+          {nav}
+        </div>
+        {scanPanel}
+        <TabletPantryView
+          docs={pantryDocs}
+          failed={pantry?.failed === true}
+          timeZone={timeZone}
+          today={today}
+          list={list}
+          focusItemId={focusItemId}
+          onScan={list && !scanning ? () => setScanning(true) : undefined}
+        />
+      </section>
+    );
+  }
   return (
     <section className="mx-auto max-w-6xl space-y-4 p-6" data-testid="tablet-view-shopping" aria-labelledby="tablet-view-shopping-title">
-      <h1 id="tablet-view-shopping-title" className="flex items-center gap-3 font-headline text-3xl font-bold">
-        <ShoppingCart aria-hidden className="h-7 w-7 text-primary" />
-        {list ? list.name : 'Shopping'}
-      </h1>
+      {/* The list chips and the Pantry chip share the title's row, so one list costs no extra height. */}
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+        <h1 id="tablet-view-shopping-title" className="flex items-center gap-3 font-headline text-3xl font-bold">
+          <ShoppingCart aria-hidden className="h-7 w-7 text-primary" />
+          {list ? list.name : 'Shopping'}
+        </h1>
+        {!status && nav}
+      </div>
       {status ? <p className="text-lg text-muted-foreground">{status}</p> : !list ? (
         <p className="text-lg text-muted-foreground">No shopping lists yet. Make one on a phone.</p>
       ) : (
         <>
-          {(lists?.value?.length ?? 0) > 1 && (
-            <nav aria-label="Shopping lists" className="flex flex-wrap gap-2">
-              {lists!.value!.map((entry) => (
-                <button
-                  key={entry.id}
-                  type="button"
-                  aria-current={entry.id === list.id ? 'true' : undefined}
-                  onClick={() => navigate(`/shopping?list=${encodeURIComponent(entry.id)}`)}
-                  className={cn('min-h-12 rounded-full border px-4 text-base', entry.id === list.id ? 'border-primary bg-primary/10 font-semibold text-primary' : 'border-border bg-card')}
-                  data-testid={`tablet-shopping-list-${entry.id}`}
-                >
-                  {entry.name}{counts.has(entry.id) ? <span className="ml-2 text-sm text-muted-foreground">{counts.get(entry.id)}</span> : null}
-                </button>
-              ))}
-            </nav>
-          )}
           {/* Always on screen while the rows scroll under it. */}
           <div className="sticky top-0 z-10 space-y-2 bg-background pb-2">
             <div className="flex items-start gap-2">
@@ -939,18 +997,7 @@ export function TabletShoppingView({ listId }: { listId?: string }) {
                 </button>
               )}
             </div>
-            {scanning && (
-              <KitchenScanPanel
-                key={list.id}
-                list={list}
-                library={library?.value ?? null}
-                items={liveItems ?? []}
-                aliases={aliases}
-                aisles={config?.value?.list ?? []}
-                timeZone={timeZone}
-                onClose={() => setScanning(false)}
-              />
-            )}
+            {scanPanel}
             {activity && (
               <p role="status" className="rounded-lg bg-success/10 px-3 py-1.5 text-base font-medium text-success" data-testid="tablet-shopping-activity">
                 <ShoppingBasket aria-hidden className="mr-1.5 inline h-5 w-5 align-[-0.2em]" />
@@ -961,13 +1008,25 @@ export function TabletShoppingView({ listId }: { listId?: string }) {
               <ul className="flex flex-wrap items-center gap-2" aria-label="Use soon from the pantry" data-testid="tablet-shopping-expiring">
                 <li className="text-sm font-medium text-muted-foreground"><Clock aria-hidden className="mr-1 inline h-4 w-4 align-[-0.15em]" />Use soon</li>
                 {expiring.chips.map((chip) => (
-                  <li key={chip.id} className={cn('rounded-full border px-3 py-1 text-sm', chip.days <= 0 ? 'border-destructive/40 text-destructive' : 'border-warning/40 text-warning')}>
-                    {chip.name} · {chip.when}
+                  <li key={chip.id}>
+                    <button
+                      type="button"
+                      onClick={() => setChipSheet({ productKey: '', batchId: chip.id, fromChip: true })}
+                      className={cn('min-h-12 rounded-full border px-4 text-base', chip.days <= 0 ? 'border-destructive/40 text-destructive' : 'border-warning/40 text-warning')}
+                      data-testid="tablet-shopping-expiring-chip"
+                    >
+                      {chip.name} · {chip.when}
+                    </button>
                   </li>
                 ))}
-                {expiring.more > 0 && <li className="text-sm text-muted-foreground">+{expiring.more} more</li>}
+                {expiring.more > 0 && (
+                  <li>
+                    <button type="button" onClick={() => navigate(PANTRY_HREF)} className="min-h-12 rounded-full px-3 text-sm text-muted-foreground underline" data-testid="tablet-shopping-expiring-more">+{expiring.more} more</button>
+                  </li>
+                )}
               </ul>
             )}
+            <AskAddPrompt actions={pantryActions} list={list} />
           </div>
           {!liveItems ? (
             <p className="text-lg text-muted-foreground">{items?.failed ? "This list couldn't be loaded right now. It tries again on its own." : 'Loading…'}</p>
@@ -990,6 +1049,16 @@ export function TabletShoppingView({ listId }: { listId?: string }) {
           {inCart > 0 && <p className="text-sm text-muted-foreground" data-testid="tablet-shopping-in-cart">{inCart} in the cart.</p>}
         </>
       )}
+      <PantryActionSheet
+        target={chipSheet}
+        docs={pantryDocs ?? []}
+        list={list}
+        today={today}
+        timeZone={timeZone}
+        onClose={() => setChipSheet(null)}
+        actions={pantryActions}
+        onOpenInPantry={(batchId) => navigate(`${PANTRY_HREF}&item=${encodeURIComponent(batchId)}`)}
+      />
     </section>
   );
 }

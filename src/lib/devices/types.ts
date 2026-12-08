@@ -42,7 +42,12 @@ export type DeviceDisplay = {
   seasonal: boolean;
 };
 
-export type DeviceIdle = { homeAfterSec: number; ambientAfterSec: number };
+export type DeviceIdle = {
+  homeAfterSec: number;
+  ambientAfterSec: number;
+  /** How long a face chosen in "Who's here?" is remembered after its last action (OD-9a): 0 (every action asks), 30, 60, 120 (default) or 300. */
+  faceRememberSec: number;
+};
 
 /** Everything an owner or admin can edit on a device record. */
 export type DeviceSettings = {
