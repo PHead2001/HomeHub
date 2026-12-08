@@ -97,7 +97,7 @@ test.describe('household governance UX', () => {
     await page.clock.setFixedTime(fixedNow);
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'Welcome Home', exact: true })).toBeVisible();
-    await household.collection('house-message-state').doc('latest').delete().catch(() => undefined);
+    await household.collection('house-message-state').doc('recent').delete().catch(() => undefined);
     await page.getByRole('navigation', { name: 'Primary' }).getByTestId('tabbar-quick-add').click();
     const palette = page.getByRole('dialog', { name: 'Search or quick add' });
     await palette.getByRole('navigation', { name: 'Quick actions' }).getByRole('button', { name: 'Message house', exact: true }).click();

@@ -9,8 +9,8 @@ import type { VerifiedCaller } from '@/lib/server/household-membership';
 import { readDeviceSettings } from '@/lib/devices/settings';
 import {
   HOUSE_ANNOUNCEMENT_SOURCE_TYPE,
-  HOUSE_MESSAGE_DUPLICATE_WINDOW_MS,
   houseMessageKey,
+  recentHouseMessages,
   validateHouseAnnouncement,
 } from '@/lib/house-announcements';
 import { memberNoticeBudgets } from '@/lib/server/notices';
@@ -54,8 +54,13 @@ const deviceMessageBudget = (householdId: string, deviceId: string): RateBudget 
 /** What a house message answers: `sent`, or `duplicate` (the same text was just sent; that one stands). */
 export type HouseMessageResult = { status: 'sent' | 'duplicate'; id: string; expiresAt: string };
 
-/** The household's latest house message, for the duplicate check (server-only; no client reads or writes it). */
-const latestRef = (db: Firestore, householdId: string) => db.collection('households').doc(householdId).collection('house-message-state').doc('latest');
+/**
+ * The household's house messages of the last two minutes, by text digest, for the duplicate check
+ * (`{ entries: { [digest]: { atMs, notificationId, expiresAt } } }`, pruned on every send, so it
+ * holds at most the messages the budgets allow in the window; server-only, no client reads or
+ * writes it).
+ */
+const recentRef = (db: Firestore, householdId: string) => db.collection('households').doc(householdId).collection('house-message-state').doc('recent');
 
 const textDigest = (key: string) => createHash('sha256').update(key).digest('hex').slice(0, 32);
 
@@ -82,10 +87,10 @@ export async function postHouseMessageAs(
     const actor = ctx.actor;
     const device = actor.device ?? null;
     const ref = householdRef.collection('notifications').doc(ctx.opId ? `${HOUSE_ANNOUNCEMENT_SOURCE_TYPE}-${ctx.opId}` : `${HOUSE_ANNOUNCEMENT_SOURCE_TYPE}-${now.getTime()}-${actor.uid}`);
-    const [household, member, latest, record, existing] = await Promise.all([
+    const [household, member, recentSnap, record, existing] = await Promise.all([
       tx.get(householdRef),
       tx.get(householdRef.collection('members').doc(actor.uid)),
-      tx.get(latestRef(db, id)),
+      tx.get(recentRef(db, id)),
       device ? tx.get(householdRef.collection('devices').doc(device.deviceId)) : Promise.resolve(null),
       tx.get(ref),
     ]);
@@ -101,9 +106,10 @@ export async function postHouseMessageAs(
     if (existing.exists) throw new OperationError('conflict');
     // Duplicate prevention (OD-9 b): the same text again within the window (a double tap, two
     // people pressing "Dinner is ready." at once) is the message already sent.
-    const last = latest.data();
-    if (last && last.digest === digest && typeof last.atMs === 'number' && now.getTime() - last.atMs < HOUSE_MESSAGE_DUPLICATE_WINDOW_MS
-      && typeof last.notificationId === 'string' && typeof last.expiresAt === 'string') {
+    // Every message of the window counts, not only the latest (another text in between).
+    const recent = recentHouseMessages(recentSnap.get('entries'), now.getTime());
+    const last = recent[digest];
+    if (last) {
       const result: HouseMessageResult = { status: 'duplicate', id: last.notificationId, expiresAt: last.expiresAt };
       ctx.hooks?.finalize(tx, { targetPath: householdRef.collection('notifications').doc(last.notificationId).path, summary: { result, digest, noop: true } });
       return result;
@@ -143,7 +149,7 @@ export async function postHouseMessageAs(
       // Shown everywhere; pushed to phones only when asked (held during household quiet hours).
       ...(checked.value.push ? {} : { silent: true }),
     });
-    tx.set(latestRef(db, id), { digest, atMs: now.getTime(), notificationId: ref.id, expiresAt: expiresAt.toISOString() });
+    tx.set(recentRef(db, id), { entries: { ...recent, [digest]: { atMs: now.getTime(), notificationId: ref.id, expiresAt: expiresAt.toISOString() } } });
     tx.set(householdRef.collection('auditLogs').doc(), {
       actorUid: actor.uid,
       actorName: name || null,

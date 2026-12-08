@@ -46,7 +46,7 @@ const seedChore = async (id: string, task: string, day: string, fields: Record<s
 const clearHouseMessages = async () => {
   const sent = await householdRef.collection('notifications').where('sourceType', '==', 'house-announcement').get();
   await Promise.all(sent.docs.map((doc) => doc.ref.delete()));
-  await householdRef.collection('house-message-state').doc('latest').delete().catch(() => undefined);
+  await householdRef.collection('house-message-state').doc('recent').delete().catch(() => undefined);
 };
 
 test.beforeAll(async () => {

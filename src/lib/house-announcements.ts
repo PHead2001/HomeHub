@@ -24,6 +24,27 @@ export const QUICK_MESSAGE_PUSH = true;
 /** The same message sent again within this window is the one already sent (duplicate prevention). */
 export const HOUSE_MESSAGE_DUPLICATE_WINDOW_MS = 2 * 60 * 1000;
 
+/** A message sent within the duplicate window, keyed in the state by the digest of its `houseMessageKey`. */
+export type RecentHouseMessage = { atMs: number; notificationId: string; expiresAt: string };
+
+/**
+ * The messages still inside the duplicate window (Codex #357: every one of them, not only the
+ * latest, so "Dinner is ready.", "Come downstairs.", "Dinner is ready." sends the third as a
+ * duplicate). Malformed or out-of-window entries are dropped; a future `atMs` (clock skew
+ * between servers) is kept until the window has passed from it.
+ */
+export function recentHouseMessages(entries: unknown, nowMs: number): Record<string, RecentHouseMessage> {
+  const kept: Record<string, RecentHouseMessage> = {};
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return kept;
+  for (const [digest, value] of Object.entries(entries as Record<string, unknown>)) {
+    const entry = value as Partial<RecentHouseMessage> | null;
+    if (!/^[0-9a-f]{32}$/.test(digest) || !entry || typeof entry.atMs !== 'number' || typeof entry.notificationId !== 'string' || typeof entry.expiresAt !== 'string') continue;
+    if (nowMs - entry.atMs >= HOUSE_MESSAGE_DUPLICATE_WINDOW_MS) continue;
+    kept[digest] = { atMs: entry.atMs, notificationId: entry.notificationId, expiresAt: entry.expiresAt };
+  }
+  return kept;
+}
+
 /** What counts as the same message: case, spacing and a trailing full stop or "!" ignored. */
 export const houseMessageKey = (message: string): string =>
   message.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim().replace(/[.!\s]+$/, '');

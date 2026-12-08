@@ -142,10 +142,21 @@ describe('Message the house from a tablet (OD-9 b)', () => {
     const phone = await postHouseAnnouncement(admin, { householdId: H, message: 'Dinner is ready!', hours: 2, push: true, opId: opId() }, new Date(at.getTime() + 60_000));
     assert.equal(phone.status, 'duplicate');
     assert.equal((await notices()).length, 1);
+    // Another message in between does not reopen the first one (Codex #357): every message of
+    // the window counts, from a tablet or a phone.
+    const other = await send(hall, admin, opId(), { message: 'Come downstairs.' }, new Date(at.getTime() + 70_000));
+    assert.equal(other.result.status, 'sent');
+    const again = await send(kitchen, owner, opId(), { message: 'Dinner is ready.' }, new Date(at.getTime() + 80_000));
+    assert.equal(again.result.status, 'duplicate');
+    assert.equal(again.result.id, first.result.id);
+    const phoneAgain = await postHouseAnnouncement(owner, { householdId: H, message: 'come downstairs', hours: 2, push: true, opId: opId() }, new Date(at.getTime() + 90_000));
+    assert.equal(phoneAgain.status, 'duplicate');
+    assert.equal(phoneAgain.id, other.result.id);
+    assert.equal((await notices()).length, 2);
     // After the window it is a new message.
     const later = await send(kitchen, owner, opId(), {}, new Date(at.getTime() + HOUSE_MESSAGE_DUPLICATE_WINDOW_MS + 1_000));
     assert.equal(later.result.status, 'sent');
-    assert.equal((await notices()).length, 2);
+    assert.equal((await notices()).length, 3);
   });
 
   test('a queued send is refused (never sent late) and writes nothing', async () => {
