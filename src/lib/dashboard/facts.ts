@@ -246,6 +246,8 @@ export type PetState = {
   name: string;
   type: string;
   photoUrl?: string;
+  /** The photo hint saved with the pet's type (`dataAiHint`), so species art draws the right animal for "Other". */
+  dataAiHint?: string;
   lastFedAt: Date | null;
   lastFedBy: string | null;
   /**
@@ -277,6 +279,15 @@ export type PetState = {
    * PE3-3). Absent otherwise.
    */
   factLine?: string;
+  /**
+   * Today's meals as numbers, for the tablet's fed ring and "1 of 2 meals logged" (PE3-4): meal
+   * slots fed of today's planned slots with confirmed meal times, else the legacy count of
+   * today's feedings and its daily goal (`planned` null without one). `rest`: an off-day, or a
+   * non-daily legacy plan, where nothing is expected. Absent while the history is unknown.
+   */
+  today?: { fed: number; planned: number | null; complete: boolean; rest?: boolean };
+  /** Without confirmed meal times: the neutral "Next meal: evening" hint from the schedule text (PE-10b), never a "due" claim. */
+  nextMealHint?: string;
   /** Set when the feeding history is stale (kept while reconnecting, or cached offline): "Reconnecting…", "Updated 9:41". */
   feedingHint?: string;
   /** The one-tap feeding's request; absent when the feeding history could not be read. */
@@ -715,6 +726,9 @@ export function computeMaintenanceFacts(assets: RawDoc[], vehicles: RawDoc[], no
   };
 }
 
+/** The pet's species hint, when one is saved. */
+const hintOf = (pet: RawDoc): { dataAiHint?: string } => (typeof pet.dataAiHint === 'string' && pet.dataAiHint.trim() ? { dataAiHint: pet.dataAiHint.trim() } : {});
+
 /**
  * Pet facts with the Pets module's own shared status (`mealStatus`, PE-22h): a
  * pet's confirmed meal slots, else its legacy target (structured fields or the
@@ -734,6 +748,7 @@ export function computePetFacts(pets: RawDoc[], feedings: Record<string, Feeding
           name: text(pet.name, 'Pet'),
           type: text(pet.type, 'Other'),
           photoUrl: typeof pet.photoUrl === 'string' && pet.photoUrl ? pet.photoUrl : undefined,
+          ...hintOf(pet),
           lastFedAt: null,
           lastFedBy: null,
           fed: null,
@@ -761,6 +776,7 @@ export function computePetFacts(pets: RawDoc[], feedings: Record<string, Feeding
         name: text(pet.name, 'Pet'),
         type: text(pet.type, 'Other'),
         photoUrl: typeof pet.photoUrl === 'string' && pet.photoUrl ? pet.photoUrl : undefined,
+        ...hintOf(pet),
         lastFedAt: last?.date ?? null,
         lastFedBy: last?.by ?? null,
         fed: meal.kind === 'slots' ? meal.complete : meal.status.complete,
@@ -770,6 +786,10 @@ export function computePetFacts(pets: RawDoc[], feedings: Record<string, Feeding
         headline: last ? feedingHeadline({ fedToday: 0, perDay: null, progress: 0, complete: false, last }, now, timeZone) : 'No feedings logged yet',
         ...(meal.kind === 'slots' ? { mealLine: mealHeadline(meal) } : {}),
         ...(meal.kind === 'legacy' && !meal.status.perDay ? { factLine: feedingFactLine(meal.status, now, timeZone) } : {}),
+        today: meal.kind === 'slots'
+          ? { fed: meal.day.fedCount, planned: meal.day.planned || null, complete: meal.complete, ...(meal.offDay ? { rest: true } : {}) }
+          : { fed: meal.status.fedToday, planned: meal.status.perDay, complete: meal.status.complete, ...(meal.status.nonDaily ? { rest: true } : {}) },
+        ...(meal.kind === 'legacy' && meal.nextMealHint ? { nextMealHint: meal.nextMealHint } : {}),
         feed,
       };
     });

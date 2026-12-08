@@ -5,14 +5,14 @@
 // (the house, the household brief with household totals and no greeting by name, the
 // tiles of the sections that are on; HP-3b, HP-21, HP-32b, WT-5a). The section views are
 // read-only except Chores and Calendar, whose chore rows have Done and Take (device actions,
-// F4a), Pets, whose rows have Feed (and hold) and Care (F4b-1), Maintenance (M8b:
+// F4a), Pets, whose photo cards have Log feeding (and hold), Care and History (F4b-1, PE3-4), Maintenance (M8b:
 // tablet-maintenance.tsx, the personal page's Needs doing with Done, Snooze and Log service)
 // and Shopping (tablet-shopping.tsx, kitchen mode: tick and quick add, SH-11), built from the
 // same live household data, so they show only what the tablet's rules let it read.
 
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Bell, CalendarDays, Check, CheckSquare, Clock, Flame, Hand, HeartPulse, PawPrint, Star, UtensilsCrossed } from 'lucide-react';
+import { AlertTriangle, Bell, CalendarDays, Check, CheckSquare, Clock, Flame, Hand, HeartPulse, History, PawPrint, Star, UtensilsCrossed } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -33,6 +33,8 @@ import {
   choresFinished,
   choresSection,
   petsSection,
+  tabletPetCard,
+  tabletPetColumns,
   type TimelineEntry,
 } from '@/lib/devices/tablet-sections';
 import { useTablet } from './tablet-context';
@@ -45,7 +47,9 @@ import type { SectionState } from '@/lib/dashboard/dashboard-store';
 import { householdToday } from '@/lib/household-day';
 import { TabletMaintenanceView } from './tablet-maintenance';
 import { TabletShoppingView } from './tablet-shopping';
-import { TabletMedicationChips, TabletPetSheet, usePetDocument } from './tablet-pet-sheet';
+import { TabletMedicationChips, TabletPetSheet, usePetDocument, useTabletPetMedication, type Tab as TabletPetTab } from './tablet-pet-sheet';
+import { PetPhoto } from '@/components/pets/pet-photo';
+import { FeedingRing } from '@/components/pets/feeding-ring';
 import { useTabletSubmit } from './use-tablet-submit';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useBackCloses } from '@/hooks/use-back-closes';
@@ -58,9 +62,9 @@ import { useBackCloses } from '@/hooks/use-back-closes';
 
 const Dashboard = dynamic(() => import('@/components/dashboard/dashboard').then((mod) => mod.Dashboard), { ssr: false, loading: () => <DashboardLoading /> });
 
-function Section({ title, icon: Icon, testId, children, empty }: { title: string; icon: typeof Bell; testId: string; children: ReactNode; empty?: string | null }) {
+function Section({ title, icon: Icon, testId, children, empty, wide }: { title: string; icon: typeof Bell; testId: string; children: ReactNode; empty?: string | null; wide?: boolean }) {
   return (
-    <section className="mx-auto max-w-5xl space-y-4 p-6" data-testid={testId} aria-labelledby={`${testId}-title`}>
+    <section className={cn('mx-auto space-y-4 p-6', wide ? 'max-w-none' : 'max-w-5xl')} data-testid={testId} aria-labelledby={`${testId}-title`}>
       <h1 id={`${testId}-title`} className="flex items-center gap-3 font-headline text-3xl font-bold">
         <Icon aria-hidden className="h-7 w-7 text-primary" />
         {title}
@@ -270,14 +274,31 @@ function ChoresView({ roomId }: { roomId?: string }) {
 }
 
 /**
- * One pet on the tablet: its feeding status, **Feed** (tap: feed now; press and hold: Feed
- * earlier), and **Care**. The pet's picture is only a picture (no gesture). Both are device actions for the person chosen in "Who's here?" (PE-17a/b): the
- * feed goes through the shared feed hook, which on a tablet sends `pets.feed` (the server
- * picks the meal slot and its portion, and asks "Feed again?" when the shared check does);
- * care sends `pets.care.add`. Each offers Undo for 10 s.
+ * One pet on the tablet (PE3-4, owner request): a photo card that reads from across the room.
+ * The photo (or the species art) is large and only a picture (no gesture, no context menu, no
+ * drag, no touch callout). Beside it: the name with the fed ring, what needs attention (an
+ * overdue dose in red, a meal due now in amber, each with an icon and words, and a ring around
+ * the card), today's meals ("1 of 2 meals logged"), who fed last and the next meal ("Fed 50 min
+ * ago by Mia · Next: dinner at 6:00 pm") and the medication chips (a chip opens Give dose).
+ * Under them the large actions: **Log feeding** (**Fed ✓** once today's meals are logged; a tap
+ * still logs, and the server asks "Feed again?"; press and hold it, or its clock button, for
+ * Feed earlier), **Care** and **History** (one row in two columns; in three columns Log feeding
+ * has its own row). Every
+ * write is an existing device action for the person chosen in "Who's here?" (PE-17a/b): the
+ * feed goes through the shared feed hook, which on a tablet sends `pets.feed` (the server picks
+ * the meal slot and its portion); care sends `pets.care.add`; a dose is `pets.dose.give` from
+ * Give dose. Each offers Undo for 10 s. The card never moves: the grid keeps the facts' order.
  */
-function TabletPetRow({ pet, onCare, onOpen }: { pet: PetState; onCare: (pet: PetState) => void; onOpen: (pet: PetState, doseCourseId?: string) => void }) {
+function TabletPetCard({ pet, roomy, onCare, onOpen }: {
+  pet: PetState;
+  /** Two columns: a larger photo. */
+  roomy: boolean;
+  onCare: (pet: PetState) => void;
+  onOpen: (pet: PetState, options?: { dose?: string; tab?: TabletPetTab }) => void;
+}) {
   const action = useFeedAction(pet.id, pet.name, { onFed: () => playFeedback('complete') });
+  const medication = useTabletPetMedication(pet.id);
+  const view = tabletPetCard(pet, medication);
   const feed = pet.feed;
   const { run: runFeed } = action;
   const run = useCallback(async () => (feed
@@ -287,59 +308,106 @@ function TabletPetRow({ pet, onCare, onOpen }: { pet: PetState; onCare: (pet: Pe
   // "When did <pet> eat?": press and hold Feed (500 ms), its clock button, right-click or Shift+Enter.
   const [earlier, setEarlier] = useState(false);
   const { press, handlers: pressHandlers } = useFeedPress({ enabled: action.allowed && Boolean(feed) && !action.saving, onHold: () => setEarlier(true) });
-  const button = 'inline-flex min-h-12 min-w-12 items-center justify-center gap-2 rounded-lg border border-border px-4 text-base font-medium disabled:opacity-60';
+  const side = 'inline-flex min-h-12 min-w-0 items-center justify-center gap-2 rounded-lg border border-border px-3 text-base font-medium';
+  const AttentionIcon = view.attention?.kind === 'medication' ? AlertTriangle : Clock;
+  const feedButtons = (
+    <span className="flex min-w-0 flex-1">
+      <button
+        type="button"
+        className={cn(
+          'relative inline-flex min-h-14 min-w-0 flex-1 select-none items-center justify-center gap-2 rounded-l-lg border px-3 text-lg font-semibold [-webkit-touch-callout:none] [touch-action:manipulation] disabled:opacity-60',
+          view.fedDone ? 'border-success/60 bg-success/10 text-foreground' : 'border-primary bg-primary text-primary-foreground',
+        )}
+        disabled={!feed || action.saving}
+        onClick={() => void run()}
+        aria-label={feed ? `${view.fedDone ? 'Fed: log another feeding' : 'Log feeding'} for ${pet.name}, ${portion}` : `Log feeding for ${pet.name} (feeding status unavailable)`}
+        aria-describedby={`tablet-feed-hint-${pet.id}`}
+        data-testid={`tablet-pet-feed-${pet.id}`}
+        data-fed={view.fedDone ? 'true' : undefined}
+        data-press-phase={press.phase}
+        {...pressHandlers}
+      >
+        {view.fedDone
+          ? <span className="whitespace-nowrap">Fed <span aria-hidden className="text-success">✓</span></span>
+          : <><UtensilsCrossed aria-hidden className="h-6 w-6 shrink-0" /> <span className="whitespace-nowrap">Log feeding</span></>}
+        <FeedPressFill press={press} />
+      </button>
+      <button
+        type="button"
+        className={cn('inline-flex min-h-14 min-w-12 shrink-0 items-center justify-center rounded-r-lg border border-l-0 px-3 disabled:opacity-60', view.fedDone ? 'border-success/60 text-foreground' : 'border-primary text-primary')}
+        disabled={!feed || action.saving}
+        onClick={() => setEarlier(true)}
+        aria-label={`Choose feeding time for ${pet.name}`}
+        data-testid={`tablet-pet-feed-earlier-${pet.id}`}
+      >
+        <Clock aria-hidden className="h-5 w-5" />
+      </button>
+      <span id={`tablet-feed-hint-${pet.id}`} className="sr-only">Press and hold Log feeding, or use the clock button, to log an earlier feeding.</span>
+    </span>
+  );
+  const chips = action.allowed ? <TabletMedicationChips medication={medication} onGive={(courseId) => onOpen(pet, { dose: courseId })} /> : null;
+  const sideButtons = (
+    <>
+      <button type="button" className={cn(side, !roomy && 'flex-1')} onClick={() => onCare(pet)} aria-label={`Care: log care for ${pet.name}`} data-testid={`tablet-pet-care-${pet.id}`}>
+        <HeartPulse aria-hidden className="h-5 w-5 shrink-0" /> Care
+      </button>
+      <button type="button" className={cn(side, !roomy && 'flex-1')} onClick={() => onOpen(pet, { tab: 'history' })} aria-label={`History for ${pet.name}: feedings and care, medication, notes, weight, profile`} data-testid={`tablet-pet-history-${pet.id}`}>
+        <History aria-hidden className="h-5 w-5 shrink-0" /> History
+      </button>
+    </>
+  );
   return (
-    <li className="flex min-h-14 items-center justify-between gap-4 rounded-xl border border-border bg-card px-4 py-3" data-testid={`tablet-pet-${pet.id}`}>
-      <span className="flex min-w-0 items-center gap-3">
-        <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-primary/10" data-testid={`tablet-pet-avatar-${pet.id}`}>
-          <PawPrint aria-hidden className="h-7 w-7 text-primary" />
+    <li
+      className={cn(
+        'flex min-w-0 flex-col gap-2 rounded-2xl border border-border bg-card p-3',
+        view.attention && (view.attention.kind === 'medication' ? 'ring-4 ring-destructive/70' : 'ring-4 ring-warning/80'),
+      )}
+      data-attention={view.attention?.kind}
+      data-testid={`tablet-pet-${pet.id}`}
+    >
+      <span className="flex min-w-0 flex-1 gap-3">
+        <span
+          className={cn('block aspect-square shrink-0 select-none self-start overflow-hidden rounded-xl [-webkit-touch-callout:none] [&_img]:pointer-events-none', roomy ? 'w-32' : 'w-24')}
+          data-testid={`tablet-pet-avatar-${pet.id}`}
+          onContextMenu={(event) => event.preventDefault()}
+          onDragStart={(event) => event.preventDefault()}
+          draggable={false}
+        >
+          <PetPhoto name={pet.name} type={pet.type} hint={pet.dataAiHint} photoUrl={pet.photoUrl} sizes={roomy ? '160px' : '128px'} className="h-full w-full" />
         </span>
-        <span className="min-w-0">
-          <span className="block text-lg font-medium">{pet.name}</span>
-          <span className={cn('block text-sm', pet.fed === false ? 'font-semibold text-destructive' : pet.fed ? 'text-primary' : 'text-muted-foreground')}>
-            {/* Without a daily goal one fact line carries the count and who fed, so "Fed" never reads twice (PE3-3). */}
-            {pet.factLine ?? [pet.mealLine ?? pet.countLabel, pet.headline].filter(Boolean).join(' · ')}
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="flex min-w-0 items-start gap-2">
+            <span className="min-w-0 flex-1 break-words font-headline text-2xl font-bold leading-tight" data-testid={`tablet-pet-name-${pet.id}`}>{pet.name}</span>
+            {view.ring && <FeedingRing status={{ fedToday: view.ring.fed, perDay: view.ring.planned, progress: view.ring.progress, complete: view.ring.complete, last: null }} className="h-10 w-10" />}
           </span>
-          {action.allowed && <TabletMedicationChips petId={pet.id} onGive={(courseId) => onOpen(pet, courseId)} />}
+          {view.attention && (
+            <span
+              className={cn('inline-flex max-w-full items-center gap-1.5 self-start rounded-full px-2.5 py-0.5 text-sm font-semibold', view.attention.kind === 'medication' ? 'bg-destructive text-destructive-foreground' : 'bg-warning text-warning-foreground')}
+              data-testid={`tablet-pet-attention-${pet.id}`}
+            >
+              <AttentionIcon aria-hidden className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 break-words">{view.attention.label}</span>
+            </span>
+          )}
+          {/* Without a daily goal one fact line carries the count and who fed, so "Fed" never reads twice (PE3-3). */}
+          <span className={cn('block break-words text-base font-semibold', pet.fed === null ? 'text-muted-foreground' : 'text-foreground')} data-testid={`tablet-pet-meals-${pet.id}`}>{view.meals}</span>
+          {(view.lastFed || view.nextMeal) && (
+            <span className="block break-words text-sm text-muted-foreground">
+              {view.lastFed && <span data-testid={`tablet-pet-last-fed-${pet.id}`}>{view.lastFed}</span>}
+              {view.lastFed && view.nextMeal ? <span aria-hidden> · </span> : null}
+              {view.nextMeal && <span data-testid={`tablet-pet-next-meal-${pet.id}`}>{view.nextMeal}</span>}
+            </span>
+          )}
+          {pet.feedingHint && <span className="block text-xs text-muted-foreground">{pet.feedingHint}</span>}
+          {roomy && chips}
         </span>
       </span>
-      {action.allowed && (
-        <span className="flex shrink-0 gap-2">
-          <button type="button" className={button} onClick={() => onOpen(pet)} aria-label={`More for ${pet.name}: medication, notes, weight, history, profile`} data-testid={`tablet-pet-more-${pet.id}`}>
-            More
-          </button>
-          <button type="button" className={button} onClick={() => onCare(pet)} aria-label={`Log care for ${pet.name}`} data-testid={`tablet-pet-care-${pet.id}`}>
-            <HeartPulse aria-hidden className="h-5 w-5" /> Care
-          </button>
-          <span className="flex">
-            <button
-              type="button"
-              className={cn(button, 'relative select-none rounded-r-none border-primary/40 text-primary [-webkit-touch-callout:none] [touch-action:manipulation]')}
-              disabled={!feed || action.saving}
-              onClick={() => void run()}
-              aria-label={feed ? `Feed ${pet.name} ${portion}` : `Feed ${pet.name} (feeding status unavailable)`}
-              aria-describedby={`tablet-feed-hint-${pet.id}`}
-              data-testid={`tablet-pet-feed-${pet.id}`}
-              data-press-phase={press.phase}
-              {...pressHandlers}
-            >
-              <UtensilsCrossed aria-hidden className="h-5 w-5" /> Feed
-              <FeedPressFill press={press} />
-            </button>
-            <button
-              type="button"
-              className={cn(button, 'rounded-l-none border-l-0 border-primary/40 px-3 text-primary')}
-              disabled={!feed || action.saving}
-              onClick={() => setEarlier(true)}
-              aria-label={`Choose feeding time for ${pet.name}`}
-              data-testid={`tablet-pet-feed-earlier-${pet.id}`}
-            >
-              <Clock aria-hidden className="h-5 w-5" />
-            </button>
-          </span>
-          <span id={`tablet-feed-hint-${pet.id}`} className="sr-only">Press and hold Feed, or use the clock button, to log an earlier feeding.</span>
-        </span>
-      )}
+      {/* Three columns: the chips take the card's full width, so a chip's status is never cut (PE-16a). */}
+      {!roomy && chips}
+      {/* Two columns: one row of large actions. Three columns: Log feeding on its own row, Care and History under it. */}
+      {action.allowed && (roomy
+        ? <span className="flex min-w-0 gap-2">{feedButtons}{sideButtons}</span>
+        : <span className="flex min-w-0 flex-col gap-2">{feedButtons}<span className="flex min-w-0 gap-2">{sideButtons}</span></span>)}
       {earlier && feed && <TabletFeedEarlier pet={pet} action={action} onClose={() => setEarlier(false)} />}
     </li>
   );
@@ -439,7 +507,8 @@ function PetsView() {
   const pets = petsSection(data.sectionFacts ?? {});
   const status = loadingOr(Boolean(pets), data.failed.has('pets'));
   const [caring, setCaring] = useState<PetState | null>(null);
-  const [open, setOpen] = useState<{ id: string; name: string; dose?: string | null } | null>(null);
+  const columns = tabletPetColumns(pets?.length ?? 0);
+  const [open, setOpen] = useState<{ id: string; name: string; dose?: string | null; tab?: TabletPetTab } | null>(null);
   // A reminder's (or Calendar's) link, `/pets/<id>?tab=medication&dose=<courseId>`: the pet's
   // sheet opens on Medication with Give dose for that course; the link then leaves the address.
   const pathname = usePathname();
@@ -468,12 +537,13 @@ function PetsView() {
     if (linkKey && handledLink === linkKey) router.replace('/pets');
   }, [handledLink, linkKey, router]);
   return (
-    <Section title="Pets" icon={PawPrint} testId="tablet-view-pets" empty={status ?? (pets && pets.length === 0 ? 'No pets yet.' : null)}>
-      <ul className="space-y-2">
-        {pets?.map((pet) => <TabletPetRow key={pet.id} pet={pet} onCare={setCaring} onOpen={(target, dose) => setOpen({ id: target.id, name: target.name, dose })} />)}
+    <Section title="Pets" icon={PawPrint} testId="tablet-view-pets" wide empty={status ?? (pets && pets.length === 0 ? 'No pets yet.' : null)}>
+      {/* PE3-4: two columns up to four pets, three from five; the facts' order (by name), never re-sorted by state. */}
+      <ul className={cn('grid gap-4', columns === 3 ? 'grid-cols-3' : 'grid-cols-2')} data-columns={columns} data-testid="tablet-pet-grid">
+        {pets?.map((pet) => <TabletPetCard key={pet.id} pet={pet} roomy={columns === 2} onCare={setCaring} onOpen={(target, options) => setOpen({ id: target.id, name: target.name, dose: options?.dose, tab: options?.tab })} />)}
       </ul>
       {caring && <TabletCareDialog pet={caring} onClose={() => setCaring(null)} />}
-      {open && <TabletPetSheet petId={open.id} petName={open.name} doseCourseId={open.dose} onClose={() => setOpen(null)} />}
+      {open && <TabletPetSheet petId={open.id} petName={open.name} doseCourseId={open.dose} initialTab={open.tab} onClose={() => setOpen(null)} />}
     </Section>
   );
 }

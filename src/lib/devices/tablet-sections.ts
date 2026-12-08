@@ -7,6 +7,8 @@
 
 import type { ChoreEntry, DashboardFacts, DoneTodayEntry, MaintenanceItem, PetState, RoomState } from '@/lib/dashboard/facts';
 import type { DeviceSections } from './types';
+import type { MedicationDue } from '@/lib/pets/care';
+import { medicationAttention } from '@/lib/pets/medication-course';
 
 export type ChoresSection =
   | { kind: 'room'; room: RoomState }
@@ -66,6 +68,55 @@ export function choresFinished(facts: DashboardFacts): ChoresFinished | null {
 }
 
 export const petsSection = (facts: DashboardFacts): PetState[] | null => facts.pets?.pets ?? null;
+
+/**
+ * The Pets view's grid (PE3-4): two columns up to four pets (one row of two, or two by two),
+ * three from five on. The cards keep the order `petsSection` gives (by name), so a pet that
+ * needs attention is highlighted in place and nobody taps the wrong pet after a reorder.
+ */
+export const tabletPetColumns = (count: number): 2 | 3 => (count >= 5 ? 3 : 2);
+
+export type TabletPetCard = {
+  /** Today's meals: "1 of 2 meals logged", or the one fact line of a pet without a daily goal, or the unavailable line. */
+  meals: string;
+  /** "Fed 50 min ago by Mia"; null when `meals` already says who fed (PE3-3) or the history is unknown. */
+  lastFed: string | null;
+  /** The next meal ("Next: dinner at 6:00 pm", the neutral "Next meal: evening"); null when the attention badge says it. */
+  nextMeal: string | null;
+  /** What needs attention, most urgent first: an overdue dose, else a meal due now. Never a guess (D-P3). */
+  attention: { kind: 'medication' | 'meal'; label: string } | null;
+  /** Today's target is met: the button reads **Fed ✓** (another tap still asks "Feed again?"). */
+  fedDone: boolean;
+  /** The fed ring, when today's meals have a goal. */
+  ring: { fed: number; planned: number; progress: number; complete: boolean } | null;
+};
+
+/**
+ * One pet card on the tablet (PE3-4), from the dashboard facts and the pet's live medication
+ * dues. `medicationFailed`: the dues could not be read, so no medication claim is made.
+ */
+export function tabletPetCard(pet: PetState, medication: { dues: readonly MedicationDue[]; failed: boolean }): TabletPetCard {
+  const overdue = medication.failed ? null : medicationAttention(medication.dues);
+  const known = pet.fed !== null;
+  const mealDue = known && pet.needsMeal && pet.mealLine ? pet.mealLine : null;
+  const attention = overdue
+    ? { kind: 'medication' as const, label: overdue.replace(/^\w/, (c) => c.toUpperCase()) }
+    : mealDue ? { kind: 'meal' as const, label: mealDue } : null;
+  const today = known ? pet.today : undefined;
+  const goal = today && !today.rest && today.planned ? today.planned : null;
+  const meals = !known
+    ? pet.headline
+    : pet.factLine ?? (goal !== null && today ? `${today.fed} of ${goal} ${goal === 1 ? 'meal' : 'meals'} logged` : pet.countLabel);
+  const next = pet.slots ? pet.mealLine ?? null : pet.nextMealHint ?? null;
+  return {
+    meals,
+    lastFed: known && !pet.factLine ? pet.headline : null,
+    nextMeal: next && next !== mealDue ? next : null,
+    attention,
+    fedDone: pet.fed === true,
+    ring: goal !== null && today ? { fed: today.fed, planned: goal, progress: Math.min(1, today.fed / goal), complete: today.complete } : null,
+  };
+}
 
 export const maintenanceSection = (facts: DashboardFacts): MaintenanceItem[] | null => facts.maintenance?.items ?? null;
 
