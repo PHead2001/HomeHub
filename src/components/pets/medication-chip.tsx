@@ -29,12 +29,16 @@ const interactive = 'relative z-10 min-h-[var(--target-min)] text-left [@media(h
  * (P3, PE-24b: a course's chip opens Give dose, a legacy one its confirmation on
  * the Medication tab); with `href` a link to the same.
  */
-export function MedicationChip({ due, className, onSelect, href }: { due: MedicationDue; className?: string; onSelect?: (due: MedicationDue) => void; href?: string }) {
-  const classes = cn('inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium coarse:text-sm', STATE_CLASSES[due.state], className);
+export function MedicationChip({ due, className, onSelect, href, wrap = false }: { due: MedicationDue; className?: string; onSelect?: (due: MedicationDue) => void; href?: string; wrap?: boolean }) {
+  // `wrap` (the wall tablet's narrow cards, PE3-4): the name stays whole and the status moves to
+  // a second line when the chip is too narrow for both, instead of the name truncating away.
+  const classes = cn('inline-flex max-w-full min-w-0 items-center gap-1.5 border px-2.5 py-1 text-xs font-medium coarse:text-sm', wrap ? 'flex-wrap gap-y-0.5 rounded-2xl' : 'rounded-full', STATE_CLASSES[due.state], className);
   const content = (
     <>
       <Pill aria-hidden className="h-3.5 w-3.5 shrink-0" />
-      <span className="min-w-0 truncate font-semibold" data-testid="chip-name">{due.medication}</span>
+      {wrap
+        ? <span className="min-w-0 break-words font-semibold" data-testid="chip-name">{due.medication}</span>
+        : <span className="min-w-0 truncate font-semibold" data-testid="chip-name">{due.medication}</span>}
       <span aria-hidden className="shrink-0">·</span>
       <span className="sr-only">, </span>
       <span className="shrink-0 whitespace-nowrap" data-testid="chip-status">{due.label}</span>
@@ -83,12 +87,14 @@ export function MedicationChip({ due, className, onSelect, href }: { due: Medica
  * button that shows them all (PE-16c: reachable on touch, where its title
  * tooltip never appears), and its screen-reader text names them.
  */
-export function MedicationChips({ dues, max = 2, className, onSelect, hrefFor }: {
+export function MedicationChips({ dues, max = 2, className, onSelect, hrefFor, wrap }: {
   dues: MedicationDue[];
   max?: number;
   className?: string;
   onSelect?: (due: MedicationDue) => void;
   hrefFor?: (due: MedicationDue) => string;
+  /** Let each chip wrap its status under its name rather than truncate the name (the tablet's cards). */
+  wrap?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   if (dues.length === 0) return null;
@@ -98,7 +104,7 @@ export function MedicationChips({ dues, max = 2, className, onSelect, hrefFor }:
     <ul className={cn('flex min-w-0 max-w-full flex-wrap gap-1.5', className)} aria-label="Medication countdowns" data-testid="medication-chips">
       {shown.map((due) => (
         <li key={due.courseId ?? `legacy:${due.legacyKey ?? due.medication.trim().toLowerCase()}`} className="min-w-0 max-w-full">
-          <MedicationChip due={due} onSelect={onSelect} href={hrefFor?.(due)} />
+          <MedicationChip due={due} onSelect={onSelect} href={hrefFor?.(due)} wrap={wrap} />
         </li>
       ))}
       {hidden > 0 && (
