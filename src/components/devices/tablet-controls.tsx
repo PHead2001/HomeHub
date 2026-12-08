@@ -18,6 +18,8 @@ import { cn } from '@/lib/utils';
 import {
   COMMAND_TIMEOUT_MS,
   ROOM_CONTROLS_REFRESH_MS,
+  COMMAND_HOLD_MS,
+  createKeyedSerializer,
   createLatestSender,
   createSliderEdit,
   keepLastGoodRead,
@@ -167,7 +169,8 @@ function ControlCard({ control, pending, draft, busy, onToggle, onPreview, onCom
       <button
         type="button"
         onClick={onToggle}
-        disabled={busy && control.kind === 'scene'}
+        // Until the server has answered a tap, the next one waits (a scene: until it is confirmed).
+        disabled={busy && (control.kind === 'scene' || pending?.phase === 'pending')}
         aria-pressed={control.kind === 'scene' ? undefined : on}
         aria-label={control.kind === 'scene' ? `Activate ${control.name}` : `${control.name}: turn ${on ? 'off' : 'on'}`}
         className={cn(
@@ -250,6 +253,7 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
     clearDraft(command.entityId);
   }, [clearDraft, clearPending, refresh]);
 
+  const serialize = useMemo(() => createKeyedSerializer(), []);
   const send = useCallback(async (control: RoomControl, desired: 'on' | 'off', settingsIn?: ControlSettings) => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       toast({ description: 'Room controls need a connection. Nothing was sent.' });
@@ -261,7 +265,8 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
     setPending((current) => ({ ...current, [control.entityId]: command }));
     let answer: RoomCommandResult | null = null;
     let noAnswer = false;
-    const outcome = await runAction({
+    // One command per device at a time, in the order made (a quick on then off arrives as on, off).
+    const outcome = await serialize(control.entityId, (keep) => runAction({
       capability: control.kind === 'scene' ? 'controls.scene' : 'controls.switch',
       label: control.kind === 'scene' ? `Activate ${control.name}` : `${control.name} ${desired === 'on' ? 'on' : 'off'}`,
       execute: async (actor) => {
@@ -269,6 +274,8 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
           idToken: await idToken(), householdId, actorUid: actor.actorUid, ...(actor.pinSessionId ? { pinSessionId: actor.pinSessionId } : {}),
           opId: crypto.randomUUID(), entityId: control.entityId, desired, ...(settingsIn ? { settings: settingsIn } : {}),
         });
+        // A request still out after the tablet stops waiting holds this device's next command back.
+        keep(Promise.race([call, wait(COMMAND_HOLD_MS)]));
         const reply = await Promise.race([call, wait(COMMAND_TIMEOUT_MS).then(() => 'timeout' as const)]).catch((error: unknown) => {
           // A deploy in between: the old action id was not found, so nothing was sent.
           if (isVersionSkewError(error)) {
@@ -287,7 +294,7 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
         }
         return reply;
       },
-    });
+    }));
     if (!outcome.ok) {
       // Refused, or nobody chosen: nothing was sent; the last read shows again.
       clearPending(control.entityId, startedAt);
@@ -310,7 +317,7 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
     const confirmed: PendingCommand = { ...command, phase: 'sent', sentAt: sent.sentAt };
     setPending((current) => (current[control.entityId]?.startedAt === startedAt ? { ...current, [control.entityId]: confirmed } : current));
     await confirm(confirmed);
-  }, [clearDraft, clearPending, confirm, householdId, idToken, refresh, runAction]);
+  }, [clearDraft, clearPending, confirm, householdId, idToken, refresh, runAction, serialize]);
 
   // One coalescing sender per control for slider values (only the latest waits while one is out).
   const senders = useRef(new Map<string, ReturnType<typeof createLatestSender<ControlSettings>>>());

@@ -8,6 +8,7 @@ import {
   catalogueEntry,
   commandAllowed,
   CONFIRM_READ_MAX_AGE_MS,
+  createKeyedSerializer,
   createLatestSender,
   createSliderEdit,
   keepLastGoodRead,
@@ -297,6 +298,41 @@ describe('AU3-6: pending, sent and confirmed on the tablet', () => {
     slider.sync(30);
     slider.change(35);
     assert.equal(slider.commit(), 35);
+  });
+
+  it('a device\'s commands run one after another, in the order made (Codex review of #360)', async () => {
+    const serialize = createKeyedSerializer();
+    const log: string[] = [];
+    let releaseOn: () => void = () => undefined;
+    const on = serialize('light.main', async () => {
+      log.push('on start');
+      await new Promise<void>((resolve) => { releaseOn = resolve; });
+      log.push('on sent');
+    });
+    const off = serialize('light.main', async () => { log.push('off sent'); });
+    const other = serialize('fan.ceiling', async () => { log.push('fan sent'); });
+    await other;
+    await Promise.resolve();
+    assert.deepEqual(log, ['on start', 'fan sent'], 'off waits for on; another device does not');
+    releaseOn();
+    await Promise.all([on, off]);
+    assert.deepEqual(log, ['on start', 'fan sent', 'on sent', 'off sent']);
+  });
+
+  it('a kept request holds the next command back; a failed one never blocks it (Codex review of #360)', async () => {
+    const serialize = createKeyedSerializer();
+    const log: string[] = [];
+    let finish: () => void = () => undefined;
+    const still = new Promise<void>((resolve) => { finish = resolve; });
+    await serialize('light.main', async (keep) => { keep(still); log.push('gave up waiting'); });
+    const next = serialize('light.main', async () => { log.push('next'); });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(log, ['gave up waiting'], 'the request still out holds the next one');
+    finish();
+    await next;
+    assert.deepEqual(log, ['gave up waiting', 'next']);
+    await assert.rejects(serialize('fan.ceiling', async () => { throw new Error('refused'); }));
+    assert.equal(await serialize('fan.ceiling', async () => 'after'), 'after');
   });
 
   it('a failed send never stops the next value', async () => {

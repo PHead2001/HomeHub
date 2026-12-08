@@ -214,6 +214,29 @@ export const snapPercentage = (value: number, step: number): number => {
 };
 
 /**
+ * Runs a device's commands one after another (AU3-6): each command for a key starts only once the
+ * one before it has been sent and answered, so two quick taps (on, then off) reach Home Assistant
+ * in the order they were made, whatever each one's checks cost on the server. A task can `keep` a
+ * promise to hold the next one back after it returns (a request still out after the tablet stopped
+ * waiting for its answer). A failed task never blocks the next.
+ */
+export function createKeyedSerializer() {
+  const tails = new Map<string, Promise<void>>();
+  return <T>(key: string, task: (keep: (promise: Promise<unknown>) => void) => Promise<T>): Promise<T> => {
+    const kept: Promise<unknown>[] = [];
+    const run = (tails.get(key) ?? Promise.resolve()).then(() => task((promise) => { kept.push(promise); }));
+    const settle = () => Promise.all(kept.map((promise) => promise.catch(() => undefined))).then(() => undefined);
+    const tail = run.then(settle, settle);
+    tails.set(key, tail);
+    void tail.then(() => { if (tails.get(key) === tail) tails.delete(key); });
+    return run;
+  };
+}
+
+/** How long a request the tablet stopped waiting for may still hold its device's next command back. */
+export const COMMAND_HOLD_MS = 30_000;
+
+/**
  * A slider's edit state (AU3-6): a commit (finger lifted, key released, a pause while dragging)
  * sends a value only when the person changed it since the last commit. Clicking the thumb where it
  * is, or moving focus with the keyboard, sends nothing; and a value the read brings in (another
