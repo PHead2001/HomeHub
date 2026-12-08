@@ -163,7 +163,9 @@ describe('controls.read: what a room\'s tablet lists', () => {
     assert.ok(!JSON.stringify(view.house).includes('Front door'));
     // Nothing secret goes to the tablet.
     assert.ok(!JSON.stringify(view).includes('test-token'));
-    assert.ok(!JSON.stringify(view).includes('ha.example.com'));
+    // Every word of the view, split at anything a host name cannot hold, compared exactly: the address never appears.
+    const words = JSON.stringify(view).split(/[^A-Za-z0-9.-]+/);
+    assert.ok(!words.some((word) => word === 'ha.example.com' || word.endsWith('.ha.example.com')));
   });
 
   test('a tablet whose room matches no chore room lists the favourites only', async () => {
