@@ -59,6 +59,7 @@ import { browserStorage } from '@/lib/shopping/overview';
 import { discardLibraryPhotoFromTabletAction, lookupBarcodeFromTabletAction, uploadLibraryPhotoFromTabletAction } from '@/app/shopping/device-actions';
 import { createCardPhoto, NO_CARD_PHOTO, type CardPhotoState } from '@/lib/barcode/card-photo';
 import { downscaleImage } from '@/lib/images/downscale';
+import { base64Of } from '@/lib/images/base64';
 import { TABLET_PHOTO_MAX_BYTES, TABLET_PHOTO_MAX_EDGE, tabletPhotoSendable } from '@/lib/barcode/tablet-photo';
 import type { DeviceRefusal } from '@/lib/devices/action-policy';
 import type { TabletActor } from './tablet-context';
@@ -330,16 +331,6 @@ function KitchenQuickAdd({ list, items, aliases }: { list: KitchenList; items: r
 /** Refusals of a photo upload that only leave the photo out (the action still goes). */
 const PHOTO_SOFT_REFUSALS: ReadonlySet<DeviceRefusal> = new Set<DeviceRefusal>(['rate_limited', 'unavailable', 'failed', 'invalid_input', 'busy', 'conflict']);
 
-/** A photo's bytes as base64 (the upload action's `data`). */
-const base64Of = (file: Blob) => new Promise<string>((resolve, reject) => {
-  const reader = new FileReader();
-  reader.onload = () => {
-    const url = String(reader.result);
-    resolve(url.slice(url.indexOf(',') + 1));
-  };
-  reader.onerror = () => reject(reader.error);
-  reader.readAsDataURL(file);
-});
 const TABLET_SCAN_MODES: readonly { id: StationMode; label: string }[] = [
   { id: 'used', label: 'Used up' },
   { id: 'restock', label: 'Restock' },

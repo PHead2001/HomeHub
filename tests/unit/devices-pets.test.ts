@@ -23,11 +23,14 @@ import { loggedOnDevice } from '../../src/components/pets/logged-by';
 const read = (path: string) => readFileSync(path, 'utf8');
 
 describe('what the tablet sends for pets', () => {
-  it('feeding (live and backdated) and care, each with its Undo (F4b-2 adds the rest: devices-pets-care.test.ts); pet create and photos stay refused', () => {
+  it('feeding (live and backdated) and care, each with its Undo (F4b-2 adds the rest: devices-pets-care.test.ts); a pet\'s photo has its own action and the slot confirmation is never sent', () => {
     for (const capability of ['pets.feed', 'pets.feed.backdated', 'pets.feed.backdated.old', 'pets.feed.undo', 'pets.care.add', 'pets.care.undo'] as const) {
       assert.ok(SENDABLE_CAPABILITIES.has(capability), capability);
     }
-    for (const capability of ['pets.pet.create', 'pets.photo.upload', 'pets.slots.confirm'] as const) {
+    // PE3-8: Add pet goes through the action runtime; a photo's bytes go to their own server
+    // action (the tablet's `execute`), never the runtime or its queue.
+    assert.ok(SENDABLE_CAPABILITIES.has('pets.pet.create'));
+    for (const capability of ['pets.photo.upload', 'pets.slots.confirm'] as const) {
       assert.equal(SENDABLE_CAPABILITIES.has(capability), false, capability);
     }
     assert.equal(UNDO_CAPABILITY_OF['pets.feed'], 'pets.feed.undo');

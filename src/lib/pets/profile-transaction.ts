@@ -35,31 +35,12 @@ import {
 } from 'firebase/firestore';
 import { awaitWriteUnlessOffline, isBrowserOffline } from '../firestore-offline';
 import { householdToday } from '../household-day';
+import { newPetDocument, type MealConfirmer, type PetProfileFields } from './new-pet';
 import { confirmMealPlan } from './meal-plan';
 import { DuplicatePetNameError, duplicatePetName } from './profile';
-import type { MealSlot, PetProfile, PortionUnit } from './types';
-import type { WeightUnit } from './weights';
+import type { PetProfile } from './types';
 
-/** The profile fields a form produces (see `petFieldsFromForm`). */
-export type PetProfileFields = {
-  name: string;
-  type: string;
-  dataAiHint: string;
-  foodSchedule: string;
-  feedingsPerDay: number | null;
-  portionAmount: number | null;
-  portionUnit: PortionUnit | null;
-  slots: MealSlot[] | null;
-  /** Optional vet contact; null removes a field (PE-28a). */
-  vetName?: string | null;
-  vetClinic?: string | null;
-  vetPhone?: string | null;
-  /** The unit weights are shown in (PE-28c). */
-  weightUnit?: WeightUnit | null;
-};
-
-/** Who confirms a meal plan (the signed-in member, rules: the writer) and the household zone ("today"). */
-export type MealConfirmer = { uid: string; name: string; timeZone?: string | null };
+export type { MealConfirmer, PetProfileFields } from './new-pet';
 
 const petsRef = (db: Firestore, householdId: string) => collection(db, 'households', householdId, 'pets');
 
@@ -77,40 +58,9 @@ export async function assertPetNameFree(db: Firestore, householdId: string, name
   if (duplicatePetName(name, pets, selfId)) throw new DuplicatePetNameError(name.trim());
 }
 
-const optionalText = (value: string | null | undefined) => (value ? value : undefined);
-
-/** The new pet's document (without server stamps besides a plan's confirmation). */
+/** The new pet's document (`newPetDocument`, shared with the tablet's create), stamped with the client's server time. */
 export function newPetData(fields: PetProfileFields, photoUrl: string, confirmer: MealConfirmer | undefined, now: Date): Record<string, unknown> {
-  const data: Record<string, unknown> = {
-    name: fields.name,
-    type: fields.type,
-    dataAiHint: fields.dataAiHint,
-    foodSchedule: fields.foodSchedule,
-    photoUrl,
-  };
-  for (const key of ['vetName', 'vetClinic', 'vetPhone'] as const) {
-    const value = optionalText(fields[key]);
-    if (value) data[key] = value;
-  }
-  if (fields.weightUnit) data.weightUnit = fields.weightUnit;
-  if (fields.slots && confirmer) {
-    // A new pet has no earlier plan to keep; the count and portion follow the plan for older clients.
-    const effectiveFrom = householdToday(confirmer.timeZone, now);
-    data.mealPlan = { slots: fields.slots, effectiveFrom, ...confirmation(confirmer) };
-    // No goal before the first plan (PE3-2): kept first through later edits, so a
-    // changed plan never judges the days before the pet had meal times.
-    data.mealPlanHistory = [{ until: effectiveFrom, perDay: null }];
-    data.feedingsPerDay = fields.slots.length;
-    data.portionAmount = fields.slots[0].amount;
-    data.portionUnit = fields.slots[0].unit;
-  } else {
-    if (fields.feedingsPerDay) data.feedingsPerDay = fields.feedingsPerDay;
-    if (fields.portionAmount) {
-      data.portionAmount = fields.portionAmount;
-      data.portionUnit = fields.portionUnit;
-    }
-  }
-  return data;
+  return newPetDocument(fields, photoUrl, confirmer, now, serverTimestamp());
 }
 
 /**

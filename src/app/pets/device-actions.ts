@@ -6,6 +6,7 @@ import {
   addNoteFromTablet,
   addWeightFromTablet,
   correctFeedTimeFromTablet,
+  createPetFromTablet,
   deleteLogFromTablet,
   deleteNoteFromTablet,
   deletePetFromTablet,
@@ -26,6 +27,7 @@ import {
   type DeviceFeedRequest,
   type DevicePetsRequest,
 } from '@/lib/server/device-pets';
+import { setPetPhotoFromTablet } from '@/lib/server/device-pet-photo';
 import { clientAddress, trustedProxyHopsFromEnv, UNKNOWN_CLIENT } from '@/lib/devices/client-address';
 import type { DeviceRefusal } from '@/lib/devices/action-policy';
 
@@ -164,6 +166,16 @@ export async function editPetProfileFromTabletAction(input: Request & { petId: s
 
 export async function saveMealPlanFromTabletAction(input: Request & { petId: string; rows: unknown[] }) {
   return run('Tablet meal plan', (address) => saveMealPlanFromTablet(input, { clientAddress: address }));
+}
+
+// PE3-8: Add pet and a pet's photo (PIN level). The photo's bytes come with the request, as a
+// product photo's do (src/lib/server/device-pet-photo.ts).
+export async function createPetFromTabletAction(input: Request & { petId: string; values: Record<string, unknown> }) {
+  return run('Tablet add pet', (address) => createPetFromTablet(input, { clientAddress: address }));
+}
+
+export async function setPetPhotoFromTabletAction(input: Omit<Request, 'queued'> & { petId: string; contentType?: string; data?: string; remove?: true }) {
+  return run('Tablet pet photo', (address) => setPetPhotoFromTablet(input, { clientAddress: address }));
 }
 
 export async function deletePetFromTabletAction(input: Request & { petId: string }) {
