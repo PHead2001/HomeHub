@@ -192,7 +192,9 @@ export const ShoppingItemRow = memo(forwardRef<HTMLDivElement, RowProps>(functio
       ref={ref}
       initial={enterDelay !== undefined ? { opacity: 0, y: 6 } : purchased ? { opacity: 0, y: -8 } : false}
       animate={{ opacity: 1, y: 0, transition: { duration: DURATION.ui, ease: EASE.standard, delay: enterDelay ?? 0 } }}
-      exit={{ opacity: 0, pointerEvents: 'none', transition: { duration: 0.12, delay: DURATION.micro, ease: EASE.exit } }}
+      // A pending new row leaves at once: the server's row that replaces it (another key) is
+      // already there, and two copies must never show together.
+      exit={pendingRow ? undefined : { opacity: 0, pointerEvents: 'none', transition: { duration: 0.12, delay: DURATION.micro, ease: EASE.exit } }}
       className="relative overflow-hidden rounded-md"
       data-testid={`shopping-item-${item.id}`}
       data-row-id={item.id}
