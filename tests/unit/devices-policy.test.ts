@@ -106,8 +106,10 @@ describe('policy table', () => {
   });
 
   it('AI, household admin, automation and the rest of shopping are not on tablets; personal things never', () => {
-    // Shopping add and tick (and their Undo) are face* actions; every other shopping write stays off tablets.
-    const shoppingOnTablets = new Set(['shopping.add', 'shopping.add.undo', 'shopping.tick', 'shopping.tick.undo']);
+    // Shopping add and tick, and the cart and item sheet (SH3-7, SH3-8), with their Undo, are face*
+    // actions; every other shopping write (used up, scan to tick) stays off tablets.
+    const shoppingOnTablets = new Set(['shopping.add', 'shopping.add.undo', 'shopping.tick', 'shopping.tick.undo',
+      'shopping.untick', 'shopping.untick.undo', 'shopping.editItem', 'shopping.editItem.undo', 'shopping.remove', 'shopping.remove.undo', 'shopping.putAway', 'shopping.putAway.undo']);
     for (const capability of DEVICE_CAPABILITIES) {
       if (shoppingOnTablets.has(capability)) continue;
       if (/^(shopping|ai|household|automation)\./.test(capability)) assert.equal(policy(capability).levelClass, 'not_on_tablets', capability);
@@ -132,13 +134,15 @@ describe('policy table', () => {
     assert.equal(isDeviceCapability(undefined), false);
   });
 
-  it('UNDO_PROVEN holds exactly the capabilities whose 10.4 proof is recorded (F4a chores, F4b-1 pets feeding and care, F4b-2 doses, notes and weights, M8a maintenance Done, Log service and Snooze, shopping add and tick, the pantry from a scan and from the Pantry view)', () => {
+  it('UNDO_PROVEN holds exactly the capabilities whose 10.4 proof is recorded (F4a chores, F4b-1 pets feeding and care, F4b-2 doses, notes and weights, M8a maintenance Done, Log service and Snooze, shopping add and tick, the cart and the item sheet, the pantry from a scan and from the Pantry view)', () => {
     assert.deepEqual([...UNDO_PROVEN].sort(), [
       'chores.complete', 'chores.complete.undo', 'chores.take', 'chores.take.undo',
       'maintenance.complete', 'maintenance.complete.undo', 'maintenance.log', 'maintenance.log.undo', 'maintenance.snooze', 'maintenance.snooze.undo',
       'pets.care.add', 'pets.care.undo', 'pets.dose.give', 'pets.dose.undo', 'pets.feed', 'pets.feed.backdated', 'pets.feed.undo',
       'pets.note.add', 'pets.note.undo', 'pets.weight.add', 'pets.weight.undo',
       'shopping.add', 'shopping.add.undo', 'shopping.tick', 'shopping.tick.undo',
+      // SH3-7, SH3-8: tests/server/device-cart-undo.test.ts.
+      'shopping.untick', 'shopping.untick.undo', 'shopping.editItem', 'shopping.editItem.undo', 'shopping.remove', 'shopping.remove.undo', 'shopping.putAway', 'shopping.putAway.undo',
       'pantry.restock', 'pantry.restock.undo', 'pantry.useUp', 'pantry.useUp.undo',
       // SH3-1, SH3-9: tests/server/device-pantry-view-undo.test.ts.
       'pantry.outOf', 'pantry.outOf.undo', 'pantry.discard', 'pantry.discard.undo',
@@ -221,6 +225,10 @@ describe('Undo targets (Codex P2: explicit map, no prefix matching)', () => {
     'maintenance.snooze.undo': ['maintenance.snooze'],
     'shopping.add.undo': ['shopping.add'],
     'shopping.tick.undo': ['shopping.tick'],
+    'shopping.untick.undo': ['shopping.untick'],
+    'shopping.editItem.undo': ['shopping.editItem'],
+    'shopping.remove.undo': ['shopping.remove'],
+    'shopping.putAway.undo': ['shopping.putAway'],
     'pantry.useUp.undo': ['pantry.useUp'],
     'pantry.restock.undo': ['pantry.restock'],
     'pantry.outOf.undo': ['pantry.outOf'],
@@ -268,7 +276,7 @@ describe('required level', () => {
     assert.equal(requiredLevel('device.settings', adult), 'admin-pin');
     assert.equal(requiredLevel('device.comfort', adult), 'device');
     assert.equal(requiredLevel('shopping.add', adult), 'face');
-    assert.equal(requiredLevel('shopping.remove', adult), 'not_on_tablets');
+    assert.equal(requiredLevel('shopping.usedUp', adult), 'not_on_tablets');
     assert.equal(requiredLevel('profile.edit', adult), 'never');
   });
 
@@ -315,6 +323,10 @@ describe('audit 3 HH-10: face selection is attribution, not authentication', () 
     'pets.care.add', 'pets.care.undo', 'pets.dose.give', 'pets.dose.undo', 'pets.feed', 'pets.feed.backdated', 'pets.feed.undo',
     'pets.note.add', 'pets.note.undo', 'pets.weight.add', 'pets.weight.undo',
     'shopping.add', 'shopping.add.undo', 'shopping.tick', 'shopping.tick.undo',
+    // SH3-7, SH3-8 (WT-6: put-away-and-clear and removing a shopping item are face level; OD-9):
+    // Not bought, the item sheet's edits and Remove, and Put away (& clear), each with Undo.
+    // Remove and clearing need the person's shopping.delete, as on a phone.
+    'shopping.untick', 'shopping.untick.undo', 'shopping.editItem', 'shopping.editItem.undo', 'shopping.remove', 'shopping.remove.undo', 'shopping.putAway', 'shopping.putAway.undo',
     // SH3-22: a read (the kitchen tablet's product lookup); it changes nothing to undo.
     'barcode.lookup',
     // SH3-23: the scan card's photo upload and its discard, staged until a face* card action

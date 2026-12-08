@@ -4,7 +4,7 @@ import { FieldValue, Timestamp, type DocumentReference, type DocumentSnapshot, t
 import { isDocId } from '@functions/shared/push-media';
 import { publicDisplayName } from '@/lib/member-directory';
 import { DEFAULT_SHOPPING_CATEGORIES, buildShoppingListItem, normalizeStoredCategories } from '@/lib/shopping-items';
-import { findMergeTarget } from '@/lib/shopping/items';
+import { MAX_ITEM_QUANTITY, findMergeTarget, itemNameKey, normalizeItemName } from '@/lib/shopping/items';
 import { parseAddEntries, type AddEntryInput } from '@/lib/shopping/add-entries';
 import { aliasToRemember, aliasesToPrune } from '@/lib/products/aliases';
 import { initialCategory, rememberedCategories } from '@/lib/shopping/local-categories';
@@ -451,6 +451,266 @@ export async function undoShoppingTickAs(db: Firestore, householdId: string, ctx
     });
     const result: ShoppingUndoResult = { status: 'undone' };
     ctx.hooks!.finalize(tx, { targetPath: itemRef.path, summary: { result }, undo: 'reversed', targetName: typeof item.get('name') === 'string' ? item.get('name') as string : null });
+    return result;
+  });
+}
+
+
+/* -------------------------------------------------------------------------- */
+/* The cart and the item sheet (SH3-7, SH3-8): Not bought, edit, remove      */
+/* -------------------------------------------------------------------------- */
+
+/** The item of a list an operation acts on (both ids checked). */
+const itemTarget = (db: Firestore, householdId: string, input: { listId: unknown; itemId: unknown }) => {
+  const listId = idOf(input?.listId);
+  const itemId = idOf(input?.itemId);
+  const listRef = listRefOf(db, householdId, listId);
+  return { listId, itemId, listRef, itemRef: listRef.collection('items').doc(itemId) };
+};
+
+const nameOf = (snapshot: DocumentSnapshot): string => (typeof snapshot.get('name') === 'string' ? snapshot.get('name') as string : 'Item');
+
+const millisOf = (value: unknown): number | null => (value instanceof Timestamp ? value.toMillis() : null);
+
+/**
+ * The item is still exactly what the operation left: its last write is the operation's own
+ * commit (the ledger entry was created in that transaction). A tick, edit, un-tick, put-away
+ * stamp or category change by anyone since is a later write.
+ */
+const unchangedSince = (snapshot: DocumentSnapshot, ledger: DocumentSnapshot): boolean =>
+  Boolean(snapshot.exists && ledger.exists && ledger.createTime && snapshot.updateTime?.isEqual(ledger.createTime));
+
+/** A replay of the same opId must name the same item (else `conflict`). */
+const replayOf = <T,>(replay: { targetPath: string | null; summary: Record<string, unknown> }, path: string): T => {
+  if (replay.targetPath !== path) throw new OperationError('conflict');
+  return replay.summary.result as T;
+};
+
+export type UntickResult =
+  | { status: 'unticked'; listId: string; itemId: string; name: string }
+  /** Not in the cart (someone un-ticked it first, or it was never bought): nothing changed. */
+  | { status: 'not_purchased'; listId: string; itemId: string; name: string }
+  /** The item or its list was removed meanwhile (put away and cleared, or deleted). */
+  | { status: 'gone'; listId: string; itemId: string };
+
+/**
+ * "Not bought" from the cart (`shopping.untick`, SH3-7): a purchased item back to needed with
+ * the fields of the phone's un-tick (`untickUpdate`: buyer and time cleared), and the tablet's
+ * purchase attribution removed with the purchase it described. The purchase it reverses
+ * (buyer, time, `purchaseOpId`, attribution) is kept in the op ledger for the Undo. An item
+ * not in the cart is `not_purchased` and one gone is `gone` (no-ops in the ledger).
+ */
+export async function untickShoppingItemAs(
+  db: Firestore,
+  householdId: string,
+  input: { listId: unknown; itemId: unknown },
+  ctx: OperationContext,
+): Promise<UntickResult> {
+  const { listId, itemId, listRef, itemRef } = itemTarget(db, householdId, input);
+  return db.runTransaction(async (tx): Promise<UntickResult> => {
+    await ctx.authorize?.(tx);
+    const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
+    if (replay) return replayOf<UntickResult>(replay, itemRef.path);
+    const [list, item] = await Promise.all([tx.get(listRef), tx.get(itemRef)]);
+    if (!list.exists || !item.exists) {
+      const result: UntickResult = { status: 'gone', listId, itemId };
+      ctx.hooks?.finalize(tx, { targetPath: itemRef.path, summary: { result, noop: true } });
+      return result;
+    }
+    const name = nameOf(item);
+    if (item.get('status') !== 'purchased') {
+      const result: UntickResult = { status: 'not_purchased', listId, itemId, name };
+      ctx.hooks?.finalize(tx, { targetPath: itemRef.path, summary: { result, noop: true } });
+      return result;
+    }
+    const attribution = item.get('purchaseDeviceAttribution');
+    const purchase = {
+      purchasedByUid: typeof item.get('purchasedByUid') === 'string' ? item.get('purchasedByUid') as string : null,
+      purchasedAtMs: millisOf(item.get('purchasedAt')),
+      purchaseOpId: typeof item.get('purchaseOpId') === 'string' ? item.get('purchaseOpId') as string : null,
+      device: attribution && typeof attribution === 'object' ? attribution as Record<string, unknown> : null,
+    };
+    tx.update(itemRef, { status: 'needed', purchasedByUid: null, purchasedAt: null, purchaseDeviceAttribution: FieldValue.delete() });
+    const result: UntickResult = { status: 'unticked', listId, itemId, name };
+    ctx.hooks?.finalize(tx, { targetPath: itemRef.path, summary: { result, purchase }, targetName: name });
+    return result;
+  });
+}
+
+/**
+ * The Undo of "Not bought" (`shopping.untick.undo`): the item back in the cart as it was
+ * (the same buyer, time, `purchaseOpId` and attribution), only while nobody has written it
+ * since the un-tick (compare-and-revert: its last write is still the un-tick's commit). A tick,
+ * edit or removal since is `changed_since` and nothing is written.
+ */
+export async function undoShoppingUntickAs(db: Firestore, householdId: string, ctx: ShoppingUndoContext): Promise<ShoppingUndoResult> {
+  return db.runTransaction(async (tx): Promise<ShoppingUndoResult> => {
+    const planned = await undoPlan(tx, ctx);
+    if (!isLedgerEntry(planned)) return planned;
+    const itemRef = itemOfEntry(db, householdId, planned);
+    const purchase = planned.summary.purchase as { purchasedByUid?: unknown; purchasedAtMs?: unknown; purchaseOpId?: unknown; device?: unknown } | undefined;
+    if (!purchase) throw new OperationError('not_undoable');
+    const [ledger, item] = await Promise.all([tx.get(ctx.undo.ledgerRef), tx.get(itemRef)]);
+    if (!unchangedSince(item, ledger) || item.get('status') !== 'needed') throw new OperationError('changed_since');
+    tx.update(itemRef, {
+      status: 'purchased',
+      purchasedByUid: typeof purchase.purchasedByUid === 'string' ? purchase.purchasedByUid : null,
+      purchasedAt: typeof purchase.purchasedAtMs === 'number' ? Timestamp.fromMillis(purchase.purchasedAtMs) : null,
+      ...(typeof purchase.purchaseOpId === 'string' ? { purchaseOpId: purchase.purchaseOpId } : {}),
+      ...(purchase.device && typeof purchase.device === 'object' ? { purchaseDeviceAttribution: purchase.device } : {}),
+    });
+    const result: ShoppingUndoResult = { status: 'undone' };
+    ctx.hooks!.finalize(tx, { targetPath: itemRef.path, summary: { result }, undo: 'reversed', targetName: nameOf(item) });
+    return result;
+  });
+}
+
+/** What the item sheet may change (SH3-8): any of them, at least one. */
+export type ItemEditInput = { listId: unknown; itemId: unknown; name?: unknown; quantity?: unknown; category?: unknown };
+
+export type ItemEditResult =
+  | { status: 'saved'; listId: string; itemId: string; name: string }
+  /** The item or its list was removed meanwhile (bought and put away, or deleted): nothing written. */
+  | { status: 'gone'; listId: string; itemId: string };
+
+/** The fields an edit writes and its Undo puts back (absent before: removed again). */
+const EDIT_FIELDS = ['name', 'nameKey', 'quantity', 'category', 'categorySource', 'editedByUid', 'editedAt'] as const;
+
+/**
+ * An edit from the item sheet (`shopping.editItem`, SH3-8): the changed fields only, as the
+ * phone's sheet writes them (`editUpdate`): a name normalised as typed names are
+ * (`normalizeItemName`, with its `nameKey`), a whole quantity from 1 to 999, an aisle of the
+ * list's own categories as a `manual` choice; signed with `editedByUid` and the time. The
+ * values it replaced are kept in the op ledger for the Undo. A field left out is not touched,
+ * so another person's change to it meanwhile stays. An item gone is `gone` (a no-op).
+ */
+export async function editShoppingItemAs(db: Firestore, householdId: string, input: ItemEditInput, ctx: OperationContext): Promise<ItemEditResult> {
+  const { listId, itemId, listRef, itemRef } = itemTarget(db, householdId, input);
+  const changes: { name?: string; nameKey?: string; quantity?: number } = {};
+  if (input.name !== undefined) {
+    const name = typeof input.name === 'string' ? normalizeItemName(input.name) : '';
+    if (!name) throw new ShoppingOperationError();
+    changes.name = name;
+    changes.nameKey = itemNameKey(name);
+  }
+  if (input.quantity !== undefined) {
+    const quantity = input.quantity;
+    if (typeof quantity !== 'number' || !Number.isInteger(quantity) || quantity < 1 || quantity > MAX_ITEM_QUANTITY) throw new ShoppingOperationError();
+    changes.quantity = quantity;
+  }
+  if (input.category !== undefined && (typeof input.category !== 'string' || !input.category || input.category.length > 100)) throw new ShoppingOperationError();
+  if (Object.keys(changes).length === 0 && input.category === undefined) throw new ShoppingOperationError();
+  return db.runTransaction(async (tx): Promise<ItemEditResult> => {
+    await ctx.authorize?.(tx);
+    const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
+    if (replay) return replayOf<ItemEditResult>(replay, itemRef.path);
+    const [list, item, config] = await Promise.all([tx.get(listRef), tx.get(itemRef), tx.get(listRef.collection('config').doc('categories'))]);
+    if (!list.exists || !item.exists) {
+      const result: ItemEditResult = { status: 'gone', listId, itemId };
+      ctx.hooks?.finalize(tx, { targetPath: itemRef.path, summary: { result, noop: true } });
+      return result;
+    }
+    const update: FirebaseFirestore.DocumentData = { ...changes };
+    if (input.category !== undefined) {
+      const categories = (config.exists ? normalizeStoredCategories(config.data()) : null) ?? DEFAULT_SHOPPING_CATEGORIES;
+      const category = categories.find((entry) => entry.toLowerCase() === (input.category as string).toLowerCase());
+      if (!category) throw new ShoppingOperationError();
+      update.category = category;
+      update.categorySource = 'manual';
+    }
+    update.editedByUid = ctx.actor.uid;
+    update.editedAt = Timestamp.fromDate(ctx.now);
+    // What this edit replaces (Timestamps as milliseconds), for its Undo.
+    const before = Object.fromEntries(Object.keys(update).map((key) => {
+      const value = item.get(key);
+      return [key, value instanceof Timestamp ? { ms: value.toMillis() } : value === undefined ? null : value];
+    }));
+    tx.update(itemRef, update);
+    const name = changes.name ?? nameOf(item);
+    const result: ItemEditResult = { status: 'saved', listId, itemId, name };
+    ctx.hooks?.finalize(tx, { targetPath: itemRef.path, summary: { result, before: Object.entries(before).map(([k, v]) => ({ k, v })) }, targetName: name });
+    return result;
+  });
+}
+
+/**
+ * The Undo of an edit (`shopping.editItem.undo`): every field it changed back to the value it
+ * replaced (a field that was absent is removed), only while nobody has written the item since
+ * (compare-and-revert). Anything later is `changed_since` and nothing is written.
+ */
+export async function undoShoppingEditAs(db: Firestore, householdId: string, ctx: ShoppingUndoContext): Promise<ShoppingUndoResult> {
+  return db.runTransaction(async (tx): Promise<ShoppingUndoResult> => {
+    const planned = await undoPlan(tx, ctx);
+    if (!isLedgerEntry(planned)) return planned;
+    const itemRef = itemOfEntry(db, householdId, planned);
+    const stored = planned.summary.before;
+    if (!Array.isArray(stored)) throw new OperationError('not_undoable');
+    const [ledger, item] = await Promise.all([tx.get(ctx.undo.ledgerRef), tx.get(itemRef)]);
+    if (!unchangedSince(item, ledger)) throw new OperationError('changed_since');
+    const revert: FirebaseFirestore.DocumentData = {};
+    for (const entry of stored as Array<{ k?: unknown; v?: unknown }>) {
+      if (!(EDIT_FIELDS as readonly unknown[]).includes(entry?.k)) throw new OperationError('not_undoable');
+      const value = entry.v;
+      revert[entry.k as string] = value === null || value === undefined ? FieldValue.delete()
+        : typeof value === 'object' && typeof (value as { ms?: unknown }).ms === 'number' ? Timestamp.fromMillis((value as { ms: number }).ms)
+          : value;
+    }
+    tx.update(itemRef, revert);
+    const result: ShoppingUndoResult = { status: 'undone' };
+    ctx.hooks!.finalize(tx, { targetPath: itemRef.path, summary: { result }, undo: 'reversed', targetName: nameOf(item) });
+    return result;
+  });
+}
+
+export type RemoveResult =
+  | { status: 'removed'; listId: string; itemId: string; name: string }
+  /** Already removed (or its list): nothing to remove. */
+  | { status: 'gone'; listId: string; itemId: string };
+
+/**
+ * "Remove" from the item sheet (`shopping.remove`, SH3-8; the permission a phone's delete
+ * needs, shopping.delete): the item deleted. Its document as it was is kept in the op ledger
+ * (field by field, so no field is read as a person's name) for the Undo.
+ */
+export async function removeShoppingItemAs(db: Firestore, householdId: string, input: { listId: unknown; itemId: unknown }, ctx: OperationContext): Promise<RemoveResult> {
+  const { listId, itemId, listRef, itemRef } = itemTarget(db, householdId, input);
+  return db.runTransaction(async (tx): Promise<RemoveResult> => {
+    await ctx.authorize?.(tx);
+    const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
+    if (replay) return replayOf<RemoveResult>(replay, itemRef.path);
+    const [list, item] = await Promise.all([tx.get(listRef), tx.get(itemRef)]);
+    if (!list.exists || !item.exists) {
+      const result: RemoveResult = { status: 'gone', listId, itemId };
+      ctx.hooks?.finalize(tx, { targetPath: itemRef.path, summary: { result, noop: true } });
+      return result;
+    }
+    const name = nameOf(item);
+    tx.delete(itemRef);
+    const result: RemoveResult = { status: 'removed', listId, itemId, name };
+    const removed = Object.entries(item.data() ?? {}).map(([k, v]) => ({ k, v }));
+    ctx.hooks?.finalize(tx, { targetPath: itemRef.path, summary: { result, removed }, targetName: name });
+    return result;
+  });
+}
+
+/**
+ * The Undo of "Remove" (`shopping.remove.undo`): the item put back exactly as it was, only
+ * while it is still absent and its list still exists (an item re-created or a list deleted
+ * since is `changed_since`, nothing written).
+ */
+export async function undoShoppingRemoveAs(db: Firestore, householdId: string, ctx: ShoppingUndoContext): Promise<ShoppingUndoResult> {
+  return db.runTransaction(async (tx): Promise<ShoppingUndoResult> => {
+    const planned = await undoPlan(tx, ctx);
+    if (!isLedgerEntry(planned)) return planned;
+    const itemRef = itemOfEntry(db, householdId, planned);
+    const removed = planned.summary.removed;
+    if (!Array.isArray(removed) || removed.length === 0) throw new OperationError('not_undoable');
+    const [list, item] = await Promise.all([tx.get(itemRef.parent.parent!), tx.get(itemRef)]);
+    if (!list.exists || item.exists) throw new OperationError('changed_since');
+    const data = Object.fromEntries((removed as Array<{ k?: unknown; v?: unknown }>).flatMap((entry) => (typeof entry?.k === 'string' ? [[entry.k, entry.v]] : [])));
+    tx.create(itemRef, data);
+    const result: ShoppingUndoResult = { status: 'undone' };
+    ctx.hooks!.finalize(tx, { targetPath: itemRef.path, summary: { result }, undo: 'reversed', targetName: typeof data.name === 'string' ? data.name : null });
     return result;
   });
 }

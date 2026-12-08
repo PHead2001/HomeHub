@@ -34,8 +34,28 @@ describe('the shopping policy', () => {
     assert.deepEqual(UNDO_OF['shopping.tick.undo'], ['shopping.tick']);
   });
 
-  it('removing, put-away, used-up and scanning stay off tablets', () => {
-    for (const capability of ['shopping.remove', 'shopping.putAway', 'shopping.usedUp', 'shopping.scan', 'ai.categorize'] as const) {
+  it('the cart and the item sheet (SH3-7, SH3-8) are face* with Undo for the original person; Remove needs shopping.delete; Put away is never queued', () => {
+    for (const capability of ['shopping.untick', 'shopping.editItem', 'shopping.remove', 'shopping.putAway'] as const) {
+      const policy = DEVICE_ACTION_POLICY[capability];
+      assert.equal(policy.section, 'shopping', capability);
+      assert.equal(policy.levelClass, 'face', capability);
+      assert.deepEqual(policy.permissions, capability === 'shopping.remove' ? ['shopping.delete'] : ['shopping.edit'], capability);
+      assert.equal(policy.queueable, capability === 'shopping.putAway' ? undefined : true, capability);
+      const undo = DEVICE_ACTION_POLICY[`${capability}.undo` as 'shopping.untick.undo'];
+      assert.equal(undo.levelClass, 'face', capability);
+      assert.equal(undo.actorRule, 'original-actor', capability);
+      assert.deepEqual(undo.permissions, ['shopping.edit'], capability);
+      assert.ok(UNDO_PROVEN.has(capability) && UNDO_PROVEN.has(`${capability}.undo` as 'shopping.untick.undo'), capability);
+      assert.deepEqual(UNDO_OF[`${capability}.undo` as 'shopping.untick.undo'], [capability]);
+      assert.equal(UNDO_CAPABILITY_OF[capability], `${capability}.undo`);
+      assert.ok(SENDABLE_CAPABILITIES.has(capability) && SENDABLE_CAPABILITIES.has(`${capability}.undo` as 'shopping.untick.undo'), capability);
+    }
+    assert.equal(queueAllowed('shopping.putAway', { pointsPin: 'off', actorRole: 'owner' }), false);
+    assert.equal(queueAllowed('shopping.untick', { pointsPin: 'off', actorRole: 'owner' }), true);
+  });
+
+  it('used-up and scanning stay off tablets', () => {
+    for (const capability of ['shopping.usedUp', 'shopping.scan', 'ai.categorize'] as const) {
       assert.equal(DEVICE_ACTION_POLICY[capability].levelClass, 'not_on_tablets', capability);
       assert.equal(SENDABLE_CAPABILITIES.has(capability), false, capability);
     }

@@ -7,7 +7,7 @@ import { DeviceActionError, authorizeDeviceAction } from '../../src/lib/server/d
 import { OperationError, type OperationErrorCode } from '../../src/lib/server/operation-errors';
 import { deviceOperationContext, personalOperationContext } from '../../src/lib/server/operation-context';
 import { personalLedger, personalOpRef } from '../../src/lib/server/personal-ops';
-import { addShoppingItemsAs, type AddResult, type ShoppingUndoResult } from '../../src/lib/server/shopping-item-operations';
+import { addShoppingItemsAs, type AddResult, type ItemEditResult, type RemoveResult, type ShoppingUndoResult, type UntickResult } from '../../src/lib/server/shopping-item-operations';
 import {
   emptyPantryBatchesAs,
   restockPantryItemAs,
@@ -38,12 +38,24 @@ import {
   undoPantryRestockForMember,
   undoPantryTakeForMember,
   undoShoppingAddForMember,
+  untickShoppingItemForMember,
+  undoShoppingUntickForMember,
+  editShoppingItemForMember,
+  undoShoppingEditForMember,
+  removeShoppingItemForMember,
+  undoShoppingRemoveForMember,
   type PersonalScanRequest,
 } from '../../src/lib/server/personal-scanner';
 import {
   addShoppingItemsFromTablet,
   saveProductToLibraryFromTablet,
   undoShoppingAddFromTablet,
+  untickShoppingItemFromTablet,
+  undoShoppingUntickFromTablet,
+  editShoppingItemFromTablet,
+  undoShoppingEditFromTablet,
+  removeShoppingItemFromTablet,
+  undoShoppingRemoveFromTablet,
   type DeviceShoppingRequest,
 } from '../../src/lib/server/device-shopping';
 import {
@@ -62,6 +74,8 @@ import {
   undoPantryTakeFromTablet,
 } from '../../src/lib/server/device-pantry';
 import { setMyPin, verifyDevicePin } from '../../src/lib/server/pins';
+import { putAwayFromTablet } from '../../src/lib/server/device-shopping';
+import { applyTrip } from '../../src/lib/server/shopping-trips';
 import { deleteDeviceUsers, personToken, seedHousehold, type Person } from './device-test-helpers';
 import { clock, house, opId, pairTablet, tokenGeneration, type Tablet } from './device-actor-helpers';
 
@@ -139,6 +153,13 @@ type Surface = {
   editBatch(who: Person, op: string, input: { itemId: string; name?: string; packages?: number; expiryDate?: string | null }, options?: Options): Promise<PantryEditResult>;
   moveBatches(who: Person, op: string, itemIds: string[], location: string, options?: Options): Promise<PantryBatchesResult>;
   deleteBatches(who: Person, op: string, itemIds: string[], options?: Options): Promise<PantryBatchesResult>;
+  // The cart and the item sheet (SH3-7, SH3-8).
+  untick(who: Person, op: string, itemId: string, options?: Options): Promise<UntickResult>;
+  undoUntick(who: Person, op: string, options?: Options): Promise<ShoppingUndoResult>;
+  editItem(who: Person, op: string, input: { itemId: string; name?: string; quantity?: number; category?: string }, options?: Options): Promise<ItemEditResult>;
+  undoEdit(who: Person, op: string, options?: Options): Promise<ShoppingUndoResult>;
+  remove(who: Person, op: string, itemId: string, options?: Options): Promise<RemoveResult>;
+  undoRemove(who: Person, op: string, options?: Options): Promise<ShoppingUndoResult>;
   /** The surface's refusal for a neutral operation code (or an authorization refusal). */
   refused(promise: Promise<unknown>, code: OperationErrorCode | 'member_removed' | 'other_household'): Promise<void>;
   /** The ledger entry the surface records for this opId. */
@@ -172,6 +193,12 @@ const personal: Surface = {
   editBatch: (who, op, input, options) => editPantryBatchForMember({ ...personalRequest(who, op, options), ...input }, personalOptions(options)),
   moveBatches: (who, op, itemIds, location, options) => movePantryBatchesForMember({ ...personalRequest(who, op, options), itemIds, location }, personalOptions(options)),
   deleteBatches: (who, op, itemIds, options) => deletePantryBatchesForMember({ ...personalRequest(who, op, options), itemIds }, personalOptions(options)),
+  untick: (who, op, itemId, options) => untickShoppingItemForMember({ ...personalRequest(who, op, options), listId: LIST, itemId }, personalOptions(options)),
+  undoUntick: (who, op, options = { when: later(2000) }) => undoShoppingUntickForMember(personalRequest(who, op, options), personalOptions(options)),
+  editItem: (who, op, input, options) => editShoppingItemForMember({ ...personalRequest(who, op, options), listId: LIST, ...input }, personalOptions(options)),
+  undoEdit: (who, op, options = { when: later(2000) }) => undoShoppingEditForMember(personalRequest(who, op, options), personalOptions(options)),
+  remove: (who, op, itemId, options) => removeShoppingItemForMember({ ...personalRequest(who, op, options), listId: LIST, itemId }, personalOptions(options)),
+  undoRemove: (who, op, options = { when: later(2000) }) => undoShoppingRemoveForMember(personalRequest(who, op, options), personalOptions(options)),
   refused: async (promise, code) => {
     await assert.rejects(promise, (error: unknown) => {
       if (code === 'member_removed' || code === 'other_household' || code === 'forbidden' && error instanceof AuthorizationError) {
@@ -236,6 +263,12 @@ const device: Surface = {
     const pinSessionId = await pinSession(who);
     return (await deletePantryBatchesFromTablet({ ...deviceRequest(who, op, options), pinSessionId, itemIds }, deviceOptions(options))).result;
   },
+  untick: async (who, op, itemId, options) => (await untickShoppingItemFromTablet({ ...deviceRequest(who, op, options), listId: LIST, itemId }, deviceOptions(options))).result,
+  undoUntick: (who, op, options = { when: later(2000) }) => undoShoppingUntickFromTablet(deviceRequest(who, op, options), deviceOptions(options)),
+  editItem: async (who, op, input, options) => (await editShoppingItemFromTablet({ ...deviceRequest(who, op, options), listId: LIST, ...input }, deviceOptions(options))).result,
+  undoEdit: (who, op, options = { when: later(2000) }) => undoShoppingEditFromTablet(deviceRequest(who, op, options), deviceOptions(options)),
+  remove: async (who, op, itemId, options) => (await removeShoppingItemFromTablet({ ...deviceRequest(who, op, options), listId: LIST, itemId }, deviceOptions(options))).result,
+  undoRemove: (who, op, options = { when: later(2000) }) => undoShoppingRemoveFromTablet(deviceRequest(who, op, options), deviceOptions(options)),
   refused: async (promise, code) => {
     await assert.rejects(promise, (error: unknown) => {
       assert.ok(error instanceof DeviceActionError, `expected DeviceActionError(${code}), got ${String(error)}`);
@@ -548,6 +581,44 @@ for (const surface of [personal, device]) {
       assert.equal((await pantry().get()).size, 0);
     });
 
+    test('the cart: Not bought puts a purchase back on the list and its Undo puts the same purchase back; only the same person, only while unchanged', async () => {
+      await seedItem('milk', { status: 'purchased', purchasedByUid: owner.uid, purchasedAt: Timestamp.fromDate(new Date('2026-11-21T18:00:00Z')), purchaseOpId: 'bought-1' });
+      const before = (await item('milk').get()).data();
+      const op = opId();
+      assert.deepEqual(await surface.untick(sam, op, 'milk'), { status: 'unticked', listId: LIST, itemId: 'milk', name: 'Milk' });
+      assert.deepEqual([(await item('milk').get()).get('status'), (await item('milk').get()).get('purchasedByUid')], ['needed', null]);
+      assert.equal((await surface.ledger(op).get()).get('capability'), 'shopping.untick');
+      await surface.refused(surface.undoUntick(max, op), 'forbidden');
+      assert.deepEqual(await surface.undoUntick(sam, op, { when: later(2500) }), { status: 'undone' });
+      assert.deepEqual((await item('milk').get()).data(), before);
+      const again = opId();
+      await surface.untick(sam, again, 'milk', { when: later(3000) });
+      await item('milk').update({ status: 'purchased', purchasedByUid: max.uid, purchaseOpId: 'bought-2' });
+      await surface.refused(surface.undoUntick(sam, again, { when: later(4000) }), 'changed_since');
+      assert.equal((await item('milk').get()).get('purchaseOpId'), 'bought-2');
+      assert.equal((await surface.untick(sam, opId(), 'gone', { when: later(5000) })).status, 'gone');
+    });
+
+    test('the item sheet: an edit writes only the changed fields and its Undo puts them back; Remove needs shopping.delete and its Undo restores the item', async () => {
+      await seedItem('milk');
+      const before = (await item('milk').get()).data();
+      const edit = opId();
+      assert.deepEqual(await surface.editItem(sam, edit, { itemId: 'milk', quantity: 4, category: 'drinks' }), { status: 'saved', listId: LIST, itemId: 'milk', name: 'Milk' });
+      const edited = (await item('milk').get()).data()!;
+      assert.deepEqual([edited.name, edited.quantity, edited.category, edited.categorySource, edited.editedByUid], ['Milk', 4, 'Drinks', 'manual', sam.uid]);
+      assert.equal((await surface.ledger(edit).get()).get('capability'), 'shopping.editItem');
+      await surface.refused(surface.editItem(sam, opId(), { itemId: 'milk', quantity: 0 }, { when: later(1000) }), 'invalid');
+      assert.deepEqual(await surface.undoEdit(sam, edit), { status: 'undone' });
+      assert.deepEqual((await item('milk').get()).data(), before);
+      await surface.refused(surface.remove(sam, opId(), 'milk', { when: later(3000) }), 'forbidden');
+      const remove = opId();
+      assert.deepEqual(await surface.remove(owner, remove, 'milk', { when: later(4000) }), { status: 'removed', listId: LIST, itemId: 'milk', name: 'Milk' });
+      assert.equal((await item('milk').get()).exists, false);
+      assert.equal((await surface.ledger(remove).get()).get('capability'), 'shopping.remove');
+      assert.deepEqual(await surface.undoRemove(owner, remove, { when: later(5000) }), { status: 'undone' });
+      assert.deepEqual((await item('milk').get()).data(), before);
+    });
+
     test('a member removed mid-request (after authorization, before the write) empties nothing', async () => {
       await seedBatch('beans');
       const op = opId();
@@ -686,5 +757,38 @@ describe('personal path only', () => {
     await device.restock(sam, op, {}, { when: later(1000) });
     assert.equal(await packagesOf('beans'), 5);
     assert.equal((await personalOpRef(adminDb, H, op).get()).get('actorUid'), sam.uid);
+  });
+});
+
+describe('put away (SH3-7): the tablet runs the phone\'s own trip', () => {
+  test('the same cart put away from a phone and from a tablet credits the same pantry and clears the same items; only the trip records the tablet', async () => {
+    const outcomes: Array<{ pantry: unknown[]; items: number; trip: Record<string, unknown> }> = [];
+    for (const surface of ['personal', 'device'] as const) {
+      await adminDb.recursiveDelete(list().collection('items'));
+      await adminDb.recursiveDelete(pantry());
+      await adminDb.recursiveDelete(house(H).collection('trips'));
+      at = later(61_000);
+      await seedItem('milk', { quantity: 2, status: 'purchased', purchasedByUid: sam.uid, purchasedAt: Timestamp.fromDate(at), purchaseOpId: `p-${surface}` });
+      await seedItem('soap', { name: 'Soap', nameKey: 'soap', category: 'Household', status: 'purchased', purchasedByUid: sam.uid, purchasedAt: Timestamp.fromDate(at), purchaseOpId: `s-${surface}` });
+      const items = [
+        { itemId: 'milk', seen: { name: 'Milk', quantity: 2, purchaseOpId: `p-${surface}` }, location: 'Fridge', expiryDate: '2026-12-01' },
+        { itemId: 'soap', seen: { name: 'Soap', quantity: 1, purchaseOpId: `s-${surface}` }, location: null, expiryDate: null },
+      ];
+      const tripId = opId();
+      const summary = surface === 'personal'
+        ? await applyTrip(adminDb, { householdId: H, uid: owner.uid, nowMs: at.getTime(), input: { tripId, listId: LIST, mode: 'putAwayAndClear', items: items as never } })
+        : (await putAwayFromTablet({ ...deviceRequest(owner, tripId), listId: LIST, mode: 'putAwayAndClear', items }, deviceOptions())).result;
+      const trip = (await house(H).collection('trips').doc(tripId).get()).data()!;
+      assert.equal(surface === 'device' ? Boolean(trip.deviceAttribution) : 'deviceAttribution' in trip, surface === 'device', surface);
+      assert.ok(summary);
+      outcomes.push({
+        pantry: (await pantry().get()).docs.map((doc) => [doc.get('name'), doc.get('location'), doc.get('packages'), doc.get('expiryDate'), doc.get('addedByUid')]),
+        items: (await list().collection('items').get()).size,
+        trip: { mode: trip.mode, appliedByUid: trip.appliedByUid, credited: (trip.items as Array<{ credited: boolean }>).filter((entry) => entry.credited).length },
+      });
+    }
+    assert.deepEqual(outcomes[1], outcomes[0]);
+    assert.deepEqual(outcomes[0].pantry, [['Milk', 'Fridge', 2, '2026-12-01', owner.uid]]);
+    assert.equal(outcomes[0].items, 0);
   });
 });
