@@ -38,6 +38,7 @@ const plain: Person = { uid: 'dc-plain', email: 'dc.plain@example.test', display
 const guest: Person = { uid: 'dc-guest', email: 'dc.guest@example.test', displayName: 'Gus', role: 'guest' };
 const noCreate: Person = { uid: 'dc-nocreate', email: 'dc.nocreate@example.test', displayName: 'Nell', role: 'member', permissions: { 'chores.create': false } };
 const KID = 'kid_DevCreateKid00000000';
+const KID_ADDS = 'kid_DevCreateKidAdds000';
 const TODAY = '2026-11-14';
 const TOMORROW = '2026-11-15';
 const created = new Set<string>();
@@ -86,6 +87,8 @@ const pointsOf = async (uid: string, ids: string[]) => {
 before(async () => {
   await seedHousehold(H, [owner, assigner, plain, guest, noCreate], { timeZone: TZ });
   await seedKid(H, KID, 'Mia');
+  await seedKid(H, KID_ADDS, 'Remy');
+  await house(H).collection('members').doc(KID_ADDS).update({ permissions: { 'chores.create': true } });
   await house(H).collection('rooms').doc('kitchen').set({ name: 'Kitchen' });
   await house(H).collection('rooms').doc('bath').set({ name: 'Bathroom' });
   tablet = await pairTablet(H, owner, created, 'Kitchen tablet');
@@ -175,6 +178,21 @@ describe('chores.create is face level with its Undo proven', () => {
       assert.deepEqual((await add(tablet, assigner.uid, opId(), intent('Not theirs', { assignee: { kind: 'member', uid } }))).result, { status: 'refused', reason: 'not_assignable' });
     }
     assert.equal((await named('Gone room')).length + (await named('Not theirs')).length, 0);
+  });
+
+  test('a kid profile adds nothing without chores.create (the child preset has none); given it, "for me" makes the kid the assignee, as Take does', async () => {
+    await refused(add(tablet, KID, opId(), intent('Kid chore', { assignee: { kind: 'actor' } })), 'forbidden');
+    await refused(add(tablet, KID, opId(), intent('Kid chore')), 'forbidden');
+    assert.equal((await named('Kid chore')).length, 0);
+    const { result } = await add(tablet, KID_ADDS, opId(), intent('Kid own chore', { assignee: { kind: 'actor' } }));
+    assert.equal(result.status, 'created');
+    const id = (result as { choreId: string }).choreId;
+    assert.deepEqual({ uid: (await read(id))!.assignedToUid, by: (await read(id))!.createdByUid }, { uid: KID_ADDS, by: KID_ADDS });
+    // CH-20 holds for a kid too: completing the chore it added earns no sticker.
+    assert.equal((await completeChoreFromTablet({ ...request(tablet, KID_ADDS, opId()), choreId: id }, opts(later(1000)))).outcome.status, 'completed');
+    const list = (await chores().get()).docs.filter((snap) => snap.id === id).map((snap) => ({ id: snap.id, ...snap.data() })) as unknown as ChoreRecord[];
+    const stats = computeChoreStats(list, [{ uid: KID_ADDS, name: 'Remy', role: 'child' }], new Date(), { timeZone: TZ });
+    assert.equal(stats.members.find((entry) => entry.uid === KID_ADDS)!.weekPoints, 0);
   });
 });
 
@@ -307,6 +325,10 @@ describe('parity with a phone, assignment and points', () => {
     assert.equal((await sent.get()).exists, false);
   });
 
+  // What CH-20 stops is earning from your own chore. Two faces at one tablet are two people as far
+  // as the server can tell (attribution, not authentication, HH-10): one chore added by A and
+  // completed by B earns B the usual points, as on phones, within the daily cap; the points-PIN
+  // setting makes both steps ask for a PIN.
   test('CH-20: completing a chore you added earns nothing; someone else completing it earns the usual points', async () => {
     const own = await add(tablet, plain.uid, opId(), intent('Self credit', { assignee: { kind: 'actor' } }));
     const ownId = (own.result as { choreId: string }).choreId;

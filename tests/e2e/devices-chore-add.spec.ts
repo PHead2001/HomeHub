@@ -23,7 +23,8 @@ import {
 const desktopOnly = (testInfo: TestInfo) => test.skip(testInfo.project.name !== 'desktop-chromium', 'tablet journeys run once, in their own tablet-sized browser');
 const OWNER_UID = 'e2e-owner-uid';
 const MEMBER_UID = 'e2e-member-uid';
-const TASKS = ['Wipe counters', 'E2E tablet added chore', 'E2E chore for Sam', 'E2E short tablet chore'];
+const TASKS = ['Wipe counters', 'E2E tablet added chore', 'E2E chore for Sam', 'E2E short tablet chore', 'E2E chore in a gone room'];
+const GARAGE = { name: 'Garage', icon: 'Warehouse' };
 
 test.describe.configure({ mode: 'serial' });
 
@@ -68,6 +69,7 @@ test.afterAll(async () => {
   await removeEveryTablet();
   await removeAdded();
   await member().update({ permissions: memberPermissions ?? FieldValue.delete() }).catch(() => undefined);
+  await householdRef.collection('rooms').doc('garage').set(GARAGE).catch(() => undefined);
   await householdRef.update({ devicePolicy: FieldValue.delete() }).catch(() => undefined);
   await restoreHousehold();
 });
@@ -172,6 +174,28 @@ test('CH3-7: naming someone else is refused without chores.assign, and allowed w
   await expect.poll(async () => (await named('E2E chore for Sam')).length, { timeout: 15_000 }).toBe(1);
   expect((await named('E2E chore for Sam'))[0].data()).toMatchObject({ assignedToUid: MEMBER_UID, createdByUid: OWNER_UID });
   await expect(page.getByText('Added E2E chore for Sam for Sam Member.').first()).toBeVisible();
+});
+
+test('CH3-7: a room removed meanwhile is refused with what to do, and the sheet keeps what was chosen', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  await forget(page);
+  await openChores(page);
+  await page.getByTestId('tablet-chore-add-open').click();
+  const sheet = page.getByTestId('tablet-chore-add');
+  await sheet.getByTestId('tablet-chore-add-other').click();
+  await sheet.getByTestId('tablet-chore-add-name').fill('E2E chore in a gone room');
+  await sheet.getByTestId('tablet-chore-add-room-garage').click();
+  await householdRef.collection('rooms').doc('garage').delete();
+  await sheet.getByTestId('tablet-chore-add-submit').click();
+  await pickIfAsked(page, OWNER_UID);
+  await expect(page.getByText('That room is gone. Choose another.').first()).toBeVisible({ timeout: 15_000 });
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByTestId('tablet-chore-add-name')).toHaveValue('E2E chore in a gone room');
+  expect(await named('E2E chore in a gone room')).toHaveLength(0);
+  await householdRef.collection('rooms').doc('garage').set(GARAGE);
+  await sheet.getByTestId('tablet-chore-add-cancel').click();
+  await expect(sheet).toBeHidden();
 });
 
 test('at 1263x722 the sheet scrolls inside, Add stays reachable, and nothing scrolls sideways', async ({}, testInfo) => {

@@ -84,7 +84,10 @@ function TabletAddChore({ roomId, onClose }: { roomId?: string; onClose: () => v
     setBusy(true);
     try {
       const outcome = await runAction({ capability: 'chores.create', label: `Add ${intent.task}`, intent: { chore: intent } });
-      if (outcome.ok || outcome.queued) onClose();
+      // Close once it is added, waiting offline, or possibly added (its Undo is offered); a refusal,
+      // recorded (a room gone, a person who can't be given chores) or not, keeps what was chosen.
+      const status = (outcome.data as { result?: { status?: unknown } } | undefined)?.result?.status;
+      if (outcome.queued || outcome.uncertain || (outcome.ok && status === 'created')) onClose();
     } finally {
       setBusy(false);
     }

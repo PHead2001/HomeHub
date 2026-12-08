@@ -125,8 +125,10 @@ export async function createOneTimeChoreAs(
     let assigneeName = 'Anyone';
     if (assigneeUid) {
       const data = assigneeSnap.exists ? assigneeSnap.data() ?? {} : null;
-      // Accounts only (kid profiles are not offered as assignees yet, HO-15d), current members, never guests.
-      if (!data || data.kind === 'identity' || data.role === 'guest' || !resolveMemberAuthority(assigneeUid, data, nowMs)) {
+      // Someone else: accounts only (kid profiles are not offered as assignees yet, HO-15d), current
+      // members, never guests. "For me" is the actor the gate already accepted, a kid profile
+      // included, as Take makes a kid profile the assignee of the chore it takes.
+      if (!data || (assigneeUid !== actorUid && (data.kind === 'identity' || data.role === 'guest' || !resolveMemberAuthority(assigneeUid, data, nowMs)))) {
         return recordNoop({ status: 'refused', reason: 'not_assignable' });
       }
       assigneeName = publicDisplayName(data.displayName);
