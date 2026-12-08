@@ -5,7 +5,8 @@
 // - smoke: the hand-maintained SMOKE_SPECS list (the "Authenticated smoke (shard i/N)" jobs, gated by
 //   the "Validate and run authenticated smoke" check);
 // - extended: every other spec, computed from the directory listing at run time
-//   (the "Extended E2E (specs outside the smoke list)" job).
+//   (the "Extended E2E (shard i/N)" jobs, gated by the "Extended E2E (specs outside the smoke
+//   list)" check; each shard runs whole files dealt round-robin, `extendedShard`).
 // `*.local.spec.ts` files (local-only) and `visual.spec.ts` (Windows-only baselines) are in neither.
 // A new spec therefore runs in CI without being registered anywhere.
 
@@ -53,22 +54,48 @@ export const isLocalSpec = (name) => name.endsWith('.local.spec.ts');
 export const isCiExcluded = (name) => isLocalSpec(name) || name === VISUAL_SPEC;
 
 /**
- * Turns the E2E_SHARD value ("i/N", set by the smoke shard jobs) into Playwright arguments.
+ * Turns the E2E_SHARD value ("i/N", set by the smoke and extended shard jobs) into Playwright arguments.
  * Unset or empty gives no arguments, so local runs are unchanged. Anything else that is not
  * "i/N" with 1 <= i <= N throws, so a typo cannot quietly run the whole list or nothing.
  * @param {string | undefined} value
  * @returns {string[]}
  */
 export function shardArgs(value) {
+  const shard = parseShard(value);
+  return shard ? [`--shard=${shard.current}/${shard.total}`] : [];
+}
+
+/**
+ * Parses E2E_SHARD ("i/N"): null when unset or empty; throws on anything else that is not
+ * "i/N" with 1 <= i <= N.
+ * @param {string | undefined} value
+ * @returns {{ current: number, total: number } | null}
+ */
+export function parseShard(value) {
   const trimmed = (value ?? '').trim();
-  if (!trimmed) return [];
+  if (!trimmed) return null;
   const match = /^(\d+)\/(\d+)$/.exec(trimmed);
   const current = match ? Number(match[1]) : NaN;
   const total = match ? Number(match[2]) : NaN;
   if (!match || current < 1 || total < 1 || current > total) {
     throw new Error(`E2E_SHARD must look like "1/3" (shard number from 1 to the shard total), got "${trimmed}".`);
   }
-  return [`--shard=${current}/${total}`];
+  return { current, total };
+}
+
+/**
+ * The extended specs one "Extended E2E (shard i/N)" job runs: whole spec files dealt round-robin
+ * in name order (file k goes to shard (k mod N) + 1), so every extended spec runs in exactly one
+ * shard, with both its desktop and mobile runs. Unlike Playwright's --shard (contiguous slices
+ * by test count, desktop first), this spreads neighbouring slow families such as the wall tablet's
+ * `devices-*` specs (desktop-only, skipped on mobile) across the shards.
+ * @template T
+ * @param {readonly T[]} specs The extended set, in its sorted order.
+ * @param {{ current: number, total: number }} shard
+ * @returns {T[]}
+ */
+export function extendedShard(specs, shard) {
+  return specs.filter((_, index) => index % shard.total === shard.current - 1);
 }
 
 /**
