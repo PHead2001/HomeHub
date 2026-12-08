@@ -545,6 +545,8 @@ service cloud.firestore {
           'task', 'notes', 'assignedToEmail', 'assignedToUid', 'assignedToDisplayName', 'dueDate', 'originalDueDate',
           'roomIds', 'isCompleted', 'completedAt', 'completedAtServer', 'completedSubTasks', 'subTasks',
           'templateId', 'sourceType', 'createdByUid',
+          // Server-written (CH3-7): a chore added at face level on a wall tablet earns nothing.
+          'noReward',
           // Server-written (H3): completion attribution and the generated occurrence's identity.
           'completedByUid', 'completedByEmail', 'completedByName', 'completionId', 'occurrenceKey'
         ]) &&
@@ -563,6 +565,7 @@ service cloud.firestore {
         (!('subTasks' in keys) || boundedList(data.subTasks, 100)) &&
         (!('templateId' in keys) || boundedString(data.templateId, 300)) &&
         (!('sourceType' in keys) || data.sourceType in ['temporary', 'template']) &&
+        (!('noReward' in keys) || data.noReward == true) &&
         (!('completedByUid' in keys) || optionalString(data.completedByUid, 128)) &&
         (!('completedByEmail' in keys) || optionalString(data.completedByEmail, 320)) &&
         (!('completedByName' in keys) || optionalString(data.completedByName, 200)) &&
@@ -621,15 +624,17 @@ service cloud.firestore {
     // set, change or remove them. Clients may still toggle isCompleted (older
     // releases complete with client writes) until stage R2 removes that.
     // CH-30: `proof` (a kid's photo waiting for approval) is written only by the proof
-    // server operations, like the completion attribution.
+    // server operations, like the completion attribution. CH3-7: `noReward` (a chore added at
+    // face level on a wall tablet earns nothing) is set by the tablet's add and removed only by
+    // the server's "Give it points"; no client sets, changes or removes it.
     function choreServerFieldsAbsent() {
       return !request.resource.data.keys().hasAny(
-        ['completedByUid', 'completedByEmail', 'completedByName', 'completionId', 'occurrenceKey', 'proof']);
+        ['completedByUid', 'completedByEmail', 'completedByName', 'completionId', 'occurrenceKey', 'proof', 'noReward']);
     }
 
     function choreServerFieldsUnchanged() {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny(
-        ['completedByUid', 'completedByEmail', 'completedByName', 'completionId', 'occurrenceKey', 'proof']);
+        ['completedByUid', 'completedByEmail', 'completedByName', 'completionId', 'occurrenceKey', 'proof', 'noReward']);
     }
 
     // CH-30: a chore whose library chore asks for a photo is never completed by a client

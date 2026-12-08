@@ -104,7 +104,7 @@ function TabletAddChore({ roomId, onClose }: { roomId?: string; onClose: () => v
       <DialogContent className="flex max-h-[calc(var(--dialog-max-h)_-_var(--keyboard-inset,0px))] max-w-2xl flex-col gap-4 overflow-hidden" data-testid="tablet-chore-add">
         <DialogHeader>
           <DialogTitle className="font-headline text-2xl">Add a chore</DialogTitle>
-          <DialogDescription className="text-base">A one-time chore. Repeats and rewards are set on a phone.</DialogDescription>
+          <DialogDescription className="text-base">A one-time chore with no points. An adult can give it points from their phone.</DialogDescription>
         </DialogHeader>
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
           <fieldset className="space-y-2">

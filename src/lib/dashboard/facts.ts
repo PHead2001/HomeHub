@@ -124,6 +124,8 @@ export type ChoreDetails = {
   worth: number;
   /** CH-20: the person who gets no points for it (a one-time chore they made themselves), else absent. */
   noPointsFor?: string;
+  /** CH3-7: added at face level on a wall tablet: nobody earns points for it ("No points"). */
+  noReward?: boolean;
   /** The latest completion of this chore's series in the retained 90 days (filled in by `withLastDone`), else absent. */
   lastDone?: { by: string | null; day: string };
 };
@@ -656,7 +658,7 @@ function choreDetailsOf(chore: ChoreRecord, roomIds: string[], days: number | nu
     notes: typeof record.notes === 'string' ? record.notes.trim() : '',
     templateId: typeof record.templateId === 'string' ? record.templateId : '',
     worth,
-    ...(creator && !earnsPoints(record as PointsChore, creator) ? { noPointsFor: creator } : {}),
+    ...(record.noReward === true ? { noReward: true } : creator && !earnsPoints(record as PointsChore, creator) ? { noPointsFor: creator } : {}),
   };
 }
 

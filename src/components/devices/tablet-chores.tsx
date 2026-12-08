@@ -129,6 +129,9 @@ export function ChoreRow({ chore, detail }: { chore: TabletChore; detail: string
           <span className="block text-lg font-medium">{chore.task}</span>
           {detail && <span className={cn('block text-sm', chore.overdue ? 'font-semibold text-destructive' : 'text-muted-foreground')}>{detail}</span>}
         </span>
+        {chore.details?.noReward && (
+          <span className="shrink-0 rounded-full bg-muted px-3 py-1 text-sm font-medium" data-testid={`tablet-chore-no-points-${chore.id}`}>No points</span>
+        )}
         {steps && (
           <span className="shrink-0 rounded-full bg-muted px-3 py-1 text-sm font-medium tabular-nums" data-testid={`tablet-chore-steps-${chore.id}`}>{steps}</span>
         )}
@@ -212,7 +215,7 @@ function TabletChoreSheet({ choreId, onClose }: { choreId: string; onClose: () =
   };
 
   const today = householdToday(household?.timeZone);
-  const facts = [entry.room, entry.assignee ?? (entry.assigneeKey ? null : 'Unassigned'), entry.dueLabel].filter(Boolean).join(' · ');
+  const facts = [entry.room, entry.assignee ?? (entry.assigneeKey ? null : 'Unassigned'), entry.dueLabel, details?.noReward ? 'No points' : null].filter(Boolean).join(' · ');
   return (
     <Dialog open onOpenChange={(value) => { if (!value) onClose(); }}>
       <DialogContent className="flex max-h-[calc(var(--dialog-max-h)_-_var(--keyboard-inset,0px))] max-w-2xl flex-col gap-4 overflow-hidden" data-testid="tablet-chore-sheet">

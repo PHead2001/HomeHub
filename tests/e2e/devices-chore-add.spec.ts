@@ -112,13 +112,18 @@ test('CH3-7: library chips with this room first, Kitchen, Today and Unassigned p
   await expect(sheet).toBeHidden({ timeout: 15_000 });
   await expect.poll(async () => (await named('Wipe counters')).length, { timeout: 15_000 }).toBe(1);
   const stored = (await named('Wipe counters'))[0].data();
-  expect(stored).toMatchObject({ roomIds: ['kitchen'], assignedToUid: '', sourceType: 'temporary', createdByUid: MEMBER_UID, isCompleted: false });
+  expect(stored).toMatchObject({ roomIds: ['kitchen'], assignedToUid: '', sourceType: 'temporary', createdByUid: MEMBER_UID, isCompleted: false, noReward: true });
   expect(stored.points).toBeUndefined();
   expect(stored.subTasks).toBeUndefined();
   expect(stored.recurrence).toBeUndefined();
   await expect(page.getByText('Added Wipe counters.').first()).toBeVisible();
-  // It shows in this room's list.
+  // It shows in this room's list, marked "No points" (CH3-7: nobody earns from a chore added at face level).
+  const addedId = (await named('Wipe counters'))[0].id;
   await expect(page.getByTestId('tablet-chores-here')).toContainText('Wipe counters', { timeout: 15_000 });
+  await expect(page.getByTestId(`tablet-chore-no-points-${addedId}`)).toHaveText('No points');
+  await page.getByTestId(`tablet-chore-open-${addedId}`).click();
+  await expect(page.getByTestId('tablet-chore-sheet')).toContainText('No points');
+  await page.getByTestId('tablet-chore-sheet-close').click();
 
   await page.getByTestId('tablet-undo').first().click();
   await expect.poll(async () => (await named('Wipe counters')).length, { timeout: 15_000 }).toBe(0);

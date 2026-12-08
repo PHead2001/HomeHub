@@ -8,7 +8,7 @@
  * `OFFLINE_COMPLETION_MESSAGE` and the row stays open. (A queued client write
  * could not be checked for eligibility or attributed by the server.)
  */
-import { beginChoreProofUpload, completeChores, notifyChoreAssignment, reopenChore, reviewChoreProof, submitChoreProof, undoChoreCompletion, viewChoreProof } from '@/app/chores/actions';
+import { beginChoreProofUpload, completeChores, giveChorePoints, notifyChoreAssignment, reopenChore, reviewChoreProof, submitChoreProof, undoChoreCompletion, viewChoreProof } from '@/app/chores/actions';
 import type { BeginUploadOutcome, ReviewOutcome, SubmitOutcome, ViewProofOutcome } from './proof';
 import { auth } from '@/lib/firebase';
 import { dropAssignmentNotice, enqueueAssignmentNotice, flushAssignmentNotices, noticeRequestOutcome } from './notice-outbox';
@@ -61,6 +61,11 @@ export async function completeChoresOnServer(
 
 export function undoCompletionOnServer(householdId: string, input: { choreId: string; completionId: string; restoreSubTasks?: SubTaskRestore | null }): Promise<Result<UndoOutcome>> {
   return call(householdId, context => undoChoreCompletion({ ...context, ...input }));
+}
+
+/** CH3-7: an adult gives a chore added on a wall tablet its points (removes `noReward` on the server). */
+export function giveChorePointsOnServer(householdId: string, choreId: string): Promise<Result<{ status: 'given' | 'already' | 'missing' | 'completed' }>> {
+  return call(householdId, context => giveChorePoints({ ...context, choreId }));
 }
 
 export function reopenChoreOnServer(householdId: string, choreId: string): Promise<Result<ReopenOutcome>> {

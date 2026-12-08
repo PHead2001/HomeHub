@@ -174,7 +174,7 @@ export type DoneReward = { kind: 'points'; points: number } | { kind: 'sticker' 
 export function doneReward(entry: ChoreEntry, uid: string, strip: WeekStrip | null): DoneReward {
   const details = entry.details;
   const member = strip?.members?.find((candidate) => candidate.uid === uid);
-  if (!details || !member || details.noPointsFor === uid) return { kind: 'none' };
+  if (!details || !member || details.noReward || details.noPointsFor === uid) return { kind: 'none' };
   if (member.stickerMode) return { kind: 'sticker' };
   const points = Math.min(details.worth, Math.max(0, DAILY_POINT_CAP - member.todayPoints));
   return points > 0 ? { kind: 'points', points } : { kind: 'none' };

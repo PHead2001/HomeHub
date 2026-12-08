@@ -15,6 +15,7 @@ import { computeChoreStats } from '../../src/lib/chores/stats';
 import type { ChoreRecord } from '../../src/lib/chores/dates';
 import { UNDO_PROVEN, requiredLevel } from '../../src/lib/devices/action-policy';
 import { createChoreFromTabletAction } from '../../src/app/chores/device-actions';
+import { giveChorePoints } from '../../src/app/chores/actions';
 import { clientSession, deleteDeviceUsers, nonce, personToken, seedHousehold, signIn, type Person } from './device-test-helpers';
 import { clock, house, opId, pairTablet, seedKid, tokenGeneration, type Tablet } from './device-actor-helpers';
 
@@ -36,6 +37,7 @@ const owner: Person = { uid: 'dc-owner', email: 'dc.owner@example.test', display
 const assigner: Person = { uid: 'dc-assigner', email: 'dc.assigner@example.test', displayName: 'Ash', role: 'member', permissions: { 'chores.assign': true, 'chores.create': true } };
 const plain: Person = { uid: 'dc-plain', email: 'dc.plain@example.test', displayName: 'Pat', role: 'member', permissions: { 'chores.assign': false, 'chores.create': true } };
 const guest: Person = { uid: 'dc-guest', email: 'dc.guest@example.test', displayName: 'Gus', role: 'guest' };
+const childEditor: Person = { uid: 'dc-child', email: 'dc.child@example.test', displayName: 'Cass', role: 'child', permissions: { 'chores.edit': true } };
 const noCreate: Person = { uid: 'dc-nocreate', email: 'dc.nocreate@example.test', displayName: 'Nell', role: 'member', permissions: { 'chores.create': false } };
 const KID = 'kid_DevCreateKid00000000';
 const KID_ADDS = 'kid_DevCreateKidAdds000';
@@ -85,7 +87,7 @@ const pointsOf = async (uid: string, ids: string[]) => {
 };
 
 before(async () => {
-  await seedHousehold(H, [owner, assigner, plain, guest, noCreate], { timeZone: TZ });
+  await seedHousehold(H, [owner, assigner, plain, guest, noCreate, childEditor], { timeZone: TZ });
   await seedKid(H, KID, 'Mia');
   await seedKid(H, KID_ADDS, 'Remy');
   await house(H).collection('members').doc(KID_ADDS).update({ permissions: { 'chores.create': true } });
@@ -133,7 +135,7 @@ describe('chores.create is face level with its Undo proven', () => {
     assert.deepEqual(await read(result.choreId), {
       task: 'Wipe counters', notes: '', assignedToUid: '', assignedToDisplayName: 'Anyone',
       dueDate: '2026-11-14T18:00:00.000Z', originalDueDate: TODAY, roomIds: ['kitchen'],
-      isCompleted: false, completedSubTasks: [], sourceType: 'temporary', createdByUid: plain.uid,
+      isCompleted: false, completedSubTasks: [], sourceType: 'temporary', createdByUid: plain.uid, noReward: true,
     });
     const ledger = (await house(H).collection('devices').doc(tablet.deviceId).collection('ops').doc(op).get()).data()!;
     assert.equal(ledger.state, 'applied');
@@ -284,7 +286,7 @@ describe('the seven cases of 10.4 for chores.create', () => {
 });
 
 describe('parity with a phone, assignment and points', () => {
-  test("a tablet's chore is the one a phone's one-time Add Chore writes under the rules", async () => {
+  test("a tablet's chore is the one a phone's one-time Add Chore writes under the rules, plus the server-only noReward", async () => {
     const { result } = await add(tablet, assigner.uid, opId(), intent('Parity chore', { roomId: 'bath', assignee: { kind: 'member', uid: owner.uid } }));
     const tabletId = (result as { choreId: string }).choreId;
     const phoneRef = doc(collection(assignerDb, 'households', H, 'chores'));
@@ -293,7 +295,9 @@ describe('parity with a phone, assignment and points', () => {
       dueDate: '2026-11-14T18:00:00.000Z', originalDueDate: TODAY, roomIds: ['bath'],
       isCompleted: false, completedSubTasks: [], sourceType: 'temporary', createdByUid: assigner.uid,
     });
-    assert.deepEqual(await read(tabletId), await read(phoneRef.id));
+    const { noReward, ...tabletFields } = (await read(tabletId))!;
+    assert.equal(noReward, true);
+    assert.deepEqual(tabletFields, await read(phoneRef.id));
   });
 
   test('naming someone else needs chores.assign, as the rules decide for a phone; with it the assignee gets the notice, which the Undo removes', async () => {
@@ -325,11 +329,10 @@ describe('parity with a phone, assignment and points', () => {
     assert.equal((await sent.get()).exists, false);
   });
 
-  // What CH-20 stops is earning from your own chore. Two faces at one tablet are two people as far
-  // as the server can tell (attribution, not authentication, HH-10): one chore added by A and
-  // completed by B earns B the usual points, as on phones, within the daily cap; the points-PIN
-  // setting makes both steps ask for a PIN.
-  test('CH-20: completing a chore you added earns nothing; someone else completing it earns the usual points', async () => {
+  // Two faces at one tablet may be one person (attribution, not authentication, HH-10), so a chore
+  // added at face level earns nobody anything (noReward) until an adult gives it points from a
+  // personal account; CH-20 still gives its creator nothing after that.
+  test('a chore added at face level earns nobody points, its creator or anyone else, until an adult gives it points on a phone', async () => {
     const own = await add(tablet, plain.uid, opId(), intent('Self credit', { assignee: { kind: 'actor' } }));
     const ownId = (own.result as { choreId: string }).choreId;
     assert.equal((await completeChoreFromTablet({ ...request(tablet, plain.uid, opId()), choreId: ownId }, opts(later(1000)))).outcome.status, 'completed');
@@ -338,7 +341,25 @@ describe('parity with a phone, assignment and points', () => {
     const shared = await add(tablet, plain.uid, opId(), intent('Shared credit'));
     const sharedId = (shared.result as { choreId: string }).choreId;
     assert.equal((await completeChoreFromTablet({ ...request(tablet, owner.uid, opId()), choreId: sharedId }, opts(later(2000)))).outcome.status, 'completed');
-    assert.ok((await pointsOf(owner.uid, [sharedId])).weekPoints > 0);
+    assert.equal((await pointsOf(owner.uid, [sharedId])).weekPoints, 0, 'another face completing it earns nothing either');
+    assert.equal((await read(sharedId))!.noReward, true);
+
+    // An adult with chores.edit gives one its points from their phone; a child account cannot; a tablet face never.
+    const given = await add(tablet, plain.uid, opId(), intent('Given credit'));
+    const givenId = (given.result as { choreId: string }).choreId;
+    const byChild = await giveChorePoints({ idToken: await personToken(childEditor), householdId: H, choreId: givenId });
+    assert.equal(byChild.ok ? 'ok' : byChild.code, 'forbidden');
+    const byTabletToken = await giveChorePoints({ idToken: tablet.idToken, householdId: H, choreId: givenId });
+    assert.equal(byTabletToken.ok, false);
+    assert.equal((await read(givenId))!.noReward, true);
+    const byOwner = await giveChorePoints({ idToken: await personToken(owner), householdId: H, choreId: givenId });
+    assert.deepEqual(byOwner, { ok: true, data: { status: 'given' } });
+    assert.equal((await read(givenId))!.noReward, undefined);
+    assert.deepEqual(await giveChorePoints({ idToken: await personToken(owner), householdId: H, choreId: givenId }), { ok: true, data: { status: 'already' } });
+    assert.equal((await completeChoreFromTablet({ ...request(tablet, owner.uid, opId()), choreId: givenId }, opts(later(3000)))).outcome.status, 'completed');
+    assert.ok((await pointsOf(owner.uid, [givenId])).weekPoints > 0);
+    // A completed chore keeps what it earned: nothing.
+    assert.deepEqual(await giveChorePoints({ idToken: await personToken(owner), householdId: H, choreId: sharedId }), { ok: true, data: { status: 'completed' } });
   });
 });
 

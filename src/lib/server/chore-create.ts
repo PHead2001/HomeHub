@@ -1,6 +1,6 @@
 import 'server-only';
 
-import type { DocumentReference, Firestore } from 'firebase-admin/firestore';
+import { FieldValue, type DocumentReference, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import { isChoreDocId } from '@/lib/chores/completion';
 import { addDaysToKey } from '@/lib/chores/dates';
 import { householdDayStart } from '@/lib/household-zone';
@@ -15,11 +15,13 @@ import type { OpLedgerEntry } from '@/lib/server/op-ledger';
 // A one-time chore added at a wall tablet (docs/modules/chores/README.md, "Adding chores";
 // audit 3 CH3-7, OD-9 c): `chores.create` at face level and its Undo. The chore is the one a
 // phone's Add Chore (one time) writes under the rules (`sourceType: 'temporary'`, the creator
-// in `createdByUid`), so the CH-20 rule holds: a one-time chore its creator completes earns
-// them nothing, and nothing here sets points, steps, a repeat or anything else that decides a
-// reward. Only the name, one room, today or tomorrow, and an assignee are taken; any other
-// field is refused. Someone other than the actor (or nobody) needs `chores.assign`, as the
-// rules ask of a phone (`choreCreateAssignmentAllowed`), re-read in the transaction.
+// in `createdByUid`) plus the server-only `noReward`: two faces at one tablet may be one
+// person, so a chore added at face level earns nobody points, stickers or allowance until an
+// adult gives it points from a personal account (`giveChorePointsAs`). Nothing here sets
+// points, steps, a repeat or anything else that decides a reward. Only the name, one room,
+// today or tomorrow, and an assignee are taken; any other field is refused. Naming someone
+// other than the actor needs `chores.assign`, as the rules ask of a phone
+// (`choreCreateAssignmentAllowed`), re-read in the transaction.
 
 /** The longest name a tablet may give a chore (the rules allow 500; the form keeps it short). */
 export const MAX_TABLET_CHORE_NAME = 120;
@@ -146,6 +148,9 @@ export async function createOneTimeChoreAs(
       sourceType: 'temporary',
       // CH-20: a one-time chore its creator completes earns them nothing; CH-24: they may remove it while open.
       createdByUid: actorUid,
+      // CH3-7: a chore added at face level earns nobody anything (two faces at one tablet may be one
+      // person) until an adult gives it points from a personal account (`giveChorePointsAs`).
+      noReward: true,
     });
     const result: ChoreCreateResult = { status: 'created', choreId: ref.id, task: intent.task, roomId: intent.roomId, day: intent.day, assigneeUid, assigneeName };
     ctx.hooks?.finalize(tx, { targetPath: ref.path, summary: { result }, targetName: intent.task });
@@ -184,5 +189,36 @@ export async function undoCreateOneTimeChoreAs(db: Firestore, householdId: strin
     if (noticeId) tx.delete(ref.parent.parent!.collection('notifications').doc(noticeId));
     ctx.hooks!.finalize(tx, { targetPath: ref.path, summary: { choreId: ref.id }, undo: 'reversed', targetName: typeof snap.get('task') === 'string' ? snap.get('task') as string : null });
     return { status: 'undone' };
+  });
+}
+
+export type GiveChorePointsOutcome = { status: 'given' | 'already' | 'missing' | 'completed' };
+
+/** Household roles that count as adults for giving a tablet-added chore points. */
+const ADULT_ROLES = new Set(['owner', 'admin', 'member']);
+
+/**
+ * "Give it points" (CH3-7): an adult with `chores.edit` (the personal action checks it) removes
+ * `noReward` from an open chore added at face level on a tablet, so completing it earns the usual
+ * points (CH-20 still gives its creator nothing). A completed chore keeps what it earned (none);
+ * a chore without the marker answers `already`. Never reachable from a tablet face.
+ */
+export async function giveChorePointsAs(
+  db: Firestore,
+  householdId: string,
+  input: { choreId: unknown },
+  caller: { uid: string; role: string; authorize?: (tx: Transaction) => Promise<void> },
+): Promise<GiveChorePointsOutcome> {
+  if (!isChoreDocId(input?.choreId)) throw new OperationError('invalid');
+  if (!ADULT_ROLES.has(caller.role)) throw new OperationError('forbidden');
+  const ref = choresOf(db, householdId).doc(input.choreId as string);
+  return db.runTransaction(async (tx): Promise<GiveChorePointsOutcome> => {
+    await caller.authorize?.(tx);
+    const snap = await tx.get(ref);
+    if (!snap.exists) return { status: 'missing' };
+    if (snap.get('noReward') !== true) return { status: 'already' };
+    if (snap.get('isCompleted') === true) return { status: 'completed' };
+    tx.update(ref, { noReward: FieldValue.delete() });
+    return { status: 'given' };
   });
 }

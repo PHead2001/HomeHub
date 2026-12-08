@@ -479,6 +479,8 @@ export type Chore = {
   completionId?: string | null;
   /** Who added a one-time chore (rules: the writer, immutable). CH-20: your own earn no points; CH-24: its creator may remove it while it is open. Generated days have none. */
   createdByUid?: string;
+  /** CH3-7: added at face level on a wall tablet; nobody earns points for it until an adult gives it points on a phone. Server-written only. */
+  noReward?: boolean;
   /** CH-30: a kid's photo waiting for approval (or sent back); server-written. Read with `readProof`. */
   proof?: unknown;
 };
