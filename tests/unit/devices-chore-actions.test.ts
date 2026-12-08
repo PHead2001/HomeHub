@@ -13,6 +13,8 @@ describe('what the tablet sends', () => {
     const notSent = new Set(['pets.pet.create', 'pets.photo.upload', 'pets.slots.confirm']);
     const expected = [
       'chores.complete', 'chores.complete.undo', 'chores.take', 'chores.take.undo', 'chores.steps.tick', 'chores.steps.tick.undo',
+      // CH3-7: add a one-time chore.
+      'chores.create', 'chores.create.undo',
       ...DEVICE_CAPABILITIES.filter((capability) => capability.startsWith('pets.') && !notSent.has(capability)),
       'maintenance.complete', 'maintenance.complete.undo', 'maintenance.log', 'maintenance.log.undo', 'maintenance.snooze', 'maintenance.snooze.undo',
       'maintenance.editSchedules', 'maintenance.log.delete', 'maintenance.record.delete',
@@ -95,6 +97,34 @@ describe('reading the answers', () => {
       assert.equal(requiredLevel('chores.steps.tick', { pointsPin, actorRole: 'child' }), 'face');
       assert.equal(queueAllowed('chores.steps.tick', { pointsPin, actorRole: 'child' }), true);
     }
+  });
+
+  it('an added chore (CH3-7) offers Undo and names who it is for; a gone room or a refused person is a notice with what to do', () => {
+    assert.deepEqual(choreAnswerMeaning('chores.create', { result: { status: 'created', choreId: 'c1', task: 'Wipe counters', assigneeUid: null } }, 'Add Wipe counters'),
+      { undoable: true, message: 'Added Wipe counters.' });
+    assert.deepEqual(choreAnswerMeaning('chores.create', { result: { status: 'created', choreId: 'c1', task: 'Wipe counters', assigneeUid: 'u2', assigneeName: 'Sam' } }, 'x'),
+      { undoable: true, message: 'Added Wipe counters for Sam.' });
+    assert.deepEqual(choreAnswerMeaning('chores.create', { result: { status: 'refused', reason: 'room_gone' } }, 'x'),
+      { undoable: false, notice: true, message: 'That room is gone. Choose another.' });
+    assert.equal(choreAnswerMeaning('chores.create', { result: { status: 'refused', reason: 'not_assignable' } }, 'x').message,
+      "That person can't be given chores here. Choose Unassigned or someone else.");
+    assert.equal(UNDO_CAPABILITY_OF['chores.create'], 'chores.create.undo');
+  });
+
+  it('a queued add counts once created; a refused one is dropped with why; its Undo answers all count', () => {
+    assert.deepEqual(queuedSendResult('chores.create', { ok: true, data: { result: { status: 'created' } } }), { ok: true });
+    const dropped = queuedSendResult('chores.create', { ok: true, data: { result: { status: 'refused', reason: 'room_gone' } } });
+    assert.equal(dropped.ok, false);
+    assert.equal((dropped as { code?: string }).code, 'invalid_input');
+    for (const status of ['undone', 'already', 'not_applied']) assert.deepEqual(queuedSendResult('chores.create.undo', { ok: true, data: { status } }), { ok: true });
+  });
+
+  it('adding a chore is face level and queueable; the points-PIN setting raises it to PIN like Take (a reward is never set here)', () => {
+    assert.ok(UNDO_PROVEN.has('chores.create'));
+    assert.equal(requiredLevel('chores.create', { pointsPin: 'off', actorRole: 'child' }), 'face');
+    assert.equal(queueAllowed('chores.create', { pointsPin: 'off', actorRole: 'member' }), true);
+    assert.equal(requiredLevel('chores.create', { pointsPin: 'everyone', actorRole: 'owner' }), 'pin');
+    assert.equal(queueAllowed('chores.create', { pointsPin: 'everyone', actorRole: 'member' }), false);
   });
 
   it('every Undo answer reads as undone', () => {

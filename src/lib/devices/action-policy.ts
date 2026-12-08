@@ -186,6 +186,13 @@ export const DEVICE_ACTION_POLICY = {
   // points PIN never applies; its Undo only by the person who ticked it.
   'chores.steps.tick': faceStar('chores', ['chores.complete']),
   'chores.steps.tick.undo': faceStar('chores', ['chores.complete'], { actorRule: 'original-actor' }),
+  // CH3-7 (OD-9 c): one one-time chore with chores.create, as a phone's Add Chore (one time)
+  // needs; for someone else the operation also asks for chores.assign. A points action, like
+  // Take: a chore added here can be completed for points, so the points PIN raises it too. Its
+  // Undo only by the person who added it. Repeating chores, bulk adds and reward settings are
+  // not tablet actions (chores.edit.repeats, chores.manager).
+  'chores.create': faceStar('chores', ['chores.create'], { points: true }),
+  'chores.create.undo': faceStar('chores', ['chores.create'], { points: true, actorRule: 'original-actor' }),
   'chores.move': notOnTablets('chores'),
   'chores.reopen.own': notOnTablets('chores'),
   'chores.reopen.others': notOnTablets('chores'),
@@ -334,6 +341,10 @@ export const UNDO_PROVEN: ReadonlySet<DeviceCapability> = new Set<DeviceCapabili
   // for chores.steps.tick (ticking and unticking).
   'chores.steps.tick',
   'chores.steps.tick.undo',
+  // Adding a one-time chore (CH3-7): tests/server/device-chore-create-undo.test.ts, the seven
+  // cases of 10.4 for chores.create.
+  'chores.create',
+  'chores.create.undo',
   // Pets feeding and care (F4b-1): tests/server/device-pets-undo.test.ts, the seven cases of
   // 10.4 for pets.feed (live and backdated within 12 hours) and pets.care.add.
   'pets.feed',
@@ -429,6 +440,7 @@ export const UNDO_OF = {
   'chores.complete.undo': ['chores.complete'],
   'chores.take.undo': ['chores.take'],
   'chores.steps.tick.undo': ['chores.steps.tick'],
+  'chores.create.undo': ['chores.create'],
   'maintenance.complete.undo': ['maintenance.complete'],
   'maintenance.log.undo': ['maintenance.log'],
   'maintenance.snooze.undo': ['maintenance.snooze'],

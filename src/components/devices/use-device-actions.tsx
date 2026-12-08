@@ -49,6 +49,8 @@ import {
   completeChoreFromTabletAction,
   takeChoreFromTabletAction,
   tickChoreStepFromTabletAction,
+  createChoreFromTabletAction,
+  undoCreateChoreFromTabletAction,
   undoChoreCompletionFromTabletAction,
   undoTakeChoreFromTabletAction,
   undoTickChoreStepFromTabletAction,
@@ -134,6 +136,9 @@ const SENDERS: Partial<Record<DeviceCapability, (base: Base, intent: Readonly<Re
   // CH3-1: one step of a chore (the last open step is sent as chores.complete instead).
   'chores.steps.tick': (base, intent) => tickChoreStepFromTabletAction({ ...base, choreId: String(intent.choreId ?? ''), step: String(intent.step ?? ''), done: intent.done === true }),
   'chores.steps.tick.undo': (base) => undoTickChoreStepFromTabletAction(base),
+  // CH3-7: one one-time chore (name, room, day, assignee; nothing else is sent).
+  'chores.create': (base, intent) => createChoreFromTabletAction({ ...base, chore: intent.chore as Parameters<typeof createChoreFromTabletAction>[0]['chore'] }),
+  'chores.create.undo': (base) => undoCreateChoreFromTabletAction(base),
   // Pets (F4b-1): every feeding entry point on a tablet (Feed, hold, quick add, dashboard Fed,
   // the detailed form) and care entries; the server picks a backdated feed's capability.
   'pets.feed': (base, intent) => feedPetFromTabletAction({ ...(intentFields(intent) as unknown as FeedIntent), ...base }),

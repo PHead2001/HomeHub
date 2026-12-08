@@ -39,6 +39,7 @@ import {
 } from '@/lib/devices/tablet-sections';
 import { useTablet } from './tablet-context';
 import { ChoreRow, TabletChoreGroups, TabletChoreScope, TabletWeekStrip } from './tablet-chores';
+import { TabletAddChoreButton } from './tablet-chore-add';
 import { PersonDoneMoment } from '@/components/chores/person-done-moment';
 import { HouseCleanMoment } from '@/components/chores/house-clean-moment';
 import { allDoneTransition, cleanHouseRooms, clearedAssignees, houseCleanShown, houseCleanStorageKey, markHouseCleanShown, personDoneStorageKey, personDoneTitle, type CleanRoom } from '@/lib/chores/house-clean';
@@ -217,6 +218,9 @@ function ChoresView({ roomId }: { roomId?: string }) {
         {personDone}
         {houseClean}
         <TabletWeekStrip />
+        <div className="flex justify-end">
+          <TabletAddChoreButton roomId={room?.id} />
+        </div>
         {room ? (
           room.chores.length === 0 ? <p className="text-lg text-muted-foreground">Nothing due in {room.name}.</p> : (
             <ul className="space-y-2">

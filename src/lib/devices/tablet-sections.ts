@@ -5,7 +5,7 @@
 // entries; a section shows everything. Shopping list items come from the list's own live
 // items (`neededListItems`); household notices from the tablet's own six queries.
 
-import type { ChoreEntry, DashboardFacts, DoneTodayEntry, MaintenanceItem, PetState, RoomState } from '@/lib/dashboard/facts';
+import type { ChoreEntry, ChoreLibraryEntry, DashboardFacts, DoneTodayEntry, MaintenanceItem, PetState, RoomState } from '@/lib/dashboard/facts';
 import type { WeekMember } from '@/lib/dashboard/streaks';
 import { tickCompletesChore } from '@/lib/chores/steps';
 import { DAILY_POINT_CAP } from '../../../functions/src/shared/chore-points';
@@ -356,4 +356,48 @@ export function quickAddTargets(facts: DashboardFacts): { pets: Array<{ id: stri
   const chores = new Map<string, { id: string; title: string; roomName?: string | null }>();
   for (const chore of [...(facts.chores?.todayWork ?? []), ...(facts.chores?.upcoming ?? [])]) chores.set(chore.id, { id: chore.id, title: chore.task, roomName: chore.room ?? null });
   return { pets: (facts.pets?.pets ?? []).map((pet) => ({ id: pet.id, name: pet.name })), chores: [...chores.values()] };
+}
+
+/** CH3-7: common chores offered when the library has few for this room (the owner's examples). */
+export const COMMON_CHORES = ['Wash dishes', 'Wipe counters', 'Sweep floor', 'Take out trash'] as const;
+
+/** The longest name a chore added on a tablet may have (the server's `MAX_TABLET_CHORE_NAME`). */
+export const TABLET_CHORE_NAME_MAX = 120;
+
+/**
+ * CH3-7: the name chips of Add a chore: this room's library chores first, then the rest of the
+ * library, then the common chores the library lacks, at most `limit`, each name once.
+ */
+export function addChoreChips(library: readonly ChoreLibraryEntry[], roomId: string | null, limit = 8): string[] {
+  const here = roomId ? library.filter((entry) => entry.roomIds.includes(roomId)) : [];
+  const rest = library.filter((entry) => !here.includes(entry));
+  const seen = new Set<string>();
+  const chips: string[] = [];
+  for (const task of [...here.map((entry) => entry.task), ...rest.map((entry) => entry.task), ...COMMON_CHORES]) {
+    const key = task.toLocaleLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    chips.push(task);
+    if (chips.length === limit) break;
+  }
+  return chips;
+}
+
+/** CH3-7: who a chore added on a tablet may name: people with accounts (not kid profiles, HO-15d, nor guests), by name. */
+export function choreAssigneeOptions(roster: readonly { uid: string; name: string; role: string; kind: string }[]): Array<{ uid: string; name: string }> {
+  return roster
+    .filter((person) => person.kind === 'account' && person.role !== 'guest')
+    .map((person) => ({ uid: person.uid, name: person.name }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export type NewChoreAssignee = { kind: 'none' } | { kind: 'actor' } | { kind: 'member'; uid: string };
+export type NewChoreIntent = { task: string; roomId: string; day: string; assignee: NewChoreAssignee };
+
+/** CH3-7: the `chores.create` intent from the form, or null when the name is empty or too long. Nothing else is ever sent. */
+export function newChoreIntent(form: { task: string; roomId: string | null; day: string; assignee: NewChoreAssignee }): NewChoreIntent | null {
+  const task = form.task.replace(/\s+/g, ' ').trim();
+  if (!task || task.length > TABLET_CHORE_NAME_MAX) return null;
+  const roomId = form.roomId && form.roomId !== 'general' ? form.roomId : '';
+  return { task, roomId, day: form.day, assignee: form.assignee };
 }

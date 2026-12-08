@@ -165,6 +165,12 @@ export type ChoreFacts = {
   doneToday?: DoneTodayEntry[];
   /** CH3-6: open chores due tomorrow (every generated day counts, also one whose today is still open). */
   tomorrowTotal?: number;
+  /**
+   * Section views only (`FactLimits.details`): the household's chore library, a name per
+   * library chore with its rooms, for the wall tablet's Add a chore chips (CH3-7). Names only:
+   * steps, repeats and assignments of the library stay on phones.
+   */
+  library?: ChoreLibraryEntry[];
 };
 
 /** The most chores `todayWork` lists (the tile shows fewer; the rest is "+N more" to /chores). */
@@ -659,6 +665,27 @@ function choreDetailsOf(chore: ChoreRecord, roomIds: string[], days: number | nu
  * the same library chore) within the retained completions, with who did it (a name, never an
  * email) on the household day it fell on (`choreHistory`, as the phone's detail sheet).
  */
+/** One library chore as the tablet's Add a chore offers it (CH3-7). */
+export type ChoreLibraryEntry = { id: string; task: string; roomIds: string[] };
+
+/** The most library chores a tablet offers as chips. */
+export const CHORE_LIBRARY_LIMIT = 60;
+
+/** The chore library for Add a chore (CH3-7): one entry per name (the first by id), sorted by name. */
+export function choreLibrary(templates: readonly RawDoc[]): ChoreLibraryEntry[] {
+  const seen = new Set<string>();
+  const entries: ChoreLibraryEntry[] = [];
+  for (const template of [...templates].sort((a, b) => a.id.localeCompare(b.id))) {
+    const task = typeof template.task === 'string' ? template.task.replace(/\s+/g, ' ').trim() : '';
+    const key = task.toLocaleLowerCase();
+    if (!task || seen.has(key)) continue;
+    seen.add(key);
+    const roomIds = Array.isArray(template.roomIds) ? template.roomIds.filter((id): id is string => typeof id === 'string' && id !== '') : [];
+    entries.push({ id: template.id, task: task.slice(0, 120), roomIds });
+  }
+  return entries.sort((a, b) => a.task.localeCompare(b.task)).slice(0, CHORE_LIBRARY_LIMIT);
+}
+
 export function withLastDone(chores: ChoreFacts, completed: readonly ChoreRecord[], nameOf: (uid: string) => string | undefined, timeZone: string): ChoreFacts {
   const fill = (entry: ChoreEntry): ChoreEntry => {
     if (!entry.details) return entry;
