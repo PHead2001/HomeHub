@@ -59,9 +59,14 @@ describe('household streaks tile', () => {
   it('has an empty state with nobody on a streak', () => {
     const model = streakTileModel(computeChoreStats([], streakMembersFrom(memberRecords), now));
     // CH3-2: a household with nothing scheduled has no streak of its own and no points today.
-    assert.deepEqual(model, { top: [], running: 0, longest: 0, weekCompleted: 0, household: 0, todayPoints: 0 });
+    const zero = { points: 0, stickers: 0, stickerMode: false, streak: 0, todayPoints: 0 };
+    assert.deepEqual(model, {
+      top: [], running: 0, longest: 0, weekCompleted: 0, household: 0, todayPoints: 0,
+      // CH3-5: every approved member for the tablet's "This week" strip, in the leaderboard's order.
+      members: [{ uid: 'a', name: 'Alex', ...zero }, { uid: 'm', name: 'Member', ...zero }, { uid: 's', name: 'Sam', ...zero }],
+    });
     assert.equal(streakSummary(model), 'No streaks yet. 0 chores done this week.');
-    assert.equal(streakSummary({ top: [{ uid: 'm', name: 'Morgan', streak: 1, activeToday: false }], running: 1, longest: 1, weekCompleted: 1, household: 0, todayPoints: 0 }), 'Best streak: 1 day, Morgan. 1 chore done this week.');
+    assert.equal(streakSummary({ top: [{ uid: 'm', name: 'Morgan', streak: 1, activeToday: false }], running: 1, longest: 1, weekCompleted: 1, household: 0, todayPoints: 0, members: [] }), 'Best streak: 1 day, Morgan. 1 chore done this week.');
   });
 
   it('CH3-2: counts the household streak over every chore due, and today\'s points', () => {

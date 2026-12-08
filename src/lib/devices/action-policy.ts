@@ -163,7 +163,11 @@ export const DEVICE_ACTION_POLICY = {
   'chores.complete.undo': faceStar('chores', ['chores.complete'], { points: true, actorRule: 'original-actor' }),
   'chores.take': faceStar('chores', ['chores.assign'], { points: true }),
   'chores.take.undo': faceStar('chores', ['chores.assign'], { points: true, actorRule: 'original-actor' }),
-  'chores.steps.tick': notOnTablets('chores'),
+  // CH3-1: one step ticked or unticked, with chores.complete as a phone's step write needs. No
+  // points (a step earns nothing; completing the chore does, through chores.complete), so the
+  // points PIN never applies; its Undo only by the person who ticked it.
+  'chores.steps.tick': faceStar('chores', ['chores.complete']),
+  'chores.steps.tick.undo': faceStar('chores', ['chores.complete'], { actorRule: 'original-actor' }),
   'chores.move': notOnTablets('chores'),
   'chores.reopen.own': notOnTablets('chores'),
   'chores.reopen.others': notOnTablets('chores'),
@@ -280,6 +284,10 @@ export const UNDO_PROVEN: ReadonlySet<DeviceCapability> = new Set<DeviceCapabili
   'chores.complete.undo',
   'chores.take',
   'chores.take.undo',
+  // Chore steps (CH3-1): tests/server/device-chore-steps-undo.test.ts, the seven cases of 10.4
+  // for chores.steps.tick (ticking and unticking).
+  'chores.steps.tick',
+  'chores.steps.tick.undo',
   // Pets feeding and care (F4b-1): tests/server/device-pets-undo.test.ts, the seven cases of
   // 10.4 for pets.feed (live and backdated within 12 hours) and pets.care.add.
   'pets.feed',
@@ -354,6 +362,7 @@ export const UNDO_OF = {
   'pets.weight.undo': ['pets.weight.add'],
   'chores.complete.undo': ['chores.complete'],
   'chores.take.undo': ['chores.take'],
+  'chores.steps.tick.undo': ['chores.steps.tick'],
   'maintenance.complete.undo': ['maintenance.complete'],
   'maintenance.log.undo': ['maintenance.log'],
   'maintenance.snooze.undo': ['maintenance.snooze'],

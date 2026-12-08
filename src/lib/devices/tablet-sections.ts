@@ -6,6 +6,9 @@
 // items (`neededListItems`); household notices from the tablet's own six queries.
 
 import type { ChoreEntry, DashboardFacts, DoneTodayEntry, MaintenanceItem, PetState, RoomState } from '@/lib/dashboard/facts';
+import type { WeekMember } from '@/lib/dashboard/streaks';
+import { tickCompletesChore } from '@/lib/chores/steps';
+import { DAILY_POINT_CAP } from '../../../functions/src/shared/chore-points';
 import type { DeviceSections } from './types';
 
 export type ChoresSection =
@@ -19,6 +22,134 @@ export function choresSection(facts: DashboardFacts, roomId?: string): ChoresSec
   const room = roomId ? chores.rooms.find((r) => r.id === roomId) : undefined;
   if (room) return { kind: 'room', room };
   return { kind: 'today', work: chores.todayWork ?? [] };
+}
+
+/** Folds a room name for matching ("  Kitchen " and "kitchen" are the same room). */
+const roomKey = (name: string | null | undefined) => (name ?? '').trim().toLocaleLowerCase();
+
+/**
+ * CH3-6: the room of a tablet, from its record's room name (`DeviceSettings.room` is a name, not
+ * an id): the household room with that name, or null when none matches (a tablet in "Hallway"
+ * with no Hallway room shows the whole house as before).
+ */
+export function tabletRoomOf(facts: DashboardFacts, roomName: string | null | undefined): { id: string; name: string } | null {
+  const key = roomKey(roomName);
+  if (!key) return null;
+  const room = facts.chores?.rooms.find((entry) => roomKey(entry.name) === key);
+  return room ? { id: room.id, name: room.name } : null;
+}
+
+/** Whether an entry counts in a room (every room it lists; entries without details: their first room's name). */
+const inRoom = (entry: ChoreEntry, room: { id: string; name: string }) =>
+  (entry.details ? entry.details.roomIds.includes(room.id) : roomKey(entry.room) === roomKey(room.name));
+
+export type ChoreGroups = {
+  /** This tablet's room and its open work for today (overdue first), or null when the tablet's room matches no room. */
+  here: { id: string; name: string; work: ChoreEntry[] } | null;
+  /** Everything else due today or overdue ("Elsewhere in the house"); everything when `here` is null. */
+  elsewhere: ChoreEntry[];
+  /** Overdue chores elsewhere: visible even while "Elsewhere" is collapsed. */
+  urgent: ChoreEntry[];
+  /** Open chores due tomorrow, household-wide (a count). */
+  tomorrow: number;
+};
+
+/**
+ * CH3-6: today's work grouped for a room's tablet: its own room first ("This room · N
+ * remaining"), then "Elsewhere in the house" (urgent ones always shown), then a count of
+ * tomorrow's chores. A chore in several rooms is this room's when it lists this room.
+ */
+export function choreGroups(facts: DashboardFacts, roomName: string | null | undefined): ChoreGroups | null {
+  const chores = facts.chores;
+  if (!chores) return null;
+  const work = chores.todayWork ?? [];
+  const room = tabletRoomOf(facts, roomName);
+  const here = room ? work.filter((entry) => inRoom(entry, room)) : [];
+  const elsewhere = room ? work.filter((entry) => !inRoom(entry, room)) : work;
+  return {
+    here: room ? { ...room, work: here } : null,
+    elsewhere,
+    urgent: elsewhere.filter((entry) => entry.overdue),
+    tomorrow: chores.tomorrowTotal ?? 0,
+  };
+}
+
+/** "0/3 steps" on a row (CH3-1); null for a chore without steps. */
+export const stepsLabel = (entry: ChoreEntry): string | null => {
+  const steps = entry.details?.steps ?? [];
+  if (steps.length === 0) return null;
+  return `${steps.filter((step) => step.done).length}/${steps.length} ${steps.length === 1 ? 'step' : 'steps'}`;
+};
+
+/** Whether a chore can be completed today (overdue or due today; CH-2: never a later one). */
+export const isDueNow = (entry: Pick<ChoreEntry, 'due'>) => entry.due === 'overdue' || entry.due === 'today';
+
+/**
+ * What a tap on one step box sends (CH3-1, as the Chores page, CH-33): untick a ticked step;
+ * the last open step of a chore that is due completes the chore (`chores.complete`, which
+ * ticks every step, applies the photo-proof rule and credits the points once); any other step
+ * is ticked on its own (`chores.steps.tick`).
+ */
+export function stepTapAction(entry: ChoreEntry, step: string, done: boolean): { capability: 'chores.complete' } | { capability: 'chores.steps.tick'; done: boolean } {
+  if (done) return { capability: 'chores.steps.tick', done: false };
+  const steps = entry.details?.steps ?? [];
+  const record = { subTasks: steps.map((entryStep) => entryStep.name), completedSubTasks: steps.filter((entryStep) => entryStep.done).map((entryStep) => entryStep.name), isCompleted: false };
+  if (isDueNow(entry) && tickCompletesChore(record, step)) return { capability: 'chores.complete' };
+  return { capability: 'chores.steps.tick', done: true };
+}
+
+export type WeekStrip = {
+  /** Today's household progress (done of scheduled). */
+  progress: { done: number; total: number };
+  /** Each member's week (points or stickers, streak), the leaderboard's order; null while the leaderboard is off, unknown or loading. */
+  members: WeekMember[] | null;
+};
+
+/**
+ * CH3-5: the compact "This week" strip on the tablet's Chores: the household's progress today,
+ * and, only while the household shows its leaderboard, each member's points and streak.
+ */
+export function weekStrip(facts: DashboardFacts): WeekStrip | null {
+  const chores = facts.chores;
+  if (!chores) return null;
+  const members = facts.streaks && !facts.streaksHidden ? facts.streaks.members : null;
+  return { progress: { done: chores.todayDone, total: chores.todayTotal }, members };
+}
+
+export type DoneReward = { kind: 'points'; points: number } | { kind: 'sticker' } | { kind: 'none' };
+
+/**
+ * CH3-5: what a completion on the tablet earned the person, for "+12 for Sam": the chore's
+ * worth today (`ChoreDetails.worth`, the shared point rules), nothing for a one-time chore they
+ * made themselves (CH-20), a sticker for a child account, and never past the daily cap given
+ * what they had today before. Unknown (no details, leaderboard off or loading): `none`.
+ */
+export function doneReward(entry: ChoreEntry, uid: string, strip: WeekStrip | null): DoneReward {
+  const details = entry.details;
+  const member = strip?.members?.find((candidate) => candidate.uid === uid);
+  if (!details || !member || details.noPointsFor === uid) return { kind: 'none' };
+  if (member.stickerMode) return { kind: 'sticker' };
+  const points = Math.min(details.worth, Math.max(0, DAILY_POINT_CAP - member.todayPoints));
+  return points > 0 ? { kind: 'points', points } : { kind: 'none' };
+}
+
+/** The celebration's words: "+12 for Sam", "A sticker for Mia", or "Done, Sam!". */
+export function rewardLine(reward: DoneReward, name: string): string {
+  const who = name.trim() || 'you';
+  if (reward.kind === 'points') return `+${reward.points} for ${who}`;
+  if (reward.kind === 'sticker') return `A sticker for ${who}`;
+  return name.trim() ? `Done, ${name.trim()}!` : 'Done!';
+}
+
+/**
+ * CH3-8: "Sam · today", "Sam · yesterday" or "Sam · Tue, Dec 2" for the detail sheet's last
+ * completion (the household day it fell on); "Done · …" when the name is unknown.
+ */
+export function lastDoneLabel(last: { by: string | null; day: string }, today: string): string {
+  const days = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${last.day}T00:00:00Z`)) / 86_400_000);
+  const when = days === 0 ? 'today' : days === 1 ? 'yesterday'
+    : new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${last.day}T12:00:00Z`));
+  return `${last.by?.trim() || 'Done'} · ${when}`;
 }
 
 /** How many coming chores the finished Chores view lists (CH3-2). */

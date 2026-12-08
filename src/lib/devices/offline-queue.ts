@@ -202,6 +202,7 @@ const ACTION_WORDS: Partial<Record<DeviceCapability, string>> = {
   'pets.weight.add': 'log pet weights',
   'chores.complete': 'tick chores',
   'chores.take': 'take chores',
+  'chores.steps.tick': 'tick chore steps',
   'maintenance.complete': 'mark maintenance done',
   'maintenance.log': 'log maintenance',
   'maintenance.snooze': 'snooze maintenance',
