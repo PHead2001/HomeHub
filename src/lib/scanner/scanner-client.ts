@@ -11,9 +11,10 @@
  */
 import { waitForPendingWrites } from 'firebase/firestore';
 import { versionSkewDetected } from '@/lib/shell/version-skew';
+import { markBusy } from '@/lib/shell/busy';
 import { auth, db } from '@/lib/firebase';
 import { isBrowserOffline } from '@/lib/firestore-offline';
-import { emitScannerQueueChange, queueLock, queueStore, scannerSends, syncLock } from './personal-store';
+import { emitScannerQueueChange, onScannerQueueChange, queueLock, queueStore, scannerSends, syncLock } from './personal-store';
 import {
   addScannedItemsAction,
   putScannedInPantryAction,
@@ -31,6 +32,7 @@ import type { AddResult } from '@/lib/server/shopping-item-operations';
 import type { LibraryUpdateResult } from '@/lib/server/library-operations';
 import {
   SCANNER_UNDO_OF,
+  createPageOnlyHold,
   createScannerIntent,
   enqueueIntent,
   removeIfNeverSent,
@@ -48,6 +50,22 @@ import { lateAnswerNotice, lateAddsToCategorize, type LateAddToCategorize } from
 import type { PersonalScanRefusal } from './refusals';
 
 const noticeListeners = new Set<(notice: string) => void>();
+
+/**
+ * Scans held only in this page's memory (no IndexedDB) keep the shell busy until they are
+ * answered, so an automatic reload (EH-2 version skew among them) never discards them.
+ */
+let pageOnlyHold: ReturnType<typeof createPageOnlyHold> | null = null;
+const holdPageOnlyScans = async () => {
+  const store = queueStore();
+  if (store.durable) return;
+  if (!pageOnlyHold) {
+    const hold = createPageOnlyHold({ store, mark: markBusy });
+    pageOnlyHold = hold;
+    onScannerQueueChange(() => void hold.check());
+  }
+  await pageOnlyHold.check();
+};
 const lock = queueLock;
 const emitChange = emitScannerQueueChange;
 
@@ -213,6 +231,7 @@ export async function syncScannerIntents(session: ScannerSession | null = curren
       stopped: () => scannerSends.stoppedSince(since),
     });
     if (report.sent > 0) emitChange();
+    void holdPageOnlyScans();
     reportLate(report);
     return report;
   } catch {
@@ -288,6 +307,7 @@ const answerFrom = <T,>(opId: string, sent: SentAnswer | null, durable: boolean)
 const storeAndAnswer = async <T,>(entry: QueuedScannerIntent, session: ScannerSession): Promise<ScannerAnswer<T>> => {
   const store = queueStore();
   await enqueueIntent(store, entry, lock);
+  await holdPageOnlyScans();
   emitChange();
   const final = store.durable ? undefined : new Promise<ScannerAnswer<T>>((resolve) => {
     observers.set(entry.opId, (sent) => resolve(answerFrom<T>(entry.serverOpId, sent, false)));

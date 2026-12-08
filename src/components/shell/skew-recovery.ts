@@ -44,8 +44,12 @@ const NOT_TYPING_INPUTS = new Set(['button', 'checkbox', 'radio', 'range', 'colo
 /** A field someone typed into: only those count as drafts, so a prefilled field never holds a reload. */
 type DraftField = Pick<HTMLElement, 'tagName' | 'isConnected' | 'isContentEditable' | 'textContent'> & { value?: unknown; type?: unknown };
 
-/** Fields typed into on this page (`trackDrafts`); a field leaves once it is gone from the page. */
-const typedFields = new Set<DraftField>();
+/**
+ * Fields typed into on this page (`trackDrafts`), with what was typed last. A field stops
+ * counting once it is gone from the page, its form is submitted, Enter is pressed in it, or
+ * its contents are no longer what was typed (saved and reset, cleared or replaced by the page).
+ */
+const typedFields = new Map<DraftField, string>();
 const trackedDocs = new WeakSet<Document>();
 
 const isTypingField = (field: DraftField): boolean => {
@@ -53,11 +57,30 @@ const isTypingField = (field: DraftField): boolean => {
   return field.tagName === 'INPUT' && !NOT_TYPING_INPUTS.has(String(field.type || 'text').toLowerCase());
 };
 
-/** Something typed is still in the field (it was not saved or cleared, and the field is still on the page). */
-const holdsDraft = (field: DraftField): boolean => {
-  if (!field.isConnected || !isTypingField(field)) return false;
+const contentsOf = (field: DraftField): string | null => {
   const text = field.isContentEditable ? field.textContent : field.value;
-  return typeof text === 'string' && text.trim() !== '';
+  return typeof text === 'string' ? text : null;
+};
+
+/** Notes what was typed into a field (`trackDrafts`'s input listener; exported for tests). */
+export function noteTyped(field: DraftField, typed: Map<DraftField, string> = typedFields): void {
+  if (!isTypingField(field)) return;
+  const text = contentsOf(field);
+  if (text !== null) typed.set(field, text);
+}
+
+/** Forgets the typed fields `within` holds (a submitted form) or the one field Enter was pressed in. */
+export function releaseTyped(within: { contains: (node: never) => boolean } | DraftField, typed: Map<DraftField, string> = typedFields): void {
+  for (const field of [...typed.keys()]) {
+    if (field === within || ('contains' in within && typeof within.contains === 'function' && within.contains(field as never))) typed.delete(field);
+  }
+}
+
+/** Something typed is still in the field, unsaved: the field is on the page and holds exactly what was typed. */
+const holdsDraft = (field: DraftField, typedText: string): boolean => {
+  if (!field.isConnected || !isTypingField(field)) return false;
+  const text = contentsOf(field);
+  return text !== null && text === typedText && text.trim() !== '';
 };
 
 /** Notes every field typed into on `doc` (once per document), so an unsaved draft holds a reload after the field loses focus. */
@@ -66,25 +89,35 @@ export function trackDrafts(doc: Document = document): void {
   trackedDocs.add(doc);
   doc.addEventListener('input', (event) => {
     const target = event.target as DraftField | null;
-    if (target && typeof target.tagName === 'string' && isTypingField(target)) typedFields.add(target);
+    if (target && typeof target.tagName === 'string') noteTyped(target);
+  }, true);
+  // A submitted form is saved (or being saved: its save holds the shell busy meanwhile).
+  doc.addEventListener('submit', (event) => {
+    const form = event.target as { contains?: (node: never) => boolean } | null;
+    if (form && typeof form.contains === 'function') releaseTyped(form as { contains: (node: never) => boolean });
+  }, true);
+  // Enter in a one-line field sends it (a quick add, a search, a barcode typed in).
+  doc.addEventListener('keydown', (event) => {
+    const target = event.target as DraftField | null;
+    if ((event as KeyboardEvent).key === 'Enter' && target && target.tagName === 'INPUT') releaseTyped(target);
   }, true);
 }
 
 /**
  * Someone is typing in a field, a field they typed into still holds the unsaved text (focused
- * or not: dismissing the keyboard or tapping Save must not count as done), or a dialog is open:
- * a reload now could lose what they are doing.
+ * or not: dismissing the keyboard does not count as done), or a dialog is open: a reload now
+ * could lose what they are doing.
  */
-export function isEditingNow(doc: Document = document, typed: Set<DraftField> = typedFields): boolean {
+export function isEditingNow(doc: Document = document, typed: Map<DraftField, string> = typedFields): boolean {
   const active = doc.activeElement as HTMLElement | null;
   if (active) {
     const tag = active.tagName;
     if (tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable) return true;
     if (tag === 'INPUT' && !NOT_TYPING_INPUTS.has(((active as HTMLInputElement).type || 'text').toLowerCase())) return true;
   }
-  for (const field of typed) {
-    if (!field.isConnected) typed.delete(field);
-    else if (holdsDraft(field)) return true;
+  for (const [field, typedText] of [...typed]) {
+    if (!holdsDraft(field, typedText)) typed.delete(field);
+    else return true;
   }
   return doc.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], dialog[open]') !== null;
 }

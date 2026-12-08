@@ -549,3 +549,30 @@ export function createChangeHub(channel: ChangeChannel | null) {
     },
   };
 }
+
+
+/**
+ * EH-2: entries held only in this page's memory (a browser without IndexedDB, `durable: false`)
+ * are lost by any reload. While there are any, the hold keeps a shell busy mark
+ * (`page-only-scan`), so no automatic reload (deploy version skew, a new build, crash recovery)
+ * takes them; the person can still reload by hand. `check` runs after every queue change.
+ */
+export function createPageOnlyHold(input: { store: ScannerStore & { durable?: boolean }; mark: (reason: string) => () => void }) {
+  let release: (() => void) | null = null;
+  let chain: Promise<void> = Promise.resolve();
+  const check = (): Promise<void> => (chain = chain.then(async () => {
+    if (input.store.durable !== false) return;
+    let waiting: number;
+    try {
+      waiting = (await input.store.all()).length;
+    } catch {
+      return;
+    }
+    if (waiting > 0 && !release) release = input.mark('page-only-scan');
+    else if (waiting === 0 && release) {
+      release();
+      release = null;
+    }
+  }));
+  return { check, held: () => release !== null };
+}

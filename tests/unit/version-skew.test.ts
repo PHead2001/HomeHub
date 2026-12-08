@@ -21,6 +21,7 @@ import { memoryStore, withNamedLock } from '../../src/lib/devices/device-store';
 import { createQueuedAction, enqueue, neverSent, syncQueue, type QueuedDeviceAction, type SendResult } from '../../src/lib/devices/offline-queue';
 import {
   MAX_ANSWERED_FAILURES,
+  createPageOnlyHold,
   createScannerIntent,
   enqueueIntent,
   neverSent as scannerNeverSent,
@@ -30,7 +31,8 @@ import {
 } from '../../src/lib/scanner/personal-queue';
 import { performAction, runUndo, type PerformDeps } from '../../src/lib/devices/undo-flow';
 import type { UndoJournalEntry } from '../../src/lib/devices/undo-journal';
-import { isEditingNow } from '../../src/components/shell/skew-recovery';
+import { isEditingNow, noteTyped, releaseTyped } from '../../src/components/shell/skew-recovery';
+import { isShellBusy, markBusy, resetShellBusyForTests, shellBusyReasons } from '../../src/lib/shell/busy';
 
 // EH-2: deploy version skew. A page loaded before a deploy calls server actions the new server
 // does not know: Next answers 409 with x-nextjs-action-not-found: 1 before running anything, and
@@ -320,28 +322,102 @@ describe('a reload waits for unsaved input (EH-2)', () => {
     activeElement: active,
     querySelector: () => (dialogOpen ? {} : null),
   }) as unknown as Document;
-  const field = (over: Record<string, unknown>) => ({ tagName: 'INPUT', type: 'text', isConnected: true, isContentEditable: false, textContent: '', value: '', ...over });
+  type Field = { tagName: string; type: string; isConnected: boolean; isContentEditable: boolean; textContent: string; value: string };
+  const field = (over: Partial<Field> = {}): Field => ({ tagName: 'INPUT', type: 'text', isConnected: true, isContentEditable: false, textContent: '', value: '', ...over });
+  /** Types `text` into `target` the way the input listener sees it. */
+  const type = (typed: Map<never, string>, target: Field, text: string) => {
+    if (target.isContentEditable) target.textContent = text;
+    else target.value = text;
+    noteTyped(target as never, typed as never);
+  };
+  const none = () => new Map() as never;
 
   it('holds while a field is focused or a dialog is open', () => {
-    assert.equal(isEditingNow(doc({ tagName: 'TEXTAREA' } as never), new Set()), true);
-    assert.equal(isEditingNow(doc({ tagName: 'INPUT', type: 'search' } as never), new Set()), true);
-    assert.equal(isEditingNow(doc({ tagName: 'BUTTON' } as never), new Set()), false);
-    assert.equal(isEditingNow(doc(null, true), new Set()), true);
+    assert.equal(isEditingNow(doc({ tagName: 'TEXTAREA' } as never), none()), true);
+    assert.equal(isEditingNow(doc({ tagName: 'INPUT', type: 'search' } as never), none()), true);
+    assert.equal(isEditingNow(doc({ tagName: 'BUTTON' } as never), none()), false);
+    assert.equal(isEditingNow(doc(null, true), none()), true);
   });
 
-  it('holds while a typed draft stays in a field that lost focus (keyboard dismissed, Save tapped)', () => {
-    const typed = new Set([field({ value: 'Buy milk' })]);
+  it('holds while a typed draft stays in a field that lost focus (keyboard dismissed)', () => {
+    const typed = new Map<never, string>();
+    type(typed, field(), 'Buy milk');
     assert.equal(isEditingNow(doc({ tagName: 'BODY' } as never), typed as never), true);
-    assert.equal(isEditingNow(doc(null), new Set([field({ tagName: 'TEXTAREA', value: 'a note' })]) as never), true);
-    assert.equal(isEditingNow(doc(null), new Set([field({ tagName: 'DIV', isContentEditable: true, textContent: 'draft' })]) as never), true);
+    const notes = new Map<never, string>();
+    type(notes, field({ tagName: 'TEXTAREA' }), 'a note');
+    assert.equal(isEditingNow(doc(null), notes as never), true);
+    const editable = new Map<never, string>();
+    type(editable, field({ tagName: 'DIV', isContentEditable: true }), 'draft');
+    assert.equal(isEditingNow(doc(null), editable as never), true);
   });
 
-  it('lets go once the draft is saved or cleared, the field leaves the page, or it is not a text field', () => {
-    assert.equal(isEditingNow(doc(null), new Set([field({ value: '   ' })]) as never), false);
-    const gone = field({ value: 'Buy milk', isConnected: false });
-    const typed = new Set([gone]);
+  it('lets go once the draft is cleared, the field leaves the page, or it is not a text field', () => {
+    const typed = new Map<never, string>();
+    const input = field();
+    type(typed, input, 'Buy milk');
+    type(typed, input, '   ');
+    assert.equal(isEditingNow(doc(null), typed as never), false);
+    const gone = field();
+    type(typed, gone, 'Buy milk');
+    gone.isConnected = false;
     assert.equal(isEditingNow(doc(null), typed as never), false);
     assert.equal(typed.size, 0, 'a field gone from the page is forgotten');
-    assert.equal(isEditingNow(doc(null), new Set([field({ type: 'checkbox', value: 'on' })]) as never), false);
+    type(typed, field({ type: 'checkbox' }), 'on');
+    assert.equal(typed.size, 0, 'a checkbox is never a draft');
+  });
+
+  it('lets go once the form is submitted, even when the saved values stay in the fields (a profile save that resets to them)', () => {
+    const typed = new Map<never, string>();
+    const name = field();
+    const nickname = field();
+    const elsewhere = field();
+    type(typed, name, 'Sam');
+    type(typed, nickname, 'S');
+    type(typed, elsewhere, 'unsaved');
+    const form = { contains: (node: unknown) => node === name || node === nickname };
+    releaseTyped(form as never, typed as never);
+    assert.equal(name.value, 'Sam', 'still shown after the save');
+    assert.equal(typed.size, 1);
+    assert.equal(isEditingNow(doc(null), typed as never), true, 'a draft in another form still holds');
+    releaseTyped(elsewhere as never, typed as never);
+    assert.equal(isEditingNow(doc(null), typed as never), false, 'Enter in a one-line field sends it');
+  });
+
+  it('lets go when the page replaces what was typed (saved and reset, cleared after a save)', () => {
+    const typed = new Map<never, string>();
+    const input = field();
+    type(typed, input, 'Sam ');
+    input.value = 'Sam';
+    assert.equal(isEditingNow(doc(null), typed as never), false);
+  });
+});
+
+describe('scans held only in memory hold an automatic reload (EH-2)', () => {
+  afterEach(() => resetShellBusyForTests());
+
+  it('keeps the shell busy while a page-only queue has entries, and lets go once it is empty', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    assert.equal(store.durable, false);
+    const hold = createPageOnlyHold({ store, mark: markBusy });
+    await hold.check();
+    assert.equal(isShellBusy(), false, 'an empty queue holds nothing');
+    const entry = createScannerIntent({ opId: randomUUID(), kind: 'action', uid: 'sam', householdId: 'H', capability: 'shopping.add', intent: { items: ['Milk'] } }, new Date(T0));
+    await enqueueIntent(store, entry, (work) => work());
+    await hold.check();
+    await hold.check();
+    assert.deepEqual(shellBusyReasons(), ['page-only-scan'], 'one mark, however often it checks');
+    assert.equal(decideSkewReload({ skew: true, lastReloadAt: null, now: T0, busy: isShellBusy(), editing: false, resting: true, online: true, recentCrashes: 0 }), 'wait');
+    await store.delete(entry.opId);
+    await hold.check();
+    assert.equal(isShellBusy(), false);
+  });
+
+  it('never holds for a durable queue (it survives the reload)', async () => {
+    const store = { ...memoryStore<QueuedScannerIntent>(), durable: true };
+    const entry = createScannerIntent({ opId: randomUUID(), kind: 'action', uid: 'sam', householdId: 'H', capability: 'shopping.add', intent: { items: ['Milk'] } }, new Date(T0));
+    await store.put(entry);
+    const hold = createPageOnlyHold({ store, mark: markBusy });
+    await hold.check();
+    assert.equal(isShellBusy(), false);
   });
 });
