@@ -164,10 +164,35 @@ test('comfort settings for anyone, no PIN', async ({}, testInfo) => {
   await page.getByTestId('tablet-text-130').click();
   await expect(page.locator('html')).toHaveAttribute('data-text-scale', '130');
   expect((await deviceRecord(deviceId))?.comfort?.textScale).toBe(130);
-  await page.getByTestId('tablet-text-115').click();
+  // A save in flight keeps the sheet open (Close, Escape and Back wait for it; the html attribute
+  // follows the live record, which can arrive before the save's own answer). CI once pressed
+  // Escape in that gap and the sheet stayed open, so the gap is made long here and tested as such.
+  const settings = page.getByTestId('tablet-settings');
+  // Only the next server action (the comfort save) is held back, by 1.5 s; everything else goes straight through.
+  let held = false;
+  await page.route('**/*', async (route) => {
+    if (!held && route.request().method() === 'POST' && route.request().headers()['next-action']) {
+      held = true;
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+    }
+    await route.fallback();
+  });
+  try {
+    await page.getByTestId('tablet-text-115').click();
+    await expect(settings.getByText('Saving…')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(settings).toBeVisible();
+    // Once the save has answered, the sheet can close.
+    await expect(settings.getByText('Saving…')).toHaveCount(0, { timeout: 15_000 });
+  } finally {
+    // Waits for a handler still running, so no held request outlives this test.
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+  await expect(page.getByTestId('tablet-text-115')).toBeEnabled();
   await expect(page.locator('html')).toHaveAttribute('data-text-scale', '115');
+  expect((await deviceRecord(deviceId))?.comfort?.textScale).toBe(115);
   await page.keyboard.press('Escape');
-  await expect(page.getByTestId('tablet-settings')).toHaveCount(0);
+  await expect(settings).toHaveCount(0);
 });
 
 test('idle return to the start page after 2 minutes, then the ambient clock; a tap wakes it and never acts', async ({}, testInfo) => {
