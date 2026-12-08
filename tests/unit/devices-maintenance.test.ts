@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { buildMaintenanceReminders } from '../../functions/src/shared/maintenance-reminders';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { choreAnswerMeaning, queuedSendResult, SENDABLE_CAPABILITIES, UNDO_CAPABILITY_OF } from '../../src/lib/devices/device-action-answers';
@@ -148,12 +149,12 @@ describe('what the tablet shows, read-only (MA3-5)', () => {
   };
 
   it('routine details only: never the serial number, purchase, VIN, plate or insurer', () => {
-    const asset = JSON.stringify(assetDetails(hvac));
+    const asset = JSON.stringify(assetDetails(hvac, 'America/Chicago'));
     assert.match(asset, /Hallway/);
     assert.match(asset, /Carrier/);
     assert.match(asset, /Until Jan 1, 2030/);
     for (const secret of ['SN-SECRET', '5000', '5,000', '2020']) assert.ok(!asset.includes(secret), secret);
-    const vehicle = JSON.stringify(vehicleDetails(car));
+    const vehicle = JSON.stringify(vehicleDetails(car, 'America/Chicago'));
     assert.match(vehicle, /2019 Honda Civic/);
     assert.match(vehicle, /42,000 mi/);
     assert.match(vehicle, /Expires Feb 1, 2027/);
@@ -204,8 +205,8 @@ describe('what the tablet shows, read-only (MA3-5)', () => {
     assert.deepEqual(tabletAssetOrder(assets, null).map((a) => a.name), ['Attic fan', 'Dishwasher', 'Washer', 'Old fridge']);
     const vehicles = [{ nickname: 'Truck', status: 'sold' }, { nickname: 'Van', status: 'active' }, { nickname: 'Bike', status: 'needs_attention' }] as Vehicle[];
     assert.deepEqual(tabletVehicleOrder(vehicles).map((v) => v.nickname), ['Bike', 'Van', 'Truck']);
-    assert.equal(soonestDue(hvac.schedules), '2026-12-01');
-    assert.equal(soonestDue([]), null);
+    assert.equal(soonestDue(hvac.schedules, 'America/Chicago'), '2026-12-01');
+    assert.equal(soonestDue([], 'America/Chicago'), null);
   });
 
   it('history: newest first, what it was for and who, never cost or an email; a removed record opens nothing', () => {
@@ -224,5 +225,32 @@ describe('what the tablet shows, read-only (MA3-5)', () => {
     assert.deepEqual(rows[1].record, { targetType: 'home_asset', targetId: 'hvac' });
     assert.equal(rows[2].record, null);
     assert.equal(rows[3].record, null);
+  });
+});
+
+describe('legacy instants are read as the household day (PR #351 review)', () => {
+  const TZ = 'America/Chicago';
+  // 02:00 UTC on Dec 1 is the evening of Nov 30 in Chicago: the reminder builder and comingUp say Nov 30.
+  const asset: HomeAsset = {
+    id: 'a', householdId: 'h', name: 'Furnace', category: 'HVAC', status: 'active', createdAt: '', updatedAt: '', warrantyExpiration: '2027-03-01T03:00:00Z',
+    schedules: [{ id: 'f', mode: 'scheduled', scheduleName: 'Replace filter', frequencyType: 'months', intervalValue: 3, lastCompletedDate: '2026-09-01T01:00:00Z', nextDueDate: '2026-12-01T02:00:00Z' }],
+  };
+  const car = { year: 2019, make: 'Honda', model: 'Civic', status: 'active', registrationExpiration: '2027-02-01T04:00:00Z', inspectionExpiration: '2027-05-10' } as Vehicle;
+
+  it("the record sheet's next due, last done and the Assets row agree with the reminder builder", () => {
+    const due = buildMaintenanceReminders([asset], [], '2026-11-05', TZ).find((reminder) => reminder.targetId === 'a' && reminder.group === 'scheduled');
+    assert.ok(due);
+    const facts = scheduleFacts({ targetType: 'home_asset', asset, schedule: asset.schedules![0], scheduleIndex: 0 } as never, [], { today: '2026-11-05', timeZone: TZ });
+    assert.equal(facts.nextDue, 'Nov 30, 2026');
+    assert.match(facts.lastDone ?? '', /^Aug 31, 2026/);
+    assert.equal(soonestDue(asset.schedules, TZ), '2026-11-30');
+    assert.equal(soonestDue([{ nextDueDate: '2026-12-01' }], TZ), '2026-12-01', 'a plain day stays as it is');
+  });
+
+  it('warranty, registration and inspection dates too; plain days unchanged', () => {
+    assert.match(JSON.stringify(assetDetails(asset, TZ)), /Until Feb 28, 2027/);
+    const vehicle = JSON.stringify(vehicleDetails(car, TZ));
+    assert.match(vehicle, /Expires Jan 31, 2027/);
+    assert.match(vehicle, /Expires May 10, 2027/);
   });
 });

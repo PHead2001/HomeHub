@@ -5,6 +5,7 @@
 // what the read-only Assets, Vehicles and History areas and the record sheet show (MA3-5).
 
 import type { MaintenanceReminder } from '../../../functions/src/shared/maintenance-reminders';
+import { toDay } from '../../../functions/src/shared/calendar';
 import { publicDisplayName } from '../member-directory';
 import { logDateLabel } from '../maintenance/display';
 import { latestServiceLog, relativeDayText, type HistoryLog } from '../maintenance/history-line';
@@ -150,8 +151,15 @@ export type TabletDetail = { label: string; value: string };
 
 const text = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value.trim() : null);
 
-const dayText = (value: unknown): string | null => {
-  const day = text(value)?.slice(0, 10);
+/**
+ * A stored day as the household-local day (`toDay`, as the reminder builder and `comingUp` read
+ * it): a plain "2026-12-01" stays as it is; a legacy ISO instant ("2026-12-01T02:00:00Z") is the
+ * day it fell on in the household zone (Nov 30 in Chicago), never its UTC date (PR #351 review).
+ */
+const householdDay = (value: unknown, timeZone: string): string | null => toDay(text(value) ?? undefined, timeZone);
+
+const dayText = (value: unknown, timeZone: string): string | null => {
+  const day = householdDay(value, timeZone);
   if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
   const [year, month, date] = day.split('-').map(Number);
   const value_ = new Date(Date.UTC(year, month - 1, date, 12));
@@ -162,8 +170,9 @@ const dayText = (value: unknown): string | null => {
  * An asset's routine details for the tablet (MA3-5): category, room, brand, model, warranty
  * and a "Needs attention" flag. Never the serial number, purchase date or price.
  */
-export const assetDetails = (asset: Pick<HomeAsset, 'category' | 'location' | 'brand' | 'model' | 'warrantyExpiration' | 'warrantyLifetime' | 'warrantyProvider' | 'status'>): TabletDetail[] => {
-  const warranty = asset.warrantyLifetime === true ? 'Lifetime' : dayText(asset.warrantyExpiration) ? `Until ${dayText(asset.warrantyExpiration)}` : null;
+export const assetDetails = (asset: Pick<HomeAsset, 'category' | 'location' | 'brand' | 'model' | 'warrantyExpiration' | 'warrantyLifetime' | 'warrantyProvider' | 'status'>, timeZone: string): TabletDetail[] => {
+  const ends = dayText(asset.warrantyExpiration, timeZone);
+  const warranty = asset.warrantyLifetime === true ? 'Lifetime' : ends ? `Until ${ends}` : null;
   return [
     { label: 'Category', value: text(asset.category) },
     { label: 'Room', value: text(asset.location) },
@@ -178,11 +187,11 @@ export const assetDetails = (asset: Pick<HomeAsset, 'category' | 'location' | 'b
  * A vehicle's routine details for the tablet (MA3-5): the car, its last recorded mileage, the
  * registration and inspection dates. Never the VIN, plate, insurer, purchase date or price.
  */
-export const vehicleDetails = (vehicle: Pick<Vehicle, 'year' | 'make' | 'model' | 'trim' | 'currentMileage' | 'registrationExpiration' | 'inspectionExpiration' | 'status'>): TabletDetail[] => [
+export const vehicleDetails = (vehicle: Pick<Vehicle, 'year' | 'make' | 'model' | 'trim' | 'currentMileage' | 'registrationExpiration' | 'inspectionExpiration' | 'status'>, timeZone: string): TabletDetail[] => [
   { label: 'Vehicle', value: [vehicle.year, text(vehicle.make), text(vehicle.model), text(vehicle.trim)].filter(Boolean).join(' ') || null },
   { label: 'Mileage', value: typeof vehicle.currentMileage === 'number' && Number.isFinite(vehicle.currentMileage) ? `${vehicle.currentMileage.toLocaleString('en-US')} mi` : null },
-  { label: 'Registration', value: dayText(vehicle.registrationExpiration) ? `Expires ${dayText(vehicle.registrationExpiration)}` : null },
-  { label: 'Inspection', value: dayText(vehicle.inspectionExpiration) ? `Expires ${dayText(vehicle.inspectionExpiration)}` : null },
+  { label: 'Registration', value: dayText(vehicle.registrationExpiration, timeZone) ? `Expires ${dayText(vehicle.registrationExpiration, timeZone)}` : null },
+  { label: 'Inspection', value: dayText(vehicle.inspectionExpiration, timeZone) ? `Expires ${dayText(vehicle.inspectionExpiration, timeZone)}` : null },
   { label: 'Status', value: vehicle.status === 'needs_attention' ? 'Needs attention' : vehicle.status === 'retired' ? 'Retired' : vehicle.status === 'sold' ? 'Sold' : null },
 ].filter((row): row is TabletDetail => Boolean(row.value));
 
@@ -239,11 +248,11 @@ export const scheduleFacts = (
     : formatVehicleInterval(schedule.intervalMiles, schedule.intervalMonths);
   const owner = { type: target.targetType, id: ownerIdOf(target) } as const;
   const latest = latestServiceLog(logs, owner, { today: options.today, timeZone: options.timeZone, scheduleName: name, scheduleIds: [scheduleIdOf(target), typeof schedule.id === 'string' ? schedule.id : null] });
-  const stored = text(schedule.lastCompletedDate)?.slice(0, 10) ?? null;
+  const stored = householdDay(schedule.lastCompletedDate, options.timeZone);
   const day = [stored, latest?.day ?? null].filter((value): value is string => Boolean(value) && /^\d{4}-\d{2}-\d{2}$/.test(value as string) && (value as string) <= options.today).sort().pop() ?? null;
   const by = latest && latest.day === day ? publicDisplayName(latest.log.doneByName, '') : '';
-  const lastDone = day ? `${dayText(day)} (${relativeDayText(day, options.today)})${by ? ` by ${by}` : ''}` : null;
-  const dueDay = dayText(schedule.nextDueDate);
+  const lastDone = day ? `${dayText(day, options.timeZone)} (${relativeDayText(day, options.today)})${by ? ` by ${by}` : ''}` : null;
+  const dueDay = dayText(schedule.nextDueDate, options.timeZone);
   const dueMiles = typeof schedule.nextDueMileage === 'number' ? `${schedule.nextDueMileage.toLocaleString('en-US')} mi` : null;
   const nextDue = [dueDay, dueMiles].filter(Boolean).join(' or ') || null;
   return { interval, lastDone, nextDue, filterSize: isFilterSchedule(name) ? filterSizeOf(options.notes, name) : null };
@@ -259,12 +268,12 @@ export const tabletAssetOrder = <T extends Pick<HomeAsset, 'name' | 'location' |
   return [...assets].sort((a, b) => rank(a) - rank(b) || String(a.name ?? '').localeCompare(String(b.name ?? '')));
 };
 
-/** The soonest next due day among a record's schedules ("2027-03-01"), or null when none has one. */
-export const soonestDue = (schedules: readonly { nextDueDate?: unknown }[] | undefined): string | null =>
-  (schedules ?? []).map((schedule) => text(schedule.nextDueDate)?.slice(0, 10)).filter((day): day is string => Boolean(day && /^\d{4}-\d{2}-\d{2}$/.test(day))).sort()[0] ?? null;
+/** The soonest next due household day among a record's schedules ("2027-03-01"), or null when none has one. */
+export const soonestDue = (schedules: readonly { nextDueDate?: unknown }[] | undefined, timeZone: string): string | null =>
+  (schedules ?? []).map((schedule) => householdDay(schedule.nextDueDate, timeZone)).filter((day): day is string => Boolean(day && /^\d{4}-\d{2}-\d{2}$/.test(day))).sort()[0] ?? null;
 
 /** "Mar 1, 2027" for a stored day (or legacy instant), or null. */
-export const tabletDayLabel = (value: unknown): string | null => dayText(value);
+export const tabletDayLabel = (value: unknown, timeZone: string): string | null => dayText(value, timeZone);
 
 /** The tablet's Vehicles list: active first, by nickname; retired and sold last. */
 export const tabletVehicleOrder = <T extends Pick<Vehicle, 'nickname' | 'status'>>(vehicles: readonly T[]): T[] => {

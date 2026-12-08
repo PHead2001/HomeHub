@@ -122,7 +122,7 @@ export function TabletComingUp({ reminders, shown, today, timeZone, onOpen }: {
         <ul className="grid gap-2 lg:grid-cols-2">
           {visible.map(({ reminder, date, milesLeft }) => {
             const verb = reminder.group === 'warranty' || reminder.group === 'vehicle_document' ? 'Expires' : 'Due';
-            const when = date ? `${verb} ${tabletDayLabel(date)}` : typeof milesLeft === 'number' ? `${milesLeft.toLocaleString('en-US')} mi left` : '';
+            const when = date ? `${verb} ${tabletDayLabel(date, timeZone)}` : typeof milesLeft === 'number' ? `${milesLeft.toLocaleString('en-US')} mi left` : '';
             return (
               <li key={reminder.id}>
                 <button type="button" className={ROW} onClick={() => onOpen({ targetType: reminder.targetType === 'vehicle' ? 'vehicle' : 'home_asset', targetId: reminder.targetId })} data-testid="tablet-maintenance-coming-up-row">
@@ -175,14 +175,14 @@ function Group({ id, title, children }: { id: string; title: string; children: R
   );
 }
 
-const dueLine = (day: string | null) => (day ? `Next due ${tabletDayLabel(day)}` : null);
+const dueLine = (day: string | null, timeZone: string) => (day ? `Next due ${tabletDayLabel(day, timeZone)}` : null);
 
 /**
  * Assets (MA3-5), read-only: the tablet's room first ("In Kitchen"), then "Elsewhere in the
  * household" (room-aware, not room-exclusive), retired ones last; each with its health score
  * and next due. A row opens the record sheet.
  */
-export function TabletAssetsArea({ assets, room, health, onOpen }: { assets: readonly HomeAsset[]; room: string | null; health: HomeHealth; onOpen: (record: RecordRef) => void }) {
+export function TabletAssetsArea({ assets, room, health, timeZone, onOpen }: { assets: readonly HomeAsset[]; room: string | null; health: HomeHealth; timeZone: string; onOpen: (record: RecordRef) => void }) {
   const ordered = tabletAssetOrder(assets, room);
   if (ordered.length === 0) return <p className="text-lg text-muted-foreground">No home assets yet. They are added in HomeHub on a phone.</p>;
   const here = room ? ordered.filter((asset) => asset.status !== 'retired' && matchesRoom(asset.location, room)) : [];
@@ -193,7 +193,7 @@ export function TabletAssetsArea({ assets, room, health, onOpen }: { assets: rea
       key={asset.id}
       testId={`tablet-maintenance-asset-${asset.id}`}
       title={asset.name}
-      detail={[[asset.category, asset.location].filter(Boolean).join(' · '), dueLine(soonestDue(asset.schedules)), asset.status === 'needs_attention' ? 'Needs attention' : null].filter(Boolean).join(' · ')}
+      detail={[[asset.category, asset.location].filter(Boolean).join(' · '), dueLine(soonestDue(asset.schedules, timeZone), timeZone), asset.status === 'needs_attention' ? 'Needs attention' : null].filter(Boolean).join(' · ')}
       onClick={() => onOpen({ targetType: 'home_asset', targetId: asset.id })}
       trailing={<ScoreRing health={health} target={{ targetType: 'home_asset', targetId: asset.id }} name={asset.name} />}
     />
@@ -208,7 +208,7 @@ export function TabletAssetsArea({ assets, room, health, onOpen }: { assets: rea
 }
 
 /** Vehicles (MA3-5), read-only: each with its health score, mileage and next service. */
-export function TabletVehiclesArea({ vehicles, health, onOpen }: { vehicles: readonly Vehicle[]; health: HomeHealth; onOpen: (record: RecordRef) => void }) {
+export function TabletVehiclesArea({ vehicles, health, timeZone, onOpen }: { vehicles: readonly Vehicle[]; health: HomeHealth; timeZone: string; onOpen: (record: RecordRef) => void }) {
   const ordered = tabletVehicleOrder(vehicles);
   if (ordered.length === 0) return <p className="text-lg text-muted-foreground">No vehicles yet. They are added in HomeHub on a phone.</p>;
   return (
@@ -221,7 +221,7 @@ export function TabletVehiclesArea({ vehicles, health, onOpen }: { vehicles: rea
           detail={[
             [vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(' '),
             typeof vehicle.currentMileage === 'number' ? `${vehicle.currentMileage.toLocaleString('en-US')} mi` : null,
-            dueLine(soonestDue(vehicle.serviceSchedules)),
+            dueLine(soonestDue(vehicle.serviceSchedules, timeZone), timeZone),
             vehicle.status === 'sold' ? 'Sold' : vehicle.status === 'retired' ? 'Retired' : vehicle.status === 'needs_attention' ? 'Needs attention' : null,
           ].filter(Boolean).join(' · ')}
           onClick={() => onOpen({ targetType: 'vehicle', targetId: vehicle.id })}

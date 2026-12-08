@@ -216,12 +216,12 @@ export function TabletMaintenanceView() {
           )}
           {area === 'assets' && (
             <TabletMaintenanceAreaPanel area="assets">
-              <TabletAssetsArea assets={assets} room={recordRoom || null} health={health} onOpen={openRecord} />
+              <TabletAssetsArea assets={assets} room={recordRoom || null} health={health} timeZone={timeZone} onOpen={openRecord} />
             </TabletMaintenanceAreaPanel>
           )}
           {area === 'vehicles' && (
             <TabletMaintenanceAreaPanel area="vehicles">
-              <TabletVehiclesArea vehicles={vehicles} health={health} onOpen={openRecord} />
+              <TabletVehiclesArea vehicles={vehicles} health={health} timeZone={timeZone} onOpen={openRecord} />
             </TabletMaintenanceAreaPanel>
           )}
           {area === 'history' && (
@@ -462,7 +462,7 @@ function TabletMaintenanceRecordSheet({ record, assets, vehicles, logs, attachme
         </DialogHeader>
         {name && (
           <div className="space-y-5">
-            <TabletRecordDetails details={asset ? assetDetails(asset) : vehicle ? vehicleDetails(vehicle) : []} notes={asset?.notes ?? vehicle?.notes} />
+            <TabletRecordDetails details={asset ? assetDetails(asset, timeZone) : vehicle ? vehicleDetails(vehicle, timeZone) : []} notes={asset?.notes ?? vehicle?.notes} />
             <section className="space-y-2" aria-label="Schedules">
               <h2 className="font-headline text-lg font-semibold">Schedules</h2>
               {schedules.length === 0 ? <p className="text-muted-foreground">No schedules.</p> : (
