@@ -48,8 +48,10 @@ import type { RosterPerson } from '@/lib/devices/roster';
 import {
   completeChoreFromTabletAction,
   takeChoreFromTabletAction,
+  tickChoreStepFromTabletAction,
   undoChoreCompletionFromTabletAction,
   undoTakeChoreFromTabletAction,
+  undoTickChoreStepFromTabletAction,
 } from '@/app/chores/device-actions';
 import {
   addCareFromTabletAction,
@@ -128,6 +130,9 @@ const SENDERS: Partial<Record<DeviceCapability, (base: Base, intent: Readonly<Re
   'chores.complete.undo': (base) => undoChoreCompletionFromTabletAction(base),
   'chores.take': (base, intent) => takeChoreFromTabletAction({ ...base, choreId: String(intent.choreId ?? '') }),
   'chores.take.undo': (base) => undoTakeChoreFromTabletAction(base),
+  // CH3-1: one step of a chore (the last open step is sent as chores.complete instead).
+  'chores.steps.tick': (base, intent) => tickChoreStepFromTabletAction({ ...base, choreId: String(intent.choreId ?? ''), step: String(intent.step ?? ''), done: intent.done === true }),
+  'chores.steps.tick.undo': (base) => undoTickChoreStepFromTabletAction(base),
   // Pets (F4b-1): every feeding entry point on a tablet (Feed, hold, quick add, dashboard Fed,
   // the detailed form) and care entries; the server picks a backdated feed's capability.
   'pets.feed': (base, intent) => feedPetFromTabletAction({ ...(intentFields(intent) as unknown as FeedIntent), ...base }),

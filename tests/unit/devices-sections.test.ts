@@ -30,7 +30,7 @@ const zone = 'America/Chicago';
 const now = new Date('2026-08-01T17:00:00Z'); // noon in Chicago
 const today = '2026-08-01';
 const N = 40;
-const maxPreview = Math.max(...Object.values(PREVIEW_LIMITS).filter(Number.isFinite));
+const maxPreview = Math.max(...Object.values(PREVIEW_LIMITS).filter((limit): limit is number => typeof limit === 'number' && Number.isFinite(limit)));
 assert.ok(N > maxPreview, 'the fixtures exceed every preview cap');
 
 const viewer = { uid: '', email: '' };

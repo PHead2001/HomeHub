@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { choreAnswerMeaning, SENDABLE_CAPABILITIES, UNDO_CAPABILITY_OF } from '../../src/lib/devices/device-action-answers';
+import { choreAnswerMeaning, queuedSendResult, SENDABLE_CAPABILITIES, UNDO_CAPABILITY_OF } from '../../src/lib/devices/device-action-answers';
 import { DEVICE_CAPABILITIES, UNDO_OF, UNDO_PROVEN, requiredLevel } from '../../src/lib/devices/action-policy';
 import { queueAllowed } from '../../src/lib/devices/offline-queue';
 
@@ -12,7 +12,7 @@ describe('what the tablet sends', () => {
   it('sends the chore capabilities, every Pets capability (F4b-1, F4b-2) but pet create, photos and the separate slot confirmation, the maintenance actions with a tablet action (M8b), and shopping add, tick, Not bought, item edits, Remove and Put away with their Undo', () => {
     const notSent = new Set(['pets.pet.create', 'pets.photo.upload', 'pets.slots.confirm']);
     const expected = [
-      'chores.complete', 'chores.complete.undo', 'chores.take', 'chores.take.undo',
+      'chores.complete', 'chores.complete.undo', 'chores.take', 'chores.take.undo', 'chores.steps.tick', 'chores.steps.tick.undo',
       ...DEVICE_CAPABILITIES.filter((capability) => capability.startsWith('pets.') && !notSent.has(capability)),
       'maintenance.complete', 'maintenance.complete.undo', 'maintenance.log', 'maintenance.log.undo', 'maintenance.snooze', 'maintenance.snooze.undo',
       'maintenance.editSchedules', 'maintenance.log.delete', 'maintenance.record.delete',
@@ -70,6 +70,29 @@ describe('reading the answers', () => {
   it('a take offers Undo; a chore already yours does not (R3)', () => {
     assert.equal(choreAnswerMeaning('chores.take', { status: 'taken' }, 'Bins').undoable, true);
     assert.deepEqual(choreAnswerMeaning('chores.take', { status: 'already_yours' }, 'Bins'), { undoable: false, notice: true, message: "It's already yours." });
+  });
+
+  it('a step tick (CH3-1) offers Undo when it changed the step; already as asked, done or gone are notices', () => {
+    assert.deepEqual(choreAnswerMeaning('chores.steps.tick', { result: { status: 'ticked' } }, 'Dishes: Top rack'), { undoable: true, message: 'Dishes: Top rack: ticked.' });
+    assert.deepEqual(choreAnswerMeaning('chores.steps.tick', { result: { status: 'unticked' } }, 'Dishes: Top rack'), { undoable: true, message: 'Dishes: Top rack: not done yet.' });
+    assert.deepEqual(choreAnswerMeaning('chores.steps.tick', { result: { status: 'unchanged' } }, 'Dishes: Top rack'), { undoable: false, notice: true, message: '' });
+    assert.equal(choreAnswerMeaning('chores.steps.tick', { result: { status: 'completed' } }, 'x').message, 'That chore is already done.');
+    assert.equal(choreAnswerMeaning('chores.steps.tick', { result: { status: 'gone' } }, 'x').message, 'That step is gone.');
+    assert.equal(UNDO_CAPABILITY_OF['chores.steps.tick'], 'chores.steps.tick.undo');
+  });
+
+  it('a queued step tick: applied, or already as asked, counts; a completed chore or a gone step is dropped with why', () => {
+    for (const status of ['ticked', 'unticked', 'unchanged']) assert.deepEqual(queuedSendResult('chores.steps.tick', { ok: true, data: { result: { status } } }), { ok: true });
+    assert.deepEqual(queuedSendResult('chores.steps.tick', { ok: true, data: { result: { status: 'completed' } } }), { ok: false, code: 'invalid_input', reason: 'that chore was already done.' });
+    assert.deepEqual(queuedSendResult('chores.steps.tick', { ok: true, data: { result: { status: 'gone' } } }), { ok: false, code: 'invalid_input', reason: 'that step is gone.' });
+    for (const status of ['undone', 'already', 'not_applied']) assert.deepEqual(queuedSendResult('chores.steps.tick.undo', { ok: true, data: { status } }), { ok: true });
+  });
+
+  it('a step tick is face level and queueable, and the points PIN never raises it (a step earns nothing)', () => {
+    for (const pointsPin of ['off', 'kids', 'everyone'] as const) {
+      assert.equal(requiredLevel('chores.steps.tick', { pointsPin, actorRole: 'child' }), 'face');
+      assert.equal(queueAllowed('chores.steps.tick', { pointsPin, actorRole: 'child' }), true);
+    }
   });
 
   it('every Undo answer reads as undone', () => {

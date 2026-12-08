@@ -114,6 +114,19 @@ export async function enterPin(page: Page, pin: string) {
   await page.getByTestId('pin-key-ok').click();
 }
 
+/**
+ * CH3-6: a room's tablet lists its own room first and folds "Elsewhere in the house" while
+ * the room has work; journeys about other chores open it (a no-op when it is open or absent).
+ */
+export async function showAllTabletChores(page: Page) {
+  // Once today's chores have loaded (a list, the grouped list, or the finished view).
+  await expect(page.locator('[data-testid="tablet-chores-here"], [data-testid="tablet-chores-all"], [data-testid="tablet-chores-finished"]').first()).toBeVisible({ timeout: 20_000 });
+  const toggle = page.getByTestId('tablet-chores-elsewhere-toggle');
+  if (await toggle.count() === 0) return;
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+}
+
 export async function removeEveryTablet() {
   const devices = await householdRef.collection('devices').get();
   await Promise.all(devices.docs.map((d) => d.ref.update({ status: 'removed', generation: (d.get('generation') ?? 1) + 1 })));

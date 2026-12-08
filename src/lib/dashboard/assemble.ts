@@ -20,6 +20,7 @@ import { householdDayZone, householdToday } from '../household-day';
 import type { Notification } from '../types';
 import type { ViewPermission } from '@functions/shared/push-audience';
 import { unreadBellCount } from './notification-display';
+import { publicDisplayName } from '../member-directory';
 import { mayShowRanking, streakMembersFrom, streakTileModel } from './streaks';
 import {
   computeChoreFacts,
@@ -28,6 +29,7 @@ import {
   computePetFacts,
   computeShoppingFacts,
   recurringTemplateIdsFrom,
+  withLastDone,
   type DashboardFacts,
   type DashboardSection,
   type DashboardViewer,
@@ -126,6 +128,11 @@ export function assembleDashboardFacts(
     const merged = new Map<string, RawDoc>();
     [...raw.openChores!, ...raw.todayChores!, ...raw.doneToday!, ...raw.doneTodayServer!].forEach((chore) => merged.set(chore.id, chore));
     facts.chores = computeChoreFacts([...merged.values()], raw.rooms!, context.viewer, context.now, recurringTemplateIdsFrom(raw.templates!, today), zone, raw.members, context.limits, cadencesByTemplate(raw.templates!, today));
+    // CH3-8: a section view's rows know who did each chore last (the retained completions).
+    if (context.limits?.details && raw.completedChores && !failed.has(STREAKS_FAILURE)) {
+      const names = new Map((raw.members ?? []).map((member) => [member.id, publicDisplayName(member.displayName, '')]));
+      facts.chores = withLastDone(facts.chores, raw.completedChores as unknown as ChoreRecord[], (uid) => names.get(uid) || undefined, zone);
+    }
   });
 
   const listsReady = Boolean(raw.lists && raw.lists.every((list) => raw.items?.[list.id] !== undefined));

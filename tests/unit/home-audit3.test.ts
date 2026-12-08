@@ -96,7 +96,7 @@ describe('CH3-2: the tablet Chores view once today is done', () => {
   it('shows the count, points, streak and tomorrow\'s chores when today was done', () => {
     const finished = choresFinished({
       chores: choreFacts({ todayTotal: 2, todayDone: 2, doneToday: [{ id: 'a', task: 'A', by: 'Sam' }], upcoming: [chore('n1', 1), chore('n2', 2), chore('n3', 1)] }),
-      streaks: { top: [], running: 0, longest: 0, weekCompleted: 4, household: 3, todayPoints: 25 },
+      streaks: { top: [], running: 0, longest: 0, weekCompleted: 4, household: 3, todayPoints: 25, members: [] },
     })!;
     assert.equal(finished.scheduled, true);
     assert.equal(finished.completed, 2);
@@ -108,7 +108,7 @@ describe('CH3-2: the tablet Chores view once today is done', () => {
 
   it('with nothing tomorrow lists the next three; nothing scheduled earns no streak; a hidden leaderboard hides points', () => {
     const upcoming = [chore('n1', 3), chore('n2', 4), chore('n3', 5), chore('n4', 6)];
-    const streaks = { top: [], running: 0, longest: 0, weekCompleted: 0, household: 5, todayPoints: 0 };
+    const streaks = { top: [], running: 0, longest: 0, weekCompleted: 0, household: 5, todayPoints: 0, members: [] };
     const idle = choresFinished({ chores: choreFacts({ upcoming }), streaks })!;
     assert.equal(idle.scheduled, false);
     assert.equal(idle.streak, null, 'a day with nothing scheduled is not a completion');
