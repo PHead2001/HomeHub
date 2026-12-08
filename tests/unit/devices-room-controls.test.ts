@@ -1,0 +1,201 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import type { HomeAssistantEntitySummary } from '../../src/lib/automation/entities';
+import { controlService, fanFeatures, lightFeatures, settingsFit } from '../../src/lib/automation/controls';
+import { mayPlaceInRoom, mayPlaceOnHouse, readAutomationConfig, validateAutomationConfig } from '../../src/lib/automation/config';
+import { houseDevices } from '../../src/lib/automation/home-status';
+import {
+  catalogueEntry,
+  commandAllowed,
+  createLatestSender,
+  roomControlCatalogue,
+  settleCommand,
+  shownState,
+  snapPercentage,
+  type PendingCommand,
+} from '../../src/lib/devices/room-controls';
+import { tabletNavItems } from '../../src/lib/devices/start-page';
+import { defaultSections } from '../../src/lib/devices/settings';
+
+// Audit 3 AU3-6 (owner decision OD-9e): Room controls on a wall tablet. The safe list, what a
+// room's tablet lists, the settings each device supports, and the tablet's pending, sent and
+// confirmed states.
+
+const entity = (entity_id: string, state: string, attributes: HomeAssistantEntitySummary['attributes'] = {}): HomeAssistantEntitySummary =>
+  ({ entity_id, state, attributes: { friendly_name: entity_id.split('.')[1], ...attributes } });
+
+const ENTITIES = [
+  entity('light.main', 'on', { friendly_name: 'Main', supported_color_modes: ['color_temp'], brightness: 128, color_temp_kelvin: 3000, min_color_temp_kelvin: 2700, max_color_temp_kelvin: 6500 }),
+  entity('light.under', 'off', { friendly_name: 'Under-cabinet', supported_color_modes: ['onoff'] }),
+  entity('fan.ceiling', 'on', { friendly_name: 'Ceiling', supported_features: 1, percentage: 50, percentage_step: 25 }),
+  entity('fan.vent', 'off', { friendly_name: 'Vent', supported_features: 0 }),
+  entity('scene.cooking', 'x', { friendly_name: 'Cooking', entity_id: ['light.main', 'light.under'] }),
+  entity('scene.leaving', 'x', { friendly_name: 'Leaving', entity_id: ['light.main', 'lock.front'] }),
+  entity('scene.vague', 'x', { friendly_name: 'Vague' }),
+  entity('light.broken', 'unavailable'),
+  entity('lock.front', 'locked'),
+  entity('cover.garage', 'closed', { device_class: 'garage' }),
+  entity('camera.porch', 'idle'),
+  entity('alarm_control_panel.home', 'armed_home'),
+  entity('switch.heater', 'off'),
+  entity('light.hall', 'off', { friendly_name: 'Hall', supported_color_modes: ['brightness'] }),
+];
+
+const CONFIG = {
+  favorites: ['light.hall', 'lock.front', 'camera.porch', 'light.main'],
+  rooms: {
+    'light.main': 'kitchen', 'light.under': 'kitchen', 'fan.ceiling': 'kitchen', 'fan.vent': 'kitchen', 'scene.cooking': 'kitchen',
+    'scene.leaving': 'kitchen', 'scene.vague': 'kitchen', 'light.broken': 'kitchen', 'lock.front': 'kitchen', 'cover.garage': 'kitchen',
+    'camera.porch': 'kitchen', 'alarm_control_panel.home': 'kitchen', 'switch.heater': 'kitchen',
+  },
+};
+
+describe('AU3-6: the safe control path with settings', () => {
+  it('"on" may carry a light\'s brightness and colour temperature or a fan\'s speed; nothing else', () => {
+    assert.deepEqual(controlService('light.main', 'on', { brightnessPct: 40 }), { domain: 'light', service: 'turn_on', entityId: 'light.main', data: { brightness_pct: 40 } });
+    assert.deepEqual(controlService('light.main', 'on', { colorTempKelvin: 3000 }), { domain: 'light', service: 'turn_on', entityId: 'light.main', data: { color_temp_kelvin: 3000 } });
+    assert.deepEqual(controlService('fan.ceiling', 'on', { percentage: 75 }), { domain: 'fan', service: 'turn_on', entityId: 'fan.ceiling', data: { percentage: 75 } });
+    // Without settings, the AU-14 shape exactly (no data key).
+    assert.deepEqual(controlService('light.main', 'on'), { domain: 'light', service: 'turn_on', entityId: 'light.main' });
+    for (const [id, desired, settings] of [
+      ['light.main', 'off', { brightnessPct: 40 }], ['scene.cooking', 'on', { brightnessPct: 40 }], ['fan.ceiling', 'on', { brightnessPct: 40 }],
+      ['light.main', 'on', { percentage: 40 }], ['light.main', 'on', { brightnessPct: 0 }], ['light.main', 'on', { brightnessPct: 101 }],
+      ['light.main', 'on', { brightnessPct: 40.5 }], ['light.main', 'on', { colorTempKelvin: 999 }], ['light.main', 'on', { rgb_color: [1, 2, 3] }],
+      ['light.main', 'on', {}], ['light.main', 'on', null], ['light.main', 'on', [40]], ['lock.front', 'on', { brightnessPct: 40 }],
+      ['fan.ceiling', 'on', { percentage: 0 }],
+    ] as const) {
+      assert.equal(controlService(id, desired, settings), null, `${id} ${desired} ${JSON.stringify(settings)}`);
+    }
+  });
+
+  it('what a device supports decides the controls: no slider without a dimmable bulb, on/off for a fan without speeds', () => {
+    assert.deepEqual(lightFeatures(ENTITIES[0]), { dimmable: true, colorTemp: { min: 2700, max: 6500 } });
+    assert.deepEqual(lightFeatures(ENTITIES[1]), { dimmable: false, colorTemp: null });
+    assert.deepEqual(lightFeatures(entity('light.silent', 'on')), { dimmable: false, colorTemp: null }, 'a light that says nothing is on and off only');
+    assert.deepEqual(lightFeatures(entity('light.odd', 'on', { supported_color_modes: ['color_temp'], min_color_temp_kelvin: 6500, max_color_temp_kelvin: 2700 })).colorTemp, null);
+    assert.deepEqual(fanFeatures(ENTITIES[2]), { speeds: true, step: 25 });
+    assert.deepEqual(fanFeatures(ENTITIES[3]).speeds, false);
+    assert.equal(settingsFit(ENTITIES[1], { brightnessPct: 50 }), false);
+    assert.equal(settingsFit(ENTITIES[0], { colorTempKelvin: 2000 }), false, 'outside the bulb\'s range');
+    assert.equal(settingsFit(ENTITIES[0], { colorTempKelvin: 4000, brightnessPct: 30 }), true);
+    assert.equal(settingsFit(ENTITIES[3], { percentage: 50 }), false);
+    assert.equal(settingsFit(ENTITIES[2], { percentage: 50 }), true);
+  });
+});
+
+describe('AU3-6: what a room\'s tablet lists', () => {
+  it('the room\'s lights, fans and safe scenes first, then favourites; restricted classes never', () => {
+    const list = roomControlCatalogue(ENTITIES, CONFIG, 'kitchen');
+    assert.deepEqual(list.map((c) => [c.entityId, c.group]), [
+      ['light.main', 'room'], ['light.under', 'room'], ['fan.ceiling', 'room'], ['fan.vent', 'room'], ['scene.cooking', 'room'],
+      ['light.hall', 'favorite'],
+    ]);
+    for (const id of ['lock.front', 'cover.garage', 'camera.porch', 'alarm_control_panel.home', 'switch.heater', 'scene.leaving', 'scene.vague', 'light.broken']) {
+      assert.equal(catalogueEntry(list, id), null, id);
+    }
+    const main = catalogueEntry(list, 'light.main')!;
+    assert.equal(main.brightnessPct, 50);
+    assert.equal(main.colorTempKelvin, 3000);
+    assert.equal(catalogueEntry(list, 'light.under')!.light?.dimmable, false);
+    assert.equal(catalogueEntry(list, 'fan.ceiling')!.percentage, 50);
+    assert.equal(catalogueEntry(list, 'fan.vent')!.fan?.speeds, false);
+  });
+
+  it('a tablet whose room matches no chore room lists favourites only', () => {
+    assert.deepEqual(roomControlCatalogue(ENTITIES, CONFIG, null).map((c) => c.entityId), ['light.hall', 'light.main']);
+    assert.deepEqual(roomControlCatalogue(ENTITIES, CONFIG, 'bedroom').map((c) => c.entityId), ['light.hall', 'light.main']);
+  });
+
+  it('a command must name a listed device, through the matching capability, with settings it supports', () => {
+    const list = roomControlCatalogue(ENTITIES, CONFIG, 'kitchen');
+    const byId = (id: string) => ENTITIES.find((e) => e.entity_id === id);
+    assert.equal(commandAllowed(list, byId('light.main'), { capability: 'controls.switch', entityId: 'light.main', settings: { brightnessPct: 20 } }), true);
+    assert.equal(commandAllowed(list, byId('scene.cooking'), { capability: 'controls.scene', entityId: 'scene.cooking' }), true);
+    assert.equal(commandAllowed(list, byId('scene.cooking'), { capability: 'controls.switch', entityId: 'scene.cooking' }), false);
+    assert.equal(commandAllowed(list, byId('light.main'), { capability: 'controls.scene', entityId: 'light.main' }), false);
+    assert.equal(commandAllowed(list, byId('light.under'), { capability: 'controls.switch', entityId: 'light.under', settings: { brightnessPct: 20 } }), false);
+    assert.equal(commandAllowed(list, byId('fan.vent'), { capability: 'controls.switch', entityId: 'fan.vent', settings: { percentage: 50 } }), false);
+    assert.equal(commandAllowed(list, byId('scene.leaving'), { capability: 'controls.scene', entityId: 'scene.leaving' }), false);
+    assert.equal(commandAllowed(list, byId('lock.front'), { capability: 'controls.switch', entityId: 'lock.front' }), false);
+    // Listed in another room's tablet, not this one.
+    assert.equal(commandAllowed(roomControlCatalogue(ENTITIES, CONFIG, null), byId('fan.ceiling'), { capability: 'controls.switch', entityId: 'fan.ceiling' }), false);
+  });
+
+  it('fans and scenes can be placed in a room (for its tablet) but are never drawn on the house', () => {
+    assert.equal(mayPlaceInRoom('fan.ceiling'), true);
+    assert.equal(mayPlaceInRoom('scene.cooking'), true);
+    assert.equal(mayPlaceOnHouse('fan.ceiling'), false);
+    for (const id of ['lock.front', 'camera.porch', 'switch.heater', 'alarm_control_panel.home']) assert.equal(mayPlaceInRoom(id), false, id);
+    const config = readAutomationConfig({ favorites: [], rooms: { 'fan.ceiling': 'kitchen', 'scene.cooking': 'kitchen', 'lock.front': 'kitchen' }, showSensitiveToMembers: false, alerts: [] });
+    assert.deepEqual(config.rooms, { 'fan.ceiling': 'kitchen', 'scene.cooking': 'kitchen' });
+    const refused = validateAutomationConfig({ favorites: [], rooms: { 'switch.heater': 'kitchen' }, showSensitiveToMembers: false, alerts: [] });
+    assert.equal(refused.ok, false);
+    assert.deepEqual(houseDevices(ENTITIES, { 'fan.ceiling': 'kitchen', 'scene.cooking': 'kitchen' }), {});
+  });
+
+  it('Room controls sits on the rail next to Home only when the section is on', () => {
+    assert.equal(tabletNavItems(defaultSections()).rail.some((item) => item.key === 'controls'), false);
+    const rail = tabletNavItems({ ...defaultSections(), controls: true }).rail;
+    assert.deepEqual(rail.slice(0, 2).map((item) => [item.key, item.label, item.path]), [['home', 'Home', '/'], ['controls', 'Room controls', '/automation']]);
+  });
+});
+
+describe('AU3-6: pending, sent and confirmed on the tablet', () => {
+  const list = roomControlCatalogue(ENTITIES, CONFIG, 'kitchen');
+  const under = catalogueEntry(list, 'light.under')!;
+  const command = (patch: Partial<PendingCommand> = {}): PendingCommand => ({ entityId: 'light.under', desired: 'on', phase: 'sent', sentAt: 1_000, startedAt: 900, ...patch });
+
+  it('only a read taken after the command answered can confirm or refute it', () => {
+    const onNow = { ...under, on: true };
+    assert.equal(settleCommand(command(), onNow, 999), 'unknown', 'a read from before the command (another server\'s cache)');
+    assert.equal(settleCommand(command({ phase: 'pending', sentAt: null }), onNow, 5_000), 'unknown');
+    assert.equal(settleCommand(command(), onNow, 1_000), 'confirmed');
+    assert.equal(settleCommand(command(), under, 1_500), 'refuted');
+    assert.equal(settleCommand(command(), undefined, 1_500), 'refuted');
+  });
+
+  it('the asked-for state shows at once; a light turned on without a level shows full until the read says otherwise', () => {
+    assert.deepEqual(shownState(under, command({ phase: 'pending' })), { on: true, brightnessPct: null, colorTempKelvin: null, percentage: null });
+    const main = catalogueEntry(list, 'light.main')!;
+    assert.equal(shownState(main, command({ entityId: 'light.main', desired: 'on', settings: { brightnessPct: 20 } })).brightnessPct, 20);
+    assert.equal(shownState(main, command({ entityId: 'light.main', desired: 'off' })).brightnessPct, null);
+    assert.equal(shownState(catalogueEntry(list, 'fan.ceiling')!, command({ entityId: 'fan.ceiling', desired: 'off' })).percentage, 0);
+    assert.deepEqual(shownState(main, undefined), { on: true, brightnessPct: 50, colorTempKelvin: 3000, percentage: null });
+  });
+
+  it('fan speeds snap to the fan\'s step', () => {
+    assert.equal(snapPercentage(60, 25), 50);
+    assert.equal(snapPercentage(63, 25), 75);
+    assert.equal(snapPercentage(2, 25), 25);
+    assert.equal(snapPercentage(140, 33.33), 100);
+  });
+
+  it('slider values are coalesced: one send at a time, only the latest waits', async () => {
+    const sent: number[] = [];
+    let release: () => void = () => undefined;
+    const sender = createLatestSender<number>(async (value) => {
+      sent.push(value);
+      if (sent.length === 1) await new Promise<void>((resolve) => { release = resolve; });
+    });
+    const first = sender(10);
+    for (const value of [20, 30, 40]) void sender(value);
+    await Promise.resolve();
+    assert.deepEqual(sent, [10]);
+    release();
+    await first;
+    assert.deepEqual(sent, [10, 40], 'the values dragged past while one was out are never sent');
+    await sender(55);
+    assert.deepEqual(sent, [10, 40, 55]);
+  });
+
+  it('a failed send never stops the next value', async () => {
+    const sent: number[] = [];
+    const sender = createLatestSender<number>(async (value) => {
+      sent.push(value);
+      if (value === 1) throw new Error('refused');
+    });
+    await sender(1);
+    await sender(2);
+    assert.deepEqual(sent, [1, 2]);
+  });
+});

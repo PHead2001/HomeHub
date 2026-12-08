@@ -33,9 +33,10 @@ const refused = (patch: unknown, field: string, current = base(), scope: 'admin'
 };
 
 describe('device settings: defaults and stored records', () => {
-  it('defaults: every section on, Home, 115% text, idle 2 and 10 minutes, front camera, weather off', () => {
+  it('defaults: every section on but Room controls, Home, 115% text, idle 2 and 10 minutes, front camera, weather off', () => {
     const settings = base();
-    assert.deepEqual(settings.sections, { chores: true, shopping: true, pets: true, calendar: true, maintenance: true });
+    // AU3-6: Room controls switches things in the house, so an owner or admin turns it on.
+    assert.deepEqual(settings.sections, { chores: true, shopping: true, pets: true, calendar: true, maintenance: true, controls: false });
     assert.deepEqual(settings.startPage, { kind: 'home' });
     assert.deepEqual(settings.comfort, { theme: 'system', textScale: 115, motion: 'system', sound: true });
     assert.deepEqual(settings.display, { weather: false, weatherPlace: null, temperatureUnit: 'C', seasonal: true });
@@ -48,14 +49,18 @@ describe('device settings: defaults and stored records', () => {
     assert.equal(read.name, 'Hall');
     assert.equal(read.sections.pets, false);
     assert.equal(read.sections.chores, true);
+    // AU3-6: a record stored before Room controls existed reads it as off.
+    assert.equal(read.sections.controls, false);
     assert.equal(read.comfort.textScale, 115);
     assert.deepEqual(read.startPage, { kind: 'home' });
     assert.equal(read.idle.homeAfterSec, 120);
     assert.equal(readDeviceSettings(undefined).name, 'Wall tablet');
   });
 
-  it('sections on a new code: booleans of known sections only, missing ones on', () => {
-    assert.deepEqual(readSectionsInput(undefined), { chores: true, shopping: true, pets: true, calendar: true, maintenance: true });
+  it('sections on a new code: booleans of known sections only, missing ones on (Room controls off)', () => {
+    assert.deepEqual(readSectionsInput(undefined), { chores: true, shopping: true, pets: true, calendar: true, maintenance: true, controls: false });
+    assert.equal(readSectionsInput({ pets: false })?.controls, false);
+    assert.equal(readSectionsInput({ controls: true })?.controls, true);
     assert.equal(readSectionsInput({ pets: false })?.pets, false);
     assert.equal(readSectionsInput({ pets: 'no' }), null);
     assert.equal(readSectionsInput({ automation: true }), null);

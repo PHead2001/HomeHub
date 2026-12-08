@@ -13,8 +13,13 @@ export const deviceUid = (deviceId: string) => `${DEVICE_UID_PREFIX}${deviceId}`
 
 export type DeviceStatus = 'active' | 'unpaired' | 'removed';
 
-/** The sections a tablet can show. Home and household notices are always on. */
-export const DEVICE_SECTIONS = ['chores', 'shopping', 'pets', 'calendar', 'maintenance'] as const;
+/**
+ * The sections a tablet can show. Home and household notices are always on. `controls` is Room
+ * controls (AU3-6, OD-9e): the household's safe Home Assistant controls (lights, fans, scenes made
+ * only of lights and fans) for the tablet's room and favourites; off unless an owner or admin
+ * turns it on.
+ */
+export const DEVICE_SECTIONS = ['chores', 'shopping', 'pets', 'calendar', 'maintenance', 'controls'] as const;
 export type DeviceSectionKey = typeof DEVICE_SECTIONS[number];
 export type DeviceSections = Record<DeviceSectionKey, boolean>;
 

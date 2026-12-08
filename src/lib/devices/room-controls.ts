@@ -1,0 +1,205 @@
+// Room controls on a registered wall tablet (audit 3 AU3-6; owner decision OD-9e;
+// docs/modules/devices/README.md, "Room controls"). Pure: the server builds the tablet's list with
+// `roomControlCatalogue` and checks every command against the same list (`catalogueEntry`), so the
+// tablet can switch only what it is shown; the tablet uses the display helpers.
+//
+// What is listed: lights, fans and scenes made only of lights and fans (`controlFor`, the
+// Automation page's safe list), placed in the tablet's room or pinned as household favourites,
+// nothing else. Locks, alarms, garage doors, covers, cameras, switches and scripts are never
+// listed, whatever the room or favourites say.
+
+import { controlFor, fanFeatures, lightFeatures, settingsFit, type ControlSettings, type LightFeatures } from '@/lib/automation/controls';
+import { entityDomain, entityName, isSensitiveEntity, type HomeAssistantEntitySummary } from '@/lib/automation/entities';
+
+export type RoomControlKind = 'light' | 'fan' | 'scene';
+
+export type RoomControl = {
+  entityId: string;
+  name: string;
+  kind: RoomControlKind;
+  /** `room`: placed in the tablet's room; `favorite`: a household favourite placed elsewhere or nowhere. */
+  group: 'room' | 'favorite';
+  /** Lights and fans: on or off as Home Assistant last said; scenes: null. */
+  on: boolean | null;
+  /** Lights: brightness now (1-100 %) while on, null when off or not dimmable. */
+  brightnessPct: number | null;
+  /** Lights: colour temperature now (kelvin), when the bulb has one. */
+  colorTempKelvin: number | null;
+  /** Lights: what the bulb supports (no slider without a dimmable bulb). */
+  light: LightFeatures | null;
+  /** Fans: speeds (with the step between them) or on and off only. */
+  fan: { speeds: boolean; step: number } | null;
+  /** Fans with speeds: the speed now (0-100 %). */
+  percentage: number | null;
+};
+
+const KIND_ORDER: Record<RoomControlKind, number> = { light: 0, fan: 1, scene: 2 };
+
+const roundIn = (value: unknown, min: number, max: number): number | null =>
+  typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : null;
+
+/** One entity as a room control, or null when it is not on the safe list (or not available). */
+export function roomControlOf(entity: HomeAssistantEntitySummary, group: RoomControl['group']): RoomControl | null {
+  if (isSensitiveEntity(entity.entity_id)) return null;
+  const control = controlFor(entity);
+  if (!control) return null;
+  const kind = entityDomain(entity.entity_id) as RoomControlKind;
+  if (control.kind === 'scene') {
+    return { entityId: entity.entity_id, name: entityName(entity), kind, group, on: null, brightnessPct: null, colorTempKelvin: null, light: null, fan: null, percentage: null };
+  }
+  const light = kind === 'light' ? lightFeatures(entity) : null;
+  const fan = kind === 'fan' ? fanFeatures(entity) : null;
+  const brightness = roundIn(entity.attributes.brightness, 0, 255);
+  return {
+    entityId: entity.entity_id,
+    name: entityName(entity),
+    kind,
+    group,
+    on: control.on,
+    brightnessPct: light?.dimmable && control.on && brightness !== null ? Math.max(1, Math.round((brightness / 255) * 100)) : null,
+    colorTempKelvin: light?.colorTemp ? roundIn(entity.attributes.color_temp_kelvin, light.colorTemp.min, light.colorTemp.max) : null,
+    light,
+    fan,
+    percentage: fan?.speeds ? roundIn(entity.attributes.percentage, 0, 100) : null,
+  };
+}
+
+/**
+ * The tablet's controls: the devices placed in its room first (lights, then fans, then scenes,
+ * each by name), then the household's favourites placed elsewhere, in the order they were pinned.
+ * `roomId` null (the tablet's room matches no chore room): favourites only.
+ */
+export function roomControlCatalogue(
+  entities: readonly HomeAssistantEntitySummary[],
+  config: { favorites: readonly string[]; rooms: Readonly<Record<string, string>> },
+  roomId: string | null,
+): RoomControl[] {
+  const byId = new Map(entities.map((entity) => [entity.entity_id, entity]));
+  const room: RoomControl[] = [];
+  if (roomId) {
+    for (const [entityId, placed] of Object.entries(config.rooms)) {
+      if (placed !== roomId) continue;
+      const entity = byId.get(entityId);
+      const control = entity ? roomControlOf(entity, 'room') : null;
+      if (control) room.push(control);
+    }
+  }
+  room.sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.name.localeCompare(b.name));
+  const listed = new Set(room.map((control) => control.entityId));
+  const favorites: RoomControl[] = [];
+  for (const entityId of config.favorites) {
+    if (listed.has(entityId)) continue;
+    const entity = byId.get(entityId);
+    const control = entity ? roomControlOf(entity, 'favorite') : null;
+    if (control) {
+      favorites.push(control);
+      listed.add(entityId);
+    }
+  }
+  return [...room, ...favorites];
+}
+
+/** The catalogue entry a command names, or null: a tablet can switch only what it is shown. */
+export const catalogueEntry = (catalogue: readonly RoomControl[], entityId: unknown): RoomControl | null =>
+  (typeof entityId === 'string' ? catalogue.find((control) => control.entityId === entityId) ?? null : null);
+
+/**
+ * The server's check of a tablet command against what the tablet is shown: the entity is in its
+ * catalogue, the capability matches (scenes through `controls.scene`, lights and fans through
+ * `controls.switch`) and the settings fit the device (`settingsFit`: no brightness for a bulb
+ * that cannot dim, no speed for a fan without speeds).
+ */
+export function commandAllowed(
+  catalogue: readonly RoomControl[],
+  entity: HomeAssistantEntitySummary | undefined,
+  command: { capability: 'controls.switch' | 'controls.scene'; entityId: unknown; settings?: ControlSettings },
+): boolean {
+  const entry = catalogueEntry(catalogue, command.entityId);
+  if (!entry || !entity || entity.entity_id !== entry.entityId) return false;
+  if ((entry.kind === 'scene') !== (command.capability === 'controls.scene')) return false;
+  return settingsFit(entity, command.settings);
+}
+
+// --- Tablet display -----------------------------------------------------------
+
+/**
+ * What a control shows while a command is out (AU3-6 responsiveness): `pending` from the tap
+ * until the server answers, `sent` once it has answered until a read taken after the command
+ * agrees, then `confirmed` (the read's state is shown again). A read taken before the command
+ * (another server instance's cache) neither confirms nor refutes it.
+ */
+export type PendingCommand = {
+  entityId: string;
+  /** What the person asked for. */
+  desired: 'on' | 'off';
+  settings?: ControlSettings;
+  phase: 'pending' | 'sent';
+  /** Server time the command was answered (ms), once it has been. */
+  sentAt: number | null;
+  /** Device time of the tap, for the no-answer timeout. */
+  startedAt: number;
+};
+
+/**
+ * Does a fresh read settle a pending command? `confirmed`: the read was taken after the server
+ * answered and shows what was asked; `refuted`: taken after it and shows otherwise; `unknown`:
+ * the read is older than the command (or it has not been answered yet).
+ */
+export function settleCommand(pending: PendingCommand, control: RoomControl | undefined, fetchedAt: number): 'confirmed' | 'refuted' | 'unknown' {
+  if (pending.phase !== 'sent' || pending.sentAt === null || fetchedAt < pending.sentAt) return 'unknown';
+  if (!control) return 'refuted';
+  if (control.kind === 'scene') return 'confirmed';
+  if ((control.on === true) !== (pending.desired === 'on')) return 'refuted';
+  return 'confirmed';
+}
+
+/** The state a control shows: the asked-for state while a command is pending or sent, else the read. */
+export function shownState(control: RoomControl, pending: PendingCommand | undefined): { on: boolean | null; brightnessPct: number | null; colorTempKelvin: number | null; percentage: number | null } {
+  const base = { on: control.on, brightnessPct: control.brightnessPct, colorTempKelvin: control.colorTempKelvin, percentage: control.percentage };
+  if (!pending || control.kind === 'scene') return base;
+  const on = pending.desired === 'on';
+  return {
+    on,
+    brightnessPct: on ? pending.settings?.brightnessPct ?? base.brightnessPct ?? (control.light?.dimmable ? 100 : null) : null,
+    colorTempKelvin: pending.settings?.colorTempKelvin ?? base.colorTempKelvin,
+    percentage: control.fan?.speeds ? (on ? pending.settings?.percentage ?? base.percentage : 0) : null,
+  };
+}
+
+/** A fan speed snapped to the fan's step (1-100). */
+export const snapPercentage = (value: number, step: number): number => {
+  const size = step >= 1 && step <= 100 ? step : 1;
+  return Math.min(100, Math.max(size, Math.round(value / size) * size));
+};
+
+/**
+ * Coalesces a slider's changes (AU3-6): one send at a time per control, and while one is out only
+ * the latest value waits; earlier ones are dropped, never sent. Resolves when the value pushed (or
+ * a later one that replaced it) has been sent.
+ */
+export function createLatestSender<T>(send: (value: T) => Promise<void>): (value: T) => Promise<void> {
+  let inflight: Promise<void> | null = null;
+  let waiting: { value: T } | null = null;
+  const drain = async (): Promise<void> => {
+    while (waiting) {
+      const { value } = waiting;
+      waiting = null;
+      try {
+        await send(value);
+      } catch {
+        // A failed send is reported by the sender; the next value still goes.
+      }
+    }
+    inflight = null;
+  };
+  return (value: T) => {
+    waiting = { value };
+    if (!inflight) inflight = drain();
+    return inflight;
+  };
+}
+
+/** How long a command may go unanswered before the tablet reads the state again to see what happened. */
+export const COMMAND_TIMEOUT_MS = 8_000;
+/** The list is read again this often while Room controls (or Home, for the house marks) is on screen. */
+export const ROOM_CONTROLS_REFRESH_MS = 30_000;

@@ -7,12 +7,13 @@
 // read-only except Chores and Calendar, whose chore rows have Done and Take (device actions,
 // F4a), Pets, whose photo cards have Log feeding (and hold), Care and History (F4b-1, PE3-4), Maintenance (M8b:
 // tablet-maintenance.tsx, the personal page's Needs doing with Done, Snooze and Log service)
-// and Shopping (tablet-shopping.tsx, kitchen mode: tick and quick add, SH-11), built from the
+// and Shopping (tablet-shopping.tsx, kitchen mode: tick and quick add, SH-11), and Room controls
+// (tablet-controls.tsx, AU3-6: lights, fans and safe scenes through the tablet's own device actions), built from the
 // same live household data, so they show only what the tablet's rules let it read.
 
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, Bell, CalendarDays, Check, CheckSquare, Clock, Flame, HeartPulse, History, PawPrint, Star, UtensilsCrossed } from 'lucide-react';
+import { AlertTriangle, Bell, CalendarDays, Check, CheckSquare, Clock, Flame, HeartPulse, History, Lightbulb, PawPrint, Star, UtensilsCrossed } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -47,6 +48,7 @@ import { GENERAL_ROOM_ID, UNKNOWN_ROOM_ID, type ChoreFacts } from '@/lib/dashboa
 import type { SectionState } from '@/lib/dashboard/dashboard-store';
 import { householdToday } from '@/lib/household-day';
 import { TabletMaintenanceView } from './tablet-maintenance';
+import { TabletHouseDevices, TabletRoomControlsView } from './tablet-controls';
 import { TabletShoppingView } from './tablet-shopping';
 import { TabletMedicationChips, TabletPetSheet, usePetDocument, useTabletPetMedication, type Tab as TabletPetTab } from './tablet-pet-sheet';
 import { PetPhoto } from '@/components/pets/pet-photo';
@@ -563,7 +565,8 @@ function NoticesView() {
 
 export function TabletView() {
   const { view } = useTablet();
-  if (view.kind === 'home') return <div data-testid="tablet-view-home"><Dashboard /></div>;
+  // AU3-6: with Room controls on, Home's house shows the devices placed in its rooms.
+  if (view.kind === 'home') return <div data-testid="tablet-view-home"><TabletHouseDevices><Dashboard /></TabletHouseDevices></div>;
   if (view.kind === 'notices') return <NoticesView />;
   switch (view.section) {
     case 'chores':
@@ -576,6 +579,8 @@ export function TabletView() {
       return <TabletMaintenanceView />;
     case 'calendar':
       return <CalendarView />;
+    case 'controls':
+      return <TabletRoomControlsView section={({ title, empty, children }) => <Section title={title} icon={Lightbulb} testId="tablet-view-controls" empty={empty}>{children}</Section>} />;
     default:
       return null;
   }

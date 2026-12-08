@@ -9,7 +9,7 @@ import { PET_PERMISSIONS } from '@/lib/permissions';
 import { PET_ACTION_PERMISSIONS } from '@/lib/pets/pet-actions';
 import { MEDICATION_ACTION_PERMISSIONS } from '@/lib/pets/medication-permissions';
 
-export type DeviceSection = 'home' | 'chores' | 'shopping' | 'pets' | 'calendar' | 'maintenance' | 'automation';
+export type DeviceSection = 'home' | 'chores' | 'shopping' | 'pets' | 'calendar' | 'maintenance' | 'automation' | 'controls';
 
 /**
  * `device`: the tablet itself, no person (heartbeat, comfort settings).
@@ -95,6 +95,16 @@ export type DeviceCapabilityPolicy = {
    * it only narrows who may act. The gate re-reads it inside the transaction.
    */
   roles?: readonly HouseholdRole[];
+  /**
+   * AU3-6 (OD-9e): an immediate command to a device in the house through the Home Assistant
+   * control path (`controlEntityAs`): a light or fan on or off (with brightness, colour temperature
+   * or speed) or a scene made only of lights and fans. Plain face level with no Undo: it changes no
+   * household record (nothing to take back; the person switches it again), so it needs no Undo
+   * proof. It takes an opId (a retry with the same opId is answered from the op ledger and never
+   * sent twice) and is never queueable: an offline tablet sends nothing, and a command is never
+   * replayed later. Only `controls.switch` and `controls.scene`.
+   */
+  command?: true;
 };
 
 // R5: the same permission names as the personal paths (rules and UI), from one place.
@@ -308,6 +318,18 @@ export const DEVICE_ACTION_POLICY = {
   'household.dangerZone': notOnTablets('home'),
   'automation.connection': notOnTablets('automation'),
   'automation.control': notOnTablets('automation'),
+
+  // --- Room controls (AU3-6; owner decision OD-9e) ------------------------------
+  // The Room controls section: the tablet's room's and the household's favourite lights, fans and
+  // scenes made only of lights and fans, through the same control operation, safe list, budgets
+  // and scene check as the Automation page (never locks, alarms, garage doors, covers or cameras).
+  // Reading what to show is the tablet's own (no person); switching is the selected person's, at
+  // face level (a face is attribution, not identity: their own automation.control decides),
+  // never queued and with no Undo (`command`). Connecting, settings and alerts stay on phones
+  // (automation.connection above).
+  'controls.read': { section: 'controls', levelClass: 'device', permissions: null },
+  'controls.switch': { section: 'controls', levelClass: 'face', permissions: ['automation.control'], command: true },
+  'controls.scene': { section: 'controls', levelClass: 'face', permissions: ['automation.control'], command: true },
 
   // --- Personal things stay on phones (WT-10) -------------------------------
   'profile.edit': never(),

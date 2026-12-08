@@ -27,9 +27,14 @@ export const DEVICE_SECTION_LABELS: Record<DeviceSectionKey, string> = {
   pets: 'Pets',
   calendar: 'Calendar',
   maintenance: 'Maintenance',
+  controls: 'Room controls',
 };
 
-export const defaultSections = (): DeviceSections => ({ chores: true, shopping: true, pets: true, calendar: true, maintenance: true });
+/**
+ * Every section is on by default except Room controls (AU3-6): it switches things in the house,
+ * so an owner or admin turns it on for a tablet. A stored record without the key reads as off.
+ */
+export const defaultSections = (): DeviceSections => ({ chores: true, shopping: true, pets: true, calendar: true, maintenance: true, controls: false });
 export const defaultComfort = (): DeviceComfort => ({ theme: 'system', textScale: 115, motion: 'system', sound: true });
 export const defaultDisplay = (): DeviceDisplay => ({ weather: false, weatherPlace: null, temperatureUnit: 'C', seasonal: true });
 export const defaultIdle = (): DeviceIdle => ({ homeAfterSec: 120, ambientAfterSec: 600, faceRememberSec: DEFAULT_FACE_REMEMBER_SEC });

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { ambientAlerts } from '../../src/lib/devices/ambient-alerts';
 
-const all = { chores: true, shopping: true, pets: true, calendar: true, maintenance: true };
+const all = { chores: true, shopping: true, pets: true, calendar: true, maintenance: true, controls: true };
 const facts = {
   chores: { overdueTotal: 2 },
   pets: { pets: [], hungry: 1, unknown: 0 },

@@ -103,7 +103,7 @@ describe('household-wide notification listeners (5.6, JC-23)', () => {
   it('one per enabled source, system and general always', () => {
     assert.deepEqual(deviceNotificationCategories(defaultSections()), ['chores', 'pets', 'shopping', 'maintenance', 'system', 'general']);
     assert.deepEqual(deviceNotificationCategories({ ...defaultSections(), chores: false, shopping: false }), ['pets', 'maintenance', 'system', 'general']);
-    assert.deepEqual(deviceNotificationCategories({ chores: false, shopping: false, pets: false, calendar: false, maintenance: false }), ['system', 'general']);
+    assert.deepEqual(deviceNotificationCategories({ chores: false, shopping: false, pets: false, calendar: false, maintenance: false, controls: false }), ['system', 'general']);
     assert.equal(DEVICE_NOTICES_LIMIT, 50);
   });
 });
