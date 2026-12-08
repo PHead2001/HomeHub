@@ -185,7 +185,8 @@ test('CH3-1 and CH3-8: the sheet shows notes, steps tick with Undo, the last ste
   expect(stored.deviceAttribution?.level).toBe('face');
   // The sheet closes and the moment names the kid.
   await expect(sheet).toBeHidden({ timeout: 15_000 });
-  await expect(page.getByTestId('tablet-chore-reward')).toContainText(KID.name.split(' ')[0]);
+  // What it earned the kid (stickers for a child account, else points), never the plain fallback.
+  await expect(page.getByTestId('tablet-chore-reward')).toContainText(new RegExp(`(A sticker|\\+\\d+) for ${KID.name.split(' ')[0]}`));
   await expect(page.getByTestId('tablet-chore-a3-steps')).toHaveCount(0);
 });
 
@@ -233,5 +234,5 @@ test('at 1263x722 nothing scrolls sideways and the sheet\'s Done is reachable', 
   await done.click();
   await pickIfAsked(page, OWNER_UID);
   await expect.poll(async () => (await chore('a3-tall').get()).get('completedByUid'), { timeout: 15_000 }).toBe(OWNER_UID);
-  await expect(page.getByTestId('tablet-chore-reward')).toContainText(/\+\d+ for Alex|Done, Alex/);
+  await expect(page.getByTestId('tablet-chore-reward')).toContainText(/\+\d+ for Alex/);
 });
