@@ -8,6 +8,9 @@ import {
   defaultPantryLayout,
   isRunningLow,
   matchesSearch,
+  pantryEditChanged,
+  pantryEditChanges,
+  pantryEditDraft,
   pantryShelves,
   pantrySummary,
   pantryTargetOf,
@@ -95,6 +98,28 @@ describe('the tablet pantry view (SH3-1)', () => {
     const blocked = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } };
     assert.equal(readPantryLayout(blocked), null);
     assert.doesNotThrow(() => rememberPantryLayout(blocked, 'cards'));
+  });
+});
+
+describe('Correct on the tablet sends only what was changed, on the batch it opened (Codex #349)', () => {
+  it('compares with the values the form opened with, never the live batch', () => {
+    const base = pantryEditDraft('Milk', { packages: 2, expiryDate: '2026-12-10' });
+    assert.deepEqual(base, { name: 'Milk', packages: '2', expiry: '2026-12-10' });
+    // Another member used one meanwhile (the batch now holds 1); only the expiry was edited.
+    assert.deepEqual(pantryEditChanges(base, { ...base, expiry: '2026-12-20' }), { expiryDate: '2026-12-20' });
+    assert.deepEqual(pantryEditChanges(base, { ...base, expiry: '' }), { expiryDate: null });
+    assert.deepEqual(pantryEditChanges(base, { ...base, name: ' Oat milk ', packages: '5' }), { name: 'Oat milk', packages: 5 });
+    assert.deepEqual(pantryEditChanges(base, { ...base, name: 'Milk ' }), {});
+    assert.equal(pantryEditChanged(base, base), false);
+    assert.equal(pantryEditChanged(base, { ...base, packages: '3' }), true);
+  });
+
+  it('the form keeps the batch id it opened with and shows "used up or removed" instead of another batch', () => {
+    const view = readFileSync('src/components/devices/tablet-pantry.tsx', 'utf8');
+    assert.match(view, /setEditOf\(\{ key: targetKey, batchId: found\.batch\.id, base \}\)/);
+    assert.match(view, /const editTarget = editBase \? pantryTargetOf\(products, editBase\.batchId\) : null;/);
+    assert.match(view, /const changes = pantryEditChanges\(editBase\.base, draft\);/);
+    assert.match(view, /data-testid="tablet-pantry-edit-gone"/);
   });
 });
 

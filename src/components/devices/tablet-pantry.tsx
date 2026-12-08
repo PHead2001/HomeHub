@@ -30,11 +30,15 @@ import {
   isRunningLow,
   pantryShelves,
   pantrySummary,
+  pantryEditChanged,
+  pantryEditChanges,
+  pantryEditDraft,
   pantryTargetOf,
   productExpiry,
   readPantryLayout,
   rememberPantryLayout,
   tabletPantryProducts,
+  type PantryEditDraft,
   type PantryFilter,
   type PantryLayout,
 } from '@/lib/devices/tablet-pantry';
@@ -231,22 +235,36 @@ export function PantryActionSheet({ target, docs, list, today, timeZone, onClose
   const [modeOf, setModeOf] = useState<{ key: string; mode: 'actions' | 'edit' | 'move' | 'delete' }>({ key: '', mode: 'actions' });
   const mode = modeOf.key === targetKey ? modeOf.mode : 'actions';
   const setMode = (next: 'actions' | 'edit' | 'move' | 'delete') => setModeOf({ key: targetKey, mode: next });
-  const [draft, setDraft] = useState<{ name: string; packages: string; expiry: string }>({ name: '', packages: '', expiry: '' });
+  const [draft, setDraft] = useState<PantryEditDraft>({ name: '', packages: '', expiry: '' });
+  // Correct works on the batch it was opened for, against the values the form started from: a
+  // live update meanwhile (another member's Used one, a batch emptied or removed) never moves the
+  // correction to another batch or sends back a value nobody typed.
+  const [editOf, setEditOf] = useState<{ key: string; batchId: string; base: PantryEditDraft } | null>(null);
+  const editBase = mode === 'edit' && editOf?.key === targetKey ? editOf : null;
+  const editTarget = editBase ? pantryTargetOf(products, editBase.batchId) : null;
   const [saving, setSaving] = useState(false);
-  const editing = mode === 'edit' && found !== null;
-  useUnsavedInput(editing && (draft.name !== found!.product.name || draft.packages !== String(found!.batch.packages) || draft.expiry !== (found!.batch.expiryDate ?? '')));
+  useUnsavedInput(editBase !== null && pantryEditChanged(editBase.base, draft));
   if (!target) return null;
   const close = () => { setMode('actions'); onClose(); };
   const faceThen = (work: () => Promise<void>) => { close(); void work(); };
   const startEdit = () => {
     if (!found) return;
-    setDraft({ name: found.product.name, packages: String(found.batch.packages), expiry: found.batch.expiryDate ?? '' });
+    const base = pantryEditDraft(found.product.name, found.batch);
+    setDraft(base);
+    setEditOf({ key: targetKey, batchId: found.batch.id, base });
     setMode('edit');
   };
   const content = (): ReactNode => {
-    if (!found) return <p className="text-lg text-muted-foreground" data-testid="tablet-pantry-sheet-gone">That was used up or removed meanwhile.</p>;
-    const { product, batch } = found;
     if (mode === 'edit') {
+      if (!editBase || !editTarget) {
+        return (
+          <div className="space-y-3" data-testid="tablet-pantry-edit-gone">
+            <p className="text-lg text-muted-foreground">That batch was used up or removed meanwhile, so nothing was changed.</p>
+            <button type="button" className={cn(BIG, 'w-full border')} onClick={() => setMode('actions')}>Back</button>
+          </div>
+        );
+      }
+      const { product, batch } = editTarget;
       const packages = Number(draft.packages);
       const valid = draft.name.trim().length > 0 && Number.isInteger(packages) && packages >= 1 && packages <= 10_000;
       return (
@@ -256,10 +274,7 @@ export function PantryActionSheet({ target, docs, list, today, timeZone, onClose
           onSubmit={(event) => {
             event.preventDefault();
             if (!valid || saving) return;
-            const changes: { name?: string; packages?: number; expiryDate?: string | null } = {};
-            if (draft.name.trim() !== product.name) changes.name = draft.name.trim();
-            if (packages !== batch.packages) changes.packages = packages;
-            if ((draft.expiry || null) !== batch.expiryDate) changes.expiryDate = draft.expiry || null;
+            const changes = pantryEditChanges(editBase.base, draft);
             if (Object.keys(changes).length === 0) { close(); return; }
             setSaving(true);
             void actions.edit(product, batch, changes).then((ok) => { setSaving(false); if (ok) close(); });
@@ -284,6 +299,8 @@ export function PantryActionSheet({ target, docs, list, today, timeZone, onClose
         </form>
       );
     }
+    if (!found) return <p className="text-lg text-muted-foreground" data-testid="tablet-pantry-sheet-gone">That was used up or removed meanwhile.</p>;
+    const { product, batch } = found;
     if (mode === 'move') {
       return (
         <div className="space-y-3" data-testid="tablet-pantry-move">

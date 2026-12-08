@@ -93,6 +93,31 @@ export function pantryTargetOf(products: readonly PantryProduct[], batchId: stri
   return null;
 }
 
+/** The Correct form's text values (SH3-1). */
+export type PantryEditDraft = { name: string; packages: string; expiry: string };
+
+/** The form's starting values for one batch: the baseline every later comparison uses. */
+export const pantryEditDraft = (name: string, batch: Pick<PantryBatch, 'packages' | 'expiryDate'>): PantryEditDraft => ({
+  name,
+  packages: String(batch.packages),
+  expiry: batch.expiryDate ?? '',
+});
+
+/**
+ * Only what the person changed in the form, compared with the values it opened with (never the
+ * live batch): another member's change to a field left alone is kept, not overwritten with the
+ * form's old value.
+ */
+export function pantryEditChanges(base: PantryEditDraft, draft: PantryEditDraft): { name?: string; packages?: number; expiryDate?: string | null } {
+  const changes: { name?: string; packages?: number; expiryDate?: string | null } = {};
+  if (draft.name.trim() !== base.name.trim()) changes.name = draft.name.trim();
+  if (draft.packages.trim() !== base.packages.trim()) changes.packages = Number(draft.packages);
+  if (draft.expiry !== base.expiry) changes.expiryDate = draft.expiry || null;
+  return changes;
+}
+
+export const pantryEditChanged = (base: PantryEditDraft, draft: PantryEditDraft): boolean => Object.keys(pantryEditChanges(base, draft)).length > 0;
+
 export type PantryLayout = 'cards' | 'list';
 
 /** Large product cards for a small pantry, a compact list for a large one, until someone chooses on this tablet. */

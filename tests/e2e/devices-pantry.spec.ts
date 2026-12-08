@@ -70,10 +70,11 @@ const product = (page: Page, name: string) => page.getByTestId('tablet-pantry-pr
 const openPantry = async (page: Page) => {
   await page.getByTestId('tablet-rail-shopping').click();
   await expect(page.getByTestId('tablet-view-shopping')).toBeVisible();
+  // The rail opens the list view (also from the Pantry view); wait for it before the chip, which toggles.
+  await expect(page.getByTestId('tablet-shopping-add-input')).toBeVisible({ timeout: 20_000 });
   const chip = page.getByTestId('tablet-shopping-pantry');
-  await expect(chip).toBeVisible({ timeout: 20_000 });
-  // The chip toggles: tap it only when the list is shown.
-  if ((await chip.getAttribute('aria-current')) !== 'true') await chip.click();
+  await expect(chip).not.toHaveAttribute('aria-current', 'true');
+  await chip.click();
   await expect(page.getByTestId('tablet-pantry')).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole('heading', { name: 'Pantry', level: 1 })).toBeVisible();
 };
@@ -236,6 +237,45 @@ test('correct and delete ask for a PIN; delete removes every batch of the produc
   await expect(product(page, 'E2E Pantry Rice')).toHaveCount(0);
 });
 
+test('Correct keeps another member\'s change to a field left alone, and never moves to another batch (Codex #349)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  test.setTimeout(90_000);
+  const page = tabletPage();
+  const second = stock('e2e-pantry-milk-2');
+  await second.set({ name: 'E2E Pantry Milk', nameKey: 'e2e pantry milk', location: 'Fridge', unit: 'items', packages: 1, packageSize: null, quantity: 1, expiryDate: day(9), schemaVersion: 2, barcode: null, addedByUid: OWNER_UID });
+  try {
+    await forget(page);
+    await openPantry(page);
+    // The soonest batch (5, in two days) is the one Correct opens.
+    await product(page, 'E2E Pantry Milk').getByRole('button', { name: 'More for E2E Pantry Milk' }).click();
+    await page.getByTestId('tablet-pantry-sheet-edit').click();
+    await expect(page.getByTestId('tablet-pantry-edit-packages')).toHaveValue('5');
+    // Another member uses one on a phone while the form is open; only the expiry is edited here.
+    await stock('e2e-pantry-milk').update({ packages: 4, quantity: 4 });
+    await expect(product(page, 'E2E Pantry Milk')).toContainText('4');
+    await page.getByTestId('tablet-pantry-edit-expiry').fill(day(5));
+    await page.getByTestId('tablet-pantry-edit-save').click();
+    await pick(page, OWNER_UID);
+    await expect(page.getByTestId('pin-pad')).toBeVisible();
+    await enterPin(page, OWNER_PIN);
+    await expect.poll(async () => (await stock('e2e-pantry-milk').get()).get('expiryDate'), { timeout: 15_000 }).toBe(day(5));
+    expect(await packagesOf('e2e-pantry-milk')).toBe(4);
+    expect(await packagesOf('e2e-pantry-milk-2')).toBe(1);
+    // The batch being corrected is removed meanwhile: the form says so and never switches to the other batch.
+    await product(page, 'E2E Pantry Milk').getByRole('button', { name: 'More for E2E Pantry Milk' }).click();
+    await page.getByTestId('tablet-pantry-sheet-edit').click();
+    await expect(page.getByTestId('tablet-pantry-edit-packages')).toHaveValue('4');
+    await stock('e2e-pantry-milk').update({ packages: 0, quantity: 0 });
+    await expect(page.getByTestId('tablet-pantry-edit-gone')).toBeVisible();
+    await expect(page.getByTestId('tablet-pantry-edit')).toHaveCount(0);
+    expect((await second.get()).get('expiryDate')).toBe(day(9));
+    await page.keyboard.press('Escape');
+    await stock('e2e-pantry-milk').update({ packages: 4, quantity: 4 });
+  } finally {
+    await second.delete().catch(() => undefined);
+  }
+});
+
 test('at 1263x722 the summary, search and the first products are on screen', async ({}, testInfo) => {
   desktopOnly(testInfo);
   const page = tabletPage();
@@ -271,7 +311,7 @@ test('Switch hands the tablet to someone else without Done first (OD-9a)', async
   await openPantry(page);
   await product(page, 'E2E Pantry Milk').getByRole('button', { name: 'Used one E2E Pantry Milk' }).click();
   await pick(page, OWNER_UID);
-  await expect.poll(() => packagesOf('e2e-pantry-milk'), { timeout: 15_000 }).toBe(4);
+  await expect.poll(() => packagesOf('e2e-pantry-milk'), { timeout: 15_000 }).toBe(3);
   await expect(page.getByTestId('tablet-switch')).toBeVisible();
   await page.getByTestId('tablet-switch').click();
   await pick(page, KID.uid);
