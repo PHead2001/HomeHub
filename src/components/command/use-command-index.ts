@@ -6,7 +6,7 @@
  * pets, lists, rooms, vehicles and assets the quick-add parser resolves names
  * against.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DATA_CHANGED_EVENT } from '@/lib/data-changed';
 import { HOUSEHOLD_FORGOTTEN_EVENT } from '@/lib/auth/household-scope';
 import { indexCacheKey } from '@/lib/dashboard/command-search';
@@ -22,9 +22,10 @@ import { choresRoomHref, PANTRY_HREF, shoppingListHref } from '@/lib/dashboard/l
 import { feedingPlan } from '@/lib/pets/care';
 import type { PetProfile } from '@/lib/pets/types';
 import { publicDisplayName } from '@/lib/member-directory';
-import { pantryCandidates, shoppingCandidates, type HouseholdAlias, type ProductCandidate } from '@/lib/products/matching';
-import { aliasesFromDocs } from '@/lib/products/aliases';
+import { pantryCandidates, shoppingCandidates, type ProductCandidate } from '@/lib/products/matching';
+import { aliasesFromDocs, type StoredAlias } from '@/lib/products/aliases';
 import { readPantryBatch } from '@/lib/shopping/pantry-batches';
+import { forgottenAliases, useForgottenAliasesVersion } from '@/lib/shopping/product-aliases';
 import type { ChoreSource } from '@/lib/dashboard/command-reading';
 
 export type IndexEntry = {
@@ -81,7 +82,7 @@ export type CommandIndex = {
    */
   products: ProductCandidate[];
   /** The household's product aliases (SH3-4, `product-aliases`), passed to the matcher with `products`. */
-  aliases: HouseholdAlias[];
+  aliases: readonly StoredAlias[];
   loading: boolean;
   /** Reads the index again (after a failure). */
   retry: () => void;
@@ -100,6 +101,11 @@ const rows = (snapshot: QuerySnapshot<DocumentData>) => snapshot.docs.map((d) =>
  */
 const CACHE_MS = 60_000;
 let cache: { key: string; at: number; value: Omit<CommandIndex, 'retry'> } | null = null;
+// SH3-4: an alias forgotten on this device must not come back from a cached index once the
+// override has settled, so any Forget (or its undo) drops the cache.
+forgottenAliases.subscribe(() => {
+  cache = null;
+});
 if (typeof window !== 'undefined') {
   window.addEventListener(DATA_CHANGED_EVENT, () => { cache = null; });
   // A household this device forgets (sign-out, access ended) leaves nothing cached.
@@ -292,5 +298,10 @@ export function useCommandIndex(open: boolean): CommandIndex {
     setAttempt((value) => value + 1);
   }, []);
 
-  return { ...index, loading: open && !loaded, retry };
+  // SH3-4: an alias forgotten on this device is never offered, even before this read sees the delete.
+  const forgottenVersion = useForgottenAliasesVersion();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `forgottenVersion` is the store's change signal.
+  const aliases = useMemo(() => forgottenAliases.hide(householdId, index.aliases), [householdId, index.aliases, forgottenVersion]);
+
+  return { ...index, aliases, loading: open && !loaded, retry };
 }

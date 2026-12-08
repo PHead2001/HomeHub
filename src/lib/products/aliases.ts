@@ -83,3 +83,75 @@ export function aliasesToPrune(
     .slice(0, excess)
     .map((entry) => entry.key);
 }
+
+/**
+ * The aliases this device has forgotten ("Not the same? Forget") that its alias data may still
+ * hold. The listener (and the command palette's one-shot read) catches up with the server's
+ * delete a moment later, and a forgotten alias must never be offered again on the very next add.
+ * A key is hidden from the moment Forget is tapped (`forget`) until alias data the server
+ * confirmed no longer holds it (`settle`), or until the Forget fails or this device teaches the
+ * same alias again (`restore`). Scoped by household; `version` changes on every change, for
+ * `useSyncExternalStore`.
+ */
+export type ForgottenAliases = {
+  forget(householdId: string, key: string): void;
+  restore(householdId: string, key: string): void;
+  /** `aliases` without the forgotten ones; the same array when none of them is forgotten. */
+  hide<T extends { key: string }>(householdId: string | null | undefined, aliases: readonly T[]): readonly T[];
+  /** Server-confirmed alias data arrived: a forgotten key it no longer holds is done with. */
+  settle(householdId: string, aliases: ReadonlyArray<{ key: string }>): void;
+  subscribe(listener: () => void): () => void;
+  version(): number;
+};
+
+export function createForgottenAliases(): ForgottenAliases {
+  const byHousehold = new Map<string, Set<string>>();
+  const listeners = new Set<() => void>();
+  let version = 0;
+  const changed = () => {
+    version += 1;
+    for (const listener of listeners) listener();
+  };
+  return {
+    forget(householdId, key) {
+      const keys = byHousehold.get(householdId) ?? new Set<string>();
+      if (keys.has(key)) return;
+      keys.add(key);
+      byHousehold.set(householdId, keys);
+      changed();
+    },
+    restore(householdId, key) {
+      const keys = byHousehold.get(householdId);
+      if (!keys?.delete(key)) return;
+      if (keys.size === 0) byHousehold.delete(householdId);
+      changed();
+    },
+    hide(householdId, aliases) {
+      const keys = householdId ? byHousehold.get(householdId) : undefined;
+      if (!keys || keys.size === 0) return aliases;
+      const kept = aliases.filter((alias) => !keys.has(alias.key));
+      return kept.length === aliases.length ? aliases : kept;
+    },
+    settle(householdId, aliases) {
+      const keys = byHousehold.get(householdId);
+      if (!keys) return;
+      const present = new Set(aliases.map((alias) => alias.key));
+      let dropped = false;
+      for (const key of [...keys]) {
+        if (!present.has(key)) {
+          keys.delete(key);
+          dropped = true;
+        }
+      }
+      if (keys.size === 0) byHousehold.delete(householdId);
+      if (dropped) changed();
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    version: () => version,
+  };
+}

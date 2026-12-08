@@ -2,6 +2,7 @@
 
 import { auth } from '@/lib/firebase';
 import { addScannedItemsAction } from '@/app/shopping/scanner-actions';
+import { forgottenAliases } from './product-aliases';
 
 /**
  * A member's confirmed "Increase quantity" (SH3-4) from a phone or desktop typed add (quick add,
@@ -12,7 +13,8 @@ import { addScannedItemsAction } from '@/app/shopping/scanner-actions';
  * offline nothing is asked, so nothing is confirmed. The caller gives the opId and resends with the
  * same one when a send never answered (`sendUntilAnswered`), so a lost answer never merges twice.
  *
- * - `merged`: the item was raised (and the alias remembered when it teaches one);
+ * - `merged`: the item was raised (and the alias remembered when it teaches one; an alias this
+ *   device had just forgotten and taught again is offered again at once, `forgottenAliases`);
  * - `target_changed`: the item was bought or removed meanwhile; nothing was written (the
  *   caller adds a new item, as for a client merge that finds the item gone);
  * - `gone`: the list was deleted; nothing was written;
@@ -48,6 +50,8 @@ export async function mergeConfirmedOnServer(input: {
   });
   if (!answer.ok) return { status: 'failed', code: answer.code };
   const result = answer.data;
+  // An alias forgotten on this device and taught again here is offered again.
+  if (result.status === 'added') for (const key of result.aliases ?? []) forgottenAliases.restore(input.householdId, key);
   if (result.status === 'added') return result.items.some((item) => !item.created && item.itemId === input.targetId) ? { status: 'merged' } : { status: 'failed', code: 'failed' };
   return { status: result.status };
 }

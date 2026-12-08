@@ -10,7 +10,7 @@ import {
   choiceQuestion, choicesToAsk, firstSuggestion, sameDraft, forList, mergePreview, neededSuggestion, pantryLine, requestedLine, typingLine,
 } from '../../src/lib/products/suggestion';
 import { findMergeTarget, mergeTargetFor } from '../../src/lib/shopping/items';
-import { aliasKeyOf, aliasToRemember, aliasesFromDocs, aliasesToPrune, MAX_HOUSEHOLD_ALIASES, readStoredAlias } from '../../src/lib/products/aliases';
+import { aliasKeyOf, aliasToRemember, aliasesFromDocs, aliasesToPrune, createForgottenAliases, MAX_HOUSEHOLD_ALIASES, readStoredAlias } from '../../src/lib/products/aliases';
 import { cardDraft, listMatch } from '../../src/lib/barcode/scan-card';
 import { buildProductCard } from '../../src/lib/barcode/product-card';
 import { answerWithin, createUnresolvedOps, RESEND_DELAYS_MS, sendUntilAnswered, unresolvedMergeKey, UnresolvedSendError } from '../../src/lib/shopping/resend';
@@ -537,5 +537,62 @@ describe('household aliases (SH3-4: learned from a confirmed merge, stored by th
     assert.match(tablet, /\{ \.\.\.entry, forceNew: true as const \}/);
     // Matching stays pure: the alias helpers import no Firebase.
     assert.doesNotMatch(read('src/lib/products/aliases.ts'), /firebase|@\/lib\/shopping/);
+  });
+});
+
+describe('forgotten aliases override the alias data until it catches up (SH3-4)', () => {
+  const milk = { key: 'milk', alias: 'Milk', name: 'Whole milk' };
+  const eggs = { key: 'egg', alias: 'eggs', name: 'Large eggs (dozen)' };
+  const wholeMilk = [needed('whole-milk', 'Whole milk')];
+
+  test('a forgotten alias is hidden at once, while the listener still holds it', () => {
+    const forgotten = createForgottenAliases();
+    const stale = [milk, eggs];
+    assert.equal(forgotten.hide('h1', stale), stale, 'nothing forgotten: the same array');
+    forgotten.forget('h1', 'milk');
+    const shown = forgotten.hide('h1', stale);
+    assert.deepEqual(shown, [eggs]);
+    // The very next submit is asked as a similar name, never as "you chose Whole milk before".
+    assert.equal(matchProducts({ name: 'Milk' }, wholeMilk, { aliases: shown })[0]?.kind, 'similar');
+    assert.equal(matchProducts({ name: 'Milk' }, wholeMilk, { aliases: stale })[0]?.kind, 'alias');
+    assert.equal(forgotten.hide('h2', stale), stale, 'scoped by household');
+    assert.equal(forgotten.hide(null, stale), stale);
+  });
+
+  test('stays hidden while data still holds it; settles once data without it arrives', () => {
+    const forgotten = createForgottenAliases();
+    forgotten.forget('h1', 'milk');
+    forgotten.settle('h1', [milk, eggs]);
+    assert.deepEqual(forgotten.hide('h1', [milk, eggs]), [eggs], 'the delete has not arrived yet');
+    forgotten.settle('h1', [eggs]);
+    // Taught again later (a new confirmed merge): offered again.
+    const relearned = [eggs, milk];
+    assert.equal(forgotten.hide('h1', relearned), relearned);
+  });
+
+  test('restore (a failed Forget, or the same alias taught again) offers it again', () => {
+    const forgotten = createForgottenAliases();
+    forgotten.forget('h1', 'milk');
+    forgotten.restore('h1', 'milk');
+    const data = [milk];
+    assert.equal(forgotten.hide('h1', data), data);
+  });
+
+  test('subscribers hear each change, and only changes', () => {
+    const forgotten = createForgottenAliases();
+    let heard = 0;
+    const stop = forgotten.subscribe(() => { heard += 1; });
+    const start = forgotten.version();
+    forgotten.forget('h1', 'milk');
+    forgotten.forget('h1', 'milk');
+    forgotten.settle('h1', [milk]);
+    forgotten.restore('h1', 'egg');
+    assert.equal(heard, 1);
+    forgotten.settle('h1', []);
+    assert.equal(heard, 2);
+    assert.equal(forgotten.version(), start + 2);
+    stop();
+    forgotten.forget('h1', 'egg');
+    assert.equal(heard, 2, 'unsubscribed');
   });
 });
