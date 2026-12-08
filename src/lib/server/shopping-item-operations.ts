@@ -570,7 +570,7 @@ export type ItemEditInput = { listId: unknown; itemId: unknown; name?: unknown; 
 
 export type ItemEditResult =
   | { status: 'saved'; listId: string; itemId: string; name: string }
-  /** The item or its list was removed meanwhile (bought and put away, or deleted): nothing written. */
+  /** The item was bought, or it or its list was removed, meanwhile: nothing written. */
   | { status: 'gone'; listId: string; itemId: string };
 
 /** The fields an edit writes and its Undo puts back (absent before: removed again). */
@@ -582,7 +582,7 @@ const EDIT_FIELDS = ['name', 'nameKey', 'quantity', 'category', 'categorySource'
  * (`normalizeItemName`, with its `nameKey`), a whole quantity from 1 to 999, an aisle of the
  * list's own categories as a `manual` choice; signed with `editedByUid` and the time. The
  * values it replaced are kept in the op ledger for the Undo. A field left out is not touched,
- * so another person's change to it meanwhile stays. An item gone is `gone` (a no-op).
+ * so another person's change to it meanwhile stays. An item gone, or no longer needed (bought meanwhile), is `gone` (a no-op).
  */
 export async function editShoppingItemAs(db: Firestore, householdId: string, input: ItemEditInput, ctx: OperationContext): Promise<ItemEditResult> {
   const { listId, itemId, listRef, itemRef } = itemTarget(db, householdId, input);
@@ -605,7 +605,9 @@ export async function editShoppingItemAs(db: Firestore, householdId: string, inp
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     if (replay) return replayOf<ItemEditResult>(replay, itemRef.path);
     const [list, item, config] = await Promise.all([tx.get(listRef), tx.get(itemRef), tx.get(listRef.collection('config').doc('categories'))]);
-    if (!list.exists || !item.exists) {
+    // The sheet edits a needed item: one bought meanwhile (a queued edit, or a tick while the
+    // tablet waited for a face) is left exactly as it is, as one removed is.
+    if (!list.exists || !item.exists || item.get('status') !== 'needed') {
       const result: ItemEditResult = { status: 'gone', listId, itemId };
       ctx.hooks?.finalize(tx, { targetPath: itemRef.path, summary: { result, noop: true } });
       return result;

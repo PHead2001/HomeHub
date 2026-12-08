@@ -198,6 +198,17 @@ describe('what each action writes', () => {
     assert.deepEqual((await editShoppingItemFromTablet({ ...request(tablet, member.uid, opId()), listId: LIST, itemId: 'gone', quantity: 2 }, opts(later(2000)))).result, { status: 'gone', listId: LIST, itemId: 'gone' });
   });
 
+  test('an edit of an item bought meanwhile (live after a tick, or queued) leaves it exactly as it is and answers gone', async () => {
+    await seedItem('milk');
+    await tickShoppingItemFromTablet({ ...request(other, owner.uid, opId()), listId: LIST, itemId: 'milk' }, opts());
+    const before = await stored();
+    const live = await editShoppingItemFromTablet({ ...request(tablet, member.uid, opId()), listId: LIST, itemId: 'milk', name: 'Oat milk', quantity: 5 }, opts(later(1000)));
+    assert.deepEqual(live.result, { status: 'gone', listId: LIST, itemId: 'milk' });
+    const queuedEdit = await editShoppingItemFromTablet({ ...request(tablet, member.uid, opId(), queued(tablet, 30_000)), listId: LIST, itemId: 'milk', quantity: 3 }, opts(later(2000)));
+    assert.deepEqual(queuedEdit.result, { status: 'gone', listId: LIST, itemId: 'milk' });
+    assert.deepEqual(await stored(), before, 'the purchased item is untouched');
+  });
+
   test('Remove needs shopping.delete (as a phone delete); its Undo puts the item back exactly, while it is absent and its list exists', async () => {
     await seedBought('milk');
     const before = await stored();

@@ -326,6 +326,8 @@ describe('the cart and the item sheet (SH3-7, SH3-8)', () => {
   it('a queued Not bought, edit or Remove that changed nothing is dropped with why; their Undo answers leave nothing to do', () => {
     assert.deepEqual(queuedSendResult('shopping.untick', ok({ result: { status: 'unticked' } })), { ok: true });
     assert.deepEqual(queuedSendResult('shopping.remove', ok({ result: { status: 'gone' } })), { ok: false, code: 'invalid_input', reason: 'that item was removed meanwhile.' });
+    // A queued edit of an item bought meanwhile is not a success (Codex P2 on #354).
+    assert.deepEqual(queuedSendResult('shopping.editItem', ok({ result: { status: 'gone' } })), { ok: false, code: 'invalid_input', reason: 'that item was bought or removed meanwhile.' });
     for (const capability of ['shopping.untick.undo', 'shopping.editItem.undo', 'shopping.remove.undo', 'shopping.putAway.undo'] as const) {
       assert.deepEqual(queuedSendResult(capability, ok({ status: 'undone' })), { ok: true }, capability);
     }
