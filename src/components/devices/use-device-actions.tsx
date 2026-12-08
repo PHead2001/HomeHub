@@ -58,6 +58,7 @@ import {
   addNoteFromTabletAction,
   addWeightFromTabletAction,
   correctFeedTimeFromTabletAction,
+  createPetFromTabletAction,
   deleteLogFromTabletAction,
   deleteNoteFromTabletAction,
   deletePetFromTabletAction,
@@ -164,6 +165,8 @@ const SENDERS: Partial<Record<DeviceCapability, (base: Base, intent: Readonly<Re
   'pets.slots.edit': (base, intent) => saveMealPlanFromTabletAction({ ...base, petId: String(intent.petId ?? ''), rows: Array.isArray(intent.rows) ? intent.rows : [] }),
   'pets.profile.edit': (base, intent) => editPetProfileFromTabletAction({ ...(intentFields(intent) as unknown as Parameters<typeof editPetProfileFromTabletAction>[0]), ...base }),
   'pets.pet.delete': (base, intent) => deletePetFromTabletAction({ ...base, petId: String(intent.petId ?? '') }),
+  // PE3-8: Add pet (the photo after it is its own call: the tablet's `execute`, as product photos).
+  'pets.pet.create': (base, intent) => createPetFromTabletAction({ ...base, petId: String(intent.petId ?? ''), values: (intent.values ?? {}) as Record<string, unknown> }),
   // Maintenance (M8b): Done, Log service and Snooze with their Undo (face), the schedule edit and
   // the deletes (PIN). An Undo that changed nothing (files on the log, completed again since) is a
   // refusal here, so the tablet never says "Undone." for it.

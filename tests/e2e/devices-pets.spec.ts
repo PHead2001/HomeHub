@@ -1,5 +1,6 @@
 import { expect, test, type BrowserContext, type Page, type TestInfo } from '@playwright/test';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
+import sharp from 'sharp';
 import {
   KID,
   OWNER_PIN,
@@ -28,6 +29,8 @@ import {
 // PE3-4: four pets are photo cards two by two, all on screen at every tablet height; from five
 // three columns in name order; a due meal is highlighted in place and no card moves when it is
 // fed (Fed ✓); at 130 % text no label is clipped and nothing overflows.
+// PE3-8: Add pet and a pet's photo at PIN level (camera and an existing image), refused without
+// the PIN; feeding the new pet stays face level.
 
 const desktopOnly = (testInfo: TestInfo) => test.skip(testInfo.project.name !== 'desktop-chromium', 'tablet journeys run once, in their own tablet-sized browser');
 const OWNER_UID = 'e2e-owner-uid';
@@ -582,5 +585,94 @@ test('a pet without a daily goal reads "Fed once today", with who fed, on one li
     await expect(row).not.toContainText('· Fed');
   } finally {
     await householdRef.firestore.recursiveDelete(pet('tab-nogoal')).catch(() => undefined);
+  }
+});
+
+// PE3-8 (OD-9d): Add pet and a pet's photo at PIN level, with the personal form's defaults and
+// checks; the camera input (rear camera) and an existing image; refused without the PIN (nothing
+// written); the dialog's Save reachable at 1263x722; feeding the new pet stays face level.
+test('Add pet with a PIN and a camera photo, refused without one; the photo changed and removed from Profile; feeding stays face level (PE3-8)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  test.setTimeout(120_000);
+  const page = tabletPage();
+  const photo = await sharp({ create: { width: 640, height: 480, channels: 3, background: '#c08030' } }).jpeg().toBuffer();
+  const another = await sharp({ create: { width: 300, height: 300, channels: 3, background: '#3080c0' } }).png().toBuffer();
+  const byName = async (name: string) => (await householdRef.collection('pets').where('name', '==', name).get()).docs;
+  try {
+    await forgetFace(page);
+    await page.setViewportSize(TABLET_VIEWPORTS[1]);
+    await openPets(page);
+    await page.getByTestId('tablet-add-pet').click();
+    const dialog = page.getByTestId('tablet-add-pet-dialog');
+    await expect(dialog).toBeVisible();
+    // The personal form's defaults: a dog, cups; the photo from the rear camera or an existing image.
+    await expect(dialog.locator('#tablet-add-pet-type')).toContainText('Dog');
+    const camera = dialog.locator('input[type="file"][capture="environment"]');
+    await expect(camera).toHaveCount(1);
+    await expect(dialog.getByRole('button', { name: 'Choose photo' })).toBeVisible();
+    // The form's own checks before anything is sent: no name, no schedule.
+    await dialog.getByTestId('tablet-add-pet-save').click();
+    await expect(page.getByTestId('who-is-here')).toHaveCount(0);
+    await expect(dialog.getByLabel('Name', { exact: true })).toHaveAttribute('aria-invalid', 'true');
+    await dialog.getByLabel('Name', { exact: true }).fill('Juniper');
+    await dialog.getByLabel('Food schedule', { exact: true }).fill('1 cup at 8am and 6pm');
+    await camera.setInputFiles({ name: 'camera.jpg', mimeType: 'image/jpeg', buffer: photo });
+    await expect(dialog.getByRole('img', { name: /Photo preview for Juniper/ })).toBeVisible();
+    // At 722 tall the dialog scrolls inside itself and Save is reachable without page scroll.
+    const save = dialog.getByTestId('tablet-add-pet-save');
+    await save.scrollIntoViewIfNeeded();
+    const box = await save.boundingBox();
+    expect(box!.y + box!.height).toBeLessThanOrEqual(TABLET_VIEWPORTS[1].height);
+    expect(box!.height).toBeGreaterThanOrEqual(48);
+    expect(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight)).toBe(true);
+    // Without the PIN: the pad's Cancel writes nothing.
+    await save.click();
+    await pick(page, OWNER_UID);
+    await expect(page.getByTestId('pin-pad')).toBeVisible();
+    await promptReady(page, 'pin-pad');
+    await page.getByTestId('pin-pad').getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByTestId('pin-pad')).toHaveCount(0);
+    await page.waitForTimeout(1000);
+    expect(await byName('Juniper')).toHaveLength(0);
+    await expect(dialog).toBeVisible();
+    // With the PIN: one pet, the default type and its photo, stored by the server in the pet's folder.
+    await save.click();
+    if (await page.getByTestId('who-is-here').isVisible().catch(() => false)) await pick(page, OWNER_UID);
+    await expect(page.getByTestId('pin-pad')).toBeVisible();
+    await enterPin(page, OWNER_PIN);
+    await expect.poll(async () => (await byName('Juniper')).length, { timeout: 20_000 }).toBe(1);
+    const [created] = await byName('Juniper');
+    seeded.push(created.id);
+    expect(created.get('type')).toBe('Dog');
+    expect(created.get('feedingsPerDay')).toBeUndefined();
+    await expect.poll(async () => String((await pet(created.id).get()).get('photoUrl') ?? ''), { timeout: 20_000 }).toContain(encodeURIComponent(`/pets/${created.id}/`));
+    await expect(dialog).toHaveCount(0);
+    await page.setViewportSize(TABLET_VIEWPORTS[0]);
+
+    // The new pet's card shows the photo; Profile changes it (an existing image) and removes it.
+    const card = page.getByTestId(`tablet-pet-${created.id}`);
+    await expect(card.locator('img')).toBeVisible({ timeout: 15_000 });
+    const first = String((await pet(created.id).get()).get('photoUrl'));
+    await page.getByTestId(`tablet-pet-history-${created.id}`).click();
+    await page.getByTestId('tablet-pet-tab-profile').click();
+    await expect(page.getByTestId('tablet-pet-photo')).toBeVisible();
+    await page.getByTestId('tablet-pet-photo-choose').setInputFiles({ name: 'chosen.png', mimeType: 'image/png', buffer: another });
+    // Still unlocked for the owner (two idle minutes), or the pad asks again.
+    if (await page.getByTestId('pin-pad').isVisible({ timeout: 2_000 }).catch(() => false)) await enterPin(page, OWNER_PIN);
+    await expect.poll(async () => String((await pet(created.id).get()).get('photoUrl')), { timeout: 20_000 }).not.toBe(first);
+    await page.getByTestId('tablet-pet-photo').getByRole('button', { name: 'Remove photo' }).click();
+    if (await page.getByTestId('pin-pad').isVisible({ timeout: 2_000 }).catch(() => false)) await enterPin(page, OWNER_PIN);
+    await expect.poll(async () => (await pet(created.id).get()).get('photoUrl'), { timeout: 20_000 }).toBe('');
+    await closeDialogs(page);
+
+    // Feeding the new pet is face level: no PIN pad.
+    await forgetFace(page);
+    await page.getByTestId(`tablet-pet-feed-${created.id}`).click();
+    await pick(page, KID.uid);
+    await expect(page.getByTestId('pin-pad')).toHaveCount(0);
+    await expect.poll(async () => (await feedings(created.id).get()).size, { timeout: 15_000 }).toBe(1);
+  } finally {
+    await page.setViewportSize(TABLET_VIEWPORTS[0]);
+    for (const doc of await byName('Juniper')) await householdRef.firestore.recursiveDelete(doc.ref).catch(() => undefined);
   }
 });

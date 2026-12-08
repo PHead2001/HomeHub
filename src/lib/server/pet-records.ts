@@ -47,8 +47,10 @@ import { checkFeedCorrection, mayCorrectFeedTime, planFeedCorrection, planFeedDe
 import { FEEDING_STATE_ID, householdDay, householdDayStart, readFeedingState } from '@/lib/pets/feed-decision';
 import { feedStateDocument } from '@/lib/pets/feed-documents';
 import { confirmMealPlan, slotsFromDraft, validateMealDraft, type MealSlotDraft } from '@/lib/pets/meal-plan';
-import { duplicatePetName } from '@/lib/pets/profile';
-import { PORTION_UNITS, type PetProfile, type PortionUnit } from '@/lib/pets/types';
+import { duplicatePetName, isPetId } from '@/lib/pets/profile';
+import { hasDraftErrors, petFieldsFromForm, validatePetDraft, type PetDraftErrors, type PetFormState } from '@/lib/pets/pet-draft';
+import { newPetDocument } from '@/lib/pets/new-pet';
+import { PET_SPECIES, PORTION_UNITS, type PetProfile, type PortionUnit } from '@/lib/pets/types';
 import type { OperationContext } from '@/lib/server/operation-context';
 import { DeviceActionError } from '@/lib/server/device-errors';
 import { assertActorRule, type DeviceAuthority } from '@/lib/server/device-gate';
@@ -984,7 +986,7 @@ export function saveCourseAs(db: Firestore, householdId: string, input: { petId:
   });
 }
 
-/** Fields a profile edit may change from a tablet (no photo: photos are not on tablets). */
+/** Fields a profile edit may change from a tablet (the photo is its own action, `pets.photo.upload`, PE3-8). */
 export type ProfileAsInput = { petId: unknown; name?: unknown; vetName?: unknown; vetClinic?: unknown; vetPhone?: unknown; weightUnit?: unknown };
 const VET_PHONE = /^[+]?[0-9 ().-]{3,30}$/;
 
@@ -1042,6 +1044,109 @@ const slotRowsOf = (value: unknown): MealSlotDraft[] => {
     return { id: raw.id, name: raw.name, time: raw.time, amount, unit: raw.unit as PortionUnit, offDays: offDays as number[] };
   });
 };
+
+/** `pets.pet.create` (PE3-8): the tablet's Add pet form, as the personal Add dialog sends it. */
+export type CreatePetAsInput = { petId: unknown; values: unknown };
+
+const FORM_TEXT_MAX = 1000;
+const formText = (value: unknown): string => {
+  if (typeof value !== 'string' || value.length > FORM_TEXT_MAX) throw new PetFeedingError('invalid');
+  return value;
+};
+
+/**
+ * The Add pet form's values (`PetFormState`) from a tablet request: each field the type the
+ * form makes (text, a known species, unit and weight unit, meal rows as `pets.slots.edit`
+ * takes them), or `invalid`. What the values say is checked afterwards by the form's own
+ * `validatePetDraft`.
+ */
+export function petFormValuesOf(value: unknown): PetFormState {
+  const raw = (value && typeof value === 'object' && !Array.isArray(value) ? value : null) as Record<string, unknown> | null;
+  if (!raw) throw new PetFeedingError('invalid');
+  if (!(PET_SPECIES as readonly unknown[]).includes(raw.type)) throw new PetFeedingError('invalid');
+  if (!(PORTION_UNITS as readonly unknown[]).includes(raw.portionUnit)) throw new PetFeedingError('invalid');
+  if (!isWeightUnit(raw.weightUnit)) throw new PetFeedingError('invalid');
+  const meals = raw.meals === undefined || (Array.isArray(raw.meals) && raw.meals.length === 0) ? [] : slotRowsOf(raw.meals);
+  return {
+    name: formText(raw.name),
+    type: raw.type as string,
+    foodSchedule: formText(raw.foodSchedule ?? ''),
+    feedingsPerDay: formText(raw.feedingsPerDay ?? ''),
+    portionAmount: formText(raw.portionAmount ?? ''),
+    portionUnit: raw.portionUnit as PortionUnit,
+    meals,
+    weightUnit: raw.weightUnit,
+    vetName: formText(raw.vetName ?? ''),
+    vetClinic: formText(raw.vetClinic ?? ''),
+    vetPhone: formText(raw.vetPhone ?? ''),
+  };
+}
+
+/** A form check's errors as one flat map (`name`, `meals.0.time`, `plan`, `vetPhone`, ...). */
+const draftErrorMap = (errors: PetDraftErrors): Record<string, string> => Object.fromEntries([
+  ...Object.entries(errors.fields),
+  ...errors.meals.flatMap((row, index) => Object.entries(row).map(([field, message]) => [`meals.${index}.${field}`, message] as const)),
+  ...(errors.plan ? [['plan', errors.plan] as const] : []),
+  ...Object.entries(errors.vet),
+].filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+
+/**
+ * `pets.pet.create` (PE3-8, OD-9d: PIN level): a new pet under the tablet's id for this
+ * form (`newPetId`, taken once when the form opens, so a retry or a second press writes one
+ * pet). The values are checked by the personal form's own `validatePetDraft` (refused
+ * `invalid` with the field errors) and become the same document the personal Add dialog
+ * writes (`petFieldsFromForm`, `newPetDocument`; a meal plan confirmed by the chosen person
+ * at server time, from the household's day), with the server-only `deviceAttribution` and no
+ * photo (`pets.photo.upload` sets it afterwards). In one transaction: precheck (a replay
+ * returns the stored answer), the household, the id (a pet already there is a conflict), the
+ * household's pets (a name already used, case-insensitively, is refused `duplicate-name`, as
+ * the personal create's fresh read), the write, then finalize.
+ */
+export async function createPetAs(db: Firestore, householdId: string, input: CreatePetAsInput, ctx: DeviceCtx): Promise<PetPinResult> {
+  if (!input || typeof input !== 'object' || !isPetId(input.petId) || !/^pet-[A-Za-z0-9]{8,64}$/.test(input.petId)) throw new PetFeedingError('invalid');
+  const values = petFormValuesOf(input.values);
+  const errors = validatePetDraft(values);
+  if (hasDraftErrors(errors)) return { status: 'refused', reason: 'invalid', errors: draftErrorMap(errors) };
+  const fields = petFieldsFromForm(values);
+  const house = householdRef(db, householdId);
+  undoContext(ctx);
+  const pet = house.collection('pets').doc(input.petId);
+  return db.runTransaction(async (tx): Promise<PetPinResult> => {
+    const { replay } = (await ctx.hooks!.precheck(tx)) ?? {};
+    if (replay) {
+      if (replay.targetPath !== pet.path) throw new PetFeedingError('conflict');
+      return { ...(replay.summary.result as PetPinResult), replayed: true } as PetPinResult;
+    }
+    const actor = actorFacts(ctx);
+    const timeZone = await readHousehold(tx, house);
+    const [existing, pets] = await Promise.all([tx.get(pet), tx.get(pet.parent)]);
+    if (existing.exists) throw new PetFeedingError('conflict');
+    if (duplicatePetName(fields.name, pets.docs.map((entry) => ({ id: entry.id, name: entry.get('name') as unknown })), pet.id)) return { status: 'refused', reason: 'duplicate-name' };
+    const data = newPetDocument(fields, '', { uid: actor.uid, name: authorName(ctx), timeZone }, ctx.now, FieldValue.serverTimestamp());
+    tx.create(pet, { ...data, ...deviceExtra(ctx) });
+    const result: PetPinResult = { status: 'saved', petId: pet.id };
+    ctx.hooks!.finalize(tx, { targetPath: pet.path, summary: { result }, targetName: fields.name });
+    return result;
+  });
+}
+
+/**
+ * `pets.photo.upload` (PE3-8): the pet's `photoUrl` set to a photo the server has just
+ * stored in the pet's own folder, or removed (`''`). As the personal edit's photo change
+ * (`runUpdatePet`), it answers the URL it really replaced, so the caller deletes that object
+ * (only when it is the pet's own) after the commit. The same URL again is `already`.
+ */
+export async function setPetPhotoAs(db: Firestore, householdId: string, input: { petId: unknown; photoUrl: string }, ctx: DeviceCtx): Promise<{ result: PetPinResult; replacedPhotoUrl: string | null }> {
+  let replacedPhotoUrl: string | null = null;
+  const result = await pinPetAction(db, householdId, input?.petId, ctx, (pet) => pet, async (_tx, { pet, petSnap }) => {
+    const stored = typeof petSnap.get('photoUrl') === 'string' ? (petSnap.get('photoUrl') as string) : '';
+    replacedPhotoUrl = null;
+    if (stored === input.photoUrl) return { targetPath: pet.path, result: { status: 'already', petId: pet.id } };
+    replacedPhotoUrl = stored || null;
+    return { targetPath: pet.path, result: { status: 'saved', petId: pet.id }, write: (t) => t.update(pet, { photoUrl: input.photoUrl }) };
+  });
+  return { result, replacedPhotoUrl: result.status === 'saved' && !result.replayed ? replacedPhotoUrl : null };
+}
 
 /**
  * `pets.slots.edit`: the meal plan (PE-22k), validated as the editor does

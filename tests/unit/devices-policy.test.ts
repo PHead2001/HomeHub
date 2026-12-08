@@ -68,7 +68,7 @@ describe('policy table', () => {
     }
   });
 
-  it('every Pets flow of 8.2 is classified, with the lead decisions (JC-14: profile edits PIN; photo unavailable)', () => {
+  it('every Pets flow of 8.2 is classified, with the lead decisions (JC-14: profile edits PIN; PE3-8, OD-9d: pet create and photos PIN)', () => {
     const expected: Record<string, string> = {
       'pets.feed': 'face', 'pets.feed.backdated': 'face', 'pets.feed.backdated.old': 'pin', 'pets.feed.undo': 'face',
       'pets.dose.give': 'face', 'pets.dose.give.old': 'pin', 'pets.dose.undo': 'face',
@@ -77,7 +77,7 @@ describe('policy table', () => {
       'pets.note.pin': 'pin', 'pets.note.unpin': 'pin', 'pets.note.editPinned': 'pin', 'pets.note.delete': 'pin',
       'pets.log.delete': 'pin', 'pets.log.correctTime': 'pin', 'pets.medication.confirmLegacy': 'pin',
       'pets.course.edit': 'pin', 'pets.course.finish': 'pin', 'pets.course.resume': 'pin', 'pets.slots.confirm': 'pin', 'pets.slots.edit': 'pin',
-      'pets.profile.edit': 'pin', 'pets.pet.create': 'pin', 'pets.pet.delete': 'pin', 'pets.photo.upload': 'not_on_tablets',
+      'pets.profile.edit': 'pin', 'pets.pet.create': 'pin', 'pets.pet.delete': 'pin', 'pets.photo.upload': 'pin',
     };
     for (const [capability, levelClass] of Object.entries(expected)) {
       assert.ok(isDeviceCapability(capability), capability);
@@ -88,6 +88,9 @@ describe('policy table', () => {
     }
     assert.deepEqual(policy('pets.course.finish').permissions, ['pets.addLogs']);
     assert.deepEqual(policy('pets.profile.edit').permissions, ['pets.editProfiles']);
+    // PE3-8: a new pet and a pet's photo need the same permission as on a phone (the rules' pet create and Storage writes).
+    assert.deepEqual(policy('pets.pet.create').permissions, ['pets.editProfiles']);
+    assert.deepEqual(policy('pets.photo.upload').permissions, ['pets.editProfiles']);
     assert.equal(policy('pets.feed.undo').actorRule, 'original-actor-or-delete-permission');
     assert.equal(policy('pets.feed.undo').actorRulePermission, 'pets.deleteLogs');
   });

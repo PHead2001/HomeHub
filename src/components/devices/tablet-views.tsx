@@ -12,7 +12,7 @@
 
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, Bell, CalendarDays, Check, CheckSquare, Clock, Flame, HeartPulse, History, PawPrint, Star, UtensilsCrossed } from 'lucide-react';
+import { AlertTriangle, Bell, CalendarDays, Check, CheckSquare, Clock, Flame, HeartPulse, History, PawPrint, Plus, Star, UtensilsCrossed } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -48,6 +48,7 @@ import type { SectionState } from '@/lib/dashboard/dashboard-store';
 import { householdToday } from '@/lib/household-day';
 import { TabletMaintenanceView } from './tablet-maintenance';
 import { TabletShoppingView } from './tablet-shopping';
+import { TabletAddPetDialog } from './tablet-pet-photo';
 import { TabletMedicationChips, TabletPetSheet, usePetDocument, useTabletPetMedication, type Tab as TabletPetTab } from './tablet-pet-sheet';
 import { PetPhoto } from '@/components/pets/pet-photo';
 import { FeedingRing } from '@/components/pets/feeding-ring';
@@ -63,13 +64,16 @@ import { useBackCloses } from '@/hooks/use-back-closes';
 
 const Dashboard = dynamic(() => import('@/components/dashboard/dashboard').then((mod) => mod.Dashboard), { ssr: false, loading: () => <DashboardLoading /> });
 
-function Section({ title, icon: Icon, testId, children, empty, wide }: { title: string; icon: typeof Bell; testId: string; children: ReactNode; empty?: string | null; wide?: boolean }) {
+function Section({ title, icon: Icon, testId, children, empty, wide, action }: { title: string; icon: typeof Bell; testId: string; children: ReactNode; empty?: string | null; wide?: boolean; action?: ReactNode }) {
+  const heading = (
+    <h1 id={`${testId}-title`} className="flex items-center gap-3 font-headline text-3xl font-bold">
+      <Icon aria-hidden className="h-7 w-7 text-primary" />
+      {title}
+    </h1>
+  );
   return (
     <section className={cn('mx-auto space-y-4 p-6', wide ? 'max-w-none' : 'max-w-5xl')} data-testid={testId} aria-labelledby={`${testId}-title`}>
-      <h1 id={`${testId}-title`} className="flex items-center gap-3 font-headline text-3xl font-bold">
-        <Icon aria-hidden className="h-7 w-7 text-primary" />
-        {title}
-      </h1>
+      {action ? <div className="flex flex-wrap items-center justify-between gap-3">{heading}{action}</div> : heading}
       {empty ? <p className="text-lg text-muted-foreground">{empty}</p> : children}
     </section>
   );
@@ -467,6 +471,7 @@ function PetsView() {
   const pets = petsSection(data.sectionFacts ?? {});
   const status = loadingOr(Boolean(pets), data.failed.has('pets'));
   const [caring, setCaring] = useState<PetState | null>(null);
+  const [adding, setAdding] = useState(false);
   const columns = tabletPetColumns(pets?.length ?? 0);
   const [open, setOpen] = useState<{ id: string; name: string; dose?: string | null; tab?: TabletPetTab } | null>(null);
   // A reminder's (or Calendar's) link, `/pets/<id>?tab=medication&dose=<courseId>`: the pet's
@@ -497,14 +502,29 @@ function PetsView() {
     if (linkKey && handledLink === linkKey) router.replace('/pets');
   }, [handledLink, linkKey, router]);
   return (
-    <Section title="Pets" icon={PawPrint} testId="tablet-view-pets" wide empty={status ?? (pets && pets.length === 0 ? 'No pets yet.' : null)}>
-      {/* PE3-4: two columns up to four pets, three from five; the facts' order (by name), never re-sorted by state. */}
-      <ul className={cn('grid gap-4', columns === 3 ? 'grid-cols-3' : 'grid-cols-2')} data-columns={columns} data-testid="tablet-pet-grid">
-        {pets?.map((pet) => <TabletPetCard key={pet.id} pet={pet} roomy={columns === 2} onCare={setCaring} onOpen={(target, options) => setOpen({ id: target.id, name: target.name, dose: options?.dose, tab: options?.tab })} />)}
-      </ul>
-      {caring && <TabletCareDialog pet={caring} onClose={() => setCaring(null)} />}
-      {open && <TabletPetSheet petId={open.id} petName={open.name} doseCourseId={open.dose} initialTab={open.tab} onClose={() => setOpen(null)} />}
-    </Section>
+    <>
+      <Section
+        title="Pets"
+        icon={PawPrint}
+        testId="tablet-view-pets"
+        wide
+        empty={status ?? (pets && pets.length === 0 ? 'No pets yet.' : null)}
+        // PE3-8: Add pet at PIN level (the empty view offers it too).
+        action={pets ? (
+          <button type="button" className="inline-flex min-h-12 items-center gap-2 rounded-lg border border-border px-4 text-base font-medium" onClick={() => setAdding(true)} data-testid="tablet-add-pet">
+            <Plus aria-hidden className="h-5 w-5" /> Add pet
+          </button>
+        ) : null}
+      >
+        {/* PE3-4: two columns up to four pets, three from five; the facts' order (by name), never re-sorted by state. */}
+        <ul className={cn('grid gap-4', columns === 3 ? 'grid-cols-3' : 'grid-cols-2')} data-columns={columns} data-testid="tablet-pet-grid">
+          {pets?.map((pet) => <TabletPetCard key={pet.id} pet={pet} roomy={columns === 2} onCare={setCaring} onOpen={(target, options) => setOpen({ id: target.id, name: target.name, dose: options?.dose, tab: options?.tab })} />)}
+        </ul>
+        {caring && <TabletCareDialog pet={caring} onClose={() => setCaring(null)} />}
+        {open && <TabletPetSheet petId={open.id} petName={open.name} doseCourseId={open.dose} initialTab={open.tab} onClose={() => setOpen(null)} />}
+      </Section>
+      {adding && pets && <TabletAddPetDialog existingNames={pets.map((pet) => pet.name)} onClose={() => setAdding(false)} />}
+    </>
   );
 }
 

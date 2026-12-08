@@ -41,8 +41,10 @@ export const UNDO_CAPABILITY_OF: Partial<Record<DeviceCapability, DeviceCapabili
 
 /**
  * Capabilities the tablet can send to the server (F4a: chores; F4b-1: pets feeding and care;
- * F4b-2: doses, notes, weights and their Undo, and the PIN-level Pets actions). Everything
- * else (pet create, photos, every other section's writes) is refused at once.
+ * F4b-2: doses, notes, weights and their Undo, and the PIN-level Pets actions; PE3-8: a new
+ * pet). A pet's photo (`pets.photo.upload`, PE3-8) is not sent through the action runtime: its
+ * bytes go to their own server action (the tablet's `execute`), as a product photo does.
+ * Everything else is refused at once.
  */
 export const SENDABLE_CAPABILITIES: ReadonlySet<DeviceCapability> = new Set<DeviceCapability>([
   'chores.complete', 'chores.complete.undo', 'chores.take', 'chores.take.undo', 'chores.steps.tick', 'chores.steps.tick.undo',
@@ -50,7 +52,7 @@ export const SENDABLE_CAPABILITIES: ReadonlySet<DeviceCapability> = new Set<Devi
   'pets.dose.give', 'pets.dose.give.old', 'pets.dose.undo', 'pets.note.add', 'pets.note.undo', 'pets.weight.add', 'pets.weight.undo',
   'pets.note.pin', 'pets.note.unpin', 'pets.note.editPinned', 'pets.note.delete', 'pets.log.delete', 'pets.log.correctTime',
   'pets.course.finish', 'pets.course.resume', 'pets.course.edit', 'pets.medication.confirmLegacy',
-  'pets.slots.edit', 'pets.profile.edit', 'pets.pet.delete',
+  'pets.slots.edit', 'pets.profile.edit', 'pets.pet.delete', 'pets.pet.create',
   // Maintenance (M8b): face actions with their Undo, and the PIN-level schedule edit and deletes.
   'maintenance.complete', 'maintenance.complete.undo', 'maintenance.log', 'maintenance.log.undo', 'maintenance.snooze', 'maintenance.snooze.undo',
   'maintenance.editSchedules', 'maintenance.log.delete', 'maintenance.record.delete',
@@ -162,7 +164,7 @@ export const isDoseCapability = (capability: DeviceCapability): boolean => DOSE_
 export const PET_PIN_CAPABILITIES: ReadonlySet<DeviceCapability> = new Set<DeviceCapability>([
   'pets.note.pin', 'pets.note.unpin', 'pets.note.editPinned', 'pets.note.delete', 'pets.log.delete', 'pets.log.correctTime',
   'pets.course.finish', 'pets.course.resume', 'pets.course.edit', 'pets.medication.confirmLegacy',
-  'pets.slots.edit', 'pets.profile.edit', 'pets.pet.delete',
+  'pets.slots.edit', 'pets.profile.edit', 'pets.pet.delete', 'pets.pet.create',
 ]);
 
 type PlainPointer = { logId: string; occurrence: string; occurrenceAt: number; givenAt: number | null; byUid: string | null; byName: string | null };

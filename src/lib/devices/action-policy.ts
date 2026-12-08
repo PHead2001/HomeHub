@@ -156,9 +156,11 @@ export const DEVICE_ACTION_POLICY = {
   'pets.slots.confirm': pin('pets', PET['pets.profile.edit']),
   'pets.slots.edit': pin('pets', PET['pets.profile.edit']),
   'pets.profile.edit': pin('pets', PET['pets.profile.edit']),
+  /** PE3-8 (OD-9d): a new pet from the tablet's Add pet (the photo is `pets.photo.upload` after it). */
   'pets.pet.create': pin('pets', EDIT_PROFILES),
   'pets.pet.delete': pin('pets', PET['pets.profile.delete']),
-  'pets.photo.upload': notOnTablets('pets'),
+  /** PE3-8 (OD-9d): a pet's photo set, replaced or removed from the tablet (camera or a chosen image). */
+  'pets.photo.upload': pin('pets', EDIT_PROFILES),
 
   // --- Chores and household notices -----------------------------------------
   // Household-notice dismissal (and its Undo) is not on tablets (lead decision, WT-10d): the
