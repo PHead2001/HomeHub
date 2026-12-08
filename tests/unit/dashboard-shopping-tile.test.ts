@@ -128,7 +128,7 @@ describe('HP-33c: one tick operation, two callers', () => {
   // (personal-item-ops.ts); neither caller writes the item itself.
   test('the dashboard tile ticks and undoes through the shared server operation, never by writing itself', () => {
     const source = read('src/components/dashboard/shopping-tick.tsx');
-    assert.match(source, /tickItem\(\{ uid, householdId \}, path, opId\)/);
+    assert.match(source, /tickItem\(\{ uid, householdId \}, \{ listId: item\.listId, itemId: item\.id, name: item\.name \}, opId\)/);
     assert.match(source, /undoTickItem\(\{ uid, householdId \}, opId\)/);
     assert.match(source, /group: 'shopping-tick'/);
     assert.match(source, /duration: UNDO_WINDOW_MS/);
@@ -137,7 +137,7 @@ describe('HP-33c: one tick operation, two callers', () => {
 
   test('the Shopping page ticks and undoes through the same server operation', () => {
     const source = read('src/components/shopping-list-client.tsx');
-    assert.match(source, /tickItem\(session, path, opId\)/);
+    assert.match(source, /tickItem\(session, itemRef, opId\)/);
     assert.match(source, /runUndo\(entry, undoTickItem,/);
     assert.doesNotMatch(source, /\btickUpdate\(|\bundoTickUpdate\(|\buntickUpdate\(|tickShoppingItem\(shoppingTickIO|undoShoppingTick\(/, 'no second tick writer');
   });

@@ -1094,6 +1094,7 @@ export function ShoppingListClient({
         : item;
       if (isCheckingOff && planTick(current) !== 'tick') return;
       const path = { householdId, listId: list.id, itemId: item.id };
+      const itemRef = { listId: list.id, itemId: item.id, name: item.name };
       const session = { uid, householdId };
       const failToggle = (code?: string | null) => {
         toast({ variant: 'destructive', title: 'Error', description: code ? scannerRefusalCopy(code as Parameters<typeof scannerRefusalCopy>[0]) : 'Could not update item status.' });
@@ -1117,7 +1118,7 @@ export function ShoppingListClient({
         // Not bought (`shopping.untick`), through the server.
         const opId = crypto.randomUUID();
         pendingOps.track({ kind: 'untick', key: opId, listId: list.id, itemId: item.id });
-        const answer = await untickItem(session, path, opId).catch(() => null);
+        const answer = await untickItem(session, itemRef, opId).catch(() => null);
         settlePending(opId, answer);
         if (!answer || answer.state === 'refused') failToggle(answer?.state === 'refused' ? answer.code : null);
         else if (answer.state === 'queued' && !offlineNoticeShownRef.current) {
@@ -1158,7 +1159,7 @@ export function ShoppingListClient({
       }
       showTickUndo(item, list.id, opId);
 
-      const answer = await tickItem(session, path, opId).catch(() => null);
+      const answer = await tickItem(session, itemRef, opId).catch(() => null);
       settlePending(opId, answer);
       if (!answer || answer.state === 'refused') {
         shoppingTickIO.settleLocal?.(path, opId, 'refused');
@@ -1239,7 +1240,7 @@ export function ShoppingListClient({
         data: toJournalData(snapshot),
       });
     }
-    const answer = await removeItemOnServer({ uid, householdId }, { listId: list.id, itemId: item.id }, opId).catch(() => null);
+    const answer = await removeItemOnServer({ uid, householdId }, { listId: list.id, itemId: item.id, name: item.name }, opId).catch(() => null);
     settlePending(opId, answer);
     if (!answer || answer.state === 'refused') {
       dropUndo(opId);

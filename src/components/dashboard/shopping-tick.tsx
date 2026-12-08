@@ -119,7 +119,7 @@ export function useShoppingTick(liveKeys?: readonly string[]) {
     const opId = crypto.randomUUID();
     shoppingTickIO.recordLocal?.(path, opId);
     try {
-      const answer = await tickItem({ uid, householdId }, path, opId).catch(() => null);
+      const answer = await tickItem({ uid, householdId }, { listId: item.listId, itemId: item.id, name: item.name }, opId).catch(() => null);
       if (!answer || answer.state === 'refused') {
         shoppingTickIO.settleLocal?.(path, opId, 'refused');
         set(key, 'failed');

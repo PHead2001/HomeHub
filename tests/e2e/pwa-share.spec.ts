@@ -140,7 +140,10 @@ test.describe('offline shopping', () => {
     }
   });
 
-  test('ticks queued offline that are all rejected leave the confirmed state, not a stale tick', async ({ page, context }, testInfo) => {
+  // EH-23: a phone's tick is the server's `shopping.tick`, queued on the device until it can be
+  // sent. Taking back a tick that never left the device sends nothing; a queued tick whose item
+  // was removed meanwhile changes nothing on the server and says so.
+  test('ticks queued offline: one taken back is never sent, one whose item was removed leaves the confirmed state and says so', async ({ page, context }, testInfo) => {
     test.skip(testInfo.project.name !== 'desktop-chromium', 'one browser is enough for the sync contract');
     const itemId = 'e2e-offline-reject';
     const item = groceryItems.doc(itemId);
@@ -153,22 +156,26 @@ test.describe('offline shopping', () => {
       const purchased = page.locator(`#item-purchased-${itemId}`);
       await expect(needed).toBeVisible();
 
-      // Offline: tick, then untick. Two writes are queued, each from a different status.
+      // Offline: tick, then untick. The untick takes back the tick still on this device.
       await context.setOffline(true);
       await needed.click();
       await expect(needed).toHaveCount(0);
       await page.getByText(/^Purchased \(\d+\)/).click();
+      await expect(page.getByTestId(`shopping-item-${itemId}`).getByTestId('item-pending-sync')).toBeVisible();
       await purchased.click();
       await expect(needed).toBeVisible();
 
-      // The item is removed on the server meanwhile, so both queued updates are rejected.
+      // Ticked again, then the item is removed on the server meanwhile: the queued tick finds it gone.
+      await needed.click();
+      await expect(needed).toHaveCount(0);
       await item.delete();
       await context.setOffline(false);
 
-      // The screen settles on the confirmed state (no item), not on either write's guess.
-      await expect(page.getByText('Could not update item status.').first()).toBeVisible({ timeout: 20_000 });
+      // The screen settles on the confirmed state (no item), not on the tick's guess.
+      await expect(page.getByText('Your tick of E2E offline reject was not applied: it was removed from the list before it synced.').first()).toBeVisible({ timeout: 30_000 });
       await expect(needed).toHaveCount(0, { timeout: 20_000 });
       await expect(purchased).toHaveCount(0);
+      expect((await item.get()).exists, 'nothing re-created it').toBe(false);
     } finally {
       await context.setOffline(false);
       await item.delete();

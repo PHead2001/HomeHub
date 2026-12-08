@@ -18,7 +18,8 @@ import { categorizeSavedItems, type ActiveTarget, type AddEntry, type Categoriza
 import { entryResults, typedEntriesOf, type TypedAddEntry } from './typed-add';
 import type { SaveState, SettledState } from './save-status';
 
-export type ItemRef = { listId: string; itemId: string };
+/** `name`: the item's name as shown, kept with the queued intent for a late notice (the server ignores it). */
+export type ItemRef = { listId: string; itemId: string; name?: string };
 
 /** An answer as the Shopping page's save states (save-status.ts). */
 export function saveStateOf(answer: ScannerAnswer<unknown>): SaveState {
