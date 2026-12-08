@@ -224,7 +224,8 @@ export const cardPackage = (draft: ScanCardDraft): PackageInfo | null => parsePa
 export function packageHint(draft: ScanCardDraft): string | null {
   if (!draft.packageText.trim()) return null;
   const info = cardPackage(draft);
-  if (!info) return 'Not understood: the pantry counts items.';
+  // Never dropped (SH3-22, owner decision): the text goes with the item or batch, marked unresolved.
+  if (!info) return 'Kept as written (not understood): the pantry counts items.';
   const size = info.size ? ` of ${info.size.amount} ${info.size.unit}` : '';
   const plural = info.containerUnit ?? 'containers';
   const one = plural === 'containers' ? 'container' : plural.replace(/s$/, '');
@@ -250,7 +251,8 @@ export function rememberOf(draft: ScanCardDraft, photo?: { imageUrl: string; ima
 /**
  * Put in pantry: the batch the card describes. Packages = containers per purchase times the
  * quantity, with ONE container's size (never the total); without a size, what a container is.
- * The expiry only on the Fridge or Freezer, counted from `today` (the household's day).
+ * The expiry only on the Fridge or Freezer, counted from `today` (the household's day). A package
+ * not understood goes in as `quantity` items with its text kept, marked unresolved.
  */
 export function putInput(draft: ScanCardDraft, today: string, photo?: { imageUrl: string; imagePath?: string } | null): CardPutInput {
   const info = cardPackage(draft);
@@ -265,9 +267,22 @@ export function putInput(draft: ScanCardDraft, today: string, photo?: { imageUrl
   if (expiryDate) input.expiryDate = expiryDate;
   if (amount && amount.packageSize !== null) input.packageSize = { amount: amount.packageSize, unit: amount.unit };
   else if (amount) input.unit = amount.unit;
+  else keepUnresolved(input, draft);
   const remember = rememberOf(draft, photo);
   if (remember) input.remember = remember;
   return input;
+}
+
+/**
+ * A package the destination's structured fields cannot hold (not understood, beyond the parser,
+ * or a count without a size on the list) is never dropped (SH3-22, owner decision): its text goes
+ * as written (cut to 80 characters) with `packageUnresolved: true`. Never the quantity.
+ */
+function keepUnresolved(input: { packageText?: string; packageUnresolved?: true }, draft: ScanCardDraft): void {
+  const packageText = cleanText(draft.packageText);
+  if (!packageText) return;
+  input.packageText = packageText;
+  input.packageUnresolved = true;
 }
 
 /** What the list already holds of the product, and what the card does about it. */
@@ -303,7 +318,8 @@ export function listMatch(draft: ScanCardDraft, items: readonly ProductCandidate
 /**
  * Add to list: one item, `quantity` purchases, and the package as the card has it: one
  * container's size with `packCount` containers for a multipack ("3 x 150 g" is 3 of 150 g, shown
- * "3 × 150 g"; never collapsed to a total, never the quantity). `choice`: the answer to
+ * "3 × 150 g"; never collapsed to a total, never the quantity), or, when no size can hold it, the
+ * package text marked unresolved (`keepUnresolved`). `choice`: the answer to
  * the matcher (`merge` one more of the matched item, `new` a separate item); a sure match
  * merges into its item by its id.
  */
@@ -320,6 +336,9 @@ export function listInput(
     input.size = info.size.amount;
     input.sizeUnit = info.size.unit;
     if (info.count > 1) input.packCount = info.count;
+  } else {
+    // "100 cups", "Pack of 500", "6 cans", "Pack of 5000": no size the item can hold, kept as written.
+    keepUnresolved(input, draft);
   }
   const imageUrl = photo?.imageUrl ?? draft.photo;
   if (imageUrl) input.imageUrl = imageUrl;

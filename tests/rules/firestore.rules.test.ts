@@ -1875,8 +1875,30 @@ describe('content shapes: shopping', () => {
     await assertFails(setDoc(item(users.member, 's2-key'), built({ nameKey: '' })));
     await assertSucceeds(setDoc(item(users.member, 's2-max'), built({ size: 100000, sizeUnit: 'x'.repeat(16) })));
     await assertFails(setDoc(item(users.member, 's2-pack1'), built({ size: 150, sizeUnit: 'g', packCount: 1 })));
-    await assertFails(setDoc(item(users.member, 's2-pack100'), built({ size: 150, sizeUnit: 'g', packCount: 100 })));
+    // A bulk pack keeps its containers (SH3-22): up to 1,000, the most the package parser reads.
+    await assertSucceeds(setDoc(item(users.member, 's2-pack100'), built({ size: 8, sizeUnit: 'fl oz', packCount: 100 })));
+    await assertSucceeds(setDoc(item(users.member, 's2-pack1000'), built({ size: 8, sizeUnit: 'fl oz', packCount: 1000 })));
+    await assertFails(setDoc(item(users.member, 's2-pack1001'), built({ size: 8, sizeUnit: 'fl oz', packCount: 1001 })));
     await assertFails(setDoc(item(users.member, 's2-packfrac'), built({ size: 150, sizeUnit: 'g', packCount: 2.5 })));
+  });
+  // SH3-22 (owner decision): a package no size can hold is kept as written, marked unresolved.
+  test('an unresolved package: its text is bounded, the marker only true, and items carrying them stay editable and restorable', async () => {
+    const cups = (overrides: Record<string, unknown> = {}) => built({ name: 'Paper cups', nameKey: 'paper cups', addedByUid: users.member.uid, packageText: '100 cups', packageUnresolved: true, ...overrides });
+    await assertSucceeds(setDoc(item(users.member, 'pkg-cups'), cups()));
+    await assertSucceeds(setDoc(item(users.member, 'pkg-max'), cups({ packageText: 'x'.repeat(80) })));
+    await assertFails(setDoc(item(users.member, 'pkg-long'), cups({ packageText: 'x'.repeat(81) })));
+    await assertFails(setDoc(item(users.member, 'pkg-empty'), cups({ packageText: '' })));
+    await assertFails(setDoc(item(users.member, 'pkg-num'), cups({ packageText: 100 })));
+    await assertFails(setDoc(item(users.member, 'pkg-false'), cups({ packageUnresolved: false })));
+    await assertFails(setDoc(item(users.member, 'pkg-str'), cups({ packageUnresolved: 'yes' })));
+    // Later edits of the item (a rename, a tick, a quantity) are not refused because it carries them.
+    await assertSucceeds(updateDoc(item(users.member, 'pkg-cups'), { name: 'Party cups', nameKey: 'party cups' }));
+    await assertSucceeds(updateDoc(item(users.owner, 'pkg-cups'), { quantity: increment(1) }));
+    await assertSucceeds(updateDoc(item(users.owner, 'pkg-cups'), { status: 'purchased' }));
+    await assertFails(updateDoc(item(users.member, 'pkg-cups'), { packageText: 'x'.repeat(81) }));
+    // An Undo of a delete re-creates the item with its package as written.
+    await assertSucceeds(deleteDoc(item(users.owner, 'pkg-max')));
+    await assertSucceeds(setDoc(item(users.owner, 'pkg-max'), cups({ packageText: 'x'.repeat(80), restoredByUid: users.owner.uid })));
   });
 
   // S3: shopping-list-client.tsx tick / un-tick / Undo, item-edit-sheet.tsx edits, and
@@ -2154,6 +2176,22 @@ describe('content shapes: pantry (Pantry v2, stage S4a)', () => {
     await assertFails(updateDoc(batch(member, 'last'), { packages: increment(-1), updatedAt: serverTimestamp() }));
     // A legacy ISO expiry is still accepted in stage S4a.
     await assertSucceeds(setDoc(batch(member, 'iso'), v2(member, { expiryDate: '2026-11-20T06:00:00.000Z' })));
+  });
+
+  // SH3-22 (owner decision): a scanned package not understood is kept on the batch as written.
+  test('an unresolved package: its text is bounded, the marker only true, and batches carrying them stay editable', async () => {
+    const member = users.member;
+    const cups = (overrides: Record<string, unknown> = {}) => v2(member, { name: 'Paper cups', nameKey: 'paper cups', unit: 'items', packageSize: null, expiryDate: null, quantity: 2, packageText: '100 cups', packageUnresolved: true, ...overrides });
+    await assertSucceeds(setDoc(batch(member, 'pkg-cups'), cups()));
+    await assertSucceeds(setDoc(batch(member, 'pkg-max'), cups({ packageText: 'x'.repeat(80) })));
+    await assertFails(setDoc(batch(member, 'pkg-long'), cups({ packageText: 'x'.repeat(81) })));
+    await assertFails(setDoc(batch(member, 'pkg-empty'), cups({ packageText: '' })));
+    await assertFails(setDoc(batch(member, 'pkg-false'), cups({ packageUnresolved: false })));
+    // Later edits (used one, a move, a legacy page's rename) are not refused because it carries them.
+    await assertSucceeds(updateDoc(batch(member, 'pkg-cups'), { packages: increment(-1), updatedByUid: member.uid, updatedAt: serverTimestamp() }));
+    await assertSucceeds(updateDoc(batch(users.owner, 'pkg-cups'), { location: 'Fridge', updatedByUid: users.owner.uid, updatedAt: serverTimestamp() }));
+    await assertSucceeds(updateDoc(batch(member, 'pkg-cups'), { name: 'Party cups' }));
+    await assertFails(updateDoc(batch(member, 'pkg-cups'), { packageText: 'x'.repeat(81), updatedByUid: member.uid, updatedAt: serverTimestamp() }));
   });
 
   test('attribution: addedByUid is the creator and fixed; updatedByUid is the writer', async () => {

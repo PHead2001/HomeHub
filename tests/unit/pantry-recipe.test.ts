@@ -17,7 +17,7 @@ import {
 
 const batch = (id: string, overrides: Partial<PantryBatch> = {}): PantryBatch => ({
   id, name: 'Rice', nameKey: 'rice', location: 'Pantry', unit: 'g', packages: 1, packageSize: 450,
-  expiryDate: null, barcode: null, legacy: false, needsRepair: false, repairAmount: null, updatedAtMs: null, ...overrides,
+  expiryDate: null, barcode: null, packageText: null, legacy: false, needsRepair: false, repairAmount: null, updatedAtMs: null, ...overrides,
 });
 const today = '2026-11-10';
 const named = (name: string, overrides: Partial<PantryBatch> = {}) =>

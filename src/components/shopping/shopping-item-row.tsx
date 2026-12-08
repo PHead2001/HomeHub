@@ -1,6 +1,6 @@
 'use client';
 
-import { formatPackageSize } from '@/lib/shopping/scan';
+import { packageNoteOf } from '@/lib/shopping/scan';
 import { NutritionChips, useBarcodeChips } from '@/components/barcode/nutrition-chips';
 import { shownPhoto } from '@/lib/shopping/row-photo';
 import { forwardRef, memo, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
@@ -137,8 +137,8 @@ export const ShoppingItemRow = memo(forwardRef<HTMLDivElement, RowProps>(functio
     event.stopPropagation();
   };
 
-  // A scanned package size is a note, never the count (BL-1).
-  const packageNote = formatPackageSize(item.size, item.sizeUnit, item.packCount);
+  // A scanned package size is a note, never the count (BL-1); an unresolved one as written (SH3-22).
+  const packageNote = packageNoteOf(item);
   // BL-22: allergens and Nutri-Score of the saved product this item was scanned as.
   const chips = useBarcodeChips(item.barcode);
   const text = (

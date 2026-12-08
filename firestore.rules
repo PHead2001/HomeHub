@@ -785,13 +785,16 @@ service cloud.firestore {
     }
 
     // quantity is checked after any increment() is applied. nameKey, addedByUid,
-    // restoredByUid, categorySource, size, sizeUnit and packCount (S2 save paths, SH3-22) and the S3
+    // restoredByUid, categorySource, size, sizeUnit and packCount (S2 save paths, SH3-22; packCount
+    // 2 to 1,000 containers), packageText with packageUnresolved (a package no size can hold, kept as
+    // written: at most 80 characters, the marker only true; SH3-22) and the S3
     // stamps (validShoppingItemStamps) are optional, so items
     // written by older clients stay valid; addedByUid is checked on create and
     // frozen on update below. size is a package size (BL-1), never the count.
     function validShoppingItemFields(data, keys) {
       return keys.hasOnly(['name', 'quantity', 'category', 'createdAt', 'status', 'imageUrl', 'barcode', 'sourceUrl',
           'nameKey', 'addedByUid', 'restoredByUid', 'categorySource', 'size', 'sizeUnit', 'packCount',
+          'packageText', 'packageUnresolved',
           'purchasedByUid', 'purchasedAt', 'purchaseOpId', 'undoOpId', 'restoreOpId', 'restoredAt', 'editedByUid', 'editedAt', 'mergedAt']) &&
         (!('nameKey' in keys) || nonEmptyString(data.nameKey, 500)) &&
         (!('addedByUid' in keys) || nonEmptyString(data.addedByUid, 128)) &&
@@ -799,7 +802,9 @@ service cloud.firestore {
         (!('categorySource' in keys) || data.categorySource in ['manual', 'remembered', 'local', 'ai', 'fallback', 'pending']) &&
         (!('size' in keys) || (data.size is number && data.size > 0 && data.size <= 100000)) &&
         (!('sizeUnit' in keys) || nonEmptyString(data.sizeUnit, 16)) &&
-        (!('packCount' in keys) || (data.packCount is int && data.packCount >= 2 && data.packCount <= 99)) &&
+        (!('packCount' in keys) || (data.packCount is int && data.packCount >= 2 && data.packCount <= 1000)) &&
+        (!('packageText' in keys) || nonEmptyString(data.packageText, 80)) &&
+        (!('packageUnresolved' in keys) || data.packageUnresolved == true) &&
         (!('name' in keys) || nonEmptyString(data.name, 500)) &&
         (!('quantity' in keys) || (data.quantity is number && data.quantity > 0 && data.quantity <= 100000)) &&
         (!('category' in keys) || boundedString(data.category, 100)) &&
@@ -948,7 +953,7 @@ service cloud.firestore {
     function validPantryFields(data, keys) {
       return keys.hasOnly([
           'name', 'nameKey', 'location', 'unit', 'packages', 'packageSize', 'quantity', 'expiryDate',
-          'barcode', 'addedByUid', 'updatedByUid', 'updatedAt', 'schemaVersion'
+          'barcode', 'addedByUid', 'updatedByUid', 'updatedAt', 'schemaVersion', 'packageText', 'packageUnresolved'
         ]) &&
         // Names are at most 120 characters, the recipe flow's limit; older longer names stay
         // editable on other fields because only written keys are checked.
@@ -962,6 +967,10 @@ service cloud.firestore {
         (!('quantity' in keys) || boundedNumber(data.quantity, 0, 100000)) &&
         (!('expiryDate' in keys) || validPantryExpiry(data.expiryDate)) &&
         (!('barcode' in keys) || optionalString(data.barcode, 128)) &&
+        // A scanned package kept as written when not understood (SH3-22): at most 80 characters,
+        // the marker only true.
+        (!('packageText' in keys) || nonEmptyString(data.packageText, 80)) &&
+        (!('packageUnresolved' in keys) || data.packageUnresolved == true) &&
         // Who added a batch: the creator, set only on create (pantryAdderUnchanged
         // keeps it fixed, and not removable, on update).
         (!('addedByUid' in keys) || (resource == null && data.addedByUid == request.auth.uid)) &&

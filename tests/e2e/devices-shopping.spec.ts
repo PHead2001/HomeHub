@@ -633,6 +633,29 @@ test('scan card: a multipack goes on the list as 3 × 150 g (never a total or a 
   }
 });
 
+test('scan card: a bulk pack the card cannot read ("100 cups") keeps its package as written on the list row, never the quantity (SH3-22)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  try {
+    await forget(page);
+    await openKitchen(page);
+    const panel = await openScan(page, 'list');
+    await typeCode(page, CUPS);
+    await pick(page, OWNER_UID);
+    await panel.getByTestId('scan-card-package').fill('100 cups');
+    await panel.getByTestId('scan-card-remember').click();
+    await panel.getByTestId('scan-card-list').click();
+    await expect.poll(async () => (await itemsNamed('e2e card zork cups')).map((doc) => [doc.get('quantity'), doc.get('size') ?? null, doc.get('packCount') ?? null, doc.get('packageText'), doc.get('packageUnresolved')]), { timeout: 15_000 })
+      .toEqual([[1, null, null, '100 cups', true]]);
+    const [cups] = await itemsNamed('e2e card zork cups');
+    await expect(page.getByTestId(`tablet-shopping-package-${cups.id}`)).toHaveText(' · 100 cups');
+    await expect(panel.getByTestId('scan-card')).toHaveCount(0, { timeout: 15_000 });
+    await closeScan(page);
+  } finally {
+    for (const doc of await itemsNamed('e2e card zork cups')) await doc.ref.delete();
+  }
+});
+
 test('scan card: the three buttons are on screen at every wall size', async ({}, testInfo) => {
   desktopOnly(testInfo);
   const page = tabletPage();

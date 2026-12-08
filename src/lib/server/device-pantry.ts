@@ -99,7 +99,7 @@ export async function putInPantryFromTablet(input: DevicePantryRequest & Omit<Pa
   const { remember, claim } = deviceRememberOf(input.remember, authority.deviceId);
   const result = await withPhotoClaim(authority.householdId, claim, () => putInPantryAs(adminDb, authority.householdId, {
     barcode: input.barcode, name: input.name, location: input.location, expiryDate: input.expiryDate, packages: input.packages,
-    packageSize: input.packageSize, unit: input.unit, remember, rememberPhoto: claim,
+    packageSize: input.packageSize, unit: input.unit, packageText: input.packageText, packageUnresolved: input.packageUnresolved, remember, rememberPhoto: claim,
   }, deviceOperationContext(authority))).catch(asDeviceError);
   return { result: answer(result), level: levelOf(authority) };
 }

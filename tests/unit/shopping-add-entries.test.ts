@@ -41,12 +41,29 @@ describe('the entries of an add (parseAddEntries, checked again by the server)',
     assert.equal(parseAddEntries([{ name: 'x', quantity: 1, size: 0, sizeUnit: 'g' }]), null);
     assert.equal(parseAddEntries([{ name: 'x', quantity: 1, size: 100_001, sizeUnit: 'g' }]), null);
     assert.equal(parseAddEntries([{ name: 'x', quantity: 1, size: 5, sizeUnit: 'x'.repeat(17) }]), null);
-    // A multipack's containers (SH3-22): 2 to 99, with a size only.
+    // A multipack's containers (SH3-22): 2 to 1,000, with a size only (a bulk pack of 100 or 1,000 keeps its count).
     assert.deepEqual(parseAddEntries([{ name: 'Yogurt', quantity: 1, size: 150, sizeUnit: 'g', packCount: 3 }]), [{ name: 'Yogurt', quantity: 1, size: 150, sizeUnit: 'g', packCount: 3 }]);
     assert.equal(parseAddEntries([{ name: 'x', quantity: 1, packCount: 3 }]), null);
     assert.equal(parseAddEntries([{ name: 'x', quantity: 1, size: 150, sizeUnit: 'g', packCount: 1 }]), null);
     assert.equal(parseAddEntries([{ name: 'x', quantity: 1, size: 150, sizeUnit: 'g', packCount: 2.5 }]), null);
-    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, size: 150, sizeUnit: 'g', packCount: 100 }]), null);
+    assert.deepEqual(parseAddEntries([{ name: 'Cups', quantity: 1, size: 8, sizeUnit: 'fl oz', packCount: 100 }]), [{ name: 'Cups', quantity: 1, size: 8, sizeUnit: 'fl oz', packCount: 100 }]);
+    assert.deepEqual(parseAddEntries([{ name: 'Cups', quantity: 1, size: 8, sizeUnit: 'fl oz', packCount: 1000 }])?.[0].packCount, 1000);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, size: 150, sizeUnit: 'g', packCount: 1001 }]), null);
+  });
+
+  it('keeps a package no size can hold as written, marked unresolved, never as the quantity (SH3-22)', () => {
+    assert.deepEqual(parseAddEntries([{ name: 'Cups', quantity: 2, packageText: '  100   cups ', packageUnresolved: true }]), [
+      { name: 'Cups', quantity: 2, packageText: '100 cups', packageUnresolved: true },
+    ]);
+    assert.deepEqual(parseAddEntries([{ name: 'Napkins', quantity: 1, packageText: 'Pack of 5000', packageUnresolved: true }])?.[0].packageText, 'Pack of 5000');
+    // Both or neither; the marker only true; never beside a size; 1 to 80 characters.
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, packageText: '100 cups' }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, packageUnresolved: true }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, packageText: '100 cups', packageUnresolved: false }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, packageText: ' ', packageUnresolved: true }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, packageText: 'x'.repeat(81), packageUnresolved: true }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, packageText: 7, packageUnresolved: true }]), null);
+    assert.equal(parseAddEntries([{ name: 'x', quantity: 1, size: 8, sizeUnit: 'oz', packageText: '100 cups', packageUnresolved: true }]), null);
   });
 
   it('keeps an explicit merge choice per entry and never folds it into another', () => {

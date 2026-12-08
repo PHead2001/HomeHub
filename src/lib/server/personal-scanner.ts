@@ -156,7 +156,7 @@ export async function putInPantryForMember(input: PersonalScanRequest & PantryPu
   const { ctx, householdId } = await authorize('pantry.restock', input, options);
   return plain(await putInPantryAs(adminDb, householdId, {
     barcode: input.barcode, name: input.name, location: input.location, expiryDate: input.expiryDate, packages: input.packages,
-    packageSize: input.packageSize, unit: input.unit, remember: input.remember,
+    packageSize: input.packageSize, unit: input.unit, packageText: input.packageText, packageUnresolved: input.packageUnresolved, remember: input.remember,
   }, ctx));
 }
 

@@ -50,7 +50,7 @@ const LATE_EVENING = new Date('2026-11-11T05:30:00.000Z');
 
 const batch = (id: string, overrides: Partial<PantryBatch> = {}): PantryBatch => ({
   id, name: 'Rice', nameKey: 'rice', location: 'Pantry', unit: 'g', packages: 1, packageSize: 450,
-  expiryDate: null, barcode: null, legacy: false, needsRepair: false, repairAmount: null, updatedAtMs: null, ...overrides,
+  expiryDate: null, barcode: null, packageText: null, legacy: false, needsRepair: false, repairAmount: null, updatedAtMs: null, ...overrides,
 });
 
 describe('legacy documents are read as v2 batches', () => {
@@ -813,5 +813,26 @@ describe('"One more" never increments a full batch (PR #129 review)', () => {
     const legacy = batch('eggs', { name: 'Eggs', nameKey: 'eggs', unit: 'items', packageSize: null, packages: MAX_PACKAGES, legacy: true });
     assert.equal(planAddOne([legacy])?.kind, 'increment');
     assert.equal(planAddOne([]), undefined);
+  });
+});
+
+describe('a scanned package kept as written when not understood (SH3-22)', () => {
+  test('the batch keeps the text with the marker, reads it back, shows it beside the amount, and keeps it apart from plain stock', async () => {
+    const { pantryBatchFields: fieldsOf, findPantryMergeTarget: targetOf, batchAmountLabel: label } = await import('../../src/lib/shopping/pantry-batches');
+    const fields = fieldsOf({ name: 'Party cups', location: 'Pantry', unit: 'items', packages: 2, packageSize: null, expiryDate: null, barcode: '0001', packageText: ' 100  cups ' });
+    assert.equal(fields.packages, 2, 'the purchases, never the 100 in the text');
+    assert.deepEqual(['packageText' in fields && fields.packageText, 'packageUnresolved' in fields && fields.packageUnresolved], ['100 cups', true]);
+    const plain = fieldsOf({ name: 'Party cups', location: 'Pantry', unit: 'items', packages: 2, packageSize: null, expiryDate: null });
+    assert.equal('packageText' in plain, false);
+    assert.equal('packageUnresolved' in plain, false);
+    const read = readPantryBatch('cups', { ...fields, packageText: '100 cups' }, CENTRAL);
+    assert.equal(read.packageText, '100 cups');
+    assert.equal(readPantryBatch('cups', plain, CENTRAL).packageText, null);
+    assert.equal(label(read), '2 items (100 cups)');
+    const plainBatch = batch('plain', { name: 'Party cups', nameKey: 'party cups', unit: 'items', packageSize: null });
+    const textBatch = batch('text', { name: 'Party cups', nameKey: 'party cups', unit: 'items', packageSize: null, packageText: '100 cups' });
+    assert.equal(targetOf([plainBatch, textBatch], fields)?.id, 'text');
+    assert.equal(targetOf([plainBatch, textBatch], plain)?.id, 'plain');
+    assert.equal(targetOf([plainBatch], fields), undefined);
   });
 });

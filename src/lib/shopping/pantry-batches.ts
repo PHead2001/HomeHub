@@ -21,6 +21,7 @@ import { addDays, diffDays, isDayString, localDay, localMinutes, safeTimeZone, t
 import type { PantryItemLocation, PantryItemUnit } from '@/lib/types';
 import { pantryItemUnitCategories } from '../types';
 import { itemNameKey } from './items';
+import { packageTextOf } from './scan';
 import { eligibleGroceryLists, resolveGroceryDestination } from './destination';
 import type { SaveState } from './save-status';
 
@@ -54,6 +55,11 @@ export type PantryBatch = {
   /** Date-only `yyyy-MM-dd` in the household zone, or null. */
   expiryDate: string | null;
   barcode: string | null;
+  /**
+   * The scanned package as written when it was not understood ("100 cups"; stored with
+   * `packageUnresolved: true`, SH3-22), or null. Shown beside the amount; part of the merge key.
+   */
+  packageText: string | null;
   /** True when the stored document is still the pre-v2 shape (no `packages`). */
   legacy: boolean;
   /**
@@ -132,6 +138,7 @@ export function readPantryBatch(id: string, data: Record<string, unknown> | null
     packageSize,
     expiryDate: toDay(record.expiryDate, zone),
     barcode: typeof record.barcode === 'string' && record.barcode ? record.barcode : null,
+    packageText: packageTextOf(record.packageText),
     legacy,
     needsRepair: repairAmount !== null,
     repairAmount,
@@ -184,11 +191,14 @@ export function legacyQuantity(batch: Pick<PantryBatch, 'unit' | 'packages' | 'p
   return batch.packageSize ?? batch.packages;
 }
 
-export type PantryMergeFields = Pick<PantryBatch, 'nameKey' | 'location' | 'packageSize' | 'unit' | 'expiryDate'>;
+export type PantryMergeFields = Pick<PantryBatch, 'nameKey' | 'location' | 'packageSize' | 'unit' | 'expiryDate'> & { packageText?: string | null };
 
 /** Batches with the same key are the same stock and merge; any difference keeps them apart (SH-23a). */
 export function pantryMergeKey(batch: PantryMergeFields): string {
-  return JSON.stringify([batch.nameKey, batch.location, batch.packageSize ?? null, batch.unit, batch.expiryDate ?? null]);
+  const key: unknown[] = [batch.nameKey, batch.location, batch.packageSize ?? null, batch.unit, batch.expiryDate ?? null];
+  // A package kept as written (SH3-22) is its own stock: "100 cups" never merges into plain items.
+  if (batch.packageText) key.push(batch.packageText);
+  return JSON.stringify(key);
 }
 
 /**
@@ -500,8 +510,10 @@ const restateSmall = (quantity: number, unit: PantryItemUnit): { quantity: numbe
  * One batch's amount: "3 cans", "2 × 450 g", or "1 pack (g)" when a measured
  * size is unknown; a batch that needs repair says so with its stored amount.
  */
-export function batchAmountLabel(batch: Pick<PantryBatch, 'packages' | 'packageSize' | 'unit'> & Partial<Pick<PantryBatch, 'needsRepair' | 'repairAmount'>>): string {
+export function batchAmountLabel(batch: Pick<PantryBatch, 'packages' | 'packageSize' | 'unit'> & Partial<Pick<PantryBatch, 'needsRepair' | 'repairAmount' | 'packageText'>>): string {
   if (batch.needsRepair) return `${batch.repairAmount ?? '?'} ${batch.unit}, too large for one package: edit to fix`;
+  // A package kept as written (SH3-22): "1 item (100 cups)".
+  if (batch.packageText) return `${batchAmountLabel({ packages: batch.packages, packageSize: batch.packageSize, unit: batch.unit })} (${batch.packageText})`;
   const count = formatAmount(batch.packages);
   // "1 item", "3 cans" (SH3-16, the shared formatter).
   if (isCountUnit(batch.unit)) return formatQuantity(batch.packages, batch.unit, count);
@@ -683,6 +695,8 @@ export type PantryBatchInput = {
   packageSize: number | null;
   expiryDate: string | null;
   barcode?: string | null;
+  /** The scanned package as written when it was not understood (SH3-22): stored with `packageUnresolved: true`. */
+  packageText?: string | null;
 };
 
 /** The longest pantry item name (the recipe flow accepts no more; the rules enforce it). */
@@ -718,7 +732,12 @@ export function pantryBatchFields(input: PantryBatchInput) {
     quantity: legacyQuantity({ unit: input.unit, packages, packageSize }),
     schemaVersion: PANTRY_SCHEMA_VERSION,
   };
-  return input.barcode ? { ...fields, barcode: input.barcode.slice(0, 128) } : fields;
+  const packageText = packageTextOf(input.packageText);
+  return {
+    ...fields,
+    ...(input.barcode ? { barcode: input.barcode.slice(0, 128) } : {}),
+    ...(packageText ? { packageText, packageUnresolved: true as const } : {}),
+  };
 }
 
 /**

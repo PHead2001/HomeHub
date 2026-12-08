@@ -230,7 +230,7 @@ export async function addShoppingItemsAs(
       const { category, categorySource } = initialCategory({ name: entry.name, categories, selectedCategory, remembered, aiAvailable: extras.aiLater });
       const { itemId, data } = buildShoppingListItem({
         name: entry.name, quantity: entry.quantity, category, categorySource, addedByUid: actor.uid,
-        barcode: extras.barcode, imageUrl: extras.imageUrl, size: entry.size, sizeUnit: entry.sizeUnit, packCount: entry.packCount,
+        barcode: extras.barcode, imageUrl: extras.imageUrl, size: entry.size, sizeUnit: entry.sizeUnit, packCount: entry.packCount, packageText: entry.packageText,
       });
       tx.create(listRef.collection('items').doc(itemId), {
         ...data,
