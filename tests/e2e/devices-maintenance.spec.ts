@@ -16,12 +16,16 @@ import {
 } from './devices-helpers';
 
 // Maintenance on a registered wall tablet against the emulators (M8b; docs/modules/devices/
-// README.md, "Maintenance on the tablet"; WT-4, WT-6, WT-20, WT-22, MA-26): at 1263x818 the
-// paired tablet shows Maintenance when its section is on, Needs doing filtered to the tablet's
-// room with "All rooms"; Done for a face-chosen person with Undo; a person without the
-// permission sees the refusal; a schedule edit asks for the PIN; Snooze (face, Undo) and Log
-// service with the odometer on a vehicle (face, Undo); offline Done waits and syncs
-// once; the section switched off leaves the rail; a removed tablet stops.
+// README.md, "Maintenance on the tablet"; WT-4, WT-6, WT-20, WT-22, MA-26, MA3-1, MA3-5): at
+// 1263x818 the paired tablet shows Maintenance when its section is on, Needs doing with the
+// tablet's room first and the rest of the household under "Elsewhere in the household" (a room
+// with nothing due says it is up to date; the badge counts the whole household), "All rooms";
+// Done for a face-chosen person with Undo; a person without the permission sees the refusal; a
+// schedule edit asks for the PIN; Snooze (face, Undo) and Log service with the odometer on a
+// vehicle (face, Undo); the read-only Assets, Vehicles and History areas, Coming up and the
+// home health score, an asset's details (never its private ones) with Log replacement and Add
+// filter to list (face), also at 1263x722; offline Done waits and syncs once; the section
+// switched off leaves the rail; a removed tablet stops.
 
 const desktopOnly = (testInfo: TestInfo) => test.skip(testInfo.project.name !== 'desktop-chromium', 'tablet journeys run once, in their own tablet-sized browser');
 const OWNER_UID = 'e2e-owner-uid';
@@ -55,14 +59,42 @@ const car = () => householdRef.collection('vehicles').doc(CAR_ID);
 const seedCar = async () => {
   await car().set({
     householdId: householdRef.id, nickname: CAR_NAME, make: 'Honda', model: 'Fit', year: 2018, status: 'active', currentMileage: 24_000, createdAt: 'x', updatedAt: 'x',
+    vin: 'E2E-VIN-PRIVATE', licensePlate: 'E2E-PLATE-PRIVATE',
     serviceSchedules: [{ id: 'oil', mode: 'scheduled', serviceName: 'Oil change tab-car', intervalMiles: 5000, lastCompletedMileage: 20_000, nextDueMileage: 25_000, nextDueDate: chicagoDay() }],
   });
 };
+// MA3-5: a hallway HVAC (not in the tablet's room) with its filter size in the notes, a filter
+// schedule due in a month (Coming up, not Needs doing) and private details the tablet never shows.
+const HVAC_ID = 'tab-hvac';
+const HVAC_NAME = 'Central HVAC E2E';
+const HVAC_FILTER_ENTRY = `Filter 16 x 25 x 1 for ${HVAC_NAME}`;
+const LIST_ID = 'tab-maintenance-list-e2e';
+const hvacFilter = async () => ((await asset(HVAC_ID).get()).get('schedules') as Array<Record<string, unknown>>)[0];
 const oilOf = async () => ((await car().get()).get('serviceSchedules') as Array<Record<string, unknown>>)[0];
 const chicagoDayPlus = (days: number) => {
   const [year, month, day] = chicagoDay().split('-').map(Number);
   return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
 };
+
+const seedHvac = async () => {
+  seeded.push(HVAC_ID);
+  await asset(HVAC_ID).set({
+    householdId: householdRef.id, name: HVAC_NAME, category: 'HVAC', location: 'Hallway', status: 'active', createdAt: 'x', updatedAt: 'x',
+    serialNumber: 'E2E-SERIAL-PRIVATE', purchasePrice: 4321, notes: 'Takes a 16 x 25 x 1 filter.',
+    schedules: [
+      { id: 'filter', mode: 'scheduled', scheduleName: 'Replace HVAC filter', frequencyType: 'months', intervalValue: 3, lastCompletedDate: chicagoDayPlus(-60), nextDueDate: chicagoDayPlus(30) },
+      { id: 'thermostat', mode: 'checklist', scheduleName: 'Check thermostat batteries' },
+    ],
+  });
+};
+
+/** Every visible control in the Maintenance view (and an open sheet) is at least 48 px tall and wide. */
+const smallControls = (page: Page) => page.evaluate(() => [...document.querySelectorAll('[data-testid="tablet-view-maintenance"] button, [role="dialog"] button')]
+  // The dialog's close X has a 48 px hit area of its own (`hit-slop`), larger than its icon box.
+  .filter((el) => (el as HTMLElement).offsetParent !== null && !el.classList.contains('hit-slop'))
+  .map((el) => ({ text: (el.textContent ?? '').trim().slice(0, 40), box: el.getBoundingClientRect() }))
+  .filter(({ box }) => box.width > 0 && (box.height < 47.5 || box.width < 47.5))
+  .map(({ text, box }) => `${text} ${Math.round(box.width)}x${Math.round(box.height)}`));
 
 // Ends the remembered face, if one is showing (a click on an absent button would wait out the test).
 const forget = async (page: Page) => {
@@ -107,11 +139,18 @@ test.afterAll(async () => {
   await tablet?.context.close();
   await removeEveryTablet();
   await Promise.all(seeded.map((id) => asset(id).delete().catch(() => undefined)));
-  const logs = await householdRef.collection('maintenance').where('assetId', 'in', ['tab-furnace', 'tab-garage', 'tab-offline']).get();
+  const logs = await householdRef.collection('maintenance').where('assetId', 'in', ['tab-furnace', 'tab-garage', 'tab-offline', HVAC_ID]).get();
   // (the record-sheet logs tab-log-2020..2025 are on tab-furnace)
   const carLogs = await householdRef.collection('maintenance').where('vehicleId', '==', CAR_ID).get();
   await Promise.all([...logs.docs, ...carLogs.docs].map((d) => d.ref.delete()));
   await car().delete().catch(() => undefined);
+  // MA3-5: the filter added to a list, and the list seeded for it.
+  const lists = await householdRef.collection('shopping-lists').get();
+  for (const listDoc of lists.docs) {
+    const added = await listDoc.ref.collection('items').where('name', '==', HVAC_FILTER_ENTRY).get();
+    await Promise.all(added.docs.map((d) => d.ref.delete()));
+  }
+  await householdRef.collection('shopping-lists').doc(LIST_ID).delete().catch(() => undefined);
   await householdRef.update({ devicePolicy: { pointsPin: 'off' } }).catch(() => undefined);
   await restoreHousehold();
 });
@@ -126,17 +165,27 @@ test('setup: the owner sets a tablet PIN and pairs a Kitchen tablet at 1263x818'
   tablet = { ...opened, deviceId };
 });
 
-test("Needs doing shows the tablet's room by default; All rooms shows the rest", async ({}, testInfo) => {
+test("Needs doing leads with the tablet's room, the rest of the household under Elsewhere; All rooms shows one list", async ({}, testInfo) => {
   desktopOnly(testInfo);
   const page = tabletPage();
   await openMaintenance(page);
   await expect(page.getByTestId('tablet-maintenance-needs')).toHaveAttribute('data-room', 'Kitchen');
-  await expect(markDone(page, 'tab-furnace', 'Kitchen furnace')).toBeVisible();
-  await expect(markDone(page, 'tab-garage', 'Garage heater')).toHaveCount(0);
+  // MA3-1: room-aware, not room-exclusive. The Garage item is not in the Kitchen's list, but it
+  // is on the same screen, under "Elsewhere in the household".
+  const room = page.getByTestId('tablet-maintenance-room');
+  const elsewhere = page.getByTestId('tablet-maintenance-elsewhere');
+  await expect(room.getByRole('checkbox', { name: 'Mark done: Filter tab-furnace for Kitchen furnace' })).toBeVisible();
+  await expect(room.getByRole('checkbox', { name: 'Mark done: Filter tab-garage for Garage heater' })).toHaveCount(0);
+  await expect(elsewhere.getByRole('checkbox', { name: 'Mark done: Filter tab-garage for Garage heater' })).toBeVisible();
+  await expect(elsewhere).toContainText('Elsewhere in the household');
+  await expect(markDone(page, 'tab-furnace', 'Kitchen furnace')).toHaveCount(1);
+  await expect(markDone(page, 'tab-garage', 'Garage heater')).toHaveCount(1);
   await page.getByRole('button', { name: 'All rooms' }).click();
+  await expect(page.getByTestId('tablet-maintenance-elsewhere')).toHaveCount(0);
   await expect(markDone(page, 'tab-garage', 'Garage heater')).toBeVisible();
   await page.getByRole('button', { name: /^Kitchen, / }).click();
-  await expect(markDone(page, 'tab-garage', 'Garage heater')).toHaveCount(0);
+  await expect(room.getByRole('checkbox', { name: 'Mark done: Filter tab-garage for Garage heater' })).toHaveCount(0);
+  await expect(elsewhere.getByRole('checkbox', { name: 'Mark done: Filter tab-garage for Garage heater' })).toBeVisible();
   // No sideways scroll at the tablet's size.
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
@@ -309,6 +358,162 @@ test('Log service on a vehicle service due by mileage asks for the odometer, rec
   expect((await oilOf()).lastCompletion).toBeUndefined();
   expect((await car().get()).get('currentMileage')).toBe(24_000);
   await page.getByRole('button', { name: /^Kitchen, / }).click();
+});
+
+test("a room with nothing due says it is up to date; the household's work stays on screen and the badge counts all of it (MA3-1)", async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  await forget(page);
+  await openMaintenance(page);
+  const count = async (testId: string) => Number((await page.getByTestId(testId).first().textContent())?.trim());
+  // The badge counts the whole household: the room's items plus everything elsewhere.
+  await expect(page.getByTestId('tablet-maintenance-room-count')).toBeVisible();
+  expect(await count('tablet-maintenance-count')).toBe(await count('tablet-maintenance-room-count') + await count('tablet-maintenance-elsewhere-count'));
+  // The record's room changes to one with nothing due: it leads with "Attic is up to date".
+  await householdRef.collection('devices').doc(tablet!.deviceId).update({ room: 'Attic' });
+  try {
+    await expect(page.getByTestId('tablet-maintenance-needs')).toHaveAttribute('data-room', 'Attic', { timeout: 15_000 });
+    await expect(page.getByTestId('tablet-maintenance-room')).toContainText('Attic is up to date');
+    await expect(page.getByTestId('tablet-maintenance-room-count')).toHaveText('0');
+    const elsewhere = page.getByTestId('tablet-maintenance-elsewhere');
+    await expect(elsewhere.getByRole('checkbox', { name: 'Mark done: Filter tab-furnace for Kitchen furnace' })).toBeVisible();
+    await expect(elsewhere.getByRole('checkbox', { name: 'Mark done: Filter tab-garage for Garage heater' })).toBeVisible();
+    expect(await count('tablet-maintenance-count')).toBe(await count('tablet-maintenance-elsewhere-count'));
+    expect(await count('tablet-maintenance-count')).toBeGreaterThan(0);
+  } finally {
+    await householdRef.collection('devices').doc(tablet!.deviceId).update({ room: 'Kitchen' });
+  }
+  await expect(page.getByTestId('tablet-maintenance-needs')).toHaveAttribute('data-room', 'Kitchen', { timeout: 15_000 });
+});
+
+test('Coming up, the home health score and Assets (room first); an asset opens its details, never its private ones, also at 1263x722 (MA3-5)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  await seedHvac();
+  const page = tabletPage();
+  await forget(page);
+  await openMaintenance(page);
+  await expect(page.getByTestId('tablet-maintenance-health')).toBeVisible();
+  // Due in a month: in Coming up, not in Needs doing.
+  await expect(page.getByTestId('tablet-maintenance-coming-up')).toContainText(`Replace HVAC filter · ${HVAC_NAME}`);
+  await expect(page.getByTestId('tablet-maintenance-needs')).not.toContainText(HVAC_NAME);
+  await page.getByTestId('tablet-maintenance-tab-assets').click();
+  await expect(page.getByTestId('tablet-maintenance-tab-assets')).toHaveAttribute('aria-selected', 'true');
+  const here = page.locator('section').filter({ has: page.getByRole('heading', { name: 'In Kitchen' }) });
+  await expect(here.getByTestId('tablet-maintenance-asset-tab-furnace')).toBeVisible();
+  const rest = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Elsewhere in the household' }) });
+  await expect(rest.getByTestId(`tablet-maintenance-asset-${HVAC_ID}`)).toBeVisible();
+  expect(await smallControls(page)).toEqual([]);
+  await page.getByTestId(`tablet-maintenance-asset-${HVAC_ID}`).click();
+  const sheet = page.getByTestId('tablet-maintenance-record');
+  await expect(sheet).toBeVisible();
+  // Details read without a face or a PIN.
+  await expect(page.getByTestId('who-is-here')).toHaveCount(0);
+  await expect(sheet.getByTestId('tablet-maintenance-details')).toContainText('Hallway');
+  await expect(sheet.getByTestId('tablet-maintenance-notes')).toContainText('16 x 25 x 1');
+  const schedule = sheet.getByTestId('tablet-maintenance-schedule-0');
+  await expect(schedule).toContainText('Every 3 months');
+  await expect(schedule).toContainText('Filter size 16 x 25 x 1');
+  await expect(schedule).toContainText('Last done');
+  await expect(schedule).toContainText('Next due');
+  await expect(sheet).not.toContainText('E2E-SERIAL-PRIVATE');
+  await expect(sheet).not.toContainText('4,321');
+  await expect(schedule.getByTestId('tablet-maintenance-log-schedule')).toHaveText('Log replacement');
+  // A checklist item is never due: nothing to complete, as on a phone; it can still be edited (PIN).
+  const checklist = sheet.getByTestId('tablet-maintenance-schedule-1');
+  await expect(checklist).toContainText('Check thermostat batteries');
+  await expect(checklist.getByTestId('tablet-maintenance-log-schedule')).toHaveCount(0);
+  await expect(checklist.getByTestId('tablet-maintenance-edit-schedule')).toBeVisible();
+  expect(await smallControls(page)).toEqual([]);
+  // At 1263x722 (the URL bar showing) the sheet scrolls inside: its last actions are reachable.
+  await page.setViewportSize({ width: 1263, height: 722 });
+  try {
+    const last = sheet.getByTestId('tablet-maintenance-delete-record');
+    await last.scrollIntoViewIfNeeded();
+    await expect(last).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  } finally {
+    await page.setViewportSize({ width: 1263, height: 818 });
+  }
+  await page.keyboard.press('Escape');
+  await page.getByTestId('tablet-maintenance-tab-needs').click();
+});
+
+test('Log replacement from an asset (face, the completion, Undo) and Add filter to list (face, shopping.add) (MA3-5)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  await seedHvac();
+  // A list to add to, whatever else the household has.
+  await householdRef.collection('shopping-lists').doc(LIST_ID).set({ name: '0 Tablet maintenance E2E', createdAt: new Date().toISOString() });
+  const page = tabletPage();
+  await forget(page);
+  await openMaintenance(page);
+  await page.getByTestId('tablet-maintenance-tab-assets').click();
+  await page.getByTestId(`tablet-maintenance-asset-${HVAC_ID}`).click();
+  const sheet = page.getByTestId('tablet-maintenance-record');
+  await sheet.getByTestId('tablet-maintenance-schedule-0').getByTestId('tablet-maintenance-log-schedule').click();
+  const dialog = page.getByTestId('tablet-maintenance-log');
+  await expect(dialog).toBeVisible();
+  const save = dialog.getByTestId('tablet-maintenance-log-save');
+  await expect(save).toHaveText('Save and mark done');
+  await save.click();
+  await pick(page, OWNER_UID);
+  await expect(page.getByTestId('pin-pad')).toHaveCount(0);
+  await expect.poll(async () => ((await hvacFilter()).lastCompletion as { byUid?: string } | undefined)?.byUid, { timeout: 15_000 }).toBe(OWNER_UID);
+  expect((await hvacFilter()).lastCompletedDate).toBe(chicagoDay());
+  const logs = await householdRef.collection('maintenance').where('assetId', '==', HVAC_ID).get();
+  expect(logs.size).toBe(1);
+  expect(logs.docs[0].get('deviceAttribution')).toMatchObject({ deviceId: tablet!.deviceId, actorUid: OWNER_UID, level: 'face' });
+  await page.getByTestId('tablet-undo').first().click();
+  await expect.poll(async () => (await hvacFilter()).lastCompletion, { timeout: 15_000 }).toBeUndefined();
+  await expect.poll(async () => (await householdRef.collection('maintenance').where('assetId', '==', HVAC_ID).get()).size, { timeout: 15_000 }).toBe(0);
+  // Add filter to list: the filter, its size from the notes, onto the household's list.
+  await forget(page);
+  await page.getByTestId(`tablet-maintenance-asset-${HVAC_ID}`).click();
+  const add = sheet.getByTestId('tablet-maintenance-add-filter');
+  await expect(add).toHaveText(/^Add filter to /, { timeout: 15_000 });
+  await expect(add).toBeEnabled();
+  await add.click();
+  await pick(page, OWNER_UID);
+  await expect(page.getByTestId('pin-pad')).toHaveCount(0);
+  await expect.poll(async () => {
+    const lists = await householdRef.collection('shopping-lists').get();
+    for (const listDoc of lists.docs) {
+      const added = await listDoc.ref.collection('items').where('name', '==', HVAC_FILTER_ENTRY).get();
+      if (!added.empty) return added.docs[0].get('addedByUid');
+    }
+    return null;
+  }, { timeout: 15_000 }).toBe(OWNER_UID);
+  // The next test's openMaintenance closes the sheet (Escape may first go to the Undo toast).
+});
+
+test('Vehicles and History are read-only lists that open their record; a vehicle shows no VIN or plate (MA3-5)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  await seedCar();
+  const page = tabletPage();
+  await forget(page);
+  await openMaintenance(page);
+  await page.getByTestId('tablet-maintenance-tab-vehicles').click();
+  const row = page.getByTestId(`tablet-maintenance-vehicle-${CAR_ID}`);
+  await expect(row).toContainText('2018 Honda Fit');
+  await expect(row).toContainText('24,000 mi');
+  expect(await smallControls(page)).toEqual([]);
+  await row.click();
+  const sheet = page.getByTestId('tablet-maintenance-record');
+  await expect(sheet.getByTestId('tablet-maintenance-details')).toContainText('24,000 mi');
+  await expect(sheet.getByTestId('tablet-maintenance-schedule-0')).toContainText('Every 5,000 miles');
+  await expect(sheet).not.toContainText('E2E-VIN-PRIVATE');
+  await expect(sheet).not.toContainText('E2E-PLATE-PRIVATE');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  // History: every log, newest first; a row opens its record (tab-log-2024 is on the Kitchen furnace).
+  await page.getByTestId('tablet-maintenance-tab-history').click();
+  const entry = page.getByTestId('tablet-maintenance-history-tab-log-2024');
+  await expect(entry).toContainText('Service 2024 · Kitchen furnace');
+  expect(await smallControls(page)).toEqual([]);
+  await entry.getByRole('button').click();
+  await expect(page.getByTestId('tablet-maintenance-record')).toContainText('Kitchen furnace');
+  await page.keyboard.press('Escape');
+  await page.getByTestId('tablet-maintenance-tab-needs').click();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
 test('offline: Done waits on the tablet and syncs once when the connection is back', async ({}, testInfo) => {

@@ -29,6 +29,13 @@ export function NeedsDoingPanel({
   reminderListEpoch,
   peekFor,
   openTarget,
+  title = 'Needs doing',
+  description,
+  emptyTitle = 'Nothing needs doing',
+  emptyDescription,
+  testId = 'needs-doing',
+  countTestId = 'needs-doing-count',
+  headingLevel,
 }: {
   needs: NeedsDoing;
   room: string | null;
@@ -40,18 +47,30 @@ export function NeedsDoingPanel({
   /** The peek card's content for a flagged item. */
   peekFor: (item: FlaggedItem) => React.ReactNode;
   openTarget: OpenTarget;
+  /** The card's title (the wall tablet's room-first view: the room, then "Elsewhere in the household", MA3-1). */
+  title?: string;
+  /** Replaces the default description line. */
+  description?: string;
+  /** The empty state's title and description ("Kitchen is up to date"). */
+  emptyTitle?: string;
+  emptyDescription?: string;
+  testId?: string;
+  countTestId?: string;
+  /** The card title's element (a nested card on the tablet is a section, h2). */
+  headingLevel?: 'h2' | 'h3';
 }) {
+  const flaggedId = React.useId();
   const empty = needs.reminders.length === 0 && needs.flagged.length === 0;
   return (
-    <Card className="min-w-0" data-testid="needs-doing">
+    <Card className="min-w-0" data-testid={testId}>
       <CardHeader className="space-y-3">
         <div>
-          <CardTitle className="flex items-center gap-2 font-headline">
-            Needs doing
-            <Badge variant={needs.count > 0 ? 'destructive' : 'secondary'} className="tabular-nums" data-testid="needs-doing-count">{needs.count}</Badge>
+          <CardTitle as={headingLevel} className="flex items-center gap-2 font-headline">
+            {title}
+            <Badge variant={needs.count > 0 ? 'destructive' : 'secondary'} className="tabular-nums" data-testid={countTestId}>{needs.count}</Badge>
           </CardTitle>
           <CardDescription>
-            Overdue first, then due today and due soon{room ? ` in ${room}` : ''}. Flagged items are ones someone marked as needing attention.
+            {description ?? `Overdue first, then due today and due soon${room ? ` in ${room}` : ''}. Flagged items are ones someone marked as needing attention.`}
           </CardDescription>
         </div>
         {roomChips && roomChips.length > 0 && onRoomChange && (
@@ -64,16 +83,16 @@ export function NeedsDoingPanel({
           <EmptyState
             compact
             headingLevel={3}
-            title="Nothing needs doing"
-            description={room ? `Nothing is due in ${room} right now.` : 'Nothing is overdue, due soon or flagged right now.'}
+            title={emptyTitle}
+            description={emptyDescription ?? (room ? `Nothing is due in ${room} right now.` : 'Nothing is overdue, due soon or flagged right now.')}
           />
         )}
         {needs.reminders.length > 0 && (
           <ReminderList key={reminderListEpoch} {...reminderListProps} reminders={needs.reminders} emptyTitle="" emptyDescription="" />
         )}
         {needs.flagged.length > 0 && (
-          <section aria-labelledby="needs-doing-flagged" className="space-y-2" data-testid="needs-doing-flagged">
-            <h3 id="needs-doing-flagged" className="font-headline text-base font-semibold">Flagged: needs attention</h3>
+          <section aria-labelledby={flaggedId} className="space-y-2" data-testid="needs-doing-flagged">
+            <h3 id={flaggedId} className="font-headline text-base font-semibold">Flagged: needs attention</h3>
             <ul className="space-y-2">
               {needs.flagged.map((item) => (
                 <li key={`${item.targetType}:${item.id}`}>
