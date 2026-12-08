@@ -225,14 +225,25 @@ test('Snooze for a face-chosen person (no PIN): "Snoozed until" shows, and Undo 
   const page = tabletPage();
   await forget(page);
   await openMaintenance(page);
+  // One card per schedule at all times: the most cards for this schedule seen at once, from the
+  // Snooze through the Undo (its status changes twice; the card must update in place, never a
+  // second card entering while the old one leaves).
+  await page.evaluate(() => {
+    const scope = window as unknown as { __snoozeRowsMax: number; __snoozeRowsObserver?: MutationObserver };
+    const count = () => [...document.querySelectorAll('[data-testid="tablet-maintenance-needs"] li')].filter((li) => li.textContent?.includes('Filter tab-snooze')).length;
+    scope.__snoozeRowsMax = count();
+    scope.__snoozeRowsObserver?.disconnect();
+    scope.__snoozeRowsObserver = new MutationObserver(() => { scope.__snoozeRowsMax = Math.max(scope.__snoozeRowsMax, count()); });
+    scope.__snoozeRowsObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+  const mostCardsAtOnce = () => page.evaluate(() => (window as unknown as { __snoozeRowsMax: number }).__snoozeRowsMax);
   await page.getByRole('button', { name: 'Snooze 1 week: Filter tab-snooze for Kitchen vent' }).click();
   await pick(page, OWNER_UID);
   await expect(page.getByTestId('pin-pad')).toHaveCount(0);
   const week = chicagoDayPlus(7);
   await expect.poll(async () => (await filterOf('tab-snooze')).snoozedUntil, { timeout: 15_000 }).toBe(week);
   expect((await filterOf('tab-snooze')).nextDueDate).toBe(week);
-  // The card stays in Needs doing, muted, saying until when (once the due-today card has
-  // finished leaving: its status is part of its key, so the old card animates out).
+  // The same card stays in Needs doing, muted, saying until when.
   const card = page.getByTestId('tablet-maintenance-needs').getByRole('listitem').filter({ hasText: 'Filter tab-snooze' });
   await expect(card).toHaveCount(1);
   await expect(card).toHaveAttribute('data-snoozed', 'true');
@@ -243,6 +254,9 @@ test('Snooze for a face-chosen person (no PIN): "Snoozed until" shows, and Undo 
   expect((await filterOf('tab-snooze')).snoozedUntil).toBeUndefined();
   await expect(card).toHaveCount(1);
   await expect(card).not.toContainText('Snoozed until');
+  await expect(card).not.toHaveAttribute('data-snoozed', 'true');
+  expect(await mostCardsAtOnce()).toBe(1);
+  await page.evaluate(() => (window as unknown as { __snoozeRowsObserver?: MutationObserver }).__snoozeRowsObserver?.disconnect());
 });
 
 test('Log service on a vehicle service due by mileage asks for the odometer, records the tablet and raises the odometer; Undo reverts', async ({}, testInfo) => {
