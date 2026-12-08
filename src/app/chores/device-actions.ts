@@ -5,7 +5,9 @@ import { DeviceActionError } from '@/lib/server/device-errors';
 import {
   completeChoreFromTablet,
   takeChoreFromTablet,
+  tickChoreStepFromTablet,
   undoChoreCompletionFromTablet,
+  undoTickChoreStepFromTablet,
   undoTakeChoreFromTablet,
   type DeviceChoreRequest,
 } from '@/lib/server/device-chores';
@@ -53,6 +55,14 @@ export async function undoChoreCompletionFromTabletAction(input: Request) {
 
 export async function takeChoreFromTabletAction(input: Request & { choreId: string }) {
   return run('takeChoreFromTabletAction', 'Tablet chore take', clientAddressValue => takeChoreFromTablet(input as DeviceChoreRequest & { choreId: unknown }, { clientAddress: clientAddressValue }));
+}
+
+export async function tickChoreStepFromTabletAction(input: Request & { choreId: string; step: string; done: boolean }) {
+  return run('tickChoreStepFromTabletAction', 'Tablet chore step', clientAddressValue => tickChoreStepFromTablet(input as DeviceChoreRequest & { choreId: unknown; step: unknown; done: unknown }, { clientAddress: clientAddressValue }));
+}
+
+export async function undoTickChoreStepFromTabletAction(input: Request) {
+  return run('undoTickChoreStepFromTabletAction', 'Tablet chore step Undo', clientAddressValue => undoTickChoreStepFromTablet(input, { clientAddress: clientAddressValue }));
 }
 
 export async function undoTakeChoreFromTabletAction(input: Request) {

@@ -7,6 +7,13 @@ import { approvedPeople } from '../member-directory';
 
 export type StreakEntry = { uid: string; name: string; streak: number; activeToday: boolean };
 
+/**
+ * CH3-5: one member in the wall tablet's "This week" strip, as on the Chores leaderboard
+ * (`computeChoreStats`): this week's points (or stickers for a child account), the fair
+ * streak, and today's points (for the "+N" after Done, which the daily cap may shorten).
+ */
+export type WeekMember = { uid: string; name: string; points: number; stickers: number; stickerMode: boolean; streak: number; todayPoints: number };
+
 export type StreakTileModel = {
   /** Members with a streak of at least one day, longest first (at most three). */
   top: StreakEntry[];
@@ -20,6 +27,8 @@ export type StreakTileModel = {
   household: number;
   /** CH3-2: points the household earned today. */
   todayPoints: number;
+  /** CH3-5: every member, best this week first (the leaderboard's order). */
+  members: WeekMember[];
 };
 
 const TOP = 3;
@@ -47,6 +56,9 @@ export function streakTileModel(stats: ChoreStats): StreakTileModel {
     weekCompleted: stats.members.reduce((sum, member) => sum + member.weekCompleted, 0),
     household: stats.householdStreak,
     todayPoints: stats.todayPoints,
+    members: stats.members.map((member) => ({
+      uid: member.uid, name: member.name, points: member.weekPoints, stickers: member.stickers, stickerMode: member.stickerMode, streak: member.streak, todayPoints: member.todayPoints,
+    })),
   };
 }
 
