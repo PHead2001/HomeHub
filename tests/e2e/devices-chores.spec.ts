@@ -14,6 +14,7 @@ import {
   removeEveryTablet,
   restoreHousehold,
   setOwnerPin,
+  showAllTabletChores,
 } from './devices-helpers';
 
 // Chores on a registered wall tablet against the emulators (docs/modules/devices/README.md,
@@ -47,6 +48,8 @@ const seedChore = async (id: string, fields: Record<string, unknown> = {}) => {
 const openChores = async (page: Page) => {
   await page.getByTestId('tablet-rail-chores').click();
   await expect(page.getByTestId('tablet-view-chores')).toBeVisible();
+  // These chores have no room: on the Kitchen tablet they are under "Elsewhere in the house" (CH3-6).
+  await showAllTabletChores(page);
 };
 
 const pick = async (page: Page, uid: string) => {

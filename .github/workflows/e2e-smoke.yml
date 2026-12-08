@@ -229,14 +229,30 @@ jobs:
             exit 1
           fi
 
-  extended-e2e:
-    # Every tests/e2e spec outside the smoke list (scripts/e2e/spec-sets.mjs), so no spec is outside CI.
-    name: Extended E2E (specs outside the smoke list)
+  extended-e2e-shard:
+    # Every tests/e2e spec outside the smoke list (scripts/e2e/spec-sets.mjs), so no spec is outside
+    # CI, split into shards with E2E_SHARD like the smoke shards: each shard is a full, isolated
+    # run (its own runner, emulators, seed, dev server and setup project). The runner deals whole
+    # spec files round-robin (extendedShard in scripts/e2e/spec-sets.mjs) rather than Playwright's
+    # contiguous --shard slices, which would put every desktop-only wall tablet spec in shard 1.
+    # One job outgrew its 35-minute Playwright budget once the tablet specs arrived.
+    # tests/unit/e2e-extended-shards.test.ts checks that the shards together run every extended
+    # spec exactly once, for the shard count in this matrix.
+    name: Extended E2E (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 35
+    strategy:
+      # Let every shard finish so one run reports all failing shards.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     env:
       CI: "true"
       NEXT_TELEMETRY_DISABLED: "1"
+      E2E_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+      # Per-shard Playwright budget (25 minutes): about twice a shard's share of today's suite,
+      # and inside the 35-minute job limit with room for install and emulator start-up.
+      E2E_SUITE_TIMEOUT_MS: "1500000"
 
     steps:
       - name: Check out repository
@@ -292,14 +308,14 @@ jobs:
             fi
           done < .env.e2e.example
 
-      - name: Run extended E2E tests
+      - name: Run extended E2E tests (shard ${{ env.E2E_SHARD }})
         run: npm run test:e2e:extended:ci
 
       - name: Upload E2E failure artifacts
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: e2e-extended-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          name: e2e-extended-failure-shard-${{ matrix.shard }}-of-${{ strategy.job-total }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             playwright-report/
             test-results/
@@ -308,3 +324,23 @@ jobs:
             ui-debug.log
           if-no-files-found: ignore
           retention-days: 10
+
+  extended-e2e:
+    # The stable check name the extended suite always had: passes only when every extended shard
+    # passed. if: always() so a failed or cancelled shard gives a failing check here instead of a
+    # skipped one (a skipped check would read as not failing).
+    name: Extended E2E (specs outside the smoke list)
+    needs: [extended-e2e-shard]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every extended shard to pass
+        env:
+          EXTENDED_RESULT: ${{ needs.extended-e2e-shard.result }}
+        run: |
+          echo "Extended shards: $EXTENDED_RESULT"
+          if [ "$EXTENDED_RESULT" != "success" ]; then
+            echo "::error::Every extended E2E shard must succeed."
+            exit 1
+          fi

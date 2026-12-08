@@ -10,6 +10,7 @@ import { PINNED_NOTES_MAX } from '@/lib/pets/notes';
 export const UNDO_CAPABILITY_OF: Partial<Record<DeviceCapability, DeviceCapability>> = {
   'chores.complete': 'chores.complete.undo',
   'chores.take': 'chores.take.undo',
+  'chores.steps.tick': 'chores.steps.tick.undo',
   'pets.feed': 'pets.feed.undo',
   'pets.feed.backdated': 'pets.feed.undo',
   'pets.feed.backdated.old': 'pets.feed.undo',
@@ -39,7 +40,7 @@ export const UNDO_CAPABILITY_OF: Partial<Record<DeviceCapability, DeviceCapabili
  * else (pet create, photos, every other section's writes) is refused at once.
  */
 export const SENDABLE_CAPABILITIES: ReadonlySet<DeviceCapability> = new Set<DeviceCapability>([
-  'chores.complete', 'chores.complete.undo', 'chores.take', 'chores.take.undo',
+  'chores.complete', 'chores.complete.undo', 'chores.take', 'chores.take.undo', 'chores.steps.tick', 'chores.steps.tick.undo',
   'pets.feed', 'pets.feed.backdated', 'pets.feed.backdated.old', 'pets.feed.undo', 'pets.care.add', 'pets.care.undo',
   'pets.dose.give', 'pets.dose.give.old', 'pets.dose.undo', 'pets.note.add', 'pets.note.undo', 'pets.weight.add', 'pets.weight.undo',
   'pets.note.pin', 'pets.note.unpin', 'pets.note.editPinned', 'pets.note.delete', 'pets.log.delete', 'pets.log.correctTime',
@@ -341,6 +342,15 @@ export function choreAnswerMeaning(capability: DeviceCapability, data: unknown, 
     if (outcome.status === 'refused' && outcome.refused === 'photo') return { undoable: false, notice: true, message: 'That chore needs a photo. Send it from a phone, or ask a parent.' };
     return { undoable: false, notice: true, message: 'That chore is gone.' };
   }
+  if (capability === 'chores.steps.tick') {
+    const result = (value.result ?? {}) as Record<string, unknown>;
+    if (result.status === 'ticked') return { undoable: true, message: `${label}: ticked.` };
+    if (result.status === 'unticked') return { undoable: true, message: `${label}: not done yet.` };
+    // Already as asked (another device got there first): the box shows it, nothing to say.
+    if (result.status === 'unchanged') return { undoable: false, notice: true, message: '' };
+    if (result.status === 'completed') return { undoable: false, notice: true, message: 'That chore is already done.' };
+    return { undoable: false, notice: true, message: 'That step is gone.' };
+  }
   if (capability === 'chores.take') {
     if (value.status === 'taken') return { undoable: true, message: `${label}: it's yours.` };
     return { undoable: false, notice: true, message: "It's already yours." };
@@ -384,6 +394,12 @@ export function queuedSendResult(capability: DeviceCapability, answer: { ok: tru
     if (outcome.status === 'refused' && outcome.refused === 'early') return { ok: false, code: 'invalid_input', reason: "that chore isn't due yet." };
     if (outcome.status === 'refused' && outcome.refused === 'photo') return { ok: false, code: 'invalid_input', reason: 'that chore needs a photo.' };
     return { ok: false, code: 'invalid_input', reason: 'that chore is gone.' };
+  }
+  if (capability === 'chores.steps.tick') {
+    // A queued tick already as asked is applied; a completed chore or a step that is gone is dropped with a notice.
+    const result = (value.result ?? {}) as Record<string, unknown>;
+    if (result.status === 'ticked' || result.status === 'unticked' || result.status === 'unchanged') return { ok: true };
+    return { ok: false, code: 'invalid_input', reason: result.status === 'completed' ? 'that chore was already done.' : 'that step is gone.' };
   }
   if (capability === 'chores.take') {
     if (value.status === 'taken' || value.status === 'already_yours') return { ok: true };
@@ -447,7 +463,7 @@ export function queuedSendResult(capability: DeviceCapability, answer: { ok: tru
   if (capability === 'shopping.add.undo' || capability === 'shopping.tick.undo') {
     return ['undone', 'already', 'not_applied'].includes(str(value.status)) ? { ok: true } : { ok: false, code: 'changed_since' };
   }
-  if (capability === 'chores.complete.undo' || capability === 'chores.take.undo' || capability === 'pets.feed.undo' || capability === 'pets.care.undo'
+  if (capability === 'chores.complete.undo' || capability === 'chores.take.undo' || capability === 'chores.steps.tick.undo' || capability === 'pets.feed.undo' || capability === 'pets.care.undo'
     || capability === 'pets.dose.undo' || capability === 'pets.note.undo' || capability === 'pets.weight.undo') {
     if (['undone', 'untaken', 'already', 'not_applied'].includes(str(value.status))) return { ok: true };
     return { ok: false, code: 'changed_since' };

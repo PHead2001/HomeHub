@@ -92,14 +92,25 @@ describe('policy table', () => {
     assert.equal(policy('pets.feed.undo').actorRulePermission, 'pets.deleteLogs');
   });
 
-  it('chores: complete, take and their Undo are face* points actions; the rest not on tablets', () => {
+  it('chores: complete, take and their Undo are face* points actions; a step tick and its Undo face* without points (CH3-1); the rest not on tablets', () => {
     for (const capability of ['chores.complete', 'chores.complete.undo', 'chores.take', 'chores.take.undo'] as const) {
       assert.equal(policy(capability).levelClass, 'face');
       assert.equal(policy(capability).faceNeedsUndoProof, true);
       assert.equal(policy(capability).points, true);
     }
     assert.deepEqual(policy('chores.take').permissions, ['chores.assign']);
-    for (const capability of ['chores.steps.tick', 'chores.move', 'chores.reopen.own', 'chores.reopen.others', 'chores.reassign.others',
+    // CH3-1: a step needs chores.complete, as a phone's step write does under the rules; it earns
+    // nothing (completing the chore does), so the points PIN never applies; its Undo is the ticker's own.
+    for (const capability of ['chores.steps.tick', 'chores.steps.tick.undo'] as const) {
+      assert.equal(policy(capability).levelClass, 'face');
+      assert.equal(policy(capability).faceNeedsUndoProof, true);
+      assert.equal(policy(capability).queueable, true);
+      assert.equal(policy(capability).points, undefined);
+      assert.deepEqual(policy(capability).permissions, ['chores.complete']);
+    }
+    assert.equal(policy('chores.steps.tick').actorRule, undefined);
+    assert.equal(policy('chores.steps.tick.undo').actorRule, 'original-actor');
+    for (const capability of ['chores.move', 'chores.reopen.own', 'chores.reopen.others', 'chores.reassign.others',
       'chores.edit.repeats', 'chores.manager', 'chores.leaderboard.hide', 'chores.delete', 'chores.upkeep'] as const) {
       assert.equal(policy(capability).levelClass, 'not_on_tablets', capability);
     }
@@ -135,6 +146,8 @@ describe('policy table', () => {
   it('UNDO_PROVEN holds exactly the capabilities whose 10.4 proof is recorded (F4a chores, F4b-1 pets feeding and care, F4b-2 doses, notes and weights, M8a maintenance Done, Log service and Snooze, shopping add and tick, the pantry from a scan and from the Pantry view)', () => {
     assert.deepEqual([...UNDO_PROVEN].sort(), [
       'chores.complete', 'chores.complete.undo', 'chores.take', 'chores.take.undo',
+      // CH3-1: tests/server/device-chore-steps-undo.test.ts.
+      'chores.steps.tick', 'chores.steps.tick.undo',
       'maintenance.complete', 'maintenance.complete.undo', 'maintenance.log', 'maintenance.log.undo', 'maintenance.snooze', 'maintenance.snooze.undo',
       'pets.care.add', 'pets.care.undo', 'pets.dose.give', 'pets.dose.undo', 'pets.feed', 'pets.feed.backdated', 'pets.feed.undo',
       'pets.note.add', 'pets.note.undo', 'pets.weight.add', 'pets.weight.undo',
@@ -223,6 +236,7 @@ describe('Undo targets (Codex P2: explicit map, no prefix matching)', () => {
     'shopping.tick.undo': ['shopping.tick'],
     'pantry.useUp.undo': ['pantry.useUp'],
     'pantry.restock.undo': ['pantry.restock'],
+    'chores.steps.tick.undo': ['chores.steps.tick'],
     'pantry.outOf.undo': ['pantry.outOf'],
     'pantry.discard.undo': ['pantry.discard'],
   };
@@ -307,6 +321,8 @@ describe('audit 3 HH-10: face selection is attribution, not authentication', () 
   // an owner's or admin's fresh PIN.
   const FACE_ONLY = [
     'chores.complete', 'chores.complete.undo', 'chores.take', 'chores.take.undo',
+    // CH3-1: one step of a chore (and its Undo); completing still goes through chores.complete.
+    'chores.steps.tick', 'chores.steps.tick.undo',
     'maintenance.complete', 'maintenance.complete.undo', 'maintenance.log', 'maintenance.log.undo', 'maintenance.snooze', 'maintenance.snooze.undo',
     'pantry.restock', 'pantry.restock.undo', 'pantry.useUp', 'pantry.useUp.undo',
     // SH3-1, SH3-9 (owner decision OD-1): consumption from the tablet's Pantry view, with Undo.
