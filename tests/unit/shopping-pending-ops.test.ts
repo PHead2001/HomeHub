@@ -3,6 +3,7 @@ import { describe, test } from 'node:test';
 import {
   ANSWERED_GRACE_MS,
   addBaselineOf,
+  withAddBaseline,
   isPendingRow,
   opFromQueued,
   opShown,
@@ -265,5 +266,22 @@ describe('an edit keeps the state it was made in', () => {
     assert.equal(overlayItems(live, [tracked(op)], LIST, NOW)[0].quantity, 4);
     assert.equal(opShown(op, [item('milk')]), true);
     assert.equal(opFromQueued({ opId: OP, serverOpId: OP, kind: 'action', uid: 'sam', capability: 'shopping.editItem', intent: { listId: LIST, itemId: 'milk', status: 'purchased', quantity: 4 } })?.kind, 'edit');
+  });
+});
+
+describe('an add rebuilt from the queue takes its baseline only from a loaded list', () => {
+  test('while the list is loading (no items yet) it gets none and is not shown by an existing item of its name', () => {
+    const op: PendingItemOp = { kind: 'add', key: OP, listId: LIST, uid: 'sam', entries: [{ name: 'Milk', quantity: 1, category: 'Dairy' }] };
+    const loading = withAddBaseline(op, { listId: LIST, items: [], ready: false });
+    assert.equal(loading.kind === 'add' && loading.baseline, undefined);
+    const loaded = [item('milk', { quantity: 2 })];
+    assert.equal(opShown(loading, loaded), false);
+    // Once loaded, the existing Milk is in the baseline: the add shows as a raised quantity until the server raises it.
+    const ready = withAddBaseline(loading, { listId: LIST, items: loaded, ready: true });
+    assert.equal(opShown(ready, loaded), false);
+    assert.equal(overlayItems(loaded, [tracked(ready)], LIST, NOW)[0].quantity, 3);
+    assert.equal(opShown(ready, [item('milk', { quantity: 3 })]), true);
+    // Another list's items are never its baseline.
+    assert.equal(withAddBaseline(op, { listId: 'other', items: loaded, ready: true }), op);
   });
 });

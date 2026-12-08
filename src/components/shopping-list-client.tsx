@@ -270,7 +270,7 @@ export function ShoppingListClient({
     (name: string) => initialCategory({ name, categories: pendingCategories, remembered: rememberedCategories(liveItems), aiAvailable: false }).category,
     [pendingCategories, liveItems],
   );
-  const pendingOps = usePendingItemOps({ uid: currentUser?.uid ?? null, householdId }, { listId: itemsListId, items: liveItems }, guessCategory);
+  const pendingOps = usePendingItemOps({ uid: currentUser?.uid ?? null, householdId }, { listId: itemsListId, items: liveItems, ready: itemsState.status === 'ready' }, guessCategory);
   const listItems = useMemo(() => overlayItems(liveItems, pendingOps.ops, itemsListId), [liveItems, pendingOps.ops, itemsListId]);
   // What an addition is matched against (SH3-4): the shown list's items and the pantry.
   const products = useMemo<ProductCandidate[]>(

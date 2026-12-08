@@ -41,6 +41,14 @@ export type PendingItemOp =
 
 export type AddBaseline = Array<{ id: string; quantity: number }>;
 
+/**
+ * `op` with a baseline taken from the live list now, if it is an add without one and the
+ * listener has loaded that list (`ready`): an empty list still loading is never a baseline,
+ * or an existing item of the same name would read as the add's own new item.
+ */
+export const withAddBaseline = (op: PendingItemOp, live: { listId: string | null; items: readonly ShoppingListItem[]; ready: boolean }): PendingItemOp =>
+  (op.kind === 'add' && !op.baseline && live.ready && live.listId === op.listId ? { ...op, baseline: addBaselineOf(live.items) } : op);
+
 /** The baseline of an add made now (`items`: the live items of its list). */
 export const addBaselineOf = (items: readonly ShoppingListItem[]): AddBaseline =>
   items.filter((item) => item.status === 'needed' && !isPendingRow(item)).map((item) => ({ id: item.id, quantity: item.quantity }));

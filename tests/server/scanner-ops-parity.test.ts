@@ -7,7 +7,7 @@ import { DeviceActionError, authorizeDeviceAction } from '../../src/lib/server/d
 import { OperationError, type OperationErrorCode } from '../../src/lib/server/operation-errors';
 import { deviceOperationContext, personalOperationContext } from '../../src/lib/server/operation-context';
 import { personalLedger, personalOpRef } from '../../src/lib/server/personal-ops';
-import { addShoppingItemsAs, type AddResult, type ItemEditResult, type RemoveResult, type ShoppingUndoResult, type TickResult, type UntickResult } from '../../src/lib/server/shopping-item-operations';
+import { addShoppingItemsAs, tickShoppingItemAs, type AddResult, type ItemEditResult, type RemoveResult, type ShoppingUndoResult, type TickResult, type UntickResult } from '../../src/lib/server/shopping-item-operations';
 import {
   emptyPantryBatchesAs,
   restockPantryItemAs,
@@ -539,6 +539,30 @@ for (const surface of [personal, device]) {
         await house(H).collection('members').doc(sam.uid).set(membership);
       }
       assert.equal((await itemsNamed('Cheese')).length, 0);
+      assert.equal((await surface.ledger(op).get()).exists, false);
+    });
+
+    test('a tick by a member removed mid-request (after authorization, before the write) writes nothing', async () => {
+      await seedItem('milk');
+      const op = opId();
+      let run: () => Promise<unknown>;
+      if (surface.name === 'personal') {
+        const member = await authorizeMember({ idToken: tokens[sam.uid], householdId: H }, 'shopping.edit');
+        const ctx = personalOperationContext({ uid: member.uid, name: '', recheck: member.recheck }, at, op,
+          personalLedger({ db: adminDb, householdId: H, uid: member.uid, capability: 'shopping.tick', opId: op, now: at }));
+        run = () => tickShoppingItemAs(adminDb, H, { listId: LIST, itemId: 'milk' }, ctx);
+      } else {
+        const authority = await authorizeDeviceAction({ idToken: tablet.idToken, householdId: H, capability: 'shopping.tick', actorUid: sam.uid, opId: op }, { clock: () => at });
+        run = () => tickShoppingItemAs(adminDb, H, { listId: LIST, itemId: 'milk' }, deviceOperationContext(authority));
+      }
+      const membership = (await house(H).collection('members').doc(sam.uid).get()).data()!;
+      await house(H).collection('members').doc(sam.uid).delete();
+      try {
+        await surface.refused(run(), 'member_removed');
+      } finally {
+        await house(H).collection('members').doc(sam.uid).set(membership);
+      }
+      assert.equal((await item('milk').get()).get('status'), 'needed');
       assert.equal((await surface.ledger(op).get()).exists, false);
     });
 
