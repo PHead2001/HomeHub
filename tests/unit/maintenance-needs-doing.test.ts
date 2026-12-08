@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { buildMaintenanceReminders } from '../../functions/src/shared/maintenance-reminders';
-import { needsDoing } from '../../src/lib/maintenance/needs-doing';
+import { needsDoing, needsDoingByRoom } from '../../src/lib/maintenance/needs-doing';
 import { pageOfLog, paginateLogs } from '../../src/lib/maintenance/filters';
 import { doneByLine, legacyReceiptHref, logDateLabel, UNDATED_LOG } from '../../src/lib/maintenance/display';
 import { logMatchesSchedule, serviceHistoryLine, type HistoryLog } from '../../src/lib/maintenance/history-line';
@@ -162,5 +162,40 @@ describe('warranty caption (MA-17, MA-23)', () => {
     assert.equal(warrantyCaption(warrantyCountdown({ warrantyExpiration: TODAY }, TODAY)!), 'Warranty ends today');
     assert.equal(warrantyCaption(warrantyCountdown({ warrantyExpiration: '2026-01-01' }, TODAY)!), 'Warranty ended');
     assert.equal(warrantyCaption(warrantyCountdown({ warrantyLifetime: true }, TODAY)!), null);
+  });
+});
+
+describe('room-aware, not room-exclusive (MA3-1)', () => {
+  it("leads with the room's items and keeps every other item once, under Elsewhere; the counts add up to the household's", () => {
+    const split = needsDoingByRoom({ reminders, assets: [hvac, fridge], vehicles: [car], roomName: 'Kitchen' });
+    const whole = needsDoing({ reminders, assets: [hvac, fridge], vehicles: [car] });
+    assert.deepEqual(split.whole, whole);
+    assert.deepEqual(split.room.reminders.map((r) => r.targetId), ['fridge', 'fridge'], 'only the kitchen fridge');
+    assert.deepEqual(split.room.flagged.map((item) => item.id), ['fridge']);
+    // The vehicle (no room) and the basement HVAC are elsewhere, in the household order.
+    assert.deepEqual(split.elsewhere.reminders.map((r) => r.id), whole.reminders.filter((r) => r.targetId !== 'fridge').map((r) => r.id));
+    assert.ok(split.elsewhere.reminders.some((r) => r.group === 'vehicle_document'), 'the registration is elsewhere');
+    assert.deepEqual(split.elsewhere.flagged.map((item) => item.id), ['car']);
+    // Each reminder in exactly one list.
+    const ids = [...split.room.reminders, ...split.elsewhere.reminders].map((r) => r.id);
+    assert.equal(new Set(ids).size, ids.length);
+    assert.equal(ids.length, whole.reminders.length);
+    assert.equal(split.room.count + split.elsewhere.count, whole.count);
+  });
+
+  it('a room with nothing due still shows the household\'s work elsewhere (never "0" for the house)', () => {
+    const split = needsDoingByRoom({ reminders, assets: [hvac, fridge], vehicles: [car], roomName: 'Garage' });
+    assert.equal(split.room.count, 0);
+    assert.equal(split.room.reminders.length, 0);
+    assert.equal(split.elsewhere.count, split.whole.count);
+    assert.ok(split.whole.count > 0);
+  });
+
+  it('no room: the whole household leads and nothing is elsewhere', () => {
+    for (const roomName of [null, undefined, '  ']) {
+      const split = needsDoingByRoom({ reminders, assets: [hvac, fridge], vehicles: [car], roomName });
+      assert.deepEqual(split.room, split.whole);
+      assert.deepEqual(split.elsewhere, { reminders: [], flagged: [], count: 0 });
+    }
   });
 });

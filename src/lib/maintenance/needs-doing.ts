@@ -8,7 +8,8 @@
 //
 // A room name (MA-26: `?location=` today, a registered tablet's room later)
 // keeps only the home assets in that room (`matchesRoom`); vehicles have no
-// room and leave the list while a room is chosen.
+// room and leave the list while a room is chosen. `needsDoingByRoom` (MA3-1) keeps the
+// rest as "Elsewhere in the household" for a room tablet.
 import type { MaintenanceReminder } from '../../../functions/src/shared/maintenance-reminders';
 import type { HomeAsset, Vehicle } from '../types';
 import { labelKey, matchesRoom, UNASSIGNED } from './filters';
@@ -84,4 +85,42 @@ export function needsDoing(input: {
   ];
   const now = shown.filter((group) => group.key !== 'snoozed').reduce((total, group) => total + group.reminders.length, 0);
   return { reminders, flagged, count: now + flagged.length };
+}
+
+export type RoomNeeds = {
+  /** The room's own items (`needsDoing` with the room). */
+  room: NeedsDoing;
+  /** Everything else in the household: the whole list less the room's items, in the same order. */
+  elsewhere: NeedsDoing;
+  /** The whole household (no room): the count a badge shows. */
+  whole: NeedsDoing;
+};
+
+/**
+ * Room-aware, not room-exclusive (MA3-1): a room's items first, then the rest of the
+ * household ("Elsewhere in the household": other rooms, assets with no room and vehicles),
+ * so a room tablet never says nothing needs doing while work waits elsewhere. Each item is
+ * in exactly one of `room` and `elsewhere`; their counts add up to the whole household's.
+ * Without a room, `room` is the whole list and `elsewhere` is empty.
+ */
+export function needsDoingByRoom(input: {
+  reminders: readonly MaintenanceReminder[];
+  assets: readonly HomeAsset[];
+  vehicles: readonly Vehicle[];
+  roomName?: string | null;
+}): RoomNeeds {
+  const whole = needsDoing({ ...input, roomName: null });
+  if (!input.roomName?.trim()) return { room: whole, elsewhere: { reminders: [], flagged: [], count: 0 }, whole };
+  const room = needsDoing(input);
+  const roomReminders = new Set(room.reminders.map((reminder) => reminder.id));
+  const roomFlags = new Set(room.flagged.map((item) => `${item.targetType}:${item.id}`));
+  return {
+    room,
+    elsewhere: {
+      reminders: whole.reminders.filter((reminder) => !roomReminders.has(reminder.id)),
+      flagged: whole.flagged.filter((item) => !roomFlags.has(`${item.targetType}:${item.id}`)),
+      count: Math.max(0, whole.count - room.count),
+    },
+    whole,
+  };
 }
