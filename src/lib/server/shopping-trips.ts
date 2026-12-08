@@ -87,6 +87,8 @@ type TripItemRecord = {
   location: string | null;
   expiryDate: string | null;
   credited: boolean;
+  /** Put in the pantry in full by scans (SH3-7): stamped by a "Put away" like a credited item, nothing added. */
+  byScan?: boolean;
   cleared: boolean;
   /** The cleared item as it was, to put back if Undo finds it absent. */
   data: Record<string, unknown> | null;
@@ -217,7 +219,7 @@ export async function applyTrip(
     }));
     const decision = decideTripItems(input.items, read, purchasesCreditedBy(earlier, purchaseIds), scanCredits);
     // "Put away" keeps the items on the list: only the ones it credits are part of it.
-    const eligible = input.mode === 'putAwayAndClear' ? decision.apply : decision.apply.filter((entry) => entry.credit);
+    const eligible = input.mode === 'putAwayAndClear' ? decision.apply : decision.apply.filter((entry) => entry.credit || entry.byScan);
     const nothing: TripSummary = {
       tripId: input.tripId, listId: input.listId, mode: input.mode, applied: false, alreadyApplied: false, credited: 0, cleared: [], skipped: decision.skipped, deferred: [],
     };
@@ -290,7 +292,7 @@ export async function applyTrip(
         for (const packages of newBatches) createBatch(plan, packages);
       }
 
-      const records: TripItemRecord[] = entries.map(({ choice, data, credit }) => ({
+      const records: TripItemRecord[] = entries.map(({ choice, data, credit, byScan }) => ({
         itemId: choice.itemId,
         name: String(data.name),
         quantity: Number(data.quantity),
@@ -299,12 +301,13 @@ export async function applyTrip(
         location: credit ? choice.location : null,
         expiryDate: credit ? choice.expiryDate : null,
         credited: credit,
+        ...(byScan ? { byScan: true } : {}),
         cleared: clear,
         data: clear ? data : null,
       }));
       for (const record of records) {
         if (record.cleared) writes.push(() => transaction.delete(itemRef(record.itemId)));
-        else if (record.credited) {
+        else if (record.credited || record.byScan) {
           writes.push(() => transaction.update(itemRef(record.itemId), {
             pantryCreditedAt: FieldValue.serverTimestamp(),
             creditTripId: input.tripId,
@@ -326,7 +329,7 @@ export async function applyTrip(
         const fields = usualAfterTrip(snapshot.exists ? snapshot.data() : undefined, { ...bought, tripId: input.tripId, atMs: nowMs });
         writes.push(() => transaction.set(snapshot.ref, usualWrite(fields), { merge: true }));
       }
-      const creditedPurchaseOpIds = [...new Set(records.flatMap((record) => (record.credited && record.purchaseOpId ? [record.purchaseOpId] : [])))];
+      const creditedPurchaseOpIds = [...new Set(records.flatMap((record) => ((record.credited || record.byScan) && record.purchaseOpId ? [record.purchaseOpId] : [])))];
       // The scan credits this trip took into account are used up (its Undo hands them back).
       const consumedScanCredits = [...new Set(entries.flatMap((entry) => (entry.scanned > 0 && entry.choice.seen.purchaseOpId ? [entry.choice.seen.purchaseOpId] : [])))];
       for (const purchaseOpId of consumedScanCredits) {
@@ -474,7 +477,7 @@ async function undoTripIn(
         transaction.set(snapshot.ref, item.data);
         summary.restored += 1;
       }
-    } else if (item.credited && snapshot.exists && snapshot.get('creditTripId') === tripId) {
+    } else if ((item.credited || item.byScan) && snapshot.exists && snapshot.get('creditTripId') === tripId) {
       transaction.update(snapshot.ref, { pantryCreditedAt: FieldValue.delete(), creditTripId: FieldValue.delete() });
     }
   });

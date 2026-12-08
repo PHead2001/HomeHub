@@ -392,6 +392,18 @@ for (const surface of [personal, device]) {
       assert.equal((await batch(made.itemId).get()).exists, false);
     });
 
+    test('restock of a purchased cart item records the same scan credit (SH3-7); its Undo takes it back', async () => {
+      await seedBatch('beans');
+      const purchase = opId();
+      await seedItem('beans-item', { name: 'Beans', nameKey: 'beans', quantity: 2, barcode: EAN, status: 'purchased', purchasedByUid: sam.uid, purchasedAt: Timestamp.fromDate(at), purchaseOpId: purchase });
+      const op = opId();
+      assert.deepEqual(await surface.restock(sam, op), { status: 'restocked', itemId: 'beans', name: 'Beans', created: false, before: 3, after: 4 });
+      const credit = house(H).collection('scan-credits').doc(purchase);
+      assert.deepEqual([(await credit.get()).get('quantity'), (await credit.get()).get('consumedByTripId'), (await credit.get()).get('itemId')], [1, null, 'beans-item']);
+      assert.deepEqual(await surface.undoRestock(sam, op), { status: 'undone' });
+      assert.equal((await credit.get()).exists, false);
+    });
+
     test('Undo after the created item or batch was deleted and restored (same id, same fields) is changed_since and the restored one stays', async () => {
       const add = opId();
       const added = await surface.add(sam, add, { entries: [{ name: 'oat milk', quantity: 1 }] });

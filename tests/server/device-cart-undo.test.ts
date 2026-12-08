@@ -599,6 +599,42 @@ describe('a scan of a purchased cart item is recorded, so a put-away never adds 
     assert.equal(await milkTotal(), 2);
   });
 
+  test('scan everything, then Put away only (a member without shopping.delete): the item is marked as in the pantry, nothing added; its Undo unmarks it', async () => {
+    await seedScannedCart();
+    await scan(opId());
+    await scan(opId(), later(500));
+    const op = opId();
+    const { result } = await putAway(tablet, member, op, { mode: 'putAway', items: [choice('milk', 'Milk', 2, 'Fridge')] }, later(1000));
+    assert.ok(result.status === 'applied' && result.trip.applied && result.trip.credited === 0 && result.trip.cleared.length === 0);
+    assert.ok((await stored('milk'))!.pantryCreditedAt, 'stamped as in the pantry');
+    assert.equal(await milkTotal(), 2);
+    assert.equal((await credit())?.consumedByTripId, op);
+    const trip = (await house(H).collection('trips').doc(op).get()).data()!;
+    assert.deepEqual(trip.creditedPurchaseOpIds, ['purchase-milk']);
+    // Deleted and restored (the stamp is dropped): a clear still adds nothing.
+    const data = (await item('milk').get()).data()!;
+    await item('milk').delete();
+    const restored = { ...data };
+    delete restored.pantryCreditedAt;
+    delete restored.creditTripId;
+    await item('milk').set(restored);
+    const { result: again } = await putAway(tablet, owner, opId(), { items: [choice('milk', 'Milk', 2, 'Fridge')] }, later(1500));
+    assert.ok(again.status === 'applied' && again.trip.credited === 0 && again.trip.cleared.length === 1);
+    assert.equal(await milkTotal(), 2);
+  });
+
+  test('Put away only after a full scan, undone: the stamp comes off and the scan credit counts again', async () => {
+    await seedScannedCart();
+    await scan(opId());
+    await scan(opId(), later(500));
+    const op = opId();
+    await putAway(tablet, member, op, { mode: 'putAway', items: [choice('milk', 'Milk', 2, 'Fridge')] }, later(1000));
+    assert.equal((await undoPutAway(tablet, member, op, {}, later(2000))).status, 'undone');
+    assert.equal((await stored('milk'))!.pantryCreditedAt, undefined);
+    assert.equal((await credit())?.consumedByTripId, null);
+    assert.equal(await milkTotal(), 2);
+  });
+
   test('only a reliable match is recorded: two purchases with the barcode are ambiguous; without one, a single same-name item without a barcode matches', async () => {
     await seedBought('milk', { barcode: MILK_CODE });
     await seedBought('milk2', { barcode: MILK_CODE, quantity: 1 });

@@ -241,9 +241,11 @@ export type TripItemDecision = {
    * `quantity`: what the trip credits, the item's quantity less what scans
    * already put in the pantry for this purchase (`scanned`, see
    * `scanCreditOf`); none left is no credit, but the usual still counts (a
-   * scan never counts one).
+   * scan never counts one). `byScan`: a purchase with a shelf that scans
+   * put in the pantry in full: nothing to credit, but "Put away" still marks
+   * it as in the pantry (and its trip records the purchase as put away).
    */
-  apply: Array<{ choice: TripChoice; data: Record<string, unknown>; credit: boolean; alreadyCredited: boolean; quantity: number; scanned: number }>;
+  apply: Array<{ choice: TripChoice; data: Record<string, unknown>; credit: boolean; alreadyCredited: boolean; quantity: number; scanned: number; byScan: boolean }>;
   /** Items left exactly as they are. */
   skipped: Array<{ itemId: string; name: string; reason: SkipReason }>;
 };
@@ -282,7 +284,8 @@ export function decideTripItems(
       const alreadyCredited = isAlreadyCredited(data) || (choice.seen.purchaseOpId !== null && creditedPurchases.has(choice.seen.purchaseOpId));
       const scanned = choice.seen.purchaseOpId !== null ? scanCredits.get(choice.seen.purchaseOpId) ?? 0 : 0;
       const quantity = Math.max(0, Number(data.quantity) - scanned);
-      apply.push({ choice, data, credit: choice.location !== null && !alreadyCredited && quantity > 0, alreadyCredited, quantity, scanned });
+      const shelf = choice.location !== null && !alreadyCredited;
+      apply.push({ choice, data, credit: shelf && quantity > 0, alreadyCredited, quantity, scanned, byScan: shelf && quantity === 0 && scanned > 0 });
     }
   }
   return { apply, skipped };

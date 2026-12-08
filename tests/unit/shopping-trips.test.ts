@@ -135,10 +135,10 @@ describe('which items a trip applies to (SH-2b/c)', () => {
       new Set(),
       new Map([['op-milk', 1], ['op-rice', 2], ['op-other', 5]]),
     );
-    assert.deepEqual(apply.map((entry) => [entry.choice.itemId, entry.credit, entry.alreadyCredited, entry.quantity, entry.scanned]), [
-      ['milk', true, false, 2, 1],
-      ['rice', false, false, 0, 2],
-      ['tea', true, false, 1, 0],
+    assert.deepEqual(apply.map((entry) => [entry.choice.itemId, entry.credit, entry.alreadyCredited, entry.quantity, entry.scanned, entry.byScan]), [
+      ['milk', true, false, 2, 1, false],
+      ['rice', false, false, 0, 2, true],
+      ['tea', true, false, 1, 0, false],
     ]);
     assert.equal(scanCreditOf({ quantity: 2, consumedByTripId: null }), 2);
     assert.equal(scanCreditOf({ quantity: 2, consumedByTripId: 'trip-1' }), 0, 'used by a trip');
