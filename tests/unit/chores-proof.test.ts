@@ -52,7 +52,8 @@ describe('photo proof for kids (CH-30)', () => {
     assert.match(server, /return \{ choreId, status: 'refused', refused: 'photo' \}/);
     const rules = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
     assert.match(rules, /choreClientCompletionNeedsNoPhoto\(householdId\) &&/);
-    assert.match(rules, /'occurrenceKey', 'proof'\]/);
+    // Server-only chore fields: the photo, and (CH3-7) the tablet-added marker after it.
+    assert.match(rules, /'occurrenceKey', 'proof', 'noReward'\]/);
     const storage = readFileSync(resolve(process.cwd(), 'storage.rules'), 'utf8');
     assert.match(storage, /match \/households\/\{householdId\}\/chore-proofs\/\{choreId\}\/\{fileName\}/);
     const page = readFileSync(resolve(process.cwd(), 'src/components/chore-chart-client.tsx'), 'utf8');

@@ -96,6 +96,16 @@ describe('policy table', () => {
     assert.equal(policy('pets.feed.undo').actorRulePermission, 'pets.deleteLogs');
   });
 
+  it('chores: add a one-time chore and its Undo are face* points actions needing chores.create (CH3-7); the Undo is the adder\'s own', () => {
+    for (const capability of ['chores.create', 'chores.create.undo'] as const) {
+      assert.equal(policy(capability).levelClass, 'face');
+      assert.equal(policy(capability).faceNeedsUndoProof, true);
+      assert.equal(policy(capability).points, true);
+      assert.deepEqual(policy(capability).permissions, ['chores.create']);
+    }
+    assert.equal(policy('chores.create.undo').actorRule, 'original-actor');
+  });
+
   it('chores: complete, take and their Undo are face* points actions; a step tick and its Undo face* without points (CH3-1); the rest not on tablets', () => {
     for (const capability of ['chores.complete', 'chores.complete.undo', 'chores.take', 'chores.take.undo'] as const) {
       assert.equal(policy(capability).levelClass, 'face');
@@ -154,6 +164,8 @@ describe('policy table', () => {
       'chores.complete', 'chores.complete.undo', 'chores.take', 'chores.take.undo',
       // CH3-1: tests/server/device-chore-steps-undo.test.ts.
       'chores.steps.tick', 'chores.steps.tick.undo',
+      // CH3-7: tests/server/device-chore-create-undo.test.ts.
+      'chores.create', 'chores.create.undo',
       'maintenance.complete', 'maintenance.complete.undo', 'maintenance.log', 'maintenance.log.undo', 'maintenance.snooze', 'maintenance.snooze.undo',
       'pets.care.add', 'pets.care.undo', 'pets.dose.give', 'pets.dose.undo', 'pets.feed', 'pets.feed.backdated', 'pets.feed.undo',
       'pets.note.add', 'pets.note.undo', 'pets.weight.add', 'pets.weight.undo',
@@ -236,6 +248,7 @@ describe('Undo targets (Codex P2: explicit map, no prefix matching)', () => {
     'pets.weight.undo': ['pets.weight.add'],
     'chores.complete.undo': ['chores.complete'],
     'chores.take.undo': ['chores.take'],
+    'chores.create.undo': ['chores.create'],
     'notifications.dismiss.undo': ['notifications.dismiss'],
     'maintenance.complete.undo': ['maintenance.complete'],
     'maintenance.log.undo': ['maintenance.log'],
@@ -335,6 +348,9 @@ describe('audit 3 HH-10: face selection is attribution, not authentication', () 
     'chores.complete', 'chores.complete.undo', 'chores.take', 'chores.take.undo',
     // CH3-1: one step of a chore (and its Undo); completing still goes through chores.complete.
     'chores.steps.tick', 'chores.steps.tick.undo',
+    // CH3-7 (owner decision OD-9c): a one-time chore with Undo, no reward, recurrence or steps;
+    // naming someone else needs the person's chores.assign, checked by the server.
+    'chores.create', 'chores.create.undo',
     'maintenance.complete', 'maintenance.complete.undo', 'maintenance.log', 'maintenance.log.undo', 'maintenance.snooze', 'maintenance.snooze.undo',
     'pantry.restock', 'pantry.restock.undo', 'pantry.useUp', 'pantry.useUp.undo',
     // SH3-1, SH3-9 (owner decision OD-1): consumption from the tablet's Pantry view, with Undo.

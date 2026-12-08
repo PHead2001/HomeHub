@@ -30,6 +30,7 @@ import {
   computeShoppingFacts,
   recurringTemplateIdsFrom,
   withLastDone,
+  choreLibrary,
   type DashboardFacts,
   type DashboardSection,
   type DashboardViewer,
@@ -133,6 +134,8 @@ export function assembleDashboardFacts(
       const names = new Map((raw.members ?? []).map((member) => [member.id, publicDisplayName(member.displayName, '')]));
       facts.chores = withLastDone(facts.chores, raw.completedChores as unknown as ChoreRecord[], (uid) => names.get(uid) || undefined, zone);
     }
+    // CH3-7: the library's names for the tablet's Add a chore.
+    if (context.limits?.details) facts.chores = { ...facts.chores, library: choreLibrary(raw.templates!) };
   });
 
   const listsReady = Boolean(raw.lists && raw.lists.every((list) => raw.items?.[list.id] !== undefined));

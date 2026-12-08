@@ -42,6 +42,9 @@ type DetailSheetProps = {
   /** Whether the reader may edit the library chore (editors; its creator). */
   canEditSeries: boolean;
   onDelete: (chore: ChoreRecord) => void;
+  /** CH3-7: whether the reader may give a chore added on a wall tablet its points (an adult with chores.edit). */
+  canGivePoints?: boolean;
+  onGivePoints?: (chore: ChoreRecord) => Promise<void>;
 };
 
 const dayLabel = (day: string) => (day ? format(dayFromKey(day), 'EEE, MMM d') : 'No date');
@@ -117,6 +120,18 @@ function DetailBody(props: DetailSheetProps & { chore: ChoreRecord }) {
             </section>
           )}
 
+          {chore.noReward === true && (
+            <section aria-labelledby="chore-detail-points" data-testid="chore-detail-no-points">
+              <h3 id="chore-detail-points" className="text-sm font-semibold text-foreground">No points</h3>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Added on a wall tablet, so it earns nobody points{props.canGivePoints ? ' until you give it points.' : '. An adult can give it points from their phone.'}
+              </p>
+              {props.canGivePoints && props.onGivePoints && !chore.isCompleted && (
+                <GivePointsButton chore={chore} onGivePoints={props.onGivePoints} />
+              )}
+            </section>
+          )}
+
           <section aria-labelledby="chore-detail-history">
             <h3 id="chore-detail-history" className="text-sm font-semibold text-foreground">History</h3>
             {history.length === 0 ? (
@@ -151,6 +166,21 @@ function DetailBody(props: DetailSheetProps & { chore: ChoreRecord }) {
         </>
       )}
     </>
+  );
+}
+
+function GivePointsButton({ chore, onGivePoints }: { chore: ChoreRecord; onGivePoints: (chore: ChoreRecord) => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Button
+      variant="outline"
+      className="mt-2"
+      disabled={busy}
+      onClick={() => { setBusy(true); void onGivePoints(chore).finally(() => setBusy(false)); }}
+      data-testid="chore-detail-give-points"
+    >
+      Give it points
+    </Button>
   );
 }
 

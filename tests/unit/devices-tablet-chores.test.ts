@@ -216,6 +216,10 @@ describe('"This week" and the reward after Done (CH3-5)', () => {
     assert.deepEqual(doneReward(entry('dishes'), 'max', strip), { kind: 'points', points: 5 }, 'the daily cap of 100');
     assert.deepEqual(doneReward(entry('mine'), 'sam', strip), { kind: 'none' });
     assert.deepEqual(doneReward(entry('dishes'), 'mia', strip), { kind: 'sticker' });
+    // CH3-7: a chore added at face level on a tablet earns nobody anything, not even a sticker.
+    const tabletAdded = { ...entry('dishes'), details: { ...entry('dishes').details!, noReward: true } };
+    assert.deepEqual(doneReward(tabletAdded, 'sam', strip), { kind: 'none' });
+    assert.deepEqual(doneReward(tabletAdded, 'mia', strip), { kind: 'none' });
     assert.deepEqual(doneReward(entry('dishes'), 'sam', weekStrip(withStreaks([member('sam')], true))), { kind: 'none' }, 'leaderboard off: no numbers');
     assert.equal(rewardLine({ kind: 'points', points: 12 }, 'Sam'), '+12 for Sam');
     assert.equal(rewardLine({ kind: 'sticker' }, 'Mia'), 'A sticker for Mia');

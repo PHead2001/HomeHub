@@ -11,6 +11,7 @@ export const UNDO_CAPABILITY_OF: Partial<Record<DeviceCapability, DeviceCapabili
   'chores.complete': 'chores.complete.undo',
   'chores.take': 'chores.take.undo',
   'chores.steps.tick': 'chores.steps.tick.undo',
+  'chores.create': 'chores.create.undo',
   'pets.feed': 'pets.feed.undo',
   'pets.feed.backdated': 'pets.feed.undo',
   'pets.feed.backdated.old': 'pets.feed.undo',
@@ -47,7 +48,7 @@ export const UNDO_CAPABILITY_OF: Partial<Record<DeviceCapability, DeviceCapabili
  * Everything else is refused at once.
  */
 export const SENDABLE_CAPABILITIES: ReadonlySet<DeviceCapability> = new Set<DeviceCapability>([
-  'chores.complete', 'chores.complete.undo', 'chores.take', 'chores.take.undo', 'chores.steps.tick', 'chores.steps.tick.undo',
+  'chores.complete', 'chores.complete.undo', 'chores.take', 'chores.take.undo', 'chores.steps.tick', 'chores.steps.tick.undo', 'chores.create', 'chores.create.undo',
   'pets.feed', 'pets.feed.backdated', 'pets.feed.backdated.old', 'pets.feed.undo', 'pets.care.add', 'pets.care.undo',
   'pets.dose.give', 'pets.dose.give.old', 'pets.dose.undo', 'pets.note.add', 'pets.note.undo', 'pets.weight.add', 'pets.weight.undo',
   'pets.note.pin', 'pets.note.unpin', 'pets.note.editPinned', 'pets.note.delete', 'pets.log.delete', 'pets.log.correctTime',
@@ -401,6 +402,14 @@ export function choreAnswerMeaning(capability: DeviceCapability, data: unknown, 
     if (result.status === 'completed') return { undoable: false, notice: true, message: 'That chore is already done.' };
     return { undoable: false, notice: true, message: 'That step is gone.' };
   }
+  if (capability === 'chores.create') {
+    const result = (value.result ?? {}) as Record<string, unknown>;
+    if (result.status === 'created') {
+      const who = str(result.assigneeName);
+      return { undoable: true, message: result.assigneeUid && who ? `Added ${str(result.task)} for ${who}.` : `Added ${str(result.task)}.` };
+    }
+    return { undoable: false, notice: true, message: choreCreateNoop(result) };
+  }
   if (capability === 'chores.take') {
     if (value.status === 'taken') return { undoable: true, message: `${label}: it's yours.` };
     return { undoable: false, notice: true, message: "It's already yours." };
@@ -408,6 +417,10 @@ export function choreAnswerMeaning(capability: DeviceCapability, data: unknown, 
   // Undo answers: undone, untaken, already (undone before) and not_applied (it never happened) all leave nothing to do.
   return { undoable: false, message: 'Undone.' };
 }
+
+/** Why an added chore was not added (CH3-7): a room removed meanwhile, or someone who can't be given chores. */
+const choreCreateNoop = (result: Record<string, unknown>): string =>
+  (result.reason === 'room_gone' ? 'That room is gone. Choose another.' : "That person can't be given chores here. Choose Unassigned or someone else.");
 
 /**
  * What the tablet says once a queued action's replay is answered, beyond the queue's own
@@ -450,6 +463,12 @@ export function queuedSendResult(capability: DeviceCapability, answer: { ok: tru
     const result = (value.result ?? {}) as Record<string, unknown>;
     if (result.status === 'ticked' || result.status === 'unticked' || result.status === 'unchanged') return { ok: true };
     return { ok: false, code: 'invalid_input', reason: result.status === 'completed' ? 'that chore was already done.' : 'that step is gone.' };
+  }
+  if (capability === 'chores.create') {
+    const result = (value.result ?? {}) as Record<string, unknown>;
+    if (result.status === 'created') return { ok: true };
+    const why = choreCreateNoop(result);
+    return { ok: false, code: 'invalid_input', reason: `${why.charAt(0).toLowerCase()}${why.slice(1)}` };
   }
   if (capability === 'chores.take') {
     if (value.status === 'taken' || value.status === 'already_yours') return { ok: true };
@@ -521,7 +540,7 @@ export function queuedSendResult(capability: DeviceCapability, answer: { ok: tru
     || capability === 'shopping.editItem.undo' || capability === 'shopping.remove.undo' || capability === 'shopping.putAway.undo') {
     return ['undone', 'already', 'not_applied'].includes(str(value.status)) ? { ok: true } : { ok: false, code: 'changed_since' };
   }
-  if (capability === 'chores.complete.undo' || capability === 'chores.take.undo' || capability === 'chores.steps.tick.undo' || capability === 'pets.feed.undo' || capability === 'pets.care.undo'
+  if (capability === 'chores.complete.undo' || capability === 'chores.take.undo' || capability === 'chores.steps.tick.undo' || capability === 'chores.create.undo' || capability === 'pets.feed.undo' || capability === 'pets.care.undo'
     || capability === 'pets.dose.undo' || capability === 'pets.note.undo' || capability === 'pets.weight.undo') {
     if (['undone', 'untaken', 'already', 'not_applied'].includes(str(value.status))) return { ok: true };
     return { ok: false, code: 'changed_since' };

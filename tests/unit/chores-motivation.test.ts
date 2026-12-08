@@ -33,6 +33,10 @@ describe('CH-20: what earns points', () => {
     assert.equal(earnsPoints({ sourceType: 'temporary' }, 'kid'), true, 'written before createdByUid existed');
     assert.equal(earnsPoints({ templateId: 't1', createdByUid: 'kid' }, 'kid'), true, 'a generated day of a repeating chore');
     assert.equal(earnsPoints({ templateId: 't1', sourceType: 'template', createdByUid: 'kid' }, 'kid'), true, 'from the library');
+    // CH3-7: added at face level on a wall tablet: nobody earns anything, whoever completes it.
+    assert.equal(earnsPoints({ sourceType: 'temporary', createdByUid: 'mom', noReward: true }, 'kid'), false, 'tablet-added, completed by someone else');
+    assert.equal(earnsPoints({ sourceType: 'temporary', createdByUid: 'mom', noReward: true }, 'mom'), false);
+    assert.equal(earnsPoints({ sourceType: 'temporary', createdByUid: 'mom', noReward: 'yes' }, 'kid'), true, 'only the server value true counts');
   });
 
   it('scores base, steps and on time on household days', () => {

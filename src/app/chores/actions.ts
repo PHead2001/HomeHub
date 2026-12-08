@@ -19,6 +19,8 @@ import type { BeginUploadOutcome, ReviewOutcome, SubmitOutcome, ViewProofOutcome
 import { ChoreSwapError, answerSwapAs, listSwapOffersAs, offerSwapAs } from '@/lib/server/chore-swap';
 import type { AnswerOutcome, ListedSwapOffer, OfferOutcome } from '@/lib/chores/swap';
 import { notifyChoreAssignmentAs, parseAssignmentSource, type ChoreAssignmentNoticeOutcome } from '@/lib/server/chore-assignment-notice';
+import { giveChorePointsAs, type GiveChorePointsOutcome } from '@/lib/server/chore-create';
+import { OperationError } from '@/lib/server/operation-errors';
 
 // functions/ pins its own firebase-admin version; the Firestore calls used are
 // identical across versions, so the instance is passed through untyped.
@@ -316,6 +318,30 @@ export async function notifyChoreAssignment(input: ChoreActionContext & { source
         return { ok: false, code: error.code === 'forbidden' ? 'forbidden' : error.code === 'unauthenticated' ? 'unauthenticated' : 'failed' };
       }
       console.error('Chore assignment notice failed', error);
+      return { ok: false, code: 'failed' };
+    }
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Points for a chore added on a wall tablet (audit 3 CH3-7)                   */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * "Give it points": a chore added at face level on a wall tablet earns nobody points until an
+ * adult (owner, admin or member) with `chores.edit` gives it points here (`giveChorePointsAs`).
+ */
+export async function giveChorePoints(input: ChoreActionContext & { choreId: string }): Promise<ChoreActionResult<GiveChorePointsOutcome>> {
+  return timeServerAction('chores.giveChorePoints', async () => {
+    try {
+      const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, 'chores.edit');
+      return { ok: true, data: await giveChorePointsAs(adminDb, user.householdId, { choreId: input?.choreId }, { uid: user.uid, role: user.role, authorize: user.recheck }) };
+    } catch (error) {
+      if (error instanceof HomeHubAiError) {
+        return { ok: false, code: error.code === 'forbidden' ? 'forbidden' : error.code === 'unauthenticated' ? 'unauthenticated' : 'failed' };
+      }
+      if (error instanceof OperationError) return { ok: false, code: error.code === 'forbidden' ? 'forbidden' : 'invalid' };
+      console.error('Give chore points failed', error);
       return { ok: false, code: 'failed' };
     }
   });

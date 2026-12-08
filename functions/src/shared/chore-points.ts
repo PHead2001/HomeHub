@@ -8,6 +8,9 @@
 //   person who completed it. Generated days of a repeating chore, chores from
 //   the library and chores someone else added always count; chores written
 //   before `createdByUid` existed count too (nothing says who made them).
+// - A chore added at face level on a wall tablet (CH3-7) carries the
+//   server-set `noReward` and earns nothing for anyone until an adult with a
+//   personal account gives it points (the marker is removed on the server).
 // - Each person earns at most DAILY_POINT_CAP points a day (CH-20), the day
 //   being the completion's day in the household's time zone.
 import {resolveAssigneeUid, type AssigneeRecord} from "./assignee";
@@ -39,6 +42,8 @@ export type PointsChore = CompletionFields & AssigneeRecord & {
   templateId?: unknown;
   sourceType?: unknown;
   createdByUid?: unknown;
+  /** CH3-7: set only by the server; while true nobody earns points. */
+  noReward?: unknown;
   completedByUid?: unknown;
   completedByEmail?: unknown;
 };
@@ -87,7 +92,8 @@ export const choreBasePoints = (chore: PointsChore, dayOf: DayOf): number => {
 
 /**
  * Whether a completed chore earns points for `completerUid` (CH-20): every
- * chore except a one-time chore its completer created for themselves.
+ * chore except a one-time chore its completer created for themselves, and
+ * never a chore marked `noReward` (added at face level on a tablet, CH3-7).
  * @param {PointsChore} chore Chore fields.
  * @param {string} completerUid Who gets the credit.
  * @return {boolean} True when it earns points.
@@ -96,6 +102,7 @@ export const earnsPoints = (
   chore: PointsChore,
   completerUid: string,
 ): boolean => {
+  if (chore.noReward === true) return false;
   const generated = typeof chore.templateId === "string" &&
     chore.templateId !== "" &&
     (chore.sourceType === undefined || chore.sourceType === null);
