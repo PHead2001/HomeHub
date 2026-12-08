@@ -7,7 +7,8 @@ const policy = (capability: keyof typeof DEVICE_ACTION_POLICY) => DEVICE_ACTION_
 import { choreAnswerMeaning, PET_PIN_CAPABILITIES, SENDABLE_CAPABILITIES } from '../../src/lib/devices/device-action-answers';
 import { queueAllowed } from '../../src/lib/devices/offline-queue';
 import { newPetDocument } from '../../src/lib/pets/new-pet';
-import { EMPTY_PET_FORM, petFieldsFromForm, validatePetDraft, hasDraftErrors } from '../../src/lib/pets/pet-draft';
+import { EMPTY_PET_FORM, otherPetNames, petFieldsFromForm, validatePetDraft, hasDraftErrors } from '../../src/lib/pets/pet-draft';
+import { latestOnly } from '../../src/lib/latest-only';
 import { newPetData } from '../../src/lib/pets/profile-transaction';
 import { canOptimizePetPhoto, ownedPhotoPath } from '../../src/lib/pets/profile';
 import * as petForm from '../../src/components/pets/pet-form';
@@ -96,5 +97,36 @@ describe('Add pet and pet photos on a tablet (PE3-8)', () => {
     assert.match(photo, /capability: 'pets\.pet\.create'/);
     for (const forbidden of ['firebase/storage', 'firebase/firestore', 'pet-profile-api']) assert.equal(photo.includes(forbidden), false, forbidden);
     assert.equal(read('src/components/devices/tablet-pet-sheet.tsx').includes('Photos are changed from a phone'), false);
+  });
+
+  it('a create whose answer was lost can be saved again: the dialog\'s own pet is not its own duplicate (Codex on #359)', () => {
+    const pets = [{ id: 'pet-own', name: 'Juniper' }, { id: 'pet-other', name: 'Biscuit' }];
+    assert.deepEqual(otherPetNames(pets, 'pet-own'), ['Biscuit']);
+    const juniper = { ...EMPTY_PET_FORM, name: 'Juniper', foodSchedule: '1 cup at 8am' };
+    // The live list already holds the committed pet: the retry passes the form's check...
+    assert.equal(validatePetDraft(juniper, otherPetNames(pets, 'pet-own')).fields.name, undefined);
+    // ...while another pet's name is still refused, in any case.
+    assert.ok(validatePetDraft({ ...juniper, name: 'biscuit' }, otherPetNames(pets, 'pet-own')).fields.name);
+    const dialog = read('src/components/devices/tablet-pet-photo.tsx');
+    assert.match(dialog, /const existingNames = otherPetNames\(pets, petId\);/);
+    assert.match(read('src/components/devices/tablet-views.tsx'), /<TabletAddPetDialog pets=\{pets\}/);
+  });
+
+  it('only the latest photo pick or removal applies: a slower shrink never restores a removed or replaced photo (Codex on #359)', () => {
+    const selection = latestOnly();
+    const first = selection.begin();
+    const removed = selection.begin();
+    assert.equal(selection.isCurrent(first), false);
+    assert.equal(selection.isCurrent(removed), true);
+    const second = selection.begin();
+    assert.equal(selection.isCurrent(removed), false);
+    assert.equal(selection.isCurrent(second), true);
+    const dialog = read('src/components/devices/tablet-pet-photo.tsx');
+    const pick = dialog.slice(dialog.indexOf('const pickPhoto'), dialog.indexOf('const save = '));
+    // Every pick and every removal starts a new selection and clears the old photo at once.
+    assert.ok(pick.indexOf('selection.begin()') < pick.indexOf('if (!file)'));
+    assert.ok(pick.indexOf('setPhoto(null)') < pick.indexOf('if (!file)'));
+    // The shrunk result is applied only while it is still the latest.
+    assert.ok(pick.indexOf('if (!selection.isCurrent(token)) return;') < pick.indexOf('setPhoto({ file: shrunk.file'));
   });
 });

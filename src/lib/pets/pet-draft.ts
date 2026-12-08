@@ -68,6 +68,15 @@ export function hasDraftErrors(errors: PetDraftErrors): boolean {
     || Object.keys(errors.vet).length > 0;
 }
 
+/**
+ * The names an add form checks a new name against: every other pet's. The form's own pet (its id
+ * taken when the form opened) is left out, so a create that committed while its answer was lost
+ * (the pet already in the live list) is not its own duplicate and its retry can replay (PE3-8).
+ */
+export function otherPetNames(pets: readonly { id: string; name: string }[], petId: string): string[] {
+  return pets.filter((pet) => pet.id !== petId).map((pet) => pet.name);
+}
+
 export const NO_DRAFT_ERRORS: PetDraftErrors = { fields: {}, meals: [], plan: null, vet: {} };
 
 /**

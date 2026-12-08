@@ -523,7 +523,7 @@ function PetsView() {
         {caring && <TabletCareDialog pet={caring} onClose={() => setCaring(null)} />}
         {open && <TabletPetSheet petId={open.id} petName={open.name} doseCourseId={open.dose} initialTab={open.tab} onClose={() => setOpen(null)} />}
       </Section>
-      {adding && pets && <TabletAddPetDialog existingNames={pets.map((pet) => pet.name)} onClose={() => setAdding(false)} />}
+      {adding && pets && <TabletAddPetDialog pets={pets} onClose={() => setAdding(false)} />}
     </>
   );
 }

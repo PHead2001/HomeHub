@@ -20,7 +20,8 @@ import { useUnsavedInput } from '@/hooks/use-shell-busy';
 import { useBackCloses } from '@/hooks/use-back-closes';
 import { PetFormFields, focusFirstError } from '@/components/pets/pet-form';
 import { PetPhoto } from '@/components/pets/pet-photo';
-import { EMPTY_PET_FORM, NO_DRAFT_ERRORS, hasDraftErrors, validatePetDraft, type PetDraftErrors, type PetFormState } from '@/lib/pets/pet-draft';
+import { latestOnly } from '@/lib/latest-only';
+import { EMPTY_PET_FORM, NO_DRAFT_ERRORS, hasDraftErrors, otherPetNames, validatePetDraft, type PetDraftErrors, type PetFormState } from '@/lib/pets/pet-draft';
 import { newPetId } from '@/lib/pets/profile';
 import { downscaleImage } from '@/lib/images/downscale';
 import { base64Of } from '@/lib/images/base64';
@@ -75,12 +76,18 @@ export function useSendPetPhoto() {
 const ID_PREFIX = 'tablet-add-pet';
 
 /** Add pet (PIN level): the personal Add dialog's form, with Take photo and Choose photo. */
-export function TabletAddPetDialog({ existingNames, onClose }: { existingNames: string[]; onClose: () => void }) {
+export function TabletAddPetDialog({ pets, onClose }: { pets: readonly { id: string; name: string }[]; onClose: () => void }) {
   const { runAction } = useTablet();
   const sendPhoto = useSendPetPhoto();
   const [values, setValues] = useState<PetFormState>(EMPTY_PET_FORM);
   // One id per opening (PE-30b): a retry or a second press writes the same pet.
   const [petId] = useState(newPetId);
+  // Every other pet's name: this dialog's own pet, already listed after a create whose answer was
+  // lost, is not a duplicate of itself, so Save can replay the same opId (Codex on #359).
+  const existingNames = otherPetNames(pets, petId);
+  // Only the latest pick or removal applies: a slower shrink never brings back a removed or
+  // replaced photo (Codex on #359).
+  const [selection] = useState(latestOnly);
   const [photo, setPhoto] = useState<{ file: File; opId: string } | null>(null);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
@@ -100,22 +107,19 @@ export function TabletAddPetDialog({ existingNames, onClose }: { existingNames: 
     if (submitted) setErrors(validatePetDraft(next, existingNames));
   };
   const pickPhoto = async (file: File | null) => {
+    const token = selection.begin();
     setPhotoError(null);
+    setPhoto(null);
     if (!file) {
-      setPhoto(null);
+      setPhotoBusy(false);
       return;
     }
     setPhotoBusy(true);
-    try {
-      const shrunk = await shrinkTabletPhoto(file);
-      if (shrunk.ok) setPhoto({ file: shrunk.file, opId: crypto.randomUUID() });
-      else {
-        setPhoto(null);
-        setPhotoError(shrunk.error);
-      }
-    } finally {
-      setPhotoBusy(false);
-    }
+    const shrunk = await shrinkTabletPhoto(file).catch(() => ({ ok: false as const, error: 'That photo could not be read. Try another.' }));
+    if (!selection.isCurrent(token)) return;
+    if (shrunk.ok) setPhoto({ file: shrunk.file, opId: crypto.randomUUID() });
+    else setPhotoError(shrunk.error);
+    setPhotoBusy(false);
   };
   const save = async () => {
     if (saving.current) return;
