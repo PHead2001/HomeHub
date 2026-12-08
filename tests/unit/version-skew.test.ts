@@ -31,7 +31,8 @@ import {
 } from '../../src/lib/scanner/personal-queue';
 import { performAction, runUndo, type PerformDeps } from '../../src/lib/devices/undo-flow';
 import type { UndoJournalEntry } from '../../src/lib/devices/undo-journal';
-import { isEditingNow, noteTyped, releaseTyped } from '../../src/components/shell/skew-recovery';
+import { isEditingNow } from '../../src/components/shell/skew-recovery';
+import { createSavedRelease, noteTyped, releaseTyped } from '../../src/lib/shell/drafts';
 import { isShellBusy, markBusy, resetShellBusyForTests, shellBusyReasons } from '../../src/lib/shell/busy';
 
 // EH-2: deploy version skew. A page loaded before a deploy calls server actions the new server
@@ -366,7 +367,15 @@ describe('a reload waits for unsaved input (EH-2)', () => {
     assert.equal(typed.size, 0, 'a checkbox is never a draft');
   });
 
-  it('lets go once the form is submitted, even when the saved values stay in the fields (a profile save that resets to them)', () => {
+  it('never lets go on a keypress or a submit attempt alone (Enter in a field without Enter-to-save)', () => {
+    const typed = new Map<never, string>();
+    const productName = field();
+    type(typed, productName, 'Oat milk');
+    // Enter, then focus moves away: the name is still unsaved and still holds the reload.
+    assert.equal(isEditingNow(doc({ tagName: 'BODY' } as never), typed as never), true);
+  });
+
+  it('lets go once the form reports its input saved, even when the saved values stay in the fields (a profile save)', () => {
     const typed = new Map<never, string>();
     const name = field();
     const nickname = field();
@@ -375,12 +384,23 @@ describe('a reload waits for unsaved input (EH-2)', () => {
     type(typed, nickname, 'S');
     type(typed, elsewhere, 'unsaved');
     const form = { contains: (node: unknown) => node === name || node === nickname };
-    releaseTyped(form as never, typed as never);
+    const saved = createSavedRelease((scope) => releaseTyped(scope, typed as never));
+    saved(false, form as never);
+    assert.equal(typed.size, 3, 'clean from the start: nothing was saved');
+    saved(true, form as never);
+    assert.equal(typed.size, 3, 'dirty: still unsaved');
+    saved(false, form as never);
     assert.equal(name.value, 'Sam', 'still shown after the save');
-    assert.equal(typed.size, 1);
+    assert.equal(typed.size, 1, 'the saved form\'s fields are released');
     assert.equal(isEditingNow(doc(null), typed as never), true, 'a draft in another form still holds');
-    releaseTyped(elsewhere as never, typed as never);
-    assert.equal(isEditingNow(doc(null), typed as never), false, 'Enter in a one-line field sends it');
+  });
+
+  it('without a scope, a form turning clean releases nothing', () => {
+    let released = 0;
+    const saved = createSavedRelease(() => { released += 1; });
+    saved(true, null);
+    saved(false, null);
+    assert.equal(released, 0);
   });
 
   it('lets go when the page replaces what was typed (saved and reset, cleared after a save)', () => {

@@ -48,6 +48,7 @@ export function ProfileClient() {
   const [preparingPhoto, setPreparingPhoto] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
 
   const form = useForm<z.infer<typeof profileSchema>>({
     resolver: zodResolver(profileSchema),
@@ -57,7 +58,8 @@ export function ProfileClient() {
     },
   });
   // An edited name, a chosen photo or a save in progress keeps the shell from reloading on its own.
-  useUnsavedInput(form.formState.isDirty || Boolean(photoFile) || removePhoto || isSubmitting);
+  // Saved (or reset) means the typed name and nickname no longer hold a deploy-skew reload (EH-2).
+  useUnsavedInput(form.formState.isDirty || Boolean(photoFile) || removePhoto || isSubmitting, 'unsaved-input', formRef);
   // PR-15: leaving the page (reload, close, typed URL) with an unsaved name or photo asks first.
   const unsavedChanges = form.formState.isDirty || Boolean(photoFile) || removePhoto;
   useEffect(() => {
@@ -212,7 +214,7 @@ export function ProfileClient() {
           </CardHeader>
           <CardContent>
             <Form {...form}>
-              <form onSubmit={(event) => void form.handleSubmit(onSubmit)(event)} className="space-y-6" noValidate>
+              <form ref={formRef} onSubmit={(event) => void form.handleSubmit(onSubmit)(event)} className="space-y-6" noValidate>
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
                   {/* The current avatar: the photo, or the generated gradient in the member color. */}
                   <MemberAvatar
