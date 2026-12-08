@@ -51,7 +51,7 @@ export async function mergeConfirmedOnServer(input: {
   if (!answer.ok) return { status: 'failed', code: answer.code };
   const result = answer.data;
   // An alias forgotten on this device and taught again here is offered again.
-  if (result.status === 'added') for (const key of result.aliases ?? []) forgottenAliases.restore(input.householdId, key);
+  if (result.status === 'added') for (const key of result.aliases ?? []) forgottenAliases.taughtAgain(input.householdId, key);
   if (result.status === 'added') return result.items.some((item) => !item.created && item.itemId === input.targetId) ? { status: 'merged' } : { status: 'failed', code: 'failed' };
   return { status: result.status };
 }
