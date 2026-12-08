@@ -21,6 +21,7 @@ import type { DeviceCapability, DeviceRefusal, PointsPinPolicy } from '@/lib/dev
 import { choreAnswerMeaning, confirmCheckOf, intentFields, queuedFollowUp, queuedSendResult, UNDO_CAPABILITY_OF, type ConfirmCheck } from '@/lib/devices/device-action-answers';
 import { createRevertRegistry, performAction, QUEUE_REFUSAL_COPY, queueRefusal, runUndo, undoReoffer } from '@/lib/devices/undo-flow';
 import { deviceStore } from '@/lib/devices/device-store';
+import { versionSkewDetected } from '@/lib/shell/version-skew';
 import {
   createQueuedAction,
   dropNotice,
@@ -197,6 +198,8 @@ const UUID_OP = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /** A sent action with no answer, which can't wait in the queue: the server may hold it. */
 export const UNKNOWN_OUTCOME_COPY = "No answer from HomeHub. It may have been saved; Undo takes it back if it was.";
 const QUEUED_COPY = 'Saved on this tablet. It syncs when the connection is back.';
+/** EH-2: HomeHub was updated since this page loaded; the tablet reloads when idle and then sends it. */
+const SKEW_QUEUED_COPY = 'Saved on this tablet. It syncs once HomeHub finishes updating.';
 
 export type UndoAuthorization = { actorUid: string; capability: DeviceCapability; pinSessionId?: string; forcePin: boolean };
 
@@ -299,7 +302,9 @@ export function useDeviceActions(deps: {
   // --- Sync of the durable queue (11.3) -------------------------------------
   const syncing = useRef(false);
   const sync = useCallback(async () => {
-    if (syncing.current || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+    // After version skew (EH-2) nothing is sent from this page: every send would be refused
+    // until the page reloads onto the new build, which then sends the queue.
+    if (syncing.current || versionSkewDetected() || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
     syncing.current = true;
     try {
       const { queue } = storesOf();
@@ -531,7 +536,7 @@ export function useDeviceActions(deps: {
         await offer(meaning.message);
         return { ok: true, data: result.data };
       case 'queued':
-        await offer(QUEUED_COPY);
+        await offer(result.skew ? SKEW_QUEUED_COPY : QUEUED_COPY);
         return { ok: true, queued: true };
       case 'unknown':
         // The opId is kept: the server may hold it, so its Undo is offered for the window left.

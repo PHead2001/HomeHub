@@ -5,6 +5,7 @@ import { exceedsPayloadBudget } from '@/lib/payload-budget';
 import { AuthorizationError, authorizeMember, type MemberRecheck, type PermissionRequirement } from '@/lib/server/auth';
 import { HomeHubAiError, type AiActionResult, toAiActionFailure } from '@/ai/errors';
 import { consumeAiQuota } from '@/lib/server/ai-quota';
+import { timeServerAction } from '@/lib/server/action-timing';
 
 export type AiActionContext = {
   idToken: string;
@@ -132,15 +133,17 @@ export const executeAuthorizedAiAction = async <T>({
    */
   maxPayloadBytes?: number;
   task: (user: AuthorizedHouseholdUser) => Promise<T>;
-}): Promise<AiActionResult<T>> => {
-  try {
-    if (exceedsPayloadBudget({ context, input }, maxPayloadBytes)) {
-      throw new HomeHubAiError('invalid_input');
+}): Promise<AiActionResult<T>> =>
+  // One timing line per AI action (PF-7): `ai.<flowName>`, so AI calls are told apart by name.
+  timeServerAction(`ai.${flowName}`, async (): Promise<AiActionResult<T>> => {
+    try {
+      if (exceedsPayloadBudget({ context, input }, maxPayloadBytes)) {
+        throw new HomeHubAiError('invalid_input');
+      }
+      const user = await authorizeHouseholdAction(context, permission);
+      const data = await runGuarded(user, flowName, maxRequestsPerMinute, consumeQuota, () => task(user));
+      return { ok: true, data };
+    } catch (error) {
+      return toAiActionFailure(error);
     }
-    const user = await authorizeHouseholdAction(context, permission);
-    const data = await runGuarded(user, flowName, maxRequestsPerMinute, consumeQuota, () => task(user));
-    return { ok: true, data };
-  } catch (error) {
-    return toAiActionFailure(error);
-  }
-};
+  });

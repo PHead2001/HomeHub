@@ -30,6 +30,7 @@ import {
   UNDO_PROVEN,
 } from './action-policy';
 import { withQueueLock, type RecordStore } from './device-store';
+import { isVersionSkewError, reportVersionSkew } from '@/lib/shell/version-skew';
 import type { HouseholdRole } from '@/lib/types';
 
 export type QueueSendState = 'pending' | 'inflight' | 'uncertain';
@@ -167,7 +168,12 @@ export const syncOrder = (entries: readonly QueuedDeviceAction[]): QueuedDeviceA
 export type SendResult = { ok: true } | { ok: false; code: DeviceRefusal; reason?: string };
 export type QueueSender = (entry: QueuedDeviceAction) => Promise<SendResult>;
 
-export type SyncOutcome = 'delete' | 'revoked' | 'drop' | 'retry';
+/**
+ * `skew` (EH-2) is never an answer: the send was rejected because this page's build no longer
+ * matches the server's (`isVersionSkewError`), so the server ran nothing. The entry is kept as
+ * it was before the send.
+ */
+export type SyncOutcome = 'delete' | 'revoked' | 'drop' | 'retry' | 'skew';
 
 const REVOKED: ReadonlySet<DeviceRefusal> = new Set(['device_revoked', 'wrong_household', 'household_deleting', 'unauthenticated', 'not_a_device']);
 const TRANSIENT: ReadonlySet<DeviceRefusal> = new Set(['unavailable', 'rate_limited', 'busy', 'failed']);
@@ -279,6 +285,11 @@ export type SyncReport = {
   revoked: boolean;
   /** Entries still waiting (backoff or after a transient failure). */
   waiting: number;
+  /**
+   * EH-2: a send was rejected for version skew (a deploy since this page loaded). That entry was
+   * put back exactly as before the send and sync stopped: the page must reload to send it.
+   */
+  skew: boolean;
 };
 
 /**
@@ -286,7 +297,10 @@ export type SyncReport = {
  * generation) are deleted unsent. Each entry is marked in flight (attempts + 1)
  * durably before it is sent, so a crash mid-send leaves it uncertain, and its resend
  * reuses the same opId (the server replays it). Stops at the first entry still in
- * backoff or failing transiently, so later entries never overtake it.
+ * backoff or failing transiently, so later entries never overtake it. A send rejected for
+ * version skew (EH-2) never reached an action, so its entry is put back exactly as it was
+ * before the send (no attempt counted, no backoff, never dropped), the page is told
+ * (`reportVersionSkew`) and sync stops.
  */
 export async function syncQueue(deps: {
   store: RecordStore<QueuedDeviceAction>;
@@ -296,8 +310,10 @@ export async function syncQueue(deps: {
   lock?: Lock;
   /** Called once an entry is durably marked in flight, before it is sent (the journal: queued-sent). */
   onSending?: (entry: QueuedDeviceAction) => Promise<void> | void;
-  /** Called with each entry's outcome (the journal: confirmed, refused, or sent without an answer). */
+  /** Called with each entry's outcome (the journal: confirmed, refused, or sent without an answer). Never for version skew. */
   onResult?: (entry: QueuedDeviceAction, outcome: SyncOutcome, result: SendResult) => Promise<void> | void;
+  /** Whether a rejected send is version skew (default `isVersionSkewError`). */
+  isSkew?: (error: unknown) => boolean;
 }): Promise<SyncReport> {
   const hook = async (work: () => Promise<void> | void) => {
     try {
@@ -308,7 +324,7 @@ export async function syncQueue(deps: {
   };
   const lock = deps.lock ?? defaultLock;
   return lock(async () => {
-    const report: SyncReport = { sent: 0, deleted: 0, discarded: 0, dropped: [], revoked: false, waiting: 0 };
+    const report: SyncReport = { sent: 0, deleted: 0, discarded: 0, dropped: [], revoked: false, waiting: 0, skew: false };
     const entries = syncOrder(await deps.store.all());
     let stopped = false;
     for (const stored of entries) {
@@ -332,7 +348,16 @@ export async function syncQueue(deps: {
       let result: SendResult;
       try {
         result = await deps.send(inflight);
-      } catch {
+      } catch (error) {
+        if ((deps.isSkew ?? isVersionSkewError)(error)) {
+          // Version skew: the server looked the action up and ran nothing. Put back as it was.
+          await deps.store.put(stored);
+          reportVersionSkew();
+          report.skew = true;
+          stopped = true;
+          report.waiting += 1;
+          continue;
+        }
         // No answer: it may or may not have reached the server.
         result = { ok: false, code: 'failed' };
       }

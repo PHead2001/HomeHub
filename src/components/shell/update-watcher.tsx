@@ -6,6 +6,7 @@ import { ToastAction } from '@/components/ui/toast';
 import { toast } from '@/hooks/use-toast';
 import { SERVICE_WORKER_SCOPE, shouldAutoRegisterServiceWorker } from '@/lib/service-worker';
 import { isShellBusy, subscribeShellBusy } from '@/lib/shell/busy';
+import { useSkewRecovery } from './skew-recovery';
 import {
   BUILD_QUERY_MESSAGE,
   UPDATE_CHECK_INTERVAL_MS,
@@ -89,6 +90,11 @@ function UpdateRequiredBanner() {
  */
 export function UpdateWatcher() {
   const [updateRequired, setUpdateRequired] = useState(false);
+  // EH-2: a server action answered "unknown action" (a deploy since this page loaded): the page
+  // reloads by itself once nobody is typing, no dialog is open and nothing is busy, at most once
+  // per 10 minutes; until then the same banner says why HomeHub needs a reload. Also in
+  // development (no worker needed).
+  const { skew } = useSkewRecovery('personal');
 
   useEffect(() => {
     if (!PAGE_BUILD_ID || !shouldAutoRegisterServiceWorker() || !('serviceWorker' in navigator)) return;
@@ -157,5 +163,5 @@ export function UpdateWatcher() {
     };
   }, []);
 
-  return updateRequired ? <UpdateRequiredBanner /> : null;
+  return updateRequired || skew ? <UpdateRequiredBanner /> : null;
 }

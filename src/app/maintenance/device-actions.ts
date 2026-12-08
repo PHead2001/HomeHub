@@ -1,5 +1,6 @@
 'use server';
 
+import { timeServerAction } from '@/lib/server/action-timing';
 import { DeviceActionError } from '@/lib/server/device-errors';
 import {
   completeFromTablet,
@@ -36,7 +37,8 @@ const requestAddress = async (): Promise<string> => {
   }
 };
 
-const run = async <T>(label: string, work: (address: string) => Promise<T>): Promise<MaintenanceDeviceResult<T>> => {
+// Each call logs one timing line (PF-7, `timeServerAction`) as `maintenance.<exported action>`.
+const run = async <T>(action: string, label: string, work: (address: string) => Promise<T>): Promise<MaintenanceDeviceResult<T>> => timeServerAction(`maintenance.${action}`, async (): Promise<MaintenanceDeviceResult<T>> => {
   try {
     return { ok: true, data: JSON.parse(JSON.stringify(await work(await requestAddress()))) as T };
   } catch (error) {
@@ -46,42 +48,42 @@ const run = async <T>(label: string, work: (address: string) => Promise<T>): Pro
     console.error(`${label} failed`, error instanceof Error ? error.message : String(error));
     return { ok: false, code: 'failed' };
   }
-};
+});
 
 type Request = { idToken: string; householdId: string; actorUid: string; pinSessionId?: string; opId: string; queued?: { createdAt: string; generation: number } };
 
 export async function completeFromTabletAction(input: Request & CompleteIntent) {
-  return run('Tablet maintenance Done', (address) => completeFromTablet(input, { clientAddress: address }));
+  return run('completeFromTabletAction', 'Tablet maintenance Done', (address) => completeFromTablet(input, { clientAddress: address }));
 }
 
 export async function undoCompleteFromTabletAction(input: Request) {
-  return run('Tablet maintenance Done Undo', (address) => undoCompleteFromTablet(input, { clientAddress: address }));
+  return run('undoCompleteFromTabletAction', 'Tablet maintenance Done Undo', (address) => undoCompleteFromTablet(input, { clientAddress: address }));
 }
 
 export async function logFromTabletAction(input: Request & LogIntent) {
-  return run('Tablet maintenance log', (address) => logFromTablet(input, { clientAddress: address }));
+  return run('logFromTabletAction', 'Tablet maintenance log', (address) => logFromTablet(input, { clientAddress: address }));
 }
 
 export async function undoLogFromTabletAction(input: Request) {
-  return run('Tablet maintenance log Undo', (address) => undoLogFromTablet(input, { clientAddress: address }));
+  return run('undoLogFromTabletAction', 'Tablet maintenance log Undo', (address) => undoLogFromTablet(input, { clientAddress: address }));
 }
 
 export async function snoozeFromTabletAction(input: Request & SnoozeIntent) {
-  return run('Tablet maintenance snooze', (address) => snoozeFromTablet(input, { clientAddress: address }));
+  return run('snoozeFromTabletAction', 'Tablet maintenance snooze', (address) => snoozeFromTablet(input, { clientAddress: address }));
 }
 
 export async function undoSnoozeFromTabletAction(input: Request) {
-  return run('Tablet maintenance snooze Undo', (address) => undoSnoozeFromTablet(input, { clientAddress: address }));
+  return run('undoSnoozeFromTabletAction', 'Tablet maintenance snooze Undo', (address) => undoSnoozeFromTablet(input, { clientAddress: address }));
 }
 
 export async function editSchedulesFromTabletAction(input: Request & EditSchedulesIntent) {
-  return run('Tablet maintenance schedules', (address) => editSchedulesFromTablet(input, { clientAddress: address }));
+  return run('editSchedulesFromTabletAction', 'Tablet maintenance schedules', (address) => editSchedulesFromTablet(input, { clientAddress: address }));
 }
 
 export async function deleteLogFromTabletAction(input: Request & { logId: string }) {
-  return run('Tablet maintenance log delete', (address) => deleteLogFromTablet(input, { clientAddress: address }));
+  return run('deleteLogFromTabletAction', 'Tablet maintenance log delete', (address) => deleteLogFromTablet(input, { clientAddress: address }));
 }
 
 export async function deleteRecordFromTabletAction(input: Request & { targetType: 'home_asset' | 'vehicle'; targetId: string }) {
-  return run('Tablet maintenance record delete', (address) => deleteRecordFromTablet(input, { clientAddress: address }));
+  return run('deleteRecordFromTabletAction', 'Tablet maintenance record delete', (address) => deleteRecordFromTablet(input, { clientAddress: address }));
 }

@@ -23,6 +23,7 @@
 //   reached the server is reversed by an Undo intent for its opId.
 
 import type { PersonalScanRefusal } from './refusals';
+import { isVersionSkewError, reportVersionSkew } from '@/lib/shell/version-skew';
 
 /**
  * The kinds of queued scanner intent. Most are the server operation's own name. The scan
@@ -251,6 +252,12 @@ export type SyncReport = {
   waiting: number;
   /** Entries of another account or household, left unsent. */
   otherSession: number;
+  /**
+   * EH-2: a send was rejected for version skew (a deploy since this page loaded). That entry was
+   * put back exactly as before the send (no attempt, no answered failure, no backoff) and sync
+   * stopped: the page must reload to send it.
+   */
+  skew: boolean;
 };
 
 /**
@@ -289,9 +296,11 @@ export async function syncScannerQueue(deps: {
   syncLock?: Lock;
   /** True once this sync must send nothing more (sign-out, a forgotten household). */
   stopped?: () => boolean;
+  /** Whether a rejected send is version skew (default `isVersionSkewError`). */
+  isSkew?: (error: unknown) => boolean;
 }): Promise<SyncReport> {
   return (deps.syncLock ?? localSyncLock)(async () => {
-    const report: SyncReport = { sent: 0, results: new Map(), dropped: [], halted: false, waiting: 0, otherSession: 0 };
+    const report: SyncReport = { sent: 0, results: new Map(), dropped: [], halted: false, waiting: 0, otherSession: 0, skew: false };
     const tried = new Set<string>();
     // The entries stored when it started: one stored meanwhile is left to the sync of the
     // page that stored it (queued behind this one), so its answer reaches that page.
@@ -299,7 +308,7 @@ export async function syncScannerQueue(deps: {
     for (;;) {
       if (deps.stopped?.()) break;
       // Under the storage lock: the next due entry, marked in flight before it is sent.
-      const next = await deps.lock(async () => {
+      const picked = await deps.lock(async () => {
         const entries = syncOrder(await deps.store.all()).filter((entry) => belongsToSession(entry, deps.session) && due.has(entry.opId) && !tried.has(entry.opId));
         const first = entries[0];
         if (!first) return null;
@@ -308,15 +317,26 @@ export async function syncScannerQueue(deps: {
         if (waitLeft > 0 && waitLeft <= RETRY_CAP_MS) return null;
         const inflight = withSendFields(first, { attempts: first.attempts + 1, sendState: 'inflight' });
         await deps.store.put(inflight);
-        return inflight;
+        return { inflight, before: first };
       });
-      if (!next) break;
+      if (!picked) break;
+      const { inflight: next, before } = picked;
       tried.add(next.opId);
       let result: SendResult;
       let answered = true;
       try {
         result = await deps.send(next, { queued: sendsAsQueued(next, deps.now()) });
-      } catch {
+      } catch (error) {
+        if ((deps.isSkew ?? isVersionSkewError)(error)) {
+          // Version skew (EH-2): the server looked the action up and ran nothing. The entry goes
+          // back exactly as it was (still never sent if it never was), unless it was forgotten.
+          await deps.lock(async () => {
+            if (await deps.store.get(next.opId)) await deps.store.put(before);
+          });
+          reportVersionSkew();
+          report.skew = true;
+          break;
+        }
         // No answer: it may or may not have reached the server.
         result = { ok: false, code: 'failed' };
         answered = false;

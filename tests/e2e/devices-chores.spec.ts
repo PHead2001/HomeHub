@@ -145,3 +145,83 @@ test('offline: the completion waits on the tablet and syncs once when the connec
   expect(entries[0].id).toBe(stored.completionId);
   expect(entries[0].get('deviceCreatedAt')).toBeTruthy();
 });
+
+// EH-2: after a deploy, a tablet loaded before it calls server actions the new server does not
+// know (409 with x-nextjs-action-not-found: 1, simulated here by answering every server action
+// call that way). The completion is kept on the tablet (never applied, never dropped), the tablet
+// reloads once when idle instead of waiting for the 45-minute update check, and the completion
+// then syncs exactly once. With the skew still there after that reload, the guard holds: no
+// second reload, and the change keeps waiting.
+const SKEW_RELOAD_KEY = 'homehub.shell.skew-reload-at';
+const skewAnswer = { status: 409, headers: { 'x-nextjs-action-not-found': '1', 'content-type': 'text/plain' }, body: 'Server Action unavailable.' };
+const isServerAction = (method: string, headers: Record<string, string>) => method === 'POST' && 'next-action' in headers;
+
+const completionEntries = async (choreId: string) => {
+  const devices = await householdRef.collection('devices').get();
+  return (await Promise.all(devices.docs.map((d) => d.ref.collection('ops').where('targetPath', '==', chore(choreId).path).get()))).flatMap((q) => q.docs);
+};
+
+test('deploy skew: the completion waits on the tablet, the tablet reloads once when idle, and it syncs once (EH-2)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  test.setTimeout(120_000);
+  await seedChore('tablet-skew');
+  const page = tabletPage();
+  await page.evaluate((key) => window.localStorage.removeItem(key), SKEW_RELOAD_KEY);
+  await page.getByTestId('tablet-done').click({ timeout: 2_000 }).catch(() => undefined);
+  await openChores(page);
+  let loads = 0;
+  page.on('load', () => { loads += 1; });
+  let refused = 0;
+  // The old build's action ids are unknown until the page reloads onto the "new" build.
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    if (loads === 0 && isServerAction(request.method(), request.headers())) {
+      refused += 1;
+      return route.fulfill(skewAnswer);
+    }
+    return route.fallback();
+  });
+  await page.getByTestId('tablet-chore-done-tablet-skew').click();
+  await pick(page, KID.uid);
+  await expect(page.getByText('Saved on this tablet. It syncs once HomeHub finishes updating.').first()).toBeVisible();
+  expect(refused).toBeGreaterThan(0);
+  expect((await chore('tablet-skew').get()).get('isCompleted')).toBe(false);
+  // Idle (nobody chosen, the Undo window over): the tablet reloads by itself, once.
+  await page.getByTestId('tablet-done').click({ timeout: 2_000 }).catch(() => undefined);
+  await expect.poll(() => loads, { timeout: 60_000 }).toBe(1);
+  await expect.poll(async () => (await chore('tablet-skew').get()).get('isCompleted'), { timeout: 45_000 }).toBe(true);
+  const stored = (await chore('tablet-skew').get()).data()!;
+  expect(stored.completedByUid).toBe(KID.uid);
+  const entries = await completionEntries('tablet-skew');
+  expect(entries).toHaveLength(1);
+  expect(entries[0].id).toBe(stored.completionId);
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  expect(loads).toBe(1);
+});
+
+test('deploy skew that outlasts the reload: no reload loop, and the change keeps waiting (EH-2)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  test.setTimeout(120_000);
+  await seedChore('tablet-skew-loop');
+  const page = tabletPage();
+  // The previous test's reload is within the guard's 10 minutes.
+  expect(await page.evaluate((key) => window.localStorage.getItem(key), SKEW_RELOAD_KEY)).toMatch(/^\d+$/);
+  await page.getByTestId('tablet-done').click({ timeout: 2_000 }).catch(() => undefined);
+  await openChores(page);
+  let loads = 0;
+  page.on('load', () => { loads += 1; });
+  await page.route('**/*', (route) => (isServerAction(route.request().method(), route.request().headers()) ? route.fulfill(skewAnswer) : route.fallback()));
+  await page.getByTestId('tablet-chore-done-tablet-skew-loop').click();
+  await pick(page, KID.uid);
+  await expect(page.getByText('Saved on this tablet. It syncs once HomeHub finishes updating.').first()).toBeVisible();
+  await page.getByTestId('tablet-done').click({ timeout: 2_000 }).catch(() => undefined);
+  // Well past the Undo window and several recovery checks: no reload.
+  await page.waitForTimeout(20_000);
+  expect(loads).toBe(0);
+  expect((await chore('tablet-skew-loop').get()).get('isCompleted')).toBe(false);
+  // Served the new build (a manual reload): the waiting completion is sent once.
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  await page.reload();
+  await expect.poll(async () => (await chore('tablet-skew-loop').get()).get('isCompleted'), { timeout: 45_000 }).toBe(true);
+  expect(await completionEntries('tablet-skew-loop')).toHaveLength(1);
+});

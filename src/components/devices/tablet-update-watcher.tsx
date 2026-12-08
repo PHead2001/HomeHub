@@ -11,6 +11,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { SERVICE_WORKER_SCOPE, registerHomeHubServiceWorker, shouldAutoRegisterServiceWorker } from '@/lib/service-worker';
 import { isShellBusy, subscribeShellBusy } from '@/lib/shell/busy';
+import { useSkewRecovery } from '@/components/shell/skew-recovery';
 import { CRASH_HISTORY_KEY, CRASH_WINDOW_MS, parseCrashHistory } from '@/lib/shell/crash-guard';
 import {
   BUILD_QUERY_MESSAGE,
@@ -31,6 +32,10 @@ const readSession = (key: string): string | null => {
 };
 
 export function TabletUpdateWatcher({ resting }: { resting: boolean }) {
+  // EH-2: a server action answered "unknown action" (a deploy since this page loaded, e.g. the
+  // heartbeat): reload as soon as the tablet is idle and resting, at most once per 10 minutes,
+  // instead of waiting for the next update check. Queued actions wait untouched and sync after.
+  useSkewRecovery('tablet', resting);
   const [workerBuild, setWorkerBuild] = useState<string | null>(null);
   const [busy, setBusy] = useState(() => isShellBusy());
   const [online, setOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine !== false);

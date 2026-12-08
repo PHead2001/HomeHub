@@ -102,6 +102,7 @@ import { doseConfirmOf, doseRepeatReason } from '@/lib/pets/medication-course';
 import { feedAgainReason } from '@/lib/pets/feed-decision';
 import { feedConfirmOf } from '@/lib/pets/feed-plan';
 import { TabletUpdateWatcher } from './tablet-update-watcher';
+import { noteIfVersionSkew } from '@/lib/shell/version-skew';
 
 const TabletSettingsDialog = dynamic(() => import('./tablet-settings').then((mod) => mod.TabletSettingsDialog), { ssr: false });
 const TabletQuickAdd = dynamic(() => import('./tablet-quick-add').then((mod) => mod.TabletQuickAdd), { ssr: false });
@@ -381,8 +382,11 @@ function TabletRuntime({ householdId, deviceId, generation }: { householdId: str
         const result = await deviceHeartbeatAction({ idToken, householdId, appVersion: BUILD_ID });
         if (!result.ok) signal({ kind: 'refusal', code: result.code });
         else learnServerClock(result.data.serverNow, sentAt);
-      } catch {
-        // Offline or unreachable: the next beat tries again.
+      } catch (error) {
+        // Version skew (EH-2: a deploy since this page loaded) is reported so the tablet reloads
+        // when idle instead of waiting for the next update check; otherwise offline or
+        // unreachable, and the next beat tries again.
+        noteIfVersionSkew(error);
       }
     };
     void beat();

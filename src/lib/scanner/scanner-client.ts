@@ -10,6 +10,7 @@
  * listeners (`ScannerOutbox` shows them as one toast).
  */
 import { waitForPendingWrites } from 'firebase/firestore';
+import { versionSkewDetected } from '@/lib/shell/version-skew';
 import { auth, db } from '@/lib/firebase';
 import { isBrowserOffline } from '@/lib/firestore-offline';
 import { emitScannerQueueChange, queueLock, queueStore, scannerSends, syncLock } from './personal-store';
@@ -197,7 +198,9 @@ const reportLate = (report: SyncReport) => {
  * flight and sends nothing more.
  */
 export async function syncScannerIntents(session: ScannerSession | null = currentSession): Promise<SyncReport | null> {
-  if (!session || isBrowserOffline()) return null;
+  // After version skew (EH-2) nothing is sent from this page: the entries wait, unchanged, for
+  // the page to reload onto the new build (`SkewRecovery`), which then sends them.
+  if (!session || isBrowserOffline() || versionSkewDetected()) return null;
   const since = scannerSends.generation();
   try {
     const report = await syncScannerQueue({
