@@ -184,6 +184,16 @@ export const quickCompletionValues = (target: ScheduleCompletionTarget, today: s
 export const reminderCycleKey = (reminder: Pick<MaintenanceReminder, 'id' | 'dueDate' | 'dueMileage'>) =>
   `${reminder.id}|${reminder.dueDate ?? 'no-date'}|${reminder.dueMileage ?? 'no-mileage'}`;
 
+/**
+ * Identity of one reminder card in a list: the schedule, warranty or vehicle
+ * document it is for, never its status. The reminder id ends in the status, so
+ * keying a card by it would render a second card for the same schedule while
+ * the old one animates out whenever the status changes (a snooze, its Undo,
+ * the day rolling over). Unique within one household's reminders.
+ */
+export const reminderRowKey = (reminder: Pick<MaintenanceReminder, 'sourceType' | 'sourceId' | 'legacySourceId'>) =>
+  `${reminder.sourceType}|${reminder.legacySourceId ?? reminder.sourceId}`;
+
 /** The schedule after completion (same advancement as the completion dialog). */
 /** Completion always ends a snooze, even if the new cycle lands on the snoozed date. */
 const withoutSnooze = <T extends { snoozedUntil?: string; snoozedFrom?: string }>(schedule: T): T => {

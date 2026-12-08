@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button';
 import { useReducedMotion } from '@/hooks/use-reduced-motion';
 import { DURATION, EASE } from '@/lib/motion';
 import { reminderBadgeLabel, reminderDueDetail, reminderSnoozeLabel } from '@/lib/maintenance/reminder-copy';
-import { canMarkReminderDone, canSnoozeReminder, reminderCycleKey, SNOOZE_DAYS } from '@/lib/maintenance/schedules';
+import { canMarkReminderDone, canSnoozeReminder, reminderCycleKey, reminderRowKey, SNOOZE_DAYS } from '@/lib/maintenance/schedules';
 import { cn } from '@/lib/utils';
 
 export type ReminderBusy = { id: string; action: 'done' | 'snooze' } | null;
@@ -150,8 +150,11 @@ export function ReminderList({
             const snoozeLine = reminderSnoozeLabel(reminder);
             const estimate = estimates?.[reminder.id]?.text;
             return (
+              // One card per schedule at all times: keyed by what the reminder is for, not by
+              // its id (which ends in the status), so a snooze, its Undo or a new day updates
+              // the card in place instead of a second card entering while the old one leaves.
               <motion.li
-                key={reminder.id}
+                key={reminderRowKey(reminder)}
                 variants={ITEM_VARIANTS}
                 layout={reduced ? false : 'position'}
                 exit={reduced

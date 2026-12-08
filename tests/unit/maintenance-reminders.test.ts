@@ -13,6 +13,7 @@ import {
   findReminderSchedule,
   quickCompletionValues,
   reminderCycleKey,
+  reminderRowKey,
   scheduleKeyFor,
   serviceCompletionValues,
   snoozedDueDate,
@@ -172,6 +173,34 @@ describe('reminder actions', () => {
     // The same cycle keeps its key as its status changes.
     assert.equal(reminderCycleKey({ ...before, status: 'overdue' } as typeof before), reminderCycleKey(before));
     assert.notEqual(reminderCycleKey({ ...before, dueMileage: 50_000 }), reminderCycleKey({ ...before, dueMileage: 56_000 }));
+  });
+
+  it('keys a reminder card by what it is for, never by its status: one card per schedule at all times', () => {
+    // A snooze (due today to due soon) and its Undo change the reminder id, never the card's key.
+    const dueToday: HomeAsset = { ...hvac, schedules: [{ id: 'filter', mode: 'scheduled', scheduleName: 'Filter', frequencyType: 'months', intervalValue: 3, nextDueDate: TODAY }] };
+    const snoozedAsset: HomeAsset = { ...dueToday, schedules: [{ ...dueToday.schedules![0], nextDueDate: '2026-08-08', snoozedUntil: '2026-08-08' }] };
+    const before = buildMaintenanceReminders([dueToday], [], TODAY, TZ).find((item) => item.title === 'Filter')!;
+    const after = buildMaintenanceReminders([snoozedAsset], [], TODAY, TZ).find((item) => item.title === 'Filter')!;
+    assert.equal(before.status, 'due_today');
+    assert.equal(after.status, 'due_soon');
+    assert.equal(after.snoozed, true);
+    assert.notEqual(after.id, before.id);
+    assert.equal(reminderRowKey(after), reminderRowKey(before));
+    // Every kind keeps its key through every status: the same records read on days that put
+    // them overdue, due today, due soon and upcoming.
+    const vehicle = { ...suv, inspectionExpiration: '2026-08-12' };
+    const keysOn = (today: string) => {
+      const built = buildMaintenanceReminders([hvac], [vehicle], today, TZ, { expiryLookaheadDays: 365 });
+      return { statuses: new Set(built.map((item) => item.status)), keys: new Map(built.map((item) => [`${item.sourceType}|${item.sourceId}`, reminderRowKey(item)])) };
+    };
+    const days = ['2026-05-01', '2026-07-01', '2026-07-20', '2026-08-12', '2026-09-01'].map(keysOn);
+    assert.deepEqual(new Set(days.flatMap((day) => [...day.statuses])), new Set(['overdue', 'due_today', 'due_soon', 'upcoming']));
+    for (const day of days) for (const [source, key] of day.keys) for (const other of days) if (other.keys.has(source)) assert.equal(other.keys.get(source), key, source);
+    // Unique across schedules, services, warranties and both vehicle documents, even for an
+    // asset whose id runs into another's.
+    const all = buildMaintenanceReminders([hvac, { ...hvac, id: 'hvac-main-0' }], [vehicle], TODAY, TZ, { expiryLookaheadDays: 365 });
+    assert.deepEqual(new Set(all.map((item) => item.sourceType)), new Set(['maintenance_asset_schedule', 'maintenance_asset_warranty', 'maintenance_vehicle_service', 'maintenance_vehicle_registration', 'maintenance_vehicle_inspection']));
+    assert.equal(new Set(all.map(reminderRowKey)).size, all.length);
   });
 
   it('never completes a schedule into one with no next due (Codex 4503879037)', () => {
