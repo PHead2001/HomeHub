@@ -64,9 +64,9 @@ const useOpenChore = (choreId: string | null): ChoreEntry | null => {
 function useCompleteChore() {
   const { runAction, data } = useTablet();
   const { celebrate } = useContext(ChoreScopeContext);
-  return useCallback(async (chore: TabletChore) => {
+  return useCallback(async (chore: TabletChore, options: { onReverted?: () => void } = {}) => {
     const before = weekStrip(data.sectionFacts ?? {});
-    const outcome = await runAction({ capability: 'chores.complete', label: chore.task, intent: { choreId: chore.id } });
+    const outcome = await runAction({ capability: 'chores.complete', label: chore.task, intent: { choreId: chore.id }, onReverted: options.onReverted });
     const answer = (outcome.data ?? {}) as { outcome?: { status?: unknown; completion?: { completedByUid?: unknown; completedByName?: unknown } } };
     if (!outcome.ok || outcome.queued || outcome.uncertain || answer.outcome?.status !== 'completed') return outcome;
     const uid = typeof answer.outcome.completion?.completedByUid === 'string' ? answer.outcome.completion.completedByUid : '';
@@ -186,8 +186,9 @@ function TabletChoreSheet({ choreId, onClose }: { choreId: string; onClose: () =
     setBusy(name);
     setPending((current) => ({ ...current, [name]: { want: !done, from: done } }));
     try {
+      // Either way, an action taken back (a queued one undone before it was sent included) clears this step's override.
       const outcome = action.capability === 'chores.complete'
-        ? await complete(entry)
+        ? await complete(entry, { onReverted: () => setPending((current) => without(current, name)) })
         : await runAction({
           capability: 'chores.steps.tick',
           label: `${entry.task}: ${name}`,

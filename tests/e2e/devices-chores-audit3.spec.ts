@@ -244,6 +244,38 @@ test('offline: ticking every step queues the completion, which syncs once with t
   expect([...stored.completedSubTasks].sort()).toEqual(['One', 'Two']);
 });
 
+test('offline: Undo of the queued completion clears the last step, and only the first step syncs (Codex 4844468366)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  test.setTimeout(90_000);
+  await seedChore('a3-offline-undo', { task: 'Audit offline undo', roomIds: ['kitchen'], subTasks: ['One', 'Two'] });
+  const page = tabletPage();
+  await forget(page);
+  await openChores(page);
+  await page.getByTestId('tablet-chore-open-a3-offline-undo').click();
+  const sheet = page.getByTestId('tablet-chore-sheet');
+  await expect(sheet).toBeVisible();
+  await tablet!.context.setOffline(true);
+  try {
+    await sheet.getByTestId('tablet-chore-step-0').click();
+    await pickIfAsked(page, KID.uid);
+    await expect(sheet.getByTestId('tablet-chore-step-0')).toHaveAttribute('aria-checked', 'true');
+    await expect(sheet.getByTestId('tablet-chore-step-1')).toBeEnabled();
+    // The last open step queues the completion; its Undo removes it from the queue.
+    await sheet.getByTestId('tablet-chore-step-1').click();
+    await pickIfAsked(page, KID.uid);
+    await expect(sheet.getByTestId('tablet-chore-step-1')).toHaveAttribute('aria-checked', 'true');
+    await page.getByTestId('tablet-undo').last().click();
+    await expect(sheet.getByTestId('tablet-chore-step-1')).toHaveAttribute('aria-checked', 'false', { timeout: 15_000 });
+    await expect(sheet.getByTestId('tablet-chore-sheet-progress')).toHaveText('1/2 steps');
+  } finally {
+    await tablet!.context.setOffline(false);
+  }
+  await expect.poll(async () => (await chore('a3-offline-undo').get()).get('completedSubTasks'), { timeout: 45_000 }).toEqual(['One']);
+  expect((await chore('a3-offline-undo').get()).get('isCompleted')).toBe(false);
+  await expect(sheet.getByTestId('tablet-chore-step-1')).toHaveAttribute('aria-checked', 'false');
+  await sheet.getByTestId('tablet-chore-sheet-close').click();
+});
+
 test('a room view opens the sheet of an undated chore, with its steps (Codex 4844315047)', async ({}, testInfo) => {
   desktopOnly(testInfo);
   await seedChore('a3-undated', { task: 'Audit undated garage chore', roomIds: ['garage'], dueDate: '', subTasks: ['Sweep', 'Tidy'], notes: 'Whenever there is time.' });
