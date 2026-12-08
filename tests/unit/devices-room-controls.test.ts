@@ -8,6 +8,7 @@ import {
   catalogueEntry,
   commandAllowed,
   createLatestSender,
+  keepLastGoodRead,
   roomControlCatalogue,
   settleCommand,
   shownState,
@@ -154,6 +155,37 @@ describe('AU3-6: pending, sent and confirmed on the tablet', () => {
     assert.equal(settleCommand(command(), undefined, 1_500), 'refuted');
   });
 
+  it('a changed setting confirms only when the read shows it (Codex review of #360)', () => {
+    const main = catalogueEntry(list, 'light.main')!; // on, 50 %, 3000 K
+    const asked = (settings: PendingCommand['settings']) => command({ entityId: 'light.main', settings });
+    assert.equal(settleCommand(asked({ brightnessPct: 80 }), main, 1_500), 'refuted', 'still at 50 %: the change has not happened');
+    assert.equal(settleCommand(asked({ brightnessPct: 80 }), { ...main, brightnessPct: 79 }, 1_500), 'confirmed', 'within the 0-255 rounding');
+    assert.equal(settleCommand(asked({ colorTempKelvin: 4000 }), main, 1_500), 'refuted');
+    assert.equal(settleCommand(asked({ colorTempKelvin: 4000 }), { ...main, colorTempKelvin: 4050 }, 1_500), 'confirmed', 'the bulb\'s nearest');
+    assert.equal(settleCommand(asked({ brightnessPct: 80, colorTempKelvin: 4000 }), { ...main, brightnessPct: 80 }, 1_500), 'refuted', 'every setting sent must show');
+    assert.equal(settleCommand(asked({ brightnessPct: 80 }), { ...main, brightnessPct: null }, 1_500), 'unknown', 'no value to compare');
+    const fan = catalogueEntry(list, 'fan.ceiling')!;
+    const speed = command({ entityId: 'fan.ceiling', settings: { percentage: 75 } });
+    assert.equal(settleCommand(speed, { ...fan, on: true, percentage: 25 }, 1_500), 'refuted');
+    assert.equal(settleCommand(speed, { ...fan, on: true, percentage: 75 }, 1_500), 'confirmed');
+    assert.equal(settleCommand(command({ entityId: 'light.main', desired: 'off' }), { ...main, on: false, brightnessPct: null }, 1_500), 'confirmed');
+  });
+
+  it('a failed Home Assistant read keeps the last good list and shows the problem (Codex review of #360)', () => {
+    type Read = { connected: false } | { connected: true; problem: string | null; fetchedAt: number | null; controls: readonly unknown[]; house: Record<string, unknown> };
+    const good: Read = { connected: true, problem: null, fetchedAt: 1_000, controls: list, house: { kitchen: { lightsOn: 1 } } };
+    const failed: Read = { connected: true, problem: "Home Assistant didn't answer.", fetchedAt: null, controls: [], house: {} };
+    const kept = keepLastGoodRead<Read>(good, failed);
+    assert.ok(kept.connected);
+    assert.equal(kept.controls, list);
+    assert.deepEqual(kept.house, { kitchen: { lightsOn: 1 } });
+    assert.equal(kept.problem, "Home Assistant didn't answer.");
+    assert.equal(keepLastGoodRead<Read>(null, failed), failed, 'nothing to keep: the problem shows alone');
+    assert.deepEqual(keepLastGoodRead<Read>(good, { connected: false }), { connected: false }, 'disconnected replaces the list');
+    const fresh: Read = { ...good, fetchedAt: 2_000 };
+    assert.equal(keepLastGoodRead<Read>(kept, fresh), fresh, 'a good read replaces the kept one');
+  });
+
   it('the asked-for state shows at once; a light turned on without a level shows full until the read says otherwise', () => {
     assert.deepEqual(shownState(under, command({ phase: 'pending' })), { on: true, brightnessPct: null, colorTempKelvin: null, percentage: null });
     const main = catalogueEntry(list, 'light.main')!;
@@ -168,6 +200,16 @@ describe('AU3-6: pending, sent and confirmed on the tablet', () => {
     assert.equal(snapPercentage(63, 25), 75);
     assert.equal(snapPercentage(2, 25), 25);
     assert.equal(snapPercentage(140, 33.33), 100);
+  });
+
+  it('a fractional step still gives whole percentages the command path accepts (Codex review of #360)', () => {
+    for (let value = 0; value <= 100; value++) {
+      const snapped = snapPercentage(value, 33.33);
+      assert.ok(Number.isInteger(snapped) && snapped >= 1 && snapped <= 100, String(value));
+      assert.ok(controlService('fan.ceiling', 'on', { percentage: snapped }), String(snapped));
+    }
+    assert.deepEqual([10, 40, 70, 95].map((value) => snapPercentage(value, 33.33)), [33, 33, 67, 100]);
+    assert.equal(snapPercentage(5, 12.5), 13);
   });
 
   it('slider values are coalesced: one send at a time, only the latest waits', async () => {
@@ -186,6 +228,23 @@ describe('AU3-6: pending, sent and confirmed on the tablet', () => {
     assert.deepEqual(sent, [10, 40], 'the values dragged past while one was out are never sent');
     await sender(55);
     assert.deepEqual(sent, [10, 40, 55]);
+  });
+
+  it('cancel drops the waiting value, so a switch off is never followed by an older slider value (Codex review of #360)', async () => {
+    const sent: number[] = [];
+    let release: () => void = () => undefined;
+    const sender = createLatestSender<number>(async (value) => {
+      sent.push(value);
+      if (sent.length === 1) await new Promise<void>((resolve) => { release = resolve; });
+    });
+    const first = sender(10);
+    void sender(20);
+    sender.cancel();
+    release();
+    await first;
+    assert.deepEqual(sent, [10], 'the waiting 20 is dropped');
+    await sender(30);
+    assert.deepEqual(sent, [10, 30], 'the sender still works afterwards');
   });
 
   it('a failed send never stops the next value', async () => {

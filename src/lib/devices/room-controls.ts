@@ -141,16 +141,54 @@ export type PendingCommand = {
 };
 
 /**
+ * How far a read value may be from the one asked for and still confirm it: Home Assistant keeps a
+ * light's brightness on a 0-255 scale (so a percentage comes back rounded), may move a colour
+ * temperature to the nearest one the bulb has, and keeps a fan's speed as it was sent.
+ */
+const SETTING_TOLERANCE = { brightnessPct: 2, colorTempKelvin: 100, percentage: 1 } as const;
+
+/** Does the read show every setting the command asked for (within the tolerance)? null: it shows no value to compare. */
+const settingsShown = (settings: ControlSettings | undefined, control: RoomControl): boolean | null => {
+  if (!settings) return true;
+  let unreadable = false;
+  for (const key of ['brightnessPct', 'colorTempKelvin', 'percentage'] as const) {
+    const asked = settings[key];
+    if (asked === undefined) continue;
+    const read = control[key];
+    if (read === null) {
+      unreadable = true;
+      continue;
+    }
+    if (Math.abs(read - asked) > SETTING_TOLERANCE[key]) return false;
+  }
+  return unreadable ? null : true;
+};
+
+/**
  * Does a fresh read settle a pending command? `confirmed`: the read was taken after the server
- * answered and shows what was asked; `refuted`: taken after it and shows otherwise; `unknown`:
- * the read is older than the command (or it has not been answered yet).
+ * answered and shows what was asked, on or off and every setting sent (brightness, colour
+ * temperature, speed, within `SETTING_TOLERANCE`); `refuted`: taken after it and shows otherwise;
+ * `unknown`: the read is older than the command (or it has not been answered yet), or it shows no
+ * value for a setting that was sent.
  */
 export function settleCommand(pending: PendingCommand, control: RoomControl | undefined, fetchedAt: number): 'confirmed' | 'refuted' | 'unknown' {
   if (pending.phase !== 'sent' || pending.sentAt === null || fetchedAt < pending.sentAt) return 'unknown';
   if (!control) return 'refuted';
   if (control.kind === 'scene') return 'confirmed';
   if ((control.on === true) !== (pending.desired === 'on')) return 'refuted';
-  return 'confirmed';
+  if (pending.desired === 'off') return 'confirmed';
+  const shown = settingsShown(pending.settings, control);
+  return shown === null ? 'unknown' : shown ? 'confirmed' : 'refuted';
+}
+
+/**
+ * The list a tablet keeps after a read (AU3-6): a connected read that failed (Home Assistant timed
+ * out or refused the token: no controls, a `problem`) keeps the last good list and house marks
+ * and shows the new problem; any other read replaces what was there.
+ */
+export function keepLastGoodRead<V extends { connected: false } | { connected: true; problem: string | null; fetchedAt: number | null }>(previous: V | null, next: V): V {
+  if (next.connected && next.problem !== null && previous?.connected) return { ...previous, problem: next.problem };
+  return next;
 }
 
 /** The state a control shows: the asked-for state while a command is pending or sent, else the read. */
@@ -166,18 +204,22 @@ export function shownState(control: RoomControl, pending: PendingCommand | undef
   };
 }
 
-/** A fan speed snapped to the fan's step (1-100). */
+/**
+ * A fan speed snapped to the fan's step, as a whole percentage (1-100): the command path accepts
+ * whole percentages only, and a step such as 33.33 would otherwise give 33.33 and 66.66.
+ */
 export const snapPercentage = (value: number, step: number): number => {
   const size = step >= 1 && step <= 100 ? step : 1;
-  return Math.min(100, Math.max(size, Math.round(value / size) * size));
+  return Math.min(100, Math.max(1, Math.round(size), Math.round(Math.round(value / size) * size)));
 };
 
 /**
  * Coalesces a slider's changes (AU3-6): one send at a time per control, and while one is out only
  * the latest value waits; earlier ones are dropped, never sent. Resolves when the value pushed (or
- * a later one that replaced it) has been sent.
+ * a later one that replaced it) has been sent. `cancel` drops the waiting value: the tablet calls
+ * it before a switch on or off, so an older slider value never turns a device back on after it.
  */
-export function createLatestSender<T>(send: (value: T) => Promise<void>): (value: T) => Promise<void> {
+export function createLatestSender<T>(send: (value: T) => Promise<void>): ((value: T) => Promise<void>) & { cancel: () => void } {
   let inflight: Promise<void> | null = null;
   let waiting: { value: T } | null = null;
   const drain = async (): Promise<void> => {
@@ -192,11 +234,12 @@ export function createLatestSender<T>(send: (value: T) => Promise<void>): (value
     }
     inflight = null;
   };
-  return (value: T) => {
+  const push = (value: T) => {
     waiting = { value };
     if (!inflight) inflight = drain();
     return inflight;
   };
+  return Object.assign(push, { cancel: () => { waiting = null; } });
 }
 
 /** How long a command may go unanswered before the tablet reads the state again to see what happened. */

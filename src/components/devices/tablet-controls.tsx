@@ -19,6 +19,7 @@ import {
   COMMAND_TIMEOUT_MS,
   ROOM_CONTROLS_REFRESH_MS,
   createLatestSender,
+  keepLastGoodRead,
   settleCommand,
   shownState,
   snapPercentage,
@@ -38,7 +39,7 @@ type ReadState = { view: RoomControlsView | null; problem: string | null };
 /**
  * The tablet's Room controls read (`controls.read`): at once, every 30 s while the page is
  * visible, and on demand (`refresh`, which resolves with the new view). A failed read keeps the
- * last list and says why.
+ * last list and says why, also when Home Assistant failed behind a successful read (`keepLastGoodRead`).
  */
 export function useRoomControls(enabled: boolean) {
   const { householdId, idToken } = useTablet();
@@ -47,7 +48,7 @@ export function useRoomControls(enabled: boolean) {
     try {
       const reply = await readRoomControlsFromTabletAction({ idToken: await idToken(), householdId });
       if (reply.ok) {
-        setState({ view: reply.data, problem: null });
+        setState((current) => ({ view: keepLastGoodRead(current.view, reply.data), problem: null }));
         return reply.data;
       }
       setState((current) => ({ ...current, problem: reply.message ?? "Room controls couldn't be loaded right now. They try again on their own." }));
@@ -226,8 +227,13 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
       const verdict = settleCommand(command, latest.controls.find((entry) => entry.entityId === command.entityId), latest.fetchedAt);
       if (verdict === 'unknown') continue;
       if (verdict === 'refuted') {
+        // A device can take a moment (a dimming transition): only the last read says it didn't happen.
+        if (delay !== 5000) continue;
         const entry = latest.controls.find((item) => item.entityId === command.entityId);
-        toast({ description: `${entry?.name ?? 'That'} is still ${entry?.on ? 'on' : 'off'}. Home Assistant may not have reached it.` });
+        const onOffDiffers = !entry || (entry.on === true) !== (command.desired === 'on');
+        toast({ description: onOffDiffers
+          ? `${entry?.name ?? 'That'} is still ${entry?.on ? 'on' : 'off'}. Home Assistant may not have reached it.`
+          : `${entry.name} didn't change. Home Assistant may not have reached it.` });
       }
       break;
     }
@@ -298,7 +304,7 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
   }, [clearDraft, clearPending, confirm, householdId, idToken, refresh, runAction]);
 
   // One coalescing sender per control for slider values (only the latest waits while one is out).
-  const senders = useRef(new Map<string, (settings: ControlSettings) => Promise<void>>());
+  const senders = useRef(new Map<string, ReturnType<typeof createLatestSender<ControlSettings>>>());
   const sliderSend = useCallback((control: RoomControl, settingsIn: ControlSettings) => {
     let sender = senders.current.get(control.entityId);
     if (!sender) {
@@ -339,6 +345,8 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
             busy={Boolean(pending[control.entityId])}
             onToggle={() => {
               if (control.kind === 'scene') return void send(control, 'on');
+              // A switch drops any slider value still waiting, so it never turns the device back on afterwards.
+              senders.current.get(control.entityId)?.cancel();
               const shown = shownState(control, pending[control.entityId]);
               void send(control, shown.on ? 'off' : 'on');
             }}
