@@ -32,6 +32,8 @@ import { diffDays, localDay, safeTimeZone, toDay } from '../../../functions/src/
 import { householdDayZone, householdToday } from '../household-day';
 import { normalizeRecurrence, type RecurrenceInput } from '../../../functions/src/shared/recurrence';
 import { OPEN_WINDOW_DAYS, choreSeriesKey, laterOccurrenceIds } from '../chores/series';
+import { choreHistory } from '../chores/detail';
+import { POINTS, earnsPoints, type PointsChore } from '../../../functions/src/shared/chore-points';
 
 export type RawDoc = Record<string, unknown> & { id: string };
 
@@ -68,6 +70,9 @@ export type RoomState = {
     assigneeKey?: string;
     /** The assignee's name (never an email), as in `ChoreEntry.assignee`. */
     assignee?: string | null;
+    /** Section views only, as in `ChoreEntry`: an undated chore is listed only here, so a room's tablet opens its sheet from this (CH3-8). */
+    due?: ChoreEntry['due'];
+    details?: ChoreDetails;
   }>;
 };
 
@@ -93,6 +98,34 @@ export type ChoreEntry = {
   missed?: number;
   /** Whole household days to the due day (negative when overdue); null without a date (CA3-1 sorts by it). */
   days?: number | null;
+  /** Section views only (`FactLimits.details`): the wall tablet's rows and detail sheet (CH3-1, CH3-6, CH3-8). */
+  details?: ChoreDetails;
+};
+
+/**
+ * What a wall tablet's Chores rows and detail sheet show beyond the list entry (CH3-1, CH3-6,
+ * CH3-8). Only in section facts (`SECTION_LIMITS`), never in the dashboard's previews (nor in
+ * the house snapshot saved from them).
+ */
+export type ChoreDetails = {
+  /** Every room bucket the chore counts in (room ids, `GENERAL_ROOM_ID` or `UNKNOWN_ROOM_ID`), so a Kitchen and Hall chore is in both. */
+  roomIds: string[];
+  /** The steps in order, each ticked or not (`completedSubTasks` of steps the chore still has). */
+  steps: Array<{ name: string; done: boolean }>;
+  /** The chore's notes (its instructions), trimmed; '' without. */
+  notes: string;
+  /** The library chore it belongs to ('' for a one-time chore without one): its history is the series'. */
+  templateId: string;
+  /**
+   * Points a completion today earns before the daily cap (`choreBasePoints` read for today:
+   * base, a step each, on time when due today or later). The completer may get fewer (the cap)
+   * or none (`noPointsFor`).
+   */
+  worth: number;
+  /** CH-20: the person who gets no points for it (a one-time chore they made themselves), else absent. */
+  noPointsFor?: string;
+  /** The latest completion of this chore's series in the retained 90 days (filled in by `withLastDone`), else absent. */
+  lastDone?: { by: string | null; day: string };
 };
 
 /** A chore completed on the household's today (CH3-2: who did what today). */
@@ -130,6 +163,8 @@ export type ChoreFacts = {
   upcoming?: ChoreEntry[];
   /** CH3-2: chores completed on the household's today, latest first. */
   doneToday?: DoneTodayEntry[];
+  /** CH3-6: open chores due tomorrow (every generated day counts, also one whose today is still open). */
+  tomorrowTotal?: number;
 };
 
 /** The most chores `todayWork` lists (the tile shows fewer; the rest is "+N more" to /chores). */
@@ -152,6 +187,8 @@ export type FactLimits = {
   upcoming: number;
   maintenanceItems: number;
   shoppingItems: number;
+  /** Chore entries carry `details` (section views only: steps, notes, rooms, points). */
+  details: boolean;
 };
 
 export const PREVIEW_LIMITS: Readonly<FactLimits> = Object.freeze({
@@ -162,6 +199,7 @@ export const PREVIEW_LIMITS: Readonly<FactLimits> = Object.freeze({
   upcoming: 0,
   maintenanceItems: 6,
   shoppingItems: SHOPPING_TILE_ITEMS,
+  details: false,
 });
 
 export const SECTION_LIMITS: Readonly<FactLimits> = Object.freeze({
@@ -172,6 +210,7 @@ export const SECTION_LIMITS: Readonly<FactLimits> = Object.freeze({
   upcoming: Infinity,
   maintenanceItems: Infinity,
   shoppingItems: Infinity,
+  details: true,
 });
 
 export type ShoppingTileItem = { id: string; name: string; listId: string; listName: string; quantity: number };
@@ -499,6 +538,8 @@ export function computeChoreFacts(
     const dueLabel = `${cadence ? `${cadence}, ` : ''}${days === null ? 'no date' : `due ${relativeDays(days)}`}`;
     // The same assignment identity in a room's list as in today's work (a tablet's Take needs it).
     const assignee = assigneeOf(chore);
+    const details = limits.details && !completed ? choreDetailsOf(chore, roomIds, days) : undefined;
+    const due: ChoreEntry['due'] = days === null ? 'none' : days < 0 ? 'overdue' : days === 0 ? 'today' : 'later';
     for (const roomId of mineOnly ? [] : roomIds) {
       const room = roomMap.get(roomId)
         ?? (roomId === GENERAL_ROOM_ID ? ensureRoom(GENERAL_ROOM_ID, 'Around the house') : ensureRoom(UNKNOWN_ROOM_ID, UNKNOWN_ROOM_NAME));
@@ -514,7 +555,7 @@ export function computeChoreFacts(
       // HP-10b: generated occurrences beyond the upcoming window are not listed.
       if (days !== null && days > UPCOMING_DAYS) continue;
       const entries = roomOrder.get(room.id) ?? [];
-      entries.push({ chore: { id: chore.id, task: text(chore.task, 'Chore'), dueLabel, overdue: days !== null && days < 0, assigneeKey: assignee.key, assignee: assignee.name }, days: days ?? Number.MAX_SAFE_INTEGER });
+      entries.push({ chore: { id: chore.id, task: text(chore.task, 'Chore'), dueLabel, overdue: days !== null && days < 0, assigneeKey: assignee.key, assignee: assignee.name, ...(details ? { due, details } : {}) }, days: days ?? Number.MAX_SAFE_INTEGER });
       roomOrder.set(room.id, entries);
     }
 
@@ -541,10 +582,11 @@ export function computeChoreFacts(
         mine,
         assignee: assignee.name,
         assigneeKey: assignee.key,
-        due: days === null ? 'none' : days < 0 ? 'overdue' : days === 0 ? 'today' : 'later',
+        due,
         room: firstRoom?.name,
         missed: missedBy.get(chore.id) ?? 0,
         days,
+        ...(details ? { details } : {}),
       },
       days: days ?? Number.MAX_SAFE_INTEGER,
       mineOnly,
@@ -589,6 +631,44 @@ export function computeChoreFacts(
     todayWorkTotal: todayWork.length,
     missed: folded.size,
     doneToday: doneToday.sort((a, b) => b.at - a.at).map((item) => item.entry),
+    tomorrowTotal: records.filter((chore) => chore.isCompleted !== true && choreDueKey(chore) !== '' && diffDayKeys(today, choreDueKey(chore)) === 1).length,
+  };
+}
+
+/** A section view's extra facts about one open chore (`ChoreDetails`). `days`: to its due day (null without one). */
+function choreDetailsOf(chore: ChoreRecord, roomIds: string[], days: number | null): ChoreDetails {
+  const record = chore as unknown as Record<string, unknown>;
+  const all = Array.isArray(record.subTasks) ? record.subTasks : [];
+  const ticked = new Set(Array.isArray(record.completedSubTasks) ? record.completedSubTasks.filter((step): step is string => typeof step === 'string') : []);
+  const steps = all.filter((step): step is string => typeof step === 'string' && step !== '').map((name) => ({ name, done: ticked.has(name) }));
+  // `choreBasePoints` for a completion today: on time while today is on or before the due day.
+  const worth = POINTS.base + all.length * POINTS.perSubTask + (days !== null && days >= 0 ? POINTS.onTime : 0);
+  const creator = typeof record.createdByUid === 'string' ? record.createdByUid.trim() : '';
+  return {
+    roomIds,
+    steps,
+    notes: typeof record.notes === 'string' ? record.notes.trim() : '',
+    templateId: typeof record.templateId === 'string' ? record.templateId : '',
+    worth,
+    ...(creator && !earnsPoints(record as PointsChore, creator) ? { noPointsFor: creator } : {}),
+  };
+}
+
+/**
+ * CH3-8: each detailed entry's latest completion of its series (this chore, or another day of
+ * the same library chore) within the retained completions, with who did it (a name, never an
+ * email) on the household day it fell on (`choreHistory`, as the phone's detail sheet).
+ */
+export function withLastDone(chores: ChoreFacts, completed: readonly ChoreRecord[], nameOf: (uid: string) => string | undefined, timeZone: string): ChoreFacts {
+  const fill = (entry: ChoreEntry): ChoreEntry => {
+    if (!entry.details) return entry;
+    const [last] = choreHistory({ id: entry.id, templateId: entry.details.templateId || undefined }, completed, nameOf, timeZone);
+    return last ? { ...entry, details: { ...entry.details, lastDone: { by: last.by, day: last.day } } } : entry;
+  };
+  return {
+    ...chores,
+    ...(chores.todayWork ? { todayWork: chores.todayWork.map(fill) } : {}),
+    ...(chores.upcoming ? { upcoming: chores.upcoming.map(fill) } : {}),
   };
 }
 

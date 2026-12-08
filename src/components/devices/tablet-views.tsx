@@ -12,7 +12,7 @@
 
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, Bell, CalendarDays, Check, CheckSquare, Clock, Flame, Hand, HeartPulse, History, PawPrint, Star, UtensilsCrossed } from 'lucide-react';
+import { AlertTriangle, Bell, CalendarDays, Check, CheckSquare, Clock, Flame, HeartPulse, History, PawPrint, Star, UtensilsCrossed } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -38,6 +38,7 @@ import {
   type TimelineEntry,
 } from '@/lib/devices/tablet-sections';
 import { useTablet } from './tablet-context';
+import { ChoreRow, TabletChoreGroups, TabletChoreScope, TabletWeekStrip } from './tablet-chores';
 import { PersonDoneMoment } from '@/components/chores/person-done-moment';
 import { HouseCleanMoment } from '@/components/chores/house-clean-moment';
 import { allDoneTransition, cleanHouseRooms, clearedAssignees, houseCleanShown, houseCleanStorageKey, markHouseCleanShown, personDoneStorageKey, personDoneTitle, type CleanRoom } from '@/lib/chores/house-clean';
@@ -83,46 +84,6 @@ const Row = ({ title, detail, tone, testId }: { title: string; detail?: string |
 
 const loadingOr = (ready: boolean, failed: boolean): string | null =>
   failed ? "This couldn't be loaded right now. It tries again on its own." : ready ? null : 'Loading…';
-
-/** Done and Take for one chore on the tablet ("Who's here?" first, a PIN when the points-PIN setting asks). */
-function ChoreActions({ chore }: { chore: { id: string; task: string; assigneeKey?: string } }) {
-  const { runAction } = useTablet();
-  const [busy, setBusy] = useState<'complete' | 'take' | null>(null);
-  const run = async (kind: 'complete' | 'take') => {
-    if (busy) return;
-    setBusy(kind);
-    try {
-      await runAction(kind === 'complete'
-        ? { capability: 'chores.complete', label: chore.task, intent: { choreId: chore.id } }
-        : { capability: 'chores.take', label: chore.task, intent: { choreId: chore.id } });
-    } finally {
-      setBusy(null);
-    }
-  };
-  const button = 'inline-flex min-h-12 min-w-12 items-center justify-center gap-2 rounded-lg border border-border px-4 text-base font-medium disabled:opacity-60';
-  return (
-    <span className="flex shrink-0 gap-2">
-      {chore.assigneeKey === '' && (
-        <button type="button" className={button} disabled={busy !== null} onClick={() => void run('take')} aria-label={`Take ${chore.task}`} data-testid={`tablet-chore-take-${chore.id}`}>
-          <Hand aria-hidden className="h-5 w-5" /> Take
-        </button>
-      )}
-      <button type="button" className={cn(button, 'border-primary/40 text-primary')} disabled={busy !== null} onClick={() => void run('complete')} aria-label={`Mark ${chore.task} done`} data-testid={`tablet-chore-done-${chore.id}`}>
-        <Check aria-hidden className="h-5 w-5" /> Done
-      </button>
-    </span>
-  );
-}
-
-const ChoreRow = ({ chore, detail }: { chore: { id: string; task: string; overdue: boolean; assigneeKey?: string }; detail: string }) => (
-  <li className="flex min-h-14 items-center justify-between gap-4 rounded-xl border border-border bg-card px-4 py-3" data-testid={`tablet-chore-${chore.id}`}>
-    <span className="min-w-0">
-      <span className="block text-lg font-medium">{chore.task}</span>
-      {detail && <span className={cn('block text-sm', chore.overdue ? 'font-semibold text-destructive' : 'text-muted-foreground')}>{detail}</span>}
-    </span>
-    <ChoreActions chore={chore} />
-  </li>
-);
 
 /**
  * CH-22 on the wall tablet: when everything one person had in the household's live
@@ -252,23 +213,22 @@ function ChoresView({ roomId }: { roomId?: string }) {
   const houseClean = useHouseCleanOnTablet(household?.kind === 'today' ? household.work.length : null, data.sectionFacts?.chores, data.sections.chores);
   return (
     <Section title={room ? `Chores: ${room.name}` : "Today's chores"} icon={CheckSquare} testId="tablet-view-chores" empty={status}>
-      {personDone}
-      {houseClean}
-      {room ? (
-        room.chores.length === 0 ? <p className="text-lg text-muted-foreground">Nothing due in {room.name}.</p> : (
-          <ul className="space-y-2">
-            {room.chores.map((chore) => <ChoreRow key={chore.id} chore={chore} detail={[chore.assignee ?? (chore.assigneeKey ? null : 'Unassigned'), chore.dueLabel].filter(Boolean).join(' · ')} />)}
-          </ul>
-        )
-      ) : work.length === 0 ? (
-        <ChoresFinishedView />
-      ) : (
-        <ul className="space-y-2">
-          {work.map((chore) => (
-            <ChoreRow key={chore.id} chore={chore} detail={[chore.room, chore.assignee ?? (chore.assigneeKey ? null : 'Unassigned'), chore.dueLabel].filter(Boolean).join(' · ')} />
-          ))}
-        </ul>
-      )}
+      <TabletChoreScope>
+        {personDone}
+        {houseClean}
+        <TabletWeekStrip />
+        {room ? (
+          room.chores.length === 0 ? <p className="text-lg text-muted-foreground">Nothing due in {room.name}.</p> : (
+            <ul className="space-y-2">
+              {room.chores.map((chore) => <ChoreRow key={chore.id} chore={chore} detail={[chore.assignee ?? (chore.assigneeKey ? null : 'Unassigned'), chore.dueLabel].filter(Boolean).join(' · ')} />)}
+            </ul>
+          )
+        ) : work.length === 0 ? (
+          <ChoresFinishedView />
+        ) : (
+          <TabletChoreGroups />
+        )}
+      </TabletChoreScope>
     </Section>
   );
 }
@@ -566,6 +526,7 @@ function CalendarView() {
   const empty = groups.length === 0 ? 'Nothing coming up.' : null;
   return (
     <Section title="Coming up" icon={CalendarDays} testId="tablet-view-calendar" empty={empty}>
+      <TabletChoreScope>
       {groups.map((group) => (
         <section key={group.key} aria-labelledby={`tablet-calendar-${group.key}`} className="space-y-2" data-testid={`tablet-calendar-group-${group.key}`}>
           <h2 id={`tablet-calendar-${group.key}`} className="text-xl font-semibold">{group.label}</h2>
@@ -574,6 +535,7 @@ function CalendarView() {
           </ul>
         </section>
       ))}
+      </TabletChoreScope>
     </Section>
   );
 }

@@ -10,6 +10,7 @@ import {
   removeEveryTablet,
   restoreHousehold,
   setOwnerPin,
+  showAllTabletChores,
 } from './devices-helpers';
 
 // Home, Chores and Calendar on a registered wall tablet at 1263x818 (docs/modules/devices/README.md,
@@ -112,6 +113,8 @@ test('CH3-2: when the last chore of the day is done, Chores says so with the cou
   const page = tabletPage();
   await page.getByTestId('tablet-rail-chores').click();
   const view = page.getByTestId('tablet-view-chores');
+  // A chore with no room is under "Elsewhere in the house" on the Kitchen tablet (CH3-6).
+  await showAllTabletChores(page);
   await expect(view.getByTestId('tablet-chore-audit3-today')).toBeVisible({ timeout: 20_000 });
   // Opening the view with work left shows the list, never the finished state.
   await expect(view.getByTestId('tablet-chores-finished')).toHaveCount(0);

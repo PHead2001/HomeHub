@@ -3,8 +3,9 @@ import 'server-only';
 import { adminDb } from '@/lib/server/firebase-admin';
 import { withoutEmails } from '@/lib/devices/without-emails';
 import { authorizeDeviceAction } from '@/lib/server/device-gate';
-import { DeviceActionError } from '@/lib/server/device-errors';
-import { deviceOperationContext } from '@/lib/server/operation-context';
+import { DeviceActionError, asDeviceError as asOperationDeviceError } from '@/lib/server/device-errors';
+import { deviceOperationContext, deviceUndoContext } from '@/lib/server/operation-context';
+import { tickChoreStepAs, undoTickChoreStepAs, type StepTickResult, type StepUndoResult } from '@/lib/server/chore-steps';
 import {
   ChoreCompletionError,
   completeChoresAs,
@@ -81,6 +82,23 @@ export async function undoChoreCompletionFromTablet(input: DeviceChoreRequest, o
 export async function takeChoreFromTablet(input: DeviceChoreRequest & { choreId: unknown }, options: DeviceChoreOptions = {}): Promise<TakeOutcome> {
   const authority = await authorize('chores.take', input, options);
   return withoutEmails(await takeChoreAs(adminDb, authority.householdId, { choreId: input.choreId }, deviceOperationContext(authority)).catch(asDeviceError));
+}
+
+/**
+ * `chores.steps.tick` (CH3-1): one step of an open chore ticked or unticked for the selected
+ * person, the write a phone's step toggle makes. It never completes the chore (the tablet sends
+ * `chores.complete` for the last open step, as the Chores page does, CH-33) and earns nothing.
+ */
+export async function tickChoreStepFromTablet(input: DeviceChoreRequest & { choreId: unknown; step: unknown; done: unknown }, options: DeviceChoreOptions = {}): Promise<{ result: StepTickResult; level: 'face' | 'pin' }> {
+  const authority = await authorize('chores.steps.tick', input, options);
+  const result = await tickChoreStepAs(adminDb, authority.householdId, { choreId: input.choreId, step: input.step, done: input.done }, deviceOperationContext(authority)).catch(asOperationDeviceError);
+  return { result: withoutEmails(result), level: authority.level === 'pin' ? 'pin' : 'face' };
+}
+
+/** `chores.steps.tick.undo`: by the original's opId only; `changed_since` once the step or the chore changed since. */
+export async function undoTickChoreStepFromTablet(input: DeviceChoreRequest, options: DeviceChoreOptions = {}): Promise<StepUndoResult> {
+  const authority = await authorize('chores.steps.tick.undo', input, options);
+  return withoutEmails(await undoTickChoreStepAs(adminDb, authority.householdId, deviceUndoContext(authority)).catch(asOperationDeviceError));
 }
 
 /** `chores.take.undo`: by the original's opId only; puts the previous assignment back. */

@@ -49,6 +49,8 @@ export type MemberChoreStats = {
   weekPoints: number;
   /** Points over the whole retained history (completed chores are kept 90 days). */
   totalPoints: number;
+  /** Points today (the household's day), capped at `DAILY_POINT_CAP`: what a further completion today can still add up to (CH3-5). */
+  todayPoints: number;
   /** Chores this member completed this week (any chore, earning or not). */
   weekCompleted: number;
   /** Stickers: one per chore completed this week that earns points (child accounts). */
@@ -268,6 +270,7 @@ export function computeChoreStats(chores: readonly ChoreRecord[], members: reado
       stickerMode: member.role === 'child',
       weekPoints,
       totalPoints,
+      todayPoints: cappedDayPoints(ledger.get(member.uid)?.get(today)),
       weekCompleted,
       stickers,
       streak,
