@@ -176,7 +176,7 @@ describe('scan card view-model (SH3-22, SH3-23, BL3-3)', () => {
     assert.equal(packageHint(cardDraft(milk())), 'One container of 128 fl oz');
     assert.equal(packageHint(cardDraft(cola())), '6 containers of 330 ml');
     assert.equal(packageHint({ ...cardDraft(nobody()), packageText: '6 cans' }), '6 cans');
-    assert.equal(packageHint({ ...cardDraft(nobody()), packageText: '1 bushel' }), 'Not understood: the pantry counts items.');
+    assert.equal(packageHint({ ...cardDraft(nobody()), packageText: '1 bushel' }), 'Kept as written (not understood): the pantry counts items.');
     assert.equal(packageHint(cardDraft(nobody())), null);
   });
 
@@ -313,5 +313,61 @@ describe('repeats that come while an action gets ready (SH3-22)', () => {
     assert.equal(withLaterRepeats(draft, 0), draft);
     assert.equal(withLaterRepeats(draft, 2).quantity, draft.quantity + 2);
     assert.equal(withLaterRepeats({ ...draft, quantity: 98 }, 5).quantity, 99);
+  });
+});
+
+describe('a package no structured value can hold is kept as written, marked unresolved (SH3-22, owner decision)', () => {
+  const none = { kind: 'none' } as const;
+  const today = '2026-12-07';
+  const withPackage = (packageText: string, quantity = 1) => withQuantity({ ...cardDraft(nobody()), name: 'Party cups', packageText }, quantity);
+
+  test('a bulk pack of 100 with a size keeps its containers on the list and in the pantry', () => {
+    const draft = withPackage('100 x 8 fl oz', 2);
+    const list = listInput(draft, 'list-1', none);
+    assert.deepEqual([list.quantity, list.size, list.sizeUnit, list.packCount, list.packageText, list.packageUnresolved], [2, 8, 'fl oz', 100, undefined, undefined]);
+    const put = putInput(draft, today);
+    assert.equal(put.packages, 200);
+    assert.deepEqual(put.packageSize, { amount: 8, unit: 'fl oz' });
+    assert.equal(put.packageText, undefined);
+  });
+
+  test('"100 cups" (not understood) goes to the list and the pantry as written; the quantity stays the purchases', () => {
+    const draft = withPackage('100 cups', 2);
+    const list = listInput(draft, 'list-1', none);
+    assert.deepEqual([list.quantity, list.size, list.packCount, list.packageText, list.packageUnresolved], [2, undefined, undefined, '100 cups', true]);
+    const put = putInput(draft, today);
+    assert.deepEqual([put.packages, put.packageSize, put.unit, put.packageText, put.packageUnresolved], [2, undefined, undefined, '100 cups', true]);
+    assert.equal(rememberOf(draft)?.packageText, '100 cups');
+  });
+
+  test('"Pack of 500" (a count without a size): the list keeps the text; the pantry counts 500 items per purchase', () => {
+    const draft = withPackage('Pack of 500');
+    const list = listInput(draft, 'list-1', none);
+    assert.deepEqual([list.quantity, list.size, list.packageText, list.packageUnresolved], [1, undefined, 'Pack of 500', true]);
+    const put = putInput(draft, today);
+    assert.deepEqual([put.packages, put.packageText], [500, undefined]);
+  });
+
+  test('a pack beyond what the parser reads, and odd text, are kept as written; empty text sends nothing', () => {
+    for (const text of ['Pack of 5000', '1 bushel', 'approx. a lot', '24 ct (2 x 12)']) {
+      const draft = withPackage(text);
+      const list = listInput(draft, 'list-1', none);
+      assert.deepEqual([list.size, list.packCount, list.packageText, list.packageUnresolved, list.quantity], [undefined, undefined, text, true, 1], text);
+    }
+    const huge = putInput(withPackage('Pack of 5000'), today);
+    assert.deepEqual([huge.packages, huge.packageText, huge.packageUnresolved], [1, 'Pack of 5000', true]);
+    const long = listInput(withPackage('x'.repeat(100)), 'list-1', none);
+    assert.equal(long.packageText?.length, 80);
+    const empty = listInput(withPackage('  '), 'list-1', none);
+    assert.deepEqual([empty.packageText, empty.packageUnresolved], [undefined, undefined]);
+    assert.equal(putInput(withPackage(''), today).packageText, undefined);
+  });
+
+  test('the queued intents carry the text and the marker', async () => {
+    const { cardListIntent, cardPantryIntent } = await import('../../src/lib/scanner/card-intents');
+    const draft = withPackage('100 cups');
+    assert.deepEqual((cardListIntent(listInput(draft, 'list-1', none)).entries as unknown[])[0], { name: 'Party cups', quantity: 1, packageText: '100 cups', packageUnresolved: true });
+    const pantry = cardPantryIntent(putInput(draft, today));
+    assert.deepEqual([pantry.packageText, pantry.packageUnresolved, pantry.packages], ['100 cups', true, 1]);
   });
 });

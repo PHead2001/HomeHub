@@ -4,6 +4,7 @@ import { Timestamp, type DocumentReference, type DocumentSnapshot, type Firestor
 import { isDocId } from '@functions/shared/push-media';
 import { slugify } from '@/lib/utils';
 import { normalizeGtin } from '@/lib/barcode/gtin';
+import { storedPackageText } from '@/lib/shopping/scan';
 import { packagesAfter, planRestock, planUsedUp } from '@/lib/barcode/pantry-by-barcode';
 import { isDayString, safeTimeZone } from '@functions/shared/calendar';
 import {
@@ -202,6 +203,9 @@ export async function restockPantryItemAs(db: Firestore, householdId: string, in
  *   package of 128 fl oz; a six-pack of 330 ml cans is 6 packages of 330 ml), never multiplied
  *   by the count, or absent/null when unknown;
  * - `unit`: without a size, what a package is (items, cans, bottles, pieces or slices; default items);
+ * - `packageText` with `packageUnresolved: true` (both or neither, never with a `packageSize`): the
+ *   scanned package as written when the card did not understand it ("100 cups"; 1 to 80
+ *   characters), kept on the batch rather than dropped (SH3-22), never the count;
  * - `remember`: the card's "Remember this barcode" (on: the product's fields besides its
  *   barcode and name, `RememberInput`), saved to the library in the same transaction.
  */
@@ -211,6 +215,8 @@ export type PantryPutInput = PantryScanInput & {
   packages?: unknown;
   packageSize?: unknown;
   unit?: unknown;
+  packageText?: unknown;
+  packageUnresolved?: unknown;
   remember?: unknown;
   /**
    * SH3-23, set only by the wall tablet's device layer (never from a client field): the tablet
@@ -253,9 +259,17 @@ const putOf = (input: PantryPutInput | null | undefined): { scanned: { barcode: 
     if (typeof counted !== 'string' || !isCountUnit(counted)) throw new PantryOperationError();
     unit = counted as PantryItemUnit;
   }
+  // An unresolved package: its text and the marker together, and never beside a size.
+  const unresolvedGiven = input?.packageText !== undefined && input.packageText !== null;
+  if (unresolvedGiven !== (input?.packageUnresolved !== undefined && input.packageUnresolved !== null)) throw new PantryOperationError();
+  const packageText = unresolvedGiven ? storedPackageText(input!.packageText) : null;
+  if (unresolvedGiven && (!packageText || input!.packageUnresolved !== true || packageSize !== null)) throw new PantryOperationError();
   return {
     scanned,
-    batch: { name: scanned.name, location: location as PantryItemLocation, unit, packages, packageSize, expiryDate: expiryDate as string | null, barcode: scanned.barcode },
+    batch: {
+      name: scanned.name, location: location as PantryItemLocation, unit, packages, packageSize, expiryDate: expiryDate as string | null, barcode: scanned.barcode,
+      ...(packageText ? { packageText } : {}),
+    },
   };
 };
 

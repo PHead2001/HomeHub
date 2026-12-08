@@ -292,6 +292,46 @@ for (const surface of [personal, device]) {
       for (const doc of await itemsNamed('Yogurt cups')) await doc.ref.delete();
     });
 
+    test('a bulk pack keeps its package: 100 containers as packCount, a package no size can hold as written and marked unresolved, never the quantity (SH3-22)', async () => {
+      const bulk = await surface.add(sam, opId(), { entries: [{ name: 'Party cups', quantity: 2, size: 8, sizeUnit: 'fl oz', packCount: 100 }], barcode: UPC }, { when: later(500) });
+      assert.ok(bulk.status === 'added');
+      const sized = (await item(bulk.items[0].itemId).get()).data()!;
+      assert.deepEqual([sized.quantity, sized.size, sized.sizeUnit, sized.packCount, sized.packageText, sized.packageUnresolved], [2, 8, 'fl oz', 100, undefined, undefined]);
+      const cups = await surface.add(sam, opId(), { entries: [{ name: 'Paper cups', quantity: 2, packageText: '100 cups', packageUnresolved: true, forceNew: true }], barcode: EAN }, { when: later(600) });
+      assert.ok(cups.status === 'added');
+      const kept = (await item(cups.items[0].itemId).get()).data()!;
+      assert.deepEqual([kept.quantity, kept.size, kept.packCount, kept.packageText, kept.packageUnresolved], [2, undefined, undefined, '100 cups', true]);
+      for (const entry of [
+        { name: 'x', quantity: 1, size: 8, sizeUnit: 'fl oz', packCount: 1001 },
+        { name: 'x', quantity: 1, packageText: '100 cups' },
+        { name: 'x', quantity: 1, packageText: '100 cups', packageUnresolved: false },
+        { name: 'x', quantity: 1, packageText: 'x'.repeat(81), packageUnresolved: true },
+        { name: 'x', quantity: 1, size: 8, sizeUnit: 'oz', packageText: '100 cups', packageUnresolved: true },
+      ]) await surface.refused(surface.add(sam, opId(), { entries: [entry] }, { when: later(700) }), 'invalid');
+      assert.equal((await itemsNamed('x')).length, 0);
+      for (const name of ['Party cups', 'Paper cups']) for (const doc of await itemsNamed(name)) await doc.ref.delete();
+    });
+
+    test('Put in pantry keeps a package not understood as written on the batch, marked unresolved; the count stays the purchases (SH3-22)', async () => {
+      const put = await surface.put(sam, opId(), { barcode: UPC, name: 'Paper cups', packages: 2, packageText: '100 cups', packageUnresolved: true });
+      assert.ok(put.status === 'restocked' && put.created);
+      const stored = (await batch(put.itemId).get()).data()!;
+      assert.deepEqual([stored.packages, stored.unit, stored.packageSize, stored.packageText, stored.packageUnresolved], [2, 'items', null, '100 cups', true]);
+      // The same package again merges; plain items of the same name are other stock.
+      const again = await surface.put(sam, opId(), { barcode: UPC, name: 'Paper cups', packages: 1, packageText: '100 cups', packageUnresolved: true }, { when: later(1000) });
+      assert.deepEqual(again, { status: 'restocked', itemId: put.itemId, name: 'Paper cups', created: false, before: 2, after: 3 });
+      const plain = await surface.put(sam, opId(), { barcode: UPC, name: 'Paper cups', packages: 1 }, { when: later(2000) });
+      assert.ok(plain.status === 'restocked' && plain.created);
+      for (const input of [
+        { barcode: UPC, name: 'Paper cups', packageText: '100 cups' },
+        { barcode: UPC, name: 'Paper cups', packageUnresolved: true },
+        { barcode: UPC, name: 'Paper cups', packageText: '', packageUnresolved: true },
+        { barcode: UPC, name: 'Paper cups', packageText: 'x'.repeat(81), packageUnresolved: true },
+        { barcode: UPC, name: 'Paper cups', packageSize: { amount: 8, unit: 'fl oz' }, packageText: '100 cups', packageUnresolved: true },
+      ]) await surface.refused(surface.put(sam, opId(), input as Put, { when: later(3000) }), 'invalid');
+      assert.equal((await batches()).length, 2);
+    });
+
     test('a product already saved is never overwritten (a household correction survives later scans), and its Undo leaves it', async () => {
       await product(EAN).set({ name: 'Our milk', imageUrl: '', createdAt: '2026-11-01T00:00:00.000Z', createdByUid: max.uid, brand: 'Store brand' });
       const op = opId();

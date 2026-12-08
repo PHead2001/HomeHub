@@ -134,6 +134,13 @@ export type ShoppingListItem = {
   sizeUnit?: string;
   /** Containers in one package ("3 x 150 g" is 3 of 150 g), with `size` one container's; never the quantity (SH3-22). */
   packCount?: number;
+  /**
+   * The package as written when no structured size can hold it ("100 cups", "Pack of 5000"),
+   * at most 80 characters, with `packageUnresolved: true`; never the quantity (SH3-22).
+   */
+  packageText?: string;
+  /** Marks `packageText` as a package size the structured fields could not represent. */
+  packageUnresolved?: true;
   /** Who ticked it (the writer's uid) and when (server time); cleared by an un-tick or Undo (S3). */
   purchasedByUid?: string | null;
   purchasedAt?: unknown;
@@ -191,6 +198,9 @@ export type PantryItem = {
   packages?: number;
   /** v2: size of one package in `unit`, or null. */
   packageSize?: number | null;
+  /** The scanned package as written when it was not understood ("100 cups"), with `packageUnresolved: true` (SH3-22). */
+  packageText?: string;
+  packageUnresolved?: true;
   barcode?: string | null;
   addedByUid?: string;
   updatedByUid?: string;

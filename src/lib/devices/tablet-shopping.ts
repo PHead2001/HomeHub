@@ -10,6 +10,7 @@ import { toDateValue } from '@/lib/dashboard/dates';
 import { attributionLabel } from '@/lib/shopping/attribution';
 import { shoppingActivity, type ShoppingActivity } from '@/lib/shopping/overview';
 import { resolveListDestination } from '@/lib/shopping/destination';
+import { storedPackageText } from '@/lib/shopping/scan';
 import type { ShoppingList, ShoppingListItem } from '@/lib/types';
 
 export type TabletShoppingItem = { id: string; name: string; quantity: number };
@@ -72,12 +73,15 @@ export type KitchenItem = Pick<ShoppingListItem, 'id' | 'name' | 'quantity' | 'c
   sizeUnit?: string;
   /** Containers in one package ("3 × 150 g", SH3-22). */
   packCount?: number;
+  /** The package as written when its size is unresolved ("100 cups", SH3-22). */
+  packageText?: string;
   /** The tick was made on a wall tablet (its purchase attribution is bound to this purchase). */
   tickedOnTablet: boolean;
 };
 
 export const kitchenItems = (docs: ReadonlyArray<{ id: string } & Record<string, unknown>>): KitchenItem[] => docs.map((doc) => {
   const purchaseOpId = typeof doc.purchaseOpId === 'string' ? doc.purchaseOpId : undefined;
+  const packageText = storedPackageText(doc.packageText);
   const deviceTick = doc.purchaseDeviceAttribution && typeof doc.purchaseDeviceAttribution === 'object' ? doc.purchaseDeviceAttribution as { purchaseOpId?: unknown } : null;
   return {
     id: doc.id,
@@ -92,6 +96,7 @@ export const kitchenItems = (docs: ReadonlyArray<{ id: string } & Record<string,
     purchaseOpId,
     tickedOnTablet: Boolean(purchaseOpId && deviceTick && deviceTick.purchaseOpId === purchaseOpId),
     ...(typeof doc.barcode === 'string' && doc.barcode ? { barcode: doc.barcode } : {}),
+    ...(packageText ? { packageText } : {}),
     ...(typeof doc.size === 'number' && Number.isFinite(doc.size) && doc.size > 0 ? { size: doc.size, ...(typeof doc.sizeUnit === 'string' ? { sizeUnit: doc.sizeUnit } : {}), ...(typeof doc.packCount === 'number' ? { packCount: doc.packCount } : {}) } : {}),
   };
 });

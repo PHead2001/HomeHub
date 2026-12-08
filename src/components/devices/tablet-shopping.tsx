@@ -30,7 +30,7 @@ import {
 } from '@/lib/devices/tablet-shopping';
 import { readCategoryConfig } from '@/lib/shopping/category-order';
 import { parseQuickAdd, type QuickAddEntry } from '@/lib/shopping/items';
-import { formatPackageSize } from '@/lib/shopping/scan';
+import { packageNoteOf } from '@/lib/shopping/scan';
 import { expiringChips, neededAisleGroups, preferencesKnown } from '@/lib/shopping/overview';
 import { DEFAULT_SHOPPING_CATEGORIES } from '@/lib/shopping-items';
 import { localDay, safeTimeZone } from '@functions/shared/calendar';
@@ -133,8 +133,8 @@ function KitchenRow({ item, attribution, busy, onTick }: { item: KitchenItem; at
           <span className="block text-lg font-medium">
             {item.name}
             {item.quantity > 1 && <span className="font-normal text-muted-foreground"> ×{item.quantity}</span>}
-            {/* The package as scanned, never the count (BL-1, SH3-22): "3 × 150 g". */}
-            {formatPackageSize(item.size, item.sizeUnit, item.packCount) && <span className="font-normal text-muted-foreground" data-testid={`tablet-shopping-package-${item.id}`}> · {formatPackageSize(item.size, item.sizeUnit, item.packCount)}</span>}
+            {/* The package as scanned, never the count (BL-1, SH3-22): "3 × 150 g", or as written when unresolved ("100 cups"). */}
+            {packageNoteOf(item) && <span className="font-normal text-muted-foreground" data-testid={`tablet-shopping-package-${item.id}`}> · {packageNoteOf(item)}</span>}
           </span>
           {attribution && <span className="block text-sm text-muted-foreground" data-testid={`tablet-shopping-attribution-${item.id}`}>{attribution}</span>}
         </span>

@@ -161,6 +161,22 @@ describe('pantry credit plan (Pantry v2, 10,000 per batch)', () => {
     ]);
   });
 
+  test('an unresolved package ("100 cups", SH3-22) is part of the plan and its merge key: never merged into plain items', () => {
+    const plans = planTripPantry([
+      { name: 'Party cups', quantity: 2, location: 'Pantry', expiryDate: null, packageText: '100 cups' },
+      { name: 'party cups', quantity: 1, location: 'Pantry', expiryDate: null, packageText: '100 cups' },
+      { name: 'Party cups', quantity: 1, location: 'Pantry', expiryDate: null },
+    ], [
+      { id: 'plain', data: v2(3, { name: 'Party cups', nameKey: 'party cups', location: 'Pantry' }) },
+      { id: 'cups', data: v2(1, { name: 'Party cups', nameKey: 'party cups', location: 'Pantry', packageText: '100 cups', packageUnresolved: true }) },
+    ], 'America/Chicago');
+    assert.deepEqual(plans.map((plan) => [plan.packageText ?? null, plan.packages, plan.targetId]), [['100 cups', 3, 'cups'], [null, 1, 'plain']]);
+    const stored = v2(1, { name: 'Party cups', nameKey: 'party cups', location: 'Pantry', packageText: '100 cups', packageUnresolved: true });
+    assert.equal(tripTargetStillValid(stored, plans[0], 'America/Chicago'), true);
+    assert.equal(tripTargetStillValid(stored, plans[1], 'America/Chicago'), false);
+    assert.equal(tripTargetStillValid(v2(1, { name: 'Party cups', nameKey: 'party cups', location: 'Pantry' }), plans[0], 'America/Chicago'), false);
+  });
+
   test('a name longer than the pantry keeps is planned, matched and recorded as the pantry stores it', () => {
     const long = `Organic ${'very '.repeat(40)}long oat milk`;
     assert.ok(long.length > 120);

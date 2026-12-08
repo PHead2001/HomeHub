@@ -6,6 +6,7 @@ import { slugify } from '@/lib/utils';
 import { safeTimeZone } from '../../../functions/src/shared/calendar';
 import { usualId } from '@/lib/shopping/usual-id';
 import { clampPantryName, pantryBatchFields, planLegacyUpgrade, readPantryBatch } from '@/lib/shopping/pantry-batches';
+import { storedPackageText } from '@/lib/shopping/scan';
 import { itemNameKey } from '@/lib/shopping/items';
 import {
   MAX_TRIP_DOCUMENT_BYTES,
@@ -191,6 +192,8 @@ export async function applyTrip(
       quantity: Number(entry.data.quantity),
       location: entry.choice.location!,
       expiryDate: entry.choice.expiryDate,
+      // A package the scan card kept as written (SH3-22) goes to the pantry with the purchase.
+      ...(entry.data.packageUnresolved === true && storedPackageText(entry.data.packageText) ? { packageText: storedPackageText(entry.data.packageText) } : {}),
     }));
     // Every target any run of the items can plan (a plan's target depends only on its merge key).
     const allPlans = planTripPantry(creditsOf(eligible), existing, timeZone);
@@ -222,12 +225,14 @@ export async function applyTrip(
         const key = barcodeKey(String(entry.data.name), entry.choice.location!);
         if (!barcodes.has(key)) barcodes.set(key, code);
       }
+      // The merge key a recorded effect is checked against at Undo (with an unresolved package's text).
+      const keyOf = (plan: TripPantryPlan) => ({ name: plan.name, location: plan.location, expiryDate: plan.expiryDate, ...(plan.packageText ? { packageText: plan.packageText } : {}) });
       const createBatch = (plan: TripPantryPlan, packages: number) => {
         const ref = pantry.doc(slugify(plan.name));
-        effects.push({ pantryId: ref.id, kind: 'create', packages, name: plan.name, location: plan.location, expiryDate: plan.expiryDate });
+        effects.push({ pantryId: ref.id, kind: 'create', packages, ...keyOf(plan) });
         const barcode = barcodes.get(barcodeKey(plan.name, plan.location)) ?? null;
         writes.push(() => transaction.set(ref, {
-          ...pantryBatchFields({ name: plan.name, location: plan.location, unit: 'items', packages, packageSize: null, expiryDate: plan.expiryDate, barcode }),
+          ...pantryBatchFields({ name: plan.name, location: plan.location, unit: 'items', packages, packageSize: null, expiryDate: plan.expiryDate, barcode, packageText: plan.packageText ?? null }),
           addedByUid: uid,
           ...stamp(),
         }));
@@ -240,7 +245,7 @@ export async function applyTrip(
         const { toTarget, newBatches } = tripPlanWrites(plan, batch);
         if (batch && toTarget > 0) {
           const ref = snapshot!.ref;
-          effects.push({ pantryId: ref.id, kind: batch.legacy ? 'upgrade' : 'increment', packages: toTarget, name: plan.name, location: plan.location, expiryDate: plan.expiryDate });
+          effects.push({ pantryId: ref.id, kind: batch.legacy ? 'upgrade' : 'increment', packages: toTarget, ...keyOf(plan) });
           writes.push(() => transaction.update(ref, batch.legacy
             ? { ...planLegacyUpgrade(batch, toTarget).fields, ...stamp() }
             : { packages: FieldValue.increment(toTarget), quantity: FieldValue.increment(toTarget), ...stamp() }));

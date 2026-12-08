@@ -266,8 +266,12 @@ export function decideTripItems(
 
 // --- Pantry credit --------------------------------------------------------------
 
-/** The batch a purchase becomes: counted in `items`, no package size, the chosen shelf and expiry. */
-export type PurchaseBatchKey = { name: string; location: PantryItemLocation; expiryDate: string | null };
+/**
+ * The batch a purchase becomes: counted in `items`, no package size, the chosen shelf and expiry,
+ * and the package as written when the scanned item kept one unresolved ("100 cups", SH3-22):
+ * that text is part of the batch's identity (`pantryMergeKey`), so it is carried, never dropped.
+ */
+export type PurchaseBatchKey = { name: string; location: PantryItemLocation; expiryDate: string | null; packageText?: string | null };
 
 // The pantry stores a name cut to 120 characters (`clampPantryName`); a longer
 // shopping name is keyed (and recorded on the trip) as it is stored.
@@ -277,6 +281,7 @@ const purchaseMergeKey = (key: PurchaseBatchKey) => pantryMergeKey({
   packageSize: null,
   unit: 'items',
   expiryDate: key.expiryDate,
+  packageText: key.packageText ?? null,
 });
 
 export type TripPantryPlan = PurchaseBatchKey & {
@@ -307,7 +312,7 @@ export function planTripPantry(
     const key = purchaseMergeKey({ ...credit, name });
     const entry = combined.get(key);
     if (entry) entry.packages += packages;
-    else combined.set(key, { name, location: credit.location, expiryDate: credit.expiryDate, packages, targetId: null });
+    else combined.set(key, { name, location: credit.location, expiryDate: credit.expiryDate, ...(credit.packageText ? { packageText: credit.packageText } : {}), packages, targetId: null });
   }
   const batches = existing.map(({ id, data }) => readPantryBatch(id, data, timeZone)).filter((batch) => !batch.needsRepair);
   for (const [key, plan] of combined) {

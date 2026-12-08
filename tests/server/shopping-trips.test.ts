@@ -134,6 +134,34 @@ describe('putAwayAndClear', () => {
     assert.equal((await pantry.get()).size, 0);
   });
 
+  test('an unresolved package ("100 cups", SH3-22) goes to the pantry with the purchase, merges only with the same text, and Undo takes it back', async () => {
+    await items.doc('rice').update({ name: 'Party cups', packageText: '100 cups', packageUnresolved: true, purchaseOpId: 'op-Party cups' });
+    await pantry.doc('plain-cups').set({
+      name: 'Party cups', nameKey: 'party cups', location: 'Pantry', unit: 'items', packages: 4, packageSize: null, expiryDate: null, quantity: 4, schemaVersion: 2,
+    });
+    const result = await run('owner', 'trip-pkg-0001', 'putAwayAndClear', [pick('milk', 'Milk', 2, 'Fridge', '2026-11-17'), pick('rice', 'Party cups', 1, 'Pantry')]);
+    assert.equal(result.ok, true);
+    const cups = (await pantry.get()).docs.filter((entry) => entry.get('name') === 'Party cups').map((entry) => ({ id: entry.id, ...entry.data() } as Record<string, unknown> & { id: string }));
+    const kept = cups.filter((entry) => entry.id !== 'plain-cups');
+    assert.equal(kept.length, 1, 'a batch of its own, never merged into plain items');
+    assert.deepEqual([kept[0].packages, kept[0].packageText, kept[0].packageUnresolved], [1, '100 cups', true]);
+    assert.equal((await pantry.doc('plain-cups').get()).get('packages'), 4);
+    // Undo takes the untouched batch back and puts the item back with its package.
+    const undone = await undo('owner', 'trip-pkg-0001');
+    assert.equal(undone.ok && undone.undo.kept.length, 0);
+    assert.equal((await pantry.doc(kept[0].id).get()).exists, false);
+    assert.equal((await items.doc('rice').get()).get('packageText'), '100 cups');
+    // Put away again: the same text merges into the batch that has it.
+    await pantry.doc('cups-batch').set({
+      name: 'Party cups', nameKey: 'party cups', location: 'Pantry', unit: 'items', packages: 2, packageSize: null, expiryDate: null, quantity: 2, schemaVersion: 2,
+      packageText: '100 cups', packageUnresolved: true,
+    });
+    const again = await run('owner', 'trip-pkg-0002', 'putAwayAndClear', [pick('rice', 'Party cups', 1, 'Pantry')]);
+    assert.equal(again.ok, true);
+    assert.equal((await pantry.doc('cups-batch').get()).get('packages'), 3);
+    assert.equal((await pantry.doc('plain-cups').get()).get('packages'), 4);
+  });
+
   test('two shoppers putting the same trip away at once credit and clear once, with one trip in history', async () => {
     const [a, b] = await Promise.all([run('owner', 'trip-conc-000a'), run('owner', 'trip-conc-000b')]);
     assert.equal(a.ok && b.ok, true);

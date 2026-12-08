@@ -48,6 +48,9 @@ export type CardPutInput = {
   packageSize?: { amount: number; unit: string } | null;
   /** Without a size: what a package is (items, cans, bottles, pieces, slices). */
   unit?: string;
+  /** The package as written when it was not understood ("100 cups"), kept on the batch; with `packageUnresolved`. */
+  packageText?: string;
+  packageUnresolved?: true;
   remember?: CardRemember | null;
 };
 
@@ -60,8 +63,11 @@ export type CardListInput = {
   /** One container's size on the list item (`size` with `sizeUnit`), never the count. */
   size?: number;
   sizeUnit?: string;
-  /** Containers in one package ("3 x 150 g": 3 of 150 g), with a size only. */
+  /** Containers in one package ("3 x 150 g": 3 of 150 g, up to 1,000), with a size only. */
   packCount?: number;
+  /** Without a size: the package as written ("100 cups", "Pack of 5000"), never the quantity; with `packageUnresolved`. */
+  packageText?: string;
+  packageUnresolved?: true;
   /** No aisle on the card: the server saves a new item as pending for the caller's AI sort (phones only). */
   categorize?: 'later';
   barcode?: string;
@@ -105,7 +111,7 @@ const rememberOf = (remember: CardRemember | null | undefined): Record<string, u
 export function cardPantryIntent(card: CardPutInput): Record<string, unknown> {
   const remember = rememberOf(card.remember);
   return {
-    ...pick(card, ['barcode', 'name', 'location', 'expiryDate', 'packages', 'packageSize', 'unit']),
+    ...pick(card, ['barcode', 'name', 'location', 'expiryDate', 'packages', 'packageSize', 'unit', 'packageText', 'packageUnresolved']),
     ...(remember ? { remember } : {}),
   };
 }
@@ -113,7 +119,7 @@ export function cardPantryIntent(card: CardPutInput): Record<string, unknown> {
 /** The queued intent of a card's Add to list (kind `card.list`, recorded by the server as `shopping.add`): one entry. */
 export function cardListIntent(card: CardListInput): Record<string, unknown> {
   const remember = rememberOf(card.remember);
-  const entry = pick(card, ['name', 'quantity', 'size', 'sizeUnit', 'packCount', 'mergeInto', 'forceNew']);
+  const entry = pick(card, ['name', 'quantity', 'size', 'sizeUnit', 'packCount', 'packageText', 'packageUnresolved', 'mergeInto', 'forceNew']);
   return {
     listId: card.listId,
     entries: [entry],

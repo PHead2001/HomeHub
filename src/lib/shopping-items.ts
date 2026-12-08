@@ -3,7 +3,7 @@ import { slugify } from '@/lib/utils';
 import { dedupeCategories, isOtherCategory, readCategoryConfig } from '@/lib/shopping/category-order';
 import { itemNameKey } from '@/lib/shopping/items';
 import type { CategorySource } from '@/lib/shopping/local-categories';
-import { packCountOf, packageSize } from '@/lib/shopping/scan';
+import { packCountOf, packageSize, storedPackageText } from '@/lib/shopping/scan';
 
 export const DEFAULT_SHOPPING_CATEGORIES = ['Produce', 'Dairy', 'Meat', 'Bakery', 'Pantry', 'Frozen', 'Snacks', 'Drinks', 'Household', 'Other'];
 
@@ -56,6 +56,7 @@ export function buildShoppingListItem({
   size,
   sizeUnit,
   packCount,
+  packageText,
 }: {
   name: string;
   quantity: number;
@@ -69,9 +70,12 @@ export function buildShoppingListItem({
   sizeUnit?: string;
   /** Containers in one package (with a size only). */
   packCount?: number;
+  /** The package as written when no size can hold it (without a size only): stored with `packageUnresolved: true`. */
+  packageText?: string;
 }): { itemId: string; data: Omit<ShoppingListItem, 'id'> } {
   const packaged = packageSize(size, sizeUnit);
   const containers = packaged ? packCountOf(packCount) : null;
+  const unresolved = packaged ? null : storedPackageText(packageText);
   return {
     itemId: slugify(name),
     data: {
@@ -87,6 +91,7 @@ export function buildShoppingListItem({
       ...(sourceUrl ? { sourceUrl } : {}),
       ...(packaged ? packaged : {}),
       ...(containers ? { packCount: containers } : {}),
+      ...(unresolved ? { packageText: unresolved, packageUnresolved: true as const } : {}),
       status: 'needed',
     },
   };

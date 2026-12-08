@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { formatPackageSize, packageSize, scanToShoppingEntry } from '../../src/lib/shopping/scan';
+import { formatPackageSize, packageNoteOf, packageSize, scanToShoppingEntry } from '../../src/lib/shopping/scan';
 import { buildShoppingListItem } from '../../src/lib/shopping-items';
 
 describe('barcode scan quantity (BL-1)', () => {
@@ -59,6 +59,25 @@ describe('barcode scan quantity (BL-1)', () => {
     // A multipack keeps its structure (SH3-22): never collapsed to a total.
     assert.equal(formatPackageSize(150, 'g', 3), '3 × 150 g');
     assert.equal(formatPackageSize(150, 'g', 1), '150 g');
-    assert.equal(formatPackageSize(150, 'g', 100), '150 g');
+    assert.equal(formatPackageSize(150, 'g', 100), '100 × 150 g');
+    assert.equal(formatPackageSize(150, 'g', 1001), '150 g');
+  });
+
+  test('the row note of an unresolved package is its text as written (SH3-22)', () => {
+    assert.equal(packageNoteOf({ packageText: '100 cups', packageUnresolved: true }), '100 cups');
+    assert.equal(packageNoteOf({ packageText: ' Pack  of 500 ' }), 'Pack of 500');
+    assert.equal(packageNoteOf({ size: 150, sizeUnit: 'g', packCount: 3 }), '3 × 150 g');
+    assert.equal(packageNoteOf({}), '');
+    assert.equal(packageNoteOf({ packageText: 'x'.repeat(81) }), '');
+  });
+
+  test('a new item keeps an unresolved package as written, never as the quantity, and never beside a size', () => {
+    const { data } = buildShoppingListItem({ name: 'Cups', quantity: 2, category: 'Other', packageText: '100 cups' });
+    assert.equal(data.quantity, 2);
+    assert.equal(data.packageText, '100 cups');
+    assert.equal(data.packageUnresolved, true);
+    assert.equal('size' in data, false);
+    const sized = buildShoppingListItem({ name: 'Cups', quantity: 1, category: 'Other', size: 8, sizeUnit: 'fl oz', packCount: 100, packageText: '100 x 8 fl oz' }).data;
+    assert.deepEqual([sized.size, sized.sizeUnit, sized.packCount, 'packageText' in sized, 'packageUnresolved' in sized], [8, 'fl oz', 100, false, false]);
   });
 });

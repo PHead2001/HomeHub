@@ -50,7 +50,7 @@ const LATE_EVENING = new Date('2026-11-11T05:30:00.000Z');
 
 const batch = (id: string, overrides: Partial<PantryBatch> = {}): PantryBatch => ({
   id, name: 'Rice', nameKey: 'rice', location: 'Pantry', unit: 'g', packages: 1, packageSize: 450,
-  expiryDate: null, barcode: null, legacy: false, needsRepair: false, repairAmount: null, updatedAtMs: null, ...overrides,
+  expiryDate: null, barcode: null, packageText: null, legacy: false, needsRepair: false, repairAmount: null, updatedAtMs: null, ...overrides,
 });
 
 describe('legacy documents are read as v2 batches', () => {
@@ -813,5 +813,55 @@ describe('"One more" never increments a full batch (PR #129 review)', () => {
     const legacy = batch('eggs', { name: 'Eggs', nameKey: 'eggs', unit: 'items', packageSize: null, packages: MAX_PACKAGES, legacy: true });
     assert.equal(planAddOne([legacy])?.kind, 'increment');
     assert.equal(planAddOne([]), undefined);
+  });
+});
+
+describe('a scanned package kept as written when not understood (SH3-22)', () => {
+  test('the batch keeps the text with the marker, reads it back, shows it beside the amount, and keeps it apart from plain stock', async () => {
+    const { pantryBatchFields: fieldsOf, findPantryMergeTarget: targetOf, batchAmountLabel: label } = await import('../../src/lib/shopping/pantry-batches');
+    const fields = fieldsOf({ name: 'Party cups', location: 'Pantry', unit: 'items', packages: 2, packageSize: null, expiryDate: null, barcode: '0001', packageText: ' 100  cups ' });
+    assert.equal(fields.packages, 2, 'the purchases, never the 100 in the text');
+    assert.deepEqual(['packageText' in fields && fields.packageText, 'packageUnresolved' in fields && fields.packageUnresolved], ['100 cups', true]);
+    const plain = fieldsOf({ name: 'Party cups', location: 'Pantry', unit: 'items', packages: 2, packageSize: null, expiryDate: null });
+    assert.equal('packageText' in plain, false);
+    assert.equal('packageUnresolved' in plain, false);
+    const read = readPantryBatch('cups', { ...fields, packageText: '100 cups' }, CENTRAL);
+    assert.equal(read.packageText, '100 cups');
+    assert.equal(readPantryBatch('cups', plain, CENTRAL).packageText, null);
+    assert.equal(label(read), '2 items (100 cups)');
+    const plainBatch = batch('plain', { name: 'Party cups', nameKey: 'party cups', unit: 'items', packageSize: null });
+    const textBatch = batch('text', { name: 'Party cups', nameKey: 'party cups', unit: 'items', packageSize: null, packageText: '100 cups' });
+    assert.equal(targetOf([plainBatch, textBatch], fields)?.id, 'text');
+    assert.equal(targetOf([plainBatch, textBatch], plain)?.id, 'plain');
+    assert.equal(targetOf([plainBatch], fields), undefined);
+  });
+
+  test('One more on a full batch carrying package text puts the overflow in a batch with the same text (Codex review on #346)', async () => {
+    const { planAddOne: addOne, findPantryMergeTarget: targetOf, pantryBatchFields: fieldsOf, MAX_PACKAGES: max } = await import('../../src/lib/shopping/pantry-batches');
+    const full = batch('full', { name: 'Party cups', nameKey: 'party cups', unit: 'items', packageSize: null, packages: max, packageText: '100 cups' });
+    const plan = addOne([full]);
+    assert.ok(plan && plan.kind === 'create');
+    assert.equal(plan.input.packageText, '100 cups');
+    // The add path matches it to the full batch (same key), so the overflow is the same stock.
+    assert.equal(targetOf([full], fieldsOf(plan.input))?.id, 'full');
+    const plainFull = batch('plain', { name: 'Party cups', nameKey: 'party cups', unit: 'items', packageSize: null, packages: max });
+    const plainPlan = addOne([plainFull]);
+    assert.ok(plainPlan && plainPlan.kind === 'create');
+    assert.equal('packageText' in plainPlan.input, false);
+  });
+
+  test('an edit that gives the package a real size resolves the kept text; one that leaves it unsized keeps it (Codex review on #346)', async () => {
+    const { editResolvesPackage: resolves } = await import('../../src/lib/shopping/pantry-batches');
+    assert.equal(resolves({ unit: 'fl oz', packageSize: 8 }), true);
+    assert.equal(resolves({ unit: 'g', packageSize: 450 }), true);
+    assert.equal(resolves({ unit: 'items', packageSize: null }), false);
+    assert.equal(resolves({ unit: 'cans', packageSize: 330 }), false, 'a count unit has no size');
+    assert.equal(resolves({ unit: 'g', packageSize: null }), false, 'a measured unit without a size is still unresolved');
+    assert.equal(resolves({ unit: 'g', packageSize: 100_001 }), false);
+    // saveBatch removes the text and marker with such an edit, in both of its edit writes.
+    const { readFileSync } = await import('node:fs');
+    const source = readFileSync(new URL('../../src/lib/shopping/pantry-batch-writes.ts', import.meta.url), 'utf8');
+    assert.match(source, /editResolvesPackage\(input\) \? \{ packageText: deleteField\(\), packageUnresolved: deleteField\(\) \} : \{\}/);
+    assert.equal(source.match(/\.\.\.plan\.fields, \.\.\.resolved, \.\.\.touched\(uid\)/g)?.length, 2);
   });
 });
