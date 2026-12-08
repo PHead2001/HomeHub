@@ -171,6 +171,12 @@ export function skewReloadWaitMs(lastReloadAt: number | null, now: number, minGa
  * - `wait`: not safe yet: something is busy (a save, an Undo, unsaved input), the person is
  *   typing or a dialog is open (`editing`), a tablet is not resting, or the browser is offline.
  * - `reload`: otherwise.
+ *
+ * `abandoned` (wall tablets only): nobody has touched the tablet for its idle-return interval.
+ * A wall tablet must not stay cut off for long, and under skew nothing on it can be saved
+ * anyway, so an abandoned tablet reloads even with a draft left in a field, a form left with
+ * unsaved input, an Undo toast or a panel left open; only `hardBusy` (a save in flight, work
+ * held only in memory) and being offline still hold it.
  */
 export function decideSkewReload(input: {
   skew: boolean;
@@ -183,11 +189,21 @@ export function decideSkewReload(input: {
   recentCrashes: number;
   crashLimit?: number;
   minGapMs?: number;
+  abandoned?: boolean;
+  hardBusy?: boolean;
 }): SkewReloadDecision {
   const { skew, lastReloadAt, now, busy, editing, resting, online, recentCrashes, crashLimit = 2, minGapMs = SKEW_RELOAD_MIN_GAP_MS } = input;
   if (!skew) return 'none';
   if (skewReloadWaitMs(lastReloadAt, now, minGapMs) > 0) return 'none';
   if (recentCrashes >= crashLimit) return 'none';
-  if (busy || editing || !resting || !online) return 'wait';
+  if (!online) return 'wait';
+  if (input.abandoned) return input.hardBusy ? 'wait' : 'reload';
+  if (busy || editing || !resting) return 'wait';
   return 'reload';
 }
+
+/** Busy reasons an abandoned wall tablet's skew reload overrides (nothing on it can be saved under skew). */
+export const SOFT_BUSY_REASONS: ReadonlySet<string> = new Set(['unsaved-input', 'undo']);
+
+/** A wall tablet nobody has touched for its idle-return interval (`idle.homeAfterSec`). */
+export const tabletAbandoned = (lastInputAt: number, now: number, idleAfterMs: number): boolean => now - lastInputAt >= idleAfterMs;

@@ -13,14 +13,16 @@
 // Queued work is never lost: the queues keep their entries untouched and send them after the
 // reload (same opIds).
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { SERVICE_WORKER_SCOPE } from '@/lib/service-worker';
-import { isShellBusy, subscribeShellBusy } from '@/lib/shell/busy';
+import { isShellBusy, shellBusyReasons, subscribeShellBusy } from '@/lib/shell/busy';
 import { CRASH_HISTORY_KEY, CRASH_WINDOW_MS, parseCrashHistory } from '@/lib/shell/crash-guard';
 import { hasUnsavedDraft, trackDrafts, type DraftField } from '@/lib/shell/drafts';
 import {
   SKEW_RELOAD_KEY,
+  SOFT_BUSY_REASONS,
   decideSkewReload,
+  tabletAbandoned,
   installVersionSkewDetector,
   onVersionSkew,
   parseSkewReloadAt,
@@ -72,9 +74,19 @@ const askWorkerToUpdate = () => {
  * else; stands aside while a tablet shell is mounted). `skew`: seen on this page and handled
  * here (the personal page then shows its "HomeHub needs to update" banner until it reloads).
  */
-export function useSkewRecovery(mode: 'personal' | 'tablet', resting = true): { skew: boolean } {
+export function useSkewRecovery(mode: 'personal' | 'tablet', resting = true, idleAfterMs?: number): { skew: boolean } {
   const [skew, setSkew] = useState(false);
   const [tick, setTick] = useState(0);
+  // Wall tablets: the last touch, key or typing, for the abandoned-tablet bound.
+  const lastInputAt = useRef(0);
+  useEffect(() => {
+    if (mode !== 'tablet') return;
+    lastInputAt.current = Date.now();
+    const touched = () => { lastInputAt.current = Date.now(); };
+    const kinds = ['pointerdown', 'keydown', 'input'] as const;
+    kinds.forEach((kind) => document.addEventListener(kind, touched, true));
+    return () => kinds.forEach((kind) => document.removeEventListener(kind, touched, true));
+  }, [mode]);
 
   useEffect(() => {
     installVersionSkewDetector();
@@ -125,6 +137,9 @@ export function useSkewRecovery(mode: 'personal' | 'tablet', resting = true): { 
       resting: mode === 'tablet' ? resting : true,
       online: navigator.onLine !== false,
       recentCrashes,
+      // A wall tablet left alone for its idle interval reloads despite drafts or open panels.
+      abandoned: mode === 'tablet' && idleAfterMs !== undefined && tabletAbandoned(lastInputAt.current, now, idleAfterMs),
+      hardBusy: shellBusyReasons().some((reason) => !SOFT_BUSY_REASONS.has(reason)),
     });
     if (decision !== 'reload') return;
     const stamp = String(now);
@@ -136,7 +151,7 @@ export function useSkewRecovery(mode: 'personal' | 'tablet', resting = true): { 
     }
     if (readStorage('localStorage', SKEW_RELOAD_KEY) !== stamp) return;
     window.location.reload();
-  }, [skew, tick, mode, resting]);
+  }, [skew, tick, mode, resting, idleAfterMs]);
 
   return { skew: skew && !(mode === 'personal' && tabletOwners > 0) };
 }

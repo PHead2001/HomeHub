@@ -225,3 +225,48 @@ test('deploy skew that outlasts the reload: no reload loop, and the change keeps
   await expect.poll(async () => (await chore('tablet-skew-loop').get()).get('isCompleted'), { timeout: 45_000 }).toBe(true);
   expect(await completionEntries('tablet-skew-loop')).toHaveLength(1);
 });
+
+// The owner's bound: a wall tablet must never stay cut off for long. A draft left in a field
+// (and a panel or form left open) would otherwise hold the skew reload until someone clears it;
+// once nobody has touched the tablet for its idle-return interval (30 s here, 2 min by default),
+// it reloads anyway.
+test('deploy skew with a draft abandoned on the tablet: it still reloads once its idle interval has passed (EH-2)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  test.setTimeout(150_000);
+  const page = tabletPage();
+  const active = await householdRef.collection('devices').where('status', '==', 'active').get();
+  await Promise.all(active.docs.map((d) => d.ref.update({ idle: { homeAfterSec: 30, ambientAfterSec: 600 } })));
+  try {
+    await page.reload();
+    await page.getByTestId('tablet-done').click({ timeout: 2_000 }).catch(() => undefined);
+    await openChores(page);
+    await page.evaluate((key) => window.localStorage.removeItem(key), SKEW_RELOAD_KEY);
+    let loads = 0;
+    page.on('load', () => { loads += 1; });
+    await page.route('**/*', (route) => (loads === 0 && isServerAction(route.request().method(), route.request().headers()) ? route.fulfill(skewAnswer) : route.fallback()));
+    // A field typed into and left (its contents unsaved), then focus moves away.
+    await page.evaluate(() => {
+      const field = document.createElement('input');
+      field.type = 'text';
+      field.setAttribute('data-testid', 'abandoned-draft');
+      document.body.appendChild(field);
+    });
+    await page.getByTestId('abandoned-draft').fill('Half-typed note');
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    const typedAt = Date.now();
+    // Skew noticed (any server action of the old build; the heartbeat would do it within 5 minutes).
+    await page.evaluate(() => fetch('/', { method: 'POST', headers: { 'Next-Action': '0'.repeat(42) }, body: '[]' }).catch(() => undefined));
+    // The draft holds the reload while the tablet may still be in use...
+    await page.waitForTimeout(10_000);
+    expect(loads, 'the draft holds the reload at first').toBe(0);
+    await expect(page.getByTestId('abandoned-draft')).toHaveValue('Half-typed note');
+    // ...and the tablet reloads once its idle interval has passed, within a bounded time.
+    await expect.poll(() => loads, { timeout: 60_000 }).toBe(1);
+    const elapsed = Date.now() - typedAt;
+    expect(elapsed).toBeGreaterThanOrEqual(29_000);
+    expect(elapsed).toBeLessThan(60_000);
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await Promise.all(active.docs.map((d) => d.ref.update({ idle: FieldValue.delete() })));
+  }
+});

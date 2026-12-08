@@ -31,11 +31,13 @@ const readSession = (key: string): string | null => {
   }
 };
 
-export function TabletUpdateWatcher({ resting }: { resting: boolean }) {
+export function TabletUpdateWatcher({ resting, idleAfterMs }: { resting: boolean; idleAfterMs?: number }) {
   // EH-2: a server action answered "unknown action" (a deploy since this page loaded, e.g. the
   // heartbeat): reload as soon as the tablet is idle and resting, at most once per 10 minutes,
   // instead of waiting for the next update check. Queued actions wait untouched and sync after.
-  useSkewRecovery('tablet', resting);
+  // Left alone for its idle-return interval, it reloads even with a draft or a panel left open,
+  // so a tablet is never cut off for long.
+  useSkewRecovery('tablet', resting, idleAfterMs);
   const [workerBuild, setWorkerBuild] = useState<string | null>(null);
   const [busy, setBusy] = useState(() => isShellBusy());
   const [online, setOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine !== false);

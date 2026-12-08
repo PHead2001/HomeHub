@@ -4,7 +4,9 @@ import { afterEach, describe, it } from 'node:test';
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error';
 import {
   SKEW_RELOAD_MIN_GAP_MS,
+  SOFT_BUSY_REASONS,
   decideSkewReload,
+  tabletAbandoned,
   installVersionSkewDetector,
   isServerActionRequest,
   isVersionSkewError,
@@ -439,5 +441,48 @@ describe('scans held only in memory hold an automatic reload (EH-2)', () => {
     const hold = createPageOnlyHold({ store, mark: markBusy });
     await hold.check();
     assert.equal(isShellBusy(), false);
+  });
+});
+
+describe('a wall tablet left alone recovers within its idle interval, draft or not (EH-2)', () => {
+  const IDLE_MS = 120_000; // the default idle return (idle.homeAfterSec 120)
+  const lastInputAt = T0;
+  const base = { skew: true, lastReloadAt: null, online: true, recentCrashes: 0 };
+  // An abandoned draft in quick add: a typed field (editing), its unsaved-input mark (busy), and
+  // the quick add panel still open (not resting).
+  const reasons = ['unsaved-input'];
+  const at = (now: number) => decideSkewReload({
+    ...base,
+    now,
+    busy: reasons.length > 0,
+    editing: true,
+    resting: false,
+    abandoned: tabletAbandoned(lastInputAt, now, IDLE_MS),
+    hardBusy: reasons.some((reason) => !SOFT_BUSY_REASONS.has(reason)),
+  });
+
+  it('waits while someone may still be using it, then reloads once its idle interval has passed', () => {
+    assert.equal(at(T0 + 1_000), 'wait');
+    assert.equal(at(T0 + IDLE_MS - 1), 'wait');
+    assert.equal(at(T0 + IDLE_MS), 'reload');
+  });
+
+  it('still never reloads over a save in flight, offline, inside the guard or after repeated crashes', () => {
+    const abandoned = { ...base, now: T0 + IDLE_MS, busy: true, editing: true, resting: false, abandoned: true };
+    assert.equal(decideSkewReload({ ...abandoned, hardBusy: true }), 'wait', 'a save in flight');
+    assert.equal(decideSkewReload({ ...abandoned, hardBusy: false, online: false }), 'wait');
+    assert.equal(decideSkewReload({ ...abandoned, hardBusy: false, lastReloadAt: T0 + IDLE_MS - 1_000 }), 'none');
+    assert.equal(decideSkewReload({ ...abandoned, hardBusy: false, recentCrashes: 2 }), 'none');
+  });
+
+  it('a touch, a key or typing starts the idle interval again', () => {
+    assert.equal(tabletAbandoned(T0 + 100_000, T0 + IDLE_MS, IDLE_MS), false);
+    assert.equal(tabletAbandoned(T0, T0 + IDLE_MS, IDLE_MS), true);
+  });
+
+  it('only an Undo toast and unsaved input are overridden; a save and page-only work are not', () => {
+    assert.deepEqual([...SOFT_BUSY_REASONS].sort(), ['undo', 'unsaved-input']);
+    assert.equal(SOFT_BUSY_REASONS.has('save'), false);
+    assert.equal(SOFT_BUSY_REASONS.has('page-only-scan'), false);
   });
 });

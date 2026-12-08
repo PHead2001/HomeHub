@@ -884,7 +884,7 @@ function TabletFrame(props: {
       {quickAddOpen && <TabletQuickAdd onClose={() => setQuickAddOpen(false)} />}
       {shell.ambient && <AmbientScreen now={now} onWake={() => apply({ type: 'input', now: Date.now() })} />}
       {quiet && <NightDim />}
-      <TabletUpdateWatcher resting={resting} />
+      <TabletUpdateWatcher resting={resting} idleAfterMs={settings.idle.homeAfterSec * 1000} />
     </TabletContext.Provider>
   );
 }
