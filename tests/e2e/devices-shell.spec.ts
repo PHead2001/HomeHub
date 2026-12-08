@@ -141,7 +141,7 @@ test('"Who\'s here?" and the PIN pad: eligible people only, wrong then right PIN
   await enterPin(page, OWNER_PIN);
   await expect(page.getByTestId('pin-pad')).toHaveCount(0);
   await expect(page.getByTestId('tablet-acting')).toContainText('(PIN)');
-  const room = page.getByLabel('Room');
+  const room = page.getByLabel('Room', { exact: true });
   await room.fill('Hallway');
   await page.getByRole('button', { name: /^Save/ }).click();
   // Saving needs a PIN session at most 30 s old: the pad comes back if the unlock is older.
