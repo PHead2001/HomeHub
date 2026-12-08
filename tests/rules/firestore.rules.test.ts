@@ -2195,6 +2195,10 @@ describe('content shapes: pantry (Pantry v2, stage S4a)', () => {
     await assertSucceeds(updateDoc(batch(users.owner, 'pkg-cups'), { location: 'Fridge', updatedByUid: users.owner.uid, updatedAt: serverTimestamp() }));
     await assertSucceeds(updateDoc(batch(member, 'pkg-cups'), { name: 'Party cups' }));
     await assertFails(updateDoc(batch(member, 'pkg-cups'), { packageText: 'x'.repeat(81), updatedByUid: member.uid, updatedAt: serverTimestamp() }));
+    // The Pantry edit that gives it a real size removes the text and marker (saveBatch, editResolvesPackage).
+    await assertSucceeds(updateDoc(batch(member, 'pkg-cups'), {
+      unit: 'fl oz', packageSize: 8, quantity: 8, packageText: deleteField(), packageUnresolved: deleteField(), updatedByUid: member.uid, updatedAt: serverTimestamp(),
+    }));
   });
 
   test('attribution: addedByUid is the creator and fixed; updatedByUid is the writer', async () => {

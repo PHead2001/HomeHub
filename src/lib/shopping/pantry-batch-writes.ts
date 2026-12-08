@@ -14,7 +14,7 @@
  * scripts/ops/migrate-pantry-v2.mjs, removes this case.
  */
 import {
-  collection, deleteDoc, doc, getDocs, increment, query, runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch,
+  collection, deleteDoc, deleteField, doc, getDocs, increment, query, runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { notifyDataChanged } from '@/lib/data-changed';
@@ -25,7 +25,7 @@ import { slugify } from '@/lib/utils';
 import { addItemsToList, type ActiveTarget, type CategorizationReport } from './add-items';
 import type { SaveState, SettledState } from './save-status';
 import {
-  BATCH_GONE_MESSAGE, PantryChangeRefused, decidePantryMerge, isCountUnit, packageChangeRoute, pantryBatchFields, planLegacyUpgrade,
+  BATCH_GONE_MESSAGE, PantryChangeRefused, decidePantryMerge, editResolvesPackage, isCountUnit, packageChangeRoute, pantryBatchFields, planLegacyUpgrade,
   planBatchEdit, planMergeAdd, readPantryBatch, shoppingWriteNotice, shouldDeleteEmptyBatch, undoFits,
   type PantryBatch, type PantryBatchInput,
 } from './pantry-batches';
@@ -133,11 +133,15 @@ export async function saveBatch(
   if (editId) {
     // A count above 10,000 (a legacy count kept in the form) is split, never cut: `planBatchEdit`.
     const plan = planBatchEdit(input);
+    // An edit that gives the package a real size resolves a scanned package kept as written
+    // (SH3-22): its text and marker go, so the batch neither shows the old note nor keeps a
+    // merge key later scans of that size cannot match. Otherwise the stored text stays.
+    const resolved = editResolvesPackage(input) ? { packageText: deleteField(), packageUnresolved: deleteField() } : {};
     if (plan.newBatches.length === 0) {
-      return { outcome: await awaitWriteUnlessOffline(updateDoc(doc(pantry, editId), { ...plan.fields, ...touched(uid) }), onLateError), merged: false };
+      return { outcome: await awaitWriteUnlessOffline(updateDoc(doc(pantry, editId), { ...plan.fields, ...resolved, ...touched(uid) }), onLateError), merged: false };
     }
     const batch = writeBatch(db);
-    batch.update(doc(pantry, editId), { ...plan.fields, ...touched(uid) });
+    batch.update(doc(pantry, editId), { ...plan.fields, ...resolved, ...touched(uid) });
     for (const extra of plan.newBatches) batch.set(doc(pantry, slugify(extra.name)), { ...extra, addedByUid: uid, ...touched(uid) });
     return { outcome: await awaitWriteUnlessOffline(batch.commit(), onLateError), merged: false };
   }

@@ -835,4 +835,33 @@ describe('a scanned package kept as written when not understood (SH3-22)', () =>
     assert.equal(targetOf([plainBatch, textBatch], plain)?.id, 'plain');
     assert.equal(targetOf([plainBatch], fields), undefined);
   });
+
+  test('One more on a full batch carrying package text puts the overflow in a batch with the same text (Codex review on #346)', async () => {
+    const { planAddOne: addOne, findPantryMergeTarget: targetOf, pantryBatchFields: fieldsOf, MAX_PACKAGES: max } = await import('../../src/lib/shopping/pantry-batches');
+    const full = batch('full', { name: 'Party cups', nameKey: 'party cups', unit: 'items', packageSize: null, packages: max, packageText: '100 cups' });
+    const plan = addOne([full]);
+    assert.ok(plan && plan.kind === 'create');
+    assert.equal(plan.input.packageText, '100 cups');
+    // The add path matches it to the full batch (same key), so the overflow is the same stock.
+    assert.equal(targetOf([full], fieldsOf(plan.input))?.id, 'full');
+    const plainFull = batch('plain', { name: 'Party cups', nameKey: 'party cups', unit: 'items', packageSize: null, packages: max });
+    const plainPlan = addOne([plainFull]);
+    assert.ok(plainPlan && plainPlan.kind === 'create');
+    assert.equal('packageText' in plainPlan.input, false);
+  });
+
+  test('an edit that gives the package a real size resolves the kept text; one that leaves it unsized keeps it (Codex review on #346)', async () => {
+    const { editResolvesPackage: resolves } = await import('../../src/lib/shopping/pantry-batches');
+    assert.equal(resolves({ unit: 'fl oz', packageSize: 8 }), true);
+    assert.equal(resolves({ unit: 'g', packageSize: 450 }), true);
+    assert.equal(resolves({ unit: 'items', packageSize: null }), false);
+    assert.equal(resolves({ unit: 'cans', packageSize: 330 }), false, 'a count unit has no size');
+    assert.equal(resolves({ unit: 'g', packageSize: null }), false, 'a measured unit without a size is still unresolved');
+    assert.equal(resolves({ unit: 'g', packageSize: 100_001 }), false);
+    // saveBatch removes the text and marker with such an edit, in both of its edit writes.
+    const { readFileSync } = await import('node:fs');
+    const source = readFileSync(new URL('../../src/lib/shopping/pantry-batch-writes.ts', import.meta.url), 'utf8');
+    assert.match(source, /editResolvesPackage\(input\) \? \{ packageText: deleteField\(\), packageUnresolved: deleteField\(\) \} : \{\}/);
+    assert.equal(source.match(/\.\.\.plan\.fields, \.\.\.resolved, \.\.\.touched\(uid\)/g)?.length, 2);
+  });
 });

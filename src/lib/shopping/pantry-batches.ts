@@ -343,6 +343,9 @@ export function planAddOne(batches: readonly PantryBatch[]): AddOnePlan | undefi
       packageSize: soonest.packageSize,
       expiryDate: soonest.expiryDate,
       barcode: soonest.barcode,
+      // The overflow batch is the same stock: an unresolved package (SH3-22) goes with it, so
+      // it keeps the merge key and the package as written.
+      ...(soonest.packageText ? { packageText: soonest.packageText } : {}),
     },
   };
 }
@@ -713,6 +716,16 @@ export function clampPantryName(raw: string): string {
   name = name.slice(0, PANTRY_NAME_MAX);
   if (/[\uD800-\uDBFF]$/.test(name)) name = name.slice(0, -1);
   return name.trimEnd();
+}
+
+/**
+ * Whether an edit makes a batch's package structured (a weight or volume with a valid size of
+ * one package), so the scanned package text kept as unresolved (SH3-22) no longer describes it
+ * and is removed with the edit (`saveBatch`). An edit that leaves the package unstructured
+ * (a count unit, or no size) keeps the text.
+ */
+export function editResolvesPackage(input: Pick<PantryBatchInput, 'unit' | 'packageSize'>): boolean {
+  return !isCountUnit(input.unit) && validSize(input.packageSize) !== null;
 }
 
 /** The v2 fields of a batch, with the dual-written legacy `quantity`. Attribution and time are added by the writer. */
