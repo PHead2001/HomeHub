@@ -242,6 +242,14 @@ export function createLatestSender<T>(send: (value: T) => Promise<void>): ((valu
   return Object.assign(push, { cancel: () => { waiting = null; } });
 }
 
+/**
+ * A tablet's confirm reads after its own command (`controls.read` with `confirm: true`) take a
+ * Home Assistant read at most this old instead of the shared 15-second one, so a read taken while
+ * a light was still changing cannot stand for the whole confirm window. At most one Home Assistant
+ * read a second per household (server instance) for them.
+ */
+export const CONFIRM_READ_MAX_AGE_MS = 1_000;
+
 /** How long a command may go unanswered before the tablet reads the state again to see what happened. */
 export const COMMAND_TIMEOUT_MS = 8_000;
 /** The list is read again this often while Room controls (or Home, for the house marks) is on screen. */

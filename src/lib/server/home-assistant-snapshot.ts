@@ -40,12 +40,15 @@ export const runAlerts = async (householdId: string, snapshot: HomeAssistantSnap
  */
 export const snapshotTransport: { options?: FetchOptions } = {};
 
-/** The household's states, from the cache when fresh enough; throws HomeAssistantError when not connected. */
-export const householdSnapshot = async (householdId: string): Promise<HouseholdSnapshot> => {
+/**
+ * The household's states, from the cache when fresh enough (`maxAgeMs`: at most that old, for a
+ * tablet confirming its own command, AU3-6); throws HomeAssistantError when not connected.
+ */
+export const householdSnapshot = async (householdId: string, options: { maxAgeMs?: number } = {}): Promise<HouseholdSnapshot> => {
   const credentials = await readCredentials(householdId);
   if (!credentials) throw new HomeAssistantError('Home Assistant is not connected yet.');
   const transport = snapshotTransport.options ?? e2eHomeAssistantTransport(credentials.url);
-  const result = await cache.get(householdId, credentials.version, () => fetchHomeAssistantSnapshot(credentials.url, credentials.token, transport));
+  const result = await cache.get(householdId, credentials.version, () => fetchHomeAssistantSnapshot(credentials.url, credentials.token, transport), options.maxAgeMs);
   if (result.fresh) await runAlerts(householdId, result.value);
   return { ...result.value, fetchedAt: result.fetchedAt };
 };

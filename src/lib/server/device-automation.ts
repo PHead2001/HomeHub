@@ -3,7 +3,7 @@ import 'server-only';
 import { adminDb } from '@/lib/server/firebase-admin';
 import { exceedsPayloadBudget } from '@/lib/payload-budget';
 import { readDeviceSettings } from '@/lib/devices/settings';
-import { commandAllowed, roomControlCatalogue, type RoomControl } from '@/lib/devices/room-controls';
+import { CONFIRM_READ_MAX_AGE_MS, commandAllowed, roomControlCatalogue, type RoomControl } from '@/lib/devices/room-controls';
 import { controlService, type ControlSettings } from '@/lib/automation/controls';
 import { houseDevices, type RoomDevices } from '@/lib/automation/home-status';
 import { authorizeDeviceAction, DEVICE_REQUEST_MAX_BYTES, deviceRecordRef, householdRefOf, type DeviceAuthority } from '@/lib/server/device-gate';
@@ -84,15 +84,19 @@ const readShape = (input: unknown) => {
   if ((input as { queued?: unknown }).queued !== undefined) throw new DeviceActionError('invalid_input');
 };
 
-/** `controls.read`: the tablet's Room controls and house marks. */
-export async function readRoomControlsFromTablet(input: { idToken: unknown; householdId: unknown; queued?: unknown }, options: Deps = {}): Promise<RoomControlsView> {
+/**
+ * `controls.read`: the tablet's Room controls and house marks. `confirm: true` (the tablet
+ * confirming its own command) takes a Home Assistant read at most `CONFIRM_READ_MAX_AGE_MS` old.
+ */
+export async function readRoomControlsFromTablet(input: { idToken: unknown; householdId: unknown; confirm?: unknown; queued?: unknown }, options: Deps = {}): Promise<RoomControlsView> {
   readShape(input);
+  if (input.confirm !== undefined && input.confirm !== true) throw new DeviceActionError('invalid_input');
   const authority = await authorizeDeviceAction({ idToken: input.idToken as string, householdId: input.householdId as string, capability: 'controls.read' }, { clientAddress: options.clientAddress, clock: options.clock });
   const householdId = authority.householdId;
   if (!(await readConnectedUrl(householdId))) return { connected: false };
   const room = await tabletRoom(householdId, authority.deviceId);
   try {
-    const [snapshot, config] = await Promise.all([householdSnapshot(householdId), readConfig(householdId)]);
+    const [snapshot, config] = await Promise.all([householdSnapshot(householdId, input.confirm === true ? { maxAgeMs: CONFIRM_READ_MAX_AGE_MS } : {}), readConfig(householdId)]);
     return {
       connected: true,
       room,

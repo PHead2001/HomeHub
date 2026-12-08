@@ -53,6 +53,8 @@ let states = new Map<string, FakeEntity>();
 let posts: Array<{ url: string; body: Record<string, unknown> }> = [];
 let onEntityGet: ((entityId: string) => Promise<void>) | null = null;
 let failPosts = 0;
+/** A device that takes a while: the command is accepted but the state read still shows the old state. */
+let lagging = false;
 
 const fake: FetchOptions = {
   resolve: async () => ['93.184.216.34'],
@@ -66,7 +68,7 @@ const fake: FetchOptions = {
       }
       posts.push({ url: url.pathname, body });
       const entity = states.get(String(body.entity_id));
-      if (entity && !url.pathname.includes('/scene/')) entity.state = url.pathname.endsWith('/turn_on') ? 'on' : 'off';
+      if (entity && !lagging && !url.pathname.includes('/scene/')) entity.state = url.pathname.endsWith('/turn_on') ? 'on' : 'off';
       return new Response('[]', { status: 200 });
     }
     if (url.pathname === '/api/states') return new Response(JSON.stringify([...states.values()]), { status: 200 });
@@ -126,6 +128,7 @@ beforeEach(async () => {
   posts = [];
   onEntityGet = null;
   failPosts = 0;
+  lagging = false;
   forgetSnapshot(H);
   const budgets = await adminDb.collection('rateBudgets').listDocuments();
   await Promise.all(budgets.filter((ref) => ref.id.includes(H)).map((ref) => ref.delete()));
@@ -236,6 +239,21 @@ describe('controls.switch and controls.scene: one command for the person chosen'
     // The same opId for another device or person is a conflict, not a second command.
     await refused(controlFromTablet({ ...request, actorUid: owner.uid }, opts()), 'conflict');
     assert.equal(posts.length, 1);
+  });
+
+  test('confirm reads are never the shared 15-second read: a light still changing is seen to finish (Codex review of #360)', async () => {
+    const read = (extra: Record<string, unknown> = {}) => readRoomControlsFromTablet({ idToken: tablets.kitchen.idToken, householdId: H, ...extra }, opts());
+    const under = async (view: Awaited<ReturnType<typeof read>>) => (view.connected ? view.controls.find((c) => c.entityId === 'light.under')?.on : undefined);
+    lagging = true;
+    await controlFromTablet(command(tablets.kitchen, switcher, 'light.under', 'on'), opts());
+    assert.equal(await under(await read({ confirm: true })), false, 'the first confirm read catches the light still off');
+    // The light finishes switching.
+    lagging = false;
+    states.get('light.under')!.state = 'on';
+    assert.equal(await under(await read()), false, 'an ordinary read still gets the shared read (AU-10)');
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    assert.equal(await under(await read({ confirm: true })), true, 'a confirm read a second later asks Home Assistant again');
+    await refused(read({ confirm: 'yes' }), 'invalid_input');
   });
 
   test('a fan\'s speed and a safe scene; the scene is checked with Home Assistant right before it runs', async () => {

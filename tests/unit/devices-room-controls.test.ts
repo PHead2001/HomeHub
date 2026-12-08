@@ -7,6 +7,7 @@ import { houseDevices } from '../../src/lib/automation/home-status';
 import {
   catalogueEntry,
   commandAllowed,
+  CONFIRM_READ_MAX_AGE_MS,
   createLatestSender,
   keepLastGoodRead,
   roomControlCatalogue,
@@ -15,6 +16,7 @@ import {
   snapPercentage,
   type PendingCommand,
 } from '../../src/lib/devices/room-controls';
+import { SNAPSHOT_TTL_MS, SnapshotCache } from '../../src/lib/automation/snapshot-cache';
 import { tabletNavItems } from '../../src/lib/devices/start-page';
 import { defaultSections } from '../../src/lib/devices/settings';
 
@@ -245,6 +247,23 @@ describe('AU3-6: pending, sent and confirmed on the tablet', () => {
     assert.deepEqual(sent, [10], 'the waiting 20 is dropped');
     await sender(30);
     assert.deepEqual(sent, [10, 30], 'the sender still works afterwards');
+  });
+
+  it('a confirm read may be at most 1 s old; ordinary reads share the 15-second one (Codex review of #360)', async () => {
+    let now = 0;
+    let loads = 0;
+    const cache = new SnapshotCache<number>(SNAPSHOT_TTL_MS, () => now);
+    const load = async () => ++loads;
+    assert.equal((await cache.get('h', 'v', load)).value, 1);
+    now = 900;
+    assert.equal((await cache.get('h', 'v', load, CONFIRM_READ_MAX_AGE_MS)).value, 1, 'younger than 1 s: shared');
+    now = 1_100;
+    assert.equal((await cache.get('h', 'v', load)).value, 1, 'an ordinary read keeps the shared one');
+    const fresh = await cache.get('h', 'v', load, CONFIRM_READ_MAX_AGE_MS);
+    assert.equal(fresh.value, 2);
+    assert.equal(fresh.fetchedAt, 1_100);
+    now = 1_200;
+    assert.equal((await cache.get('h', 'v', load)).value, 2, 'and the confirm read becomes the shared one');
   });
 
   it('a failed send never stops the next value', async () => {

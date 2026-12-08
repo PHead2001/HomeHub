@@ -44,9 +44,9 @@ type ReadState = { view: RoomControlsView | null; problem: string | null };
 export function useRoomControls(enabled: boolean) {
   const { householdId, idToken } = useTablet();
   const [state, setState] = useState<ReadState>({ view: null, problem: null });
-  const refresh = useCallback(async (): Promise<RoomControlsView | null> => {
+  const refresh = useCallback(async (options: { confirm?: true } = {}): Promise<RoomControlsView | null> => {
     try {
-      const reply = await readRoomControlsFromTabletAction({ idToken: await idToken(), householdId });
+      const reply = await readRoomControlsFromTabletAction({ idToken: await idToken(), householdId, ...(options.confirm ? { confirm: true as const } : {}) });
       if (reply.ok) {
         setState((current) => ({ view: keepLastGoodRead(current.view, reply.data), problem: null }));
         return reply.data;
@@ -218,11 +218,15 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
     return next;
   }), []);
 
-  /** Reads until a read taken after the command settles it (or gives up after a few tries). */
+  /**
+   * Reads until a read taken after the command settles it (or gives up after a few tries). Each is
+   * a confirm read (`confirm: true`): a Home Assistant read at most 1 s old, never the shared
+   * 15-second one, so a read taken while the device was still changing is not seen again.
+   */
   const confirm = useCallback(async (command: PendingCommand) => {
     for (const delay of [600, 1500, 3000, 5000]) {
       await wait(delay);
-      const latest = await refresh();
+      const latest = await refresh({ confirm: true });
       if (!latest || !latest.connected || latest.fetchedAt === null) continue;
       const verdict = settleCommand(command, latest.controls.find((entry) => entry.entityId === command.entityId), latest.fetchedAt);
       if (verdict === 'unknown') continue;
@@ -287,7 +291,7 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
     }
     if (noAnswer) {
       // No answer: read the state before saying anything (it may well have switched).
-      const latest = await refresh();
+      const latest = await refresh({ confirm: true });
       const entry = latest?.connected ? latest.controls.find((item) => item.entityId === control.entityId) : undefined;
       const happened = entry && entry.kind !== 'scene' ? (entry.on === true) === (desired === 'on') : false;
       if (!happened) toast({ description: `No answer from HomeHub, and ${control.name} ${entry && entry.kind !== 'scene' ? `is still ${entry.on ? 'on' : 'off'}` : "can't be checked"}. Try again.` });

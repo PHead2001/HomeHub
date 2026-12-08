@@ -39,8 +39,8 @@ const run = async <T>(action: string, label: string, work: (address: string) => 
   }
 });
 
-/** `controls.read`: the tablet's Room controls and house marks (the tablet itself, no person). */
-export async function readRoomControlsFromTabletAction(input: { idToken: string; householdId: string }) {
+/** `controls.read`: the tablet's Room controls and house marks (the tablet itself, no person); `confirm` after its own command. */
+export async function readRoomControlsFromTabletAction(input: { idToken: string; householdId: string; confirm?: true }) {
   return run<RoomControlsView>('readRoomControlsFromTabletAction', 'Tablet room controls read', (address) => readRoomControlsFromTablet(input, { clientAddress: address }));
 }
 
