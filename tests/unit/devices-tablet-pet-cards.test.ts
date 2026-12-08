@@ -137,6 +137,19 @@ describe('one card (tabletPetCard)', () => {
     assert.equal(card.meals, '0 of 1 meal logged');
   });
 
+  it('an overdue dose and a due meal: the medication badge, and the due meal still under it (Codex #352)', () => {
+    const minutes = localMinutes(now, zone);
+    const pet = computePetFacts(
+      [{ id: 'rex', name: 'Rex', type: 'Dog', mealPlan: { slots: [{ id: 'dinner', name: 'Dinner', time: timeOfMinutes(minutes - 30), amount: 0.5, unit: 'Cans' }], effectiveFrom: '2026-01-01' } }],
+      { rex: [] },
+      now,
+      zone,
+    ).pets[0];
+    const card = tabletPetCard(pet, { dues: [overdueDose], failed: false });
+    assert.equal(card.attention?.kind, 'medication');
+    assert.match(card.nextMeal ?? '', /^Dinner due /);
+  });
+
   it('an overdue dose is the most urgent; a failed medication read makes no claim', () => {
     const pet = legacy([]);
     assert.deepEqual(tabletPetCard(pet, { dues: [overdueDose], failed: false }).attention, { kind: 'medication', label: 'Apoquel: overdue by 1 day' });

@@ -111,7 +111,8 @@ export function tabletPetCard(pet: PetState, medication: { dues: readonly Medica
   return {
     meals,
     lastFed: known && !pet.factLine ? pet.headline : null,
-    nextMeal: next && next !== mealDue ? next : null,
+    // The meal line is dropped only when the badge already says it (a medication badge wins and leaves it).
+    nextMeal: next && !(attention?.kind === 'meal' && next === attention.label) ? next : null,
     attention,
     fedDone: pet.fed === true,
     ring: goal !== null && today ? { fed: today.fed, planned: goal, progress: Math.min(1, today.fed / goal), complete: today.complete } : null,
