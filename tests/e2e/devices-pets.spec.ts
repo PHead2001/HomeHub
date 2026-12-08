@@ -1,5 +1,5 @@
 import { expect, test, type BrowserContext, type Page, type TestInfo } from '@playwright/test';
-import { Timestamp } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import {
   KID,
   OWNER_PIN,
@@ -124,29 +124,45 @@ test('four pets: photo cards two by two, all on screen at 1263x818, 1263x722 and
   // Today's meals as a count, the ring, Log feeding, Care and History on every card.
   await expect(page.getByTestId('tablet-pet-meals-tab-rex')).toHaveText('0 of 2 meals logged');
   await expect(page.getByTestId('tablet-pet-feed-tab-rex')).toContainText('Log feeding');
-  for (const viewport of TABLET_VIEWPORTS) {
-    await page.setViewportSize(viewport);
-    await expect.poll(async () => (await cardBoxes(page)).length).toBe(4);
-    const boxes = await cardBoxes(page);
-    const width = await page.evaluate(() => window.innerWidth);
-    for (const box of boxes) {
-      expect(box.bottom, `${box.id} at ${viewport.height}`).toBeLessThanOrEqual(viewport.height);
-      expect(box.right, `${box.id} at ${viewport.width}`).toBeLessThanOrEqual(width);
-      expect(box.overflow, `${box.id} overflows`).toBe(false);
+  // The fullest cards still fit: a due meal (badge and ring) and a medication chip, for the
+  // length of this test (removed again in finally).
+  await pet('tab-rex').update({ mealPlan: { slots: [{ id: 'slot-dinner', name: 'Dinner', time: chicagoTime(-30), amount: 1, unit: 'Cups' }], effectiveFrom: chicagoDay(), confirmedAt: Timestamp.now(), confirmedByUid: OWNER_UID, confirmedByName: 'Owner' } });
+  await pet('tab-maple').collection('medication-courses').doc('course-fit').set({
+    name: 'Carprofen', dosage: '1 tablet', schedule: { kind: 'hours', everyHours: 12, firstTime: '00:00' }, startDay: chicagoDay(), endDay: null, status: 'active', legacyKeys: [],
+    lastDose: null, prevDose: null, coveredUntil: null, createdAt: Timestamp.now(), createdByUid: OWNER_UID, createdByName: 'Owner', updatedAt: Timestamp.now(), updatedByUid: OWNER_UID, updatedByName: 'Owner',
+  });
+  try {
+    await expect(page.getByTestId('tablet-pet-tab-rex')).toHaveAttribute('data-attention', 'meal');
+    await expect(page.getByTestId('tablet-pet-tab-maple').getByTestId('chip-name')).toHaveText('Carprofen');
+    for (const viewport of TABLET_VIEWPORTS) {
+      await page.setViewportSize(viewport);
+      await expect.poll(async () => (await cardBoxes(page)).length).toBe(4);
+      const boxes = await cardBoxes(page);
+      const width = await page.evaluate(() => window.innerWidth);
+      for (const box of boxes) {
+        expect(box.bottom, `${box.id} at ${viewport.height}`).toBeLessThanOrEqual(viewport.height);
+        expect(box.right, `${box.id} at ${viewport.width}`).toBeLessThanOrEqual(width);
+        expect(box.overflow, `${box.id} overflows`).toBe(false);
+      }
+      // Two by two: two rows of two, the same left edges.
+      expect(boxes[0].y).toBe(boxes[1].y);
+      expect(boxes[2].y).toBe(boxes[3].y);
+      expect(boxes[2].y).toBeGreaterThan(boxes[0].y);
+      expect(boxes[0].x).toBe(boxes[2].x);
+      for (const testId of ['tablet-pet-feed-tab-rex', 'tablet-pet-feed-earlier-tab-rex', 'tablet-pet-care-tab-rex', 'tablet-pet-history-tab-rex']) {
+        const control = (await page.getByTestId(testId).boundingBox())!;
+        expect(control.height, testId).toBeGreaterThanOrEqual(48);
+        expect(control.width, testId).toBeGreaterThanOrEqual(48);
+      }
+      await page.screenshot({ path: testInfo.outputPath(`pets-2x2-${viewport.width}x${viewport.height}.png`) });
     }
-    // Two by two: two rows of two, the same left edges.
-    expect(boxes[0].y).toBe(boxes[1].y);
-    expect(boxes[2].y).toBe(boxes[3].y);
-    expect(boxes[2].y).toBeGreaterThan(boxes[0].y);
-    expect(boxes[0].x).toBe(boxes[2].x);
-    for (const testId of ['tablet-pet-feed-tab-rex', 'tablet-pet-feed-earlier-tab-rex', 'tablet-pet-care-tab-rex', 'tablet-pet-history-tab-rex']) {
-      const control = (await page.getByTestId(testId).boundingBox())!;
-      expect(control.height, testId).toBeGreaterThanOrEqual(48);
-      expect(control.width, testId).toBeGreaterThanOrEqual(48);
-    }
-    await page.screenshot({ path: testInfo.outputPath(`pets-2x2-${viewport.width}x${viewport.height}.png`) });
+  } finally {
+    await pet('tab-maple').collection('medication-courses').doc('course-fit').delete();
+    await pet('tab-rex').update({ mealPlan: FieldValue.delete() });
+    await page.setViewportSize(TABLET_VIEWPORTS[0]);
   }
-  await page.setViewportSize(TABLET_VIEWPORTS[0]);
+  await expect(page.getByTestId('tablet-pet-tab-rex')).not.toHaveAttribute('data-attention', /.+/);
+  await expect(page.getByTestId('tablet-pet-tab-maple').getByTestId('medication-chips')).toHaveCount(0);
 });
 
 test('setup: four more pets; from five the grid has three columns, in name order (PE3-4)', async ({}, testInfo) => {
@@ -180,6 +196,13 @@ test('a face-chosen kid feeds and is credited (by Mia on Pets tablet); Undo remo
   desktopOnly(testInfo);
   const page = tabletPage();
   await openPets(page);
+  // PE3-4: feeding a card changes its text, never where the cards or their buttons sit.
+  const feedButtons = async () => page.getByTestId('tablet-pet-grid').locator('[data-testid^="tablet-pet-feed-tab-"]').evaluateAll((buttons) => buttons.map((button) => {
+    const box = button.getBoundingClientRect();
+    const grid = button.closest('[data-testid="tablet-pet-grid"]')!.getBoundingClientRect();
+    return { id: button.getAttribute('data-testid'), x: Math.round(box.x - grid.x), y: Math.round(box.y - grid.y), width: Math.round(box.width) };
+  }));
+  const buttonsBefore = await feedButtons();
   await page.getByTestId('tablet-pet-feed-tab-maple').click();
   await pick(page, KID.uid);
   await expect.poll(async () => (await feedings('tab-maple').get()).size, { timeout: 15_000 }).toBe(1);
@@ -187,6 +210,9 @@ test('a face-chosen kid feeds and is credited (by Mia on Pets tablet); Undo remo
   expect(log.loggedByUid).toBe(KID.uid);
   expect(log.deviceAttribution?.deviceName).toBe('Pets tablet');
   expect(log.deviceAttribution?.level).toBe('face');
+  await expect(page.getByTestId('tablet-pet-meals-tab-maple')).toHaveText('1 of 2 meals logged');
+  await expect(page.getByTestId('tablet-pet-last-fed-tab-maple')).toContainText(/Fed (just now|1 min ago) by Mia Kid/);
+  expect(await feedButtons()).toEqual(buttonsBefore);
   // The Undo toast starts below the top bar: Done, notices and settings stay reachable.
   const bar = await page.getByTestId('tablet-top-bar').boundingBox();
   // Measured once the toast's slide-in has settled.
