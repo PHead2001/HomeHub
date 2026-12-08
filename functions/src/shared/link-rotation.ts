@@ -206,6 +206,11 @@ type UrlField = {
  */
 export const URL_FIELDS: readonly UrlField[] = [
   {path: ["pets"], fields: ["photoUrl"], prefix: () => "pets/"},
+  // Wall tablet product photos waiting for their card (SH3-23, server-only
+  // tickets): before the library, so a product that takes a ticket's URL
+  // while this runs is walked after it and gets the new token either way.
+  {path: ["library-photo-uploads"], fields: ["imageUrl"],
+    prefix: () => "barcode-library/tablet-"},
   {path: ["barcode-library"], fields: ["imageUrl"],
     prefix: () => "barcode-library/"},
   {path: ["shopping-lists", "*", "items"], fields: ["imageUrl"],

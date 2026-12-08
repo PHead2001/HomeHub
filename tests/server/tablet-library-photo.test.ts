@@ -12,6 +12,7 @@ import { putInPantryFromTablet, undoPantryRestockFromTablet } from '../../src/li
 import { addShoppingItemsFromTablet, undoShoppingAddFromTablet } from '../../src/lib/server/device-shopping';
 import { putInPantryForMember, undoPantryRestockForMember } from '../../src/lib/server/personal-scanner';
 import { LIBRARY_PHOTO_UPLOAD_BUDGETS, TABLET_PHOTO_MAX_BYTES, libraryPhotos, type LibraryPhotoBucket } from '../../src/lib/server/library-photo-uploads';
+import { LINK_ROTATION_PATH, firebaseTokenRemover, rotateHouseholdLinks, type RotationBucket } from '../../functions/src/shared/link-rotation';
 import { photoPathAcceptedOnCreate, photoUrlAcceptedOnCreate } from '../../src/lib/barcode/library-writes';
 import { sweepExpiredLibraryPhotoUploads } from '../../functions/src/library-photo-sweep';
 import { deleteDeviceUsers, personToken, seedHousehold, type Person } from './device-test-helpers';
@@ -383,7 +384,7 @@ describe('rate limits', () => {
   });
 });
 
-describe('library.photo: a used upload id (#342 review)', () => {
+describe('library.photo: a used upload id and link rotation (#342 review)', () => {
   const bytesOf = async (url: string) => {
     const response = await fetch(url);
     assert.equal(response.status, 200);
@@ -433,5 +434,27 @@ describe('library.photo: a used upload id (#342 review)', () => {
     }
     assert.deepEqual(saves, [{ ifGenerationMatch: 0 }]);
     assert.ok(await exists(photoPath(uploadId)));
+  });
+
+  test('a rotation of the household\'s links while an upload waits for its card: the ticket gets the new token and the product a working link', async () => {
+    const uploadId = await upload();
+    const oldUrl = (await ticket(uploadId).get()).get('imageUrl');
+    await house(H).collection(LINK_ROTATION_PATH[0]).doc(LINK_ROTATION_PATH[1]).set({ requests: 1 });
+    const removeToken = firebaseTokenRemover(`http://${process.env.FIREBASE_STORAGE_EMULATOR_HOST}`, async () => 'owner');
+    try {
+      const outcome = await rotateHouseholdLinks(adminDb, bucket() as unknown as RotationBucket, H, new Date(), Timestamp, { removeToken, settleMs: 0 });
+      assert.equal(outcome.status, 'done');
+      const rotated = (await ticket(uploadId).get()).get('imageUrl');
+      assert.notEqual(rotated, oldUrl, 'the ticket points at the new token');
+      assert.notEqual((await fetch(oldUrl)).status, 200, 'the old link no longer opens');
+      assert.ok(photoUrlAcceptedOnCreate(H, rotated));
+      const answer = await putWithPhoto(uploadId);
+      assert.deepEqual(lib(answer.result), { status: 'saved', productId: EAN, photo: 'saved' });
+      const saved = (await product(EAN).get()).data()!;
+      assert.equal(saved.imageUrl, rotated);
+      assert.equal((await fetch(saved.imageUrl)).status, 200, 'the product\'s photo opens');
+    } finally {
+      await adminDb.recursiveDelete(house(H).collection(LINK_ROTATION_PATH[0]));
+    }
   });
 });
