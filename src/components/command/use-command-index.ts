@@ -270,7 +270,8 @@ export function useCommandIndex(open: boolean): CommandIndex {
           // Read as Pantry v2 batches: a legacy measured amount is never counted as packages.
           ...(pantry ? pantryCandidates(rows(pantry).map((item) => readPantryBatch(item.id, item))) : []),
         ],
-        aliases: aliasDocs ? aliasesFromDocs(aliasDocs.docs) : [],
+        // Never store an alias forgotten on this device: the read may predate the server's delete.
+        aliases: aliasDocs ? forgottenAliases.hide(householdId, aliasesFromDocs(aliasDocs.docs)) : [],
         loading: false,
       };
       // Pantry is search only and templates and list items only answer questions, but a

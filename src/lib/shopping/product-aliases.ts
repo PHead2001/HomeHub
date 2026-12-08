@@ -36,9 +36,10 @@ export function useProductAliases(householdId: string | null | undefined): reado
   const version = useForgottenAliasesVersion();
   // Only data the server confirmed ends a Forget's override: the cache may still hold the alias.
   const confirmed = Boolean(householdId) && state.status === 'ready' && !state.fromCache;
+  // Also on `version`: a key forgotten when the confirmed data already lacks it settles at once.
   useEffect(() => {
     if (confirmed && householdId) forgottenAliases.settle(householdId, state.value);
-  }, [confirmed, householdId, state.value]);
+  }, [confirmed, householdId, state.value, version]);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` is the store's change signal.
   return useMemo(() => forgottenAliases.hide(householdId, state.value), [householdId, state.value, version]);
 }
