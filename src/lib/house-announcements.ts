@@ -12,6 +12,22 @@ export const HOUSE_ANNOUNCEMENT_MAX_LENGTH = 200;
 export const HOUSE_ANNOUNCEMENT_HOURS = [2, 6, 12, 24, 72] as const;
 export const HOUSE_ANNOUNCEMENT_DEFAULT_HOURS = 12;
 
+/**
+ * Quick messages (HO3-5, OD-9 b): the presets offered by Quick Add on phones and tablets, in
+ * this order, plus custom text. A quick message is pushed to phones (held during household
+ * quiet hours, as any household push) and stays up for `QUICK_MESSAGE_HOURS`.
+ */
+export const QUICK_MESSAGE_PRESETS = ['Dinner is ready.', 'Come downstairs.', "I'm heading out.", 'Can someone help me?'] as const;
+export const QUICK_MESSAGE_HOURS = 2;
+export const QUICK_MESSAGE_PUSH = true;
+
+/** The same message sent again within this window is the one already sent (duplicate prevention). */
+export const HOUSE_MESSAGE_DUPLICATE_WINDOW_MS = 2 * 60 * 1000;
+
+/** What counts as the same message: case, spacing and a trailing full stop or "!" ignored. */
+export const houseMessageKey = (message: string): string =>
+  message.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim().replace(/[.!\s]+$/, '');
+
 export type HouseAnnouncementInput = { message: string; hours: number; push: boolean };
 
 export type HouseAnnouncementValidation =

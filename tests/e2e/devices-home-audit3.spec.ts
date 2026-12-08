@@ -7,6 +7,7 @@ import {
   openTabletContext,
   pairWithCode,
   prepareHousehold,
+  promptReady,
   removeEveryTablet,
   restoreHousehold,
   setOwnerPin,
@@ -41,6 +42,13 @@ const seedChore = async (id: string, task: string, day: string, fields: Record<s
   await chores.doc(id).set({ task, dueDate: day, originalDueDate: day, isCompleted: false, subTasks: [], completedSubTasks: [], roomIds: [], assignedToUid: '', ...fields });
 };
 
+/** The house messages this spec sent (and the duplicate-window state), removed again. */
+const clearHouseMessages = async () => {
+  const sent = await householdRef.collection('notifications').where('sourceType', '==', 'house-announcement').get();
+  await Promise.all(sent.docs.map((doc) => doc.ref.delete()));
+  await householdRef.collection('house-message-state').doc('latest').delete().catch(() => undefined);
+};
+
 test.beforeAll(async () => {
   await prepareHousehold();
 });
@@ -51,6 +59,7 @@ test.afterAll(async () => {
   await Promise.all(seeded.map((id) => chores.doc(id).delete().catch(() => undefined)));
   await Promise.all([...restored].map(([id, data]) => chores.doc(id).set(data)));
   await householdRef.collection('home-assets').doc(ASSET_ID).delete().catch(() => undefined);
+  await clearHouseMessages();
   await restoreHousehold();
 });
 
@@ -141,4 +150,83 @@ test('CH3-2: when the last chore of the day is done, Chores says so with the cou
   await expect(view.getByText('Nothing is due today.')).toHaveCount(0);
   // The finished state fits the tablet without the page itself scrolling sideways.
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+});
+
+test('HO3-5: Message the house from Quick Add: a preset, sent at face level by an owner, with the tablet and room', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  test.setTimeout(90_000);
+  await clearHouseMessages();
+  const page = tabletPage();
+  await page.getByTestId('tablet-add').click();
+  await page.getByTestId('tablet-quick-add-message').click();
+  const presets = page.getByTestId('tablet-house-message-preset');
+  await expect(presets).toHaveText(['Dinner is ready.', 'Come downstairs.', "I'm heading out.", 'Can someone help me?']);
+  for (const box of await Promise.all((await presets.all()).map((preset) => preset.boundingBox()))) expect(box!.height).toBeGreaterThanOrEqual(56);
+  await presets.filter({ hasText: 'Dinner is ready.' }).click();
+  const who = page.getByTestId('who-is-here');
+  await expect(who).toBeVisible();
+  await promptReady(page, 'who-is-here');
+  await page.getByTestId('who-person-e2e-owner-uid').click();
+  // Face level: no PIN pad.
+  await expect(page.getByTestId('pin-pad')).toHaveCount(0);
+  await expect(page.getByText('Sent to the house: Dinner is ready.').first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('tablet-house-message')).toContainText('Dinner is ready.', { timeout: 20_000 });
+  const sent = await householdRef.collection('notifications').where('sourceType', '==', 'house-announcement').get();
+  expect(sent.size).toBe(1);
+  const notice = sent.docs[0].data();
+  expect(notice.message).toBe('Dinner is ready.');
+  expect(notice.room).toBe('Kitchen');
+  expect(notice.title).toMatch(/^House message from .+ · Kitchen$/);
+  expect(notice.createdByUid).toBe('e2e-owner-uid');
+  expect(notice.deviceAttribution).toMatchObject({ actorUid: 'e2e-owner-uid', deviceName: 'Audit tablet', level: 'face' });
+  expect('silent' in notice).toBe(false);
+
+  // The same preset again straight away is the message already sent (the face is remembered).
+  await page.getByTestId('tablet-add').click();
+  await page.getByTestId('tablet-quick-add-message').click();
+  await page.getByTestId('tablet-house-message-preset').filter({ hasText: 'Dinner is ready.' }).click();
+  await expect(page.getByText('Already sent just now: Dinner is ready.').first()).toBeVisible({ timeout: 20_000 });
+  expect((await householdRef.collection('notifications').where('sourceType', '==', 'house-announcement').get()).size).toBe(1);
+  await page.getByTestId('tablet-done').click();
+});
+
+test('HO3-5: a member\'s face is not offered Message the house', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  await page.getByTestId('tablet-add').click();
+  await page.getByTestId('tablet-quick-add-message').click();
+  await page.getByTestId('tablet-house-message-input').fill('Audit3 custom from a member');
+  await page.getByTestId('tablet-house-message-send').click();
+  await promptReady(page, 'who-is-here');
+  await page.getByTestId('who-person-e2e-member-uid').click();
+  await expect(page.getByTestId('pin-pad')).toHaveCount(0);
+  // Refused for the member (owners and admins only) and nothing is written.
+  await expect.poll(async () => (await householdRef.collection('notifications').where('message', '==', 'Audit3 custom from a member').get()).size).toBe(0);
+  // With the member remembered, Quick Add no longer offers it.
+  await page.getByTestId('tablet-add').click();
+  await expect(page.getByTestId('tablet-quick-add')).toBeVisible();
+  await expect(page.getByTestId('tablet-quick-add-message')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.getByTestId('tablet-done').click();
+});
+
+test('HO3-5: at 1263x722 the message presets, the custom text and Send fit on screen', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  await page.setViewportSize(TABLET_VIEWPORTS[1]);
+  try {
+    await page.getByTestId('tablet-add').click();
+    await expect(page.getByTestId('tablet-quick-add-message')).toBeInViewport();
+    await page.getByTestId('tablet-quick-add-message').click();
+    for (const preset of await page.getByTestId('tablet-house-message-preset').all()) await expect(preset).toBeInViewport();
+    await expect(page.getByTestId('tablet-house-message-input')).toBeInViewport();
+    await expect(page.getByTestId('tablet-house-message-send')).toBeInViewport();
+    await expect(page.getByTestId('tablet-house-message-send')).toBeDisabled();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.getByRole('button', { name: 'Back to Add' }).click();
+    await expect(page.getByTestId('tablet-quick-add-input')).toBeVisible();
+    await page.keyboard.press('Escape');
+  } finally {
+    await page.setViewportSize(TABLET_VIEWPORTS[0]);
+  }
 });

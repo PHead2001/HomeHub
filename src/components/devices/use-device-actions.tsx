@@ -117,6 +117,7 @@ import {
   undoPutAwayFromTabletAction,
   updateLibraryProductFromTabletAction,
 } from '@/app/shopping/device-actions';
+import { postHouseMessageFromTabletAction } from '@/app/household/house-message-device-actions';
 import type { CardPutInput, LibraryCorrection } from '@/lib/scanner/card-intents';
 import type { TripChoice } from '@/lib/shopping/trip-plan';
 import type { TabletActor } from './tablet-context';
@@ -214,6 +215,13 @@ const SENDERS: Partial<Record<DeviceCapability, (base: Base, intent: Readonly<Re
     items: Array.isArray(intent.items) ? intent.items as TripChoice[] : [],
   }),
   'shopping.putAway.undo': (base) => undoPutAwayFromTabletAction(base),
+  // OD-9 (b), HO3-5: Message the house (face, owners and admins; no Undo, never queued).
+  'house.message': (base, intent) => postHouseMessageFromTabletAction({
+    ...base,
+    message: String(intent.message ?? ''),
+    hours: typeof intent.hours === 'number' ? intent.hours : 0,
+    push: intent.push === true,
+  }),
   // The pantry from a scan (BL-20): Used up and Restock with their Undo (face). An Undo that
   // finds the batch changed since is refused `changed_since` by the server.
   // The Pantry view and Use soon chips (SH3-1, SH3-9) send the batch on screen (`itemId`) instead of a scan.

@@ -3,11 +3,12 @@
  * the phone quick-add sheet open the command palette in an explicit mode instead
  * of typing a text prefix into it. Feeding shows the household's pets as buttons
  * (one tap logs, no typing), Item is the shopping add with a list picker, Chore
- * is the chore add. Typed commands keep working; a bare command verb typed into
+ * is the chore add, Message is "Message the house" (presets or a short text, HO3-5;
+ * owners and admins). Typed commands keep working; a bare command verb typed into
  * the palette ("fed", "add") offers the matching choices and never becomes an
  * entry (QA-1). Pure: no Firebase or React.
  */
-import type { HouseholdPermission } from '@/lib/types';
+import type { HouseholdPermission, HouseholdRole } from '@/lib/types';
 import {
   bareCommandVerb,
   parseChore,
@@ -21,13 +22,15 @@ import {
 } from './quick-add';
 import { resolveListDestination } from '../shopping/destination';
 
-export type PaletteMode = 'feeding' | 'item' | 'chore';
+export type PaletteMode = 'feeding' | 'item' | 'chore' | 'message';
 
 /** The permission each mode writes with (the same as the typed quick add and the module screens). */
 export const MODE_PERMISSION: Record<PaletteMode, HouseholdPermission> = {
   feeding: 'pets.addLogs',
   item: 'shopping.edit',
   chore: 'chores.create',
+  // Message the house also needs the owner or admin role (`modeBlocker`), as on the server.
+  message: 'household.view',
 };
 
 export const MODE_COPY: Record<PaletteMode, { title: string; denied: string }> = {
@@ -43,10 +46,15 @@ export const MODE_COPY: Record<PaletteMode, { title: string; denied: string }> =
     title: 'Add a chore',
     denied: "You can't add chores in this household. A household admin can give you permission to create chores.",
   },
+  message: {
+    title: 'Message the house',
+    denied: 'Only the household owner and admins can message the house.',
+  },
 };
 
 /** Why the mode cannot be used (shown in place of its controls), or null when it can. */
-export function modeBlocker(mode: PaletteMode, permissions: Partial<Record<HouseholdPermission, boolean>>): string | null {
+export function modeBlocker(mode: PaletteMode, permissions: Partial<Record<HouseholdPermission, boolean>>, role?: HouseholdRole | null): string | null {
+  if (mode === 'message' && role !== 'owner' && role !== 'admin') return MODE_COPY.message.denied;
   return permissions[MODE_PERMISSION[mode]] ? null : MODE_COPY[mode].denied;
 }
 

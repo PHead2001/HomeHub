@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { readFileSync } from 'node:fs';
+import { personMayUse, type RosterPerson } from '../../src/lib/devices/roster';
 import {
   DEVICE_ACTION_POLICY,
   DEVICE_CAPABILITIES,
@@ -348,6 +349,9 @@ describe('audit 3 HH-10: face selection is attribution, not authentication', () 
     // SH3-23: the scan card's photo upload and its discard, staged until a face* card action
     // (with its own Undo) takes the upload; nothing anyone sees changes before that.
     'library.photo', 'library.photo.discard',
+    // HO3-5, OD-9 (b): Message the house, sendOnly (no Undo, never queued; a ledger entry, a
+    // duplicate window and durable budgets instead) and for owners and admins only (roles).
+    'house.message',
   ].sort();
 
   it('exactly the reviewed list is reachable with a face, for every role', () => {
@@ -362,6 +366,13 @@ describe('audit 3 HH-10: face selection is attribution, not authentication', () 
       if (policy(capability).levelClass !== 'face') continue;
       if (policy(capability).readOnly || policy(capability).staged) {
         assert.ok(!policy(capability).queueable && !policy(capability).actorRule, capability);
+        continue;
+      }
+      if (policy(capability).sendOnly) {
+        // No Undo to prove: plain face, never queued, always with an opId (a resend replays).
+        assert.ok(!policy(capability).queueable && !policy(capability).actorRule && !policy(capability).faceNeedsUndoProof, capability);
+        assert.equal(requiredLevel(capability, { pointsPin: 'everyone', actorRole: 'owner' }, new Set()), 'face', capability);
+        assert.equal(requiresOpId(capability), true, capability);
         continue;
       }
       assert.equal(policy(capability).faceNeedsUndoProof, true, capability);
@@ -864,7 +875,8 @@ describe('all-of permissions (permissionsAll, M8a)', () => {
       if (entry.permissionsAll) assert.ok(entry.permissionsAll.length > 0, capability);
       if (entry.permissionsAll || !entry.permissions) continue;
       // One-of, exactly as before: each listed permission alone is enough, none is refused.
-      for (const permission of entry.permissions) assert.equal(policyPermits(entry, holder(permission)), true, `${capability}: ${permission}`);
+      // A role-gated entry (OD-9 b) is checked with a role it allows; roles are tested on their own below.
+      for (const permission of entry.permissions) assert.equal(policyPermits(entry, holder(permission), entry.roles?.[0]), true, `${capability}: ${permission}`);
       assert.equal(policyPermits(entry, holder()), false, capability);
     }
     // No permission list (device, admin-pin): no permission check.
@@ -872,7 +884,42 @@ describe('all-of permissions (permissionsAll, M8a)', () => {
   });
 
   it('the gate and the tablet decide with the same helper', () => {
-    assert.match(readFileSync('src/lib/server/device-gate.ts', 'utf8'), /policyPermits\(policy, permission => actor\.permissions\[permission\] === true\)/);
+    assert.match(readFileSync('src/lib/server/device-gate.ts', 'utf8'), /policyPermits\(policy, permission => actor\.permissions\[permission\] === true, actor\.role\)/);
     assert.match(readFileSync('src/lib/devices/roster.ts', 'utf8'), /policyPermits\(policy,/);
+  });
+});
+
+describe('roles (OD-9 b): Message the house from a tablet is for owners and admins', () => {
+  const holder = (...permissions: string[]) => (permission: string) => permissions.includes(permission);
+  const message = DEVICE_ACTION_POLICY['house.message'] as DeviceCapabilityPolicy;
+  const person = (role: RosterPerson['role'], permissions?: Partial<Record<string, boolean>>): RosterPerson =>
+    ({ uid: role, name: role, role, kind: 'account', avatarUrl: null, ...(permissions ? { permissions: permissions as RosterPerson['permissions'] } : {}) });
+
+  it('only house.message carries a role list, and it is owner and admin', () => {
+    const withRoles = (Object.keys(DEVICE_ACTION_POLICY) as DeviceCapability[]).filter((capability) => (DEVICE_ACTION_POLICY[capability] as DeviceCapabilityPolicy).roles);
+    assert.deepEqual(withRoles, ['house.message']);
+    assert.deepEqual([...(message.roles ?? [])], ['owner', 'admin']);
+    assert.equal(message.sendOnly, true);
+    assert.equal(message.queueable, undefined);
+  });
+
+  it('the permission alone is not enough: the role decides, and a missing role is refused', () => {
+    assert.equal(policyPermits(message, holder('notifications.view'), 'owner'), true);
+    assert.equal(policyPermits(message, holder('notifications.view'), 'admin'), true);
+    for (const role of ['member', 'child', 'guest'] as const) assert.equal(policyPermits(message, holder('notifications.view'), role), false, role);
+    assert.equal(policyPermits(message, holder('notifications.view')), false);
+    assert.equal(policyPermits(message, holder(), 'owner'), false);
+  });
+
+  it('the tablet offers a face the message only for an owner or admin, with or without known permissions', () => {
+    assert.equal(personMayUse(person('owner'), message), true);
+    assert.equal(personMayUse(person('admin', { 'notifications.view': true }), message), true);
+    assert.equal(personMayUse(person('admin', {}), message), false);
+    for (const role of ['member', 'child', 'guest'] as const) {
+      assert.equal(personMayUse(person(role), message), false, role);
+      assert.equal(personMayUse(person(role, { 'notifications.view': true }), message), false, role);
+    }
+    // Entries without roles are unchanged.
+    assert.equal(personMayUse(person('child', { 'chores.complete': true }), DEVICE_ACTION_POLICY['chores.complete'] as DeviceCapabilityPolicy), true);
   });
 });

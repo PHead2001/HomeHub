@@ -1,6 +1,6 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { getApps, initializeApp } from 'firebase-admin/app';
-import { getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { fixedNow } from './test-helpers';
 
 const adminApp = getApps().find((app) => app.name === 'household-ux')
@@ -41,18 +41,84 @@ test.describe('household governance UX', () => {
     await openHousehold(page);
     const field = page.getByLabel('Display name');
     await field.fill('   ');
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByTestId('household-settings').getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByText('Give your household a name.')).toBeVisible();
     await expect(field).toHaveAttribute('aria-invalid', 'true');
     await expect(page.getByRole('region', { name: /notification/i }).getByText('Give your household a name.')).toHaveCount(0);
   });
 
-  test('HO-19: the time zone setting has its own Save, so Overview has one "Save" per form', async ({ page }) => {
+  test('HO3-5: Message the house comes first; name, time zone and week start are one Settings section with one Save', async ({ page }) => {
     await openHousehold(page);
-    await expect(page.getByLabel('Household time zone')).toBeVisible();
-    // Nothing to save until another zone is chosen.
-    await expect(page.getByRole('button', { name: 'Save time zone', exact: true })).toBeDisabled();
+    const panel = page.getByRole('tabpanel');
+    const message = panel.getByTestId('house-message-card');
+    const settings = panel.getByTestId('household-settings');
+    await expect(message).toBeVisible();
+    await expect(settings).toBeVisible();
+    // Message the house is the first section of Overview, above the stat cards and Settings.
+    const [messageBox, statBox, settingsBox] = await Promise.all([
+      message.boundingBox(), panel.getByText('Members', { exact: true }).first().boundingBox(), settings.boundingBox(),
+    ]);
+    expect(messageBox!.y).toBeLessThan(statBox!.y);
+    expect(statBox!.y).toBeLessThan(settingsBox!.y);
+    await expect(settings.getByText('Settings', { exact: true })).toBeVisible();
+    await expect(settings.getByLabel('Display name')).toBeVisible();
+    await expect(settings.getByLabel('Household time zone')).toBeVisible();
+    await expect(settings.getByText('Week starts on')).toBeVisible();
+    // One Save for the three, off until something changes; no separate saves remain.
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(1);
+    await expect(settings.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Save time zone' })).toHaveCount(0);
+  });
+
+  test('HO3-5: one Save stores a changed name and week start together and sends nothing unchanged', async ({ page }, testInfo) => {
+    // Writes the shared household: once, not in both projects at the same time.
+    desktopOnly(testInfo);
+    const before = (await household.get()).data() ?? {};
+    try {
+      await openHousehold(page);
+      const settings = page.getByTestId('household-settings');
+      await settings.getByLabel('Display name').fill('The Foxy Residence (settings)');
+      const week = before.weekStartsOn === 0 ? 'Monday' : 'Sunday';
+      await settings.getByRole('radio', { name: week }).click();
+      await settings.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(page.getByText('Settings saved').first()).toBeVisible();
+      await expect.poll(async () => (await household.get()).get('name')).toBe('The Foxy Residence (settings)');
+      expect((await household.get()).get('weekStartsOn')).toBe(week === 'Sunday' ? 0 : 1);
+      expect((await household.get()).get('timeZone') ?? null).toBe(before.timeZone ?? null);
+      await expect(settings.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+    } finally {
+      await household.update({ name: before.name, weekStartsOn: before.weekStartsOn ?? FieldValue.delete() });
+    }
+  });
+
+  test('HO3-5: a phone sends a house message from Quick Add (owner)', async ({ page }, testInfo) => {
+    mobileOnly(testInfo);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.clock.setFixedTime(fixedNow);
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Welcome Home', exact: true })).toBeVisible();
+    await household.collection('house-message-state').doc('latest').delete().catch(() => undefined);
+    await page.getByRole('navigation', { name: 'Primary' }).getByTestId('tabbar-quick-add').click();
+    const palette = page.getByRole('dialog', { name: 'Search or quick add' });
+    await palette.getByRole('navigation', { name: 'Quick actions' }).getByRole('button', { name: 'Message house', exact: true }).click();
+    await expect(palette.getByTestId('palette-mode-message')).toBeVisible();
+    const presets = palette.getByTestId('palette-message-preset');
+    await expect(presets).toHaveText(['Dinner is ready.', 'Come downstairs.', "I'm heading out.", 'Can someone help me?']);
+    const text = `HO3-5 phone message ${Date.now()}`;
+    await palette.getByTestId('palette-message-input').fill(text);
+    await palette.getByTestId('palette-message-send').click();
+    await expect(page.getByText('Message sent to the house').first()).toBeVisible({ timeout: 20_000 });
+    await expect(palette).toBeHidden();
+    const sent = await household.collection('notifications').where('message', '==', text).get();
+    try {
+      expect(sent.size).toBe(1);
+      expect(sent.docs[0].get('sourceType')).toBe('house-announcement');
+      expect(sent.docs[0].get('createdByUid')).toBe('e2e-owner-uid');
+      expect(sent.docs[0].id).toMatch(/^house-announcement-[0-9a-f-]{36}$/);
+      expect('silent' in sent.docs[0].data()).toBe(false);
+    } finally {
+      await Promise.all(sent.docs.map((doc) => doc.ref.delete()));
+    }
   });
 
   test('a long household name wraps inside its stat card', async ({ page }) => {

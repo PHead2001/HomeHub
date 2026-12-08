@@ -4,7 +4,6 @@ import { useId, useState, type FormEvent } from 'react';
 import { Loader2, Megaphone } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { useUnsavedInput } from '@/hooks/use-shell-busy';
-import { auth } from '@/lib/firebase-app';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
@@ -14,16 +13,16 @@ import {
   HOUSE_ANNOUNCEMENT_DEFAULT_HOURS,
   HOUSE_ANNOUNCEMENT_HOURS,
   HOUSE_ANNOUNCEMENT_MAX_LENGTH,
-  validateHouseAnnouncement,
 } from '@/lib/house-announcements';
-import { postHouseAnnouncementAction } from '@/app/household/announcement-actions';
+import { useHouseMessageSend } from './use-house-message';
 
 const hoursLabel = (hours: number) => (hours < 24 ? `${hours} hours` : hours === 24 ? '1 day' : `${hours / 24} days`);
 
 /**
  * "Message the house" (NO-25), for owners and admins (the server checks the role): a short
  * message every member sees in the bell, pinned on wall tablets until it expires, with an
- * optional push to phones.
+ * optional push to phones. Each message is sent once (an `opId` kept across a retry), and
+ * the same text again within two minutes is reported as already sent.
  */
 export function HouseMessageCard({ householdId }: { householdId: string }) {
   const { toast } = useToast();
@@ -32,32 +31,22 @@ export function HouseMessageCard({ householdId }: { householdId: string }) {
   const [hours, setHours] = useState<number>(HOUSE_ANNOUNCEMENT_DEFAULT_HOURS);
   const [push, setPush] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const { send, saving } = useHouseMessageSend(householdId);
   useUnsavedInput(message.trim().length > 0 || saving);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (saving || !auth.currentUser) return;
-    const checked = validateHouseAnnouncement({ message, hours, push });
-    if (!checked.ok) {
-      setError(checked.message);
+    if (saving) return;
+    setError(null);
+    const result = await send({ message, hours, push });
+    if (!result.ok) {
+      setError(result.message);
       return;
     }
-    setSaving(true);
-    setError(null);
-    try {
-      const result = await postHouseAnnouncementAction({ idToken: await auth.currentUser.getIdToken(), householdId, ...checked.value });
-      if (!result.ok) {
-        setError(result.message);
-        return;
-      }
-      setMessage('');
-      toast({ title: 'Message sent to the house', description: `It stays up for ${hoursLabel(checked.value.hours)}${checked.value.push ? ' and was pushed to phones' : ''}.` });
-    } catch {
-      setError("Couldn't send. Try again.");
-    } finally {
-      setSaving(false);
-    }
+    setMessage('');
+    toast(result.duplicate
+      ? { title: 'Already sent', description: 'That message went to the house a moment ago, so it was not sent again.' }
+      : { title: 'Message sent to the house', description: `It stays up for ${hoursLabel(hours)}${push ? ' (pushed to phones; held during quiet hours)' : ''}.` });
   };
 
   return (
