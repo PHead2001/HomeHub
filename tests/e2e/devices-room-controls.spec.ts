@@ -145,7 +145,7 @@ test('AU3-6: a scene of lights only is activated after Home Assistant confirms w
   const page = tabletPage();
   await ensure(page, 'light.e2e_under_cabinet', 'off');
   await tap(page, 'scene.e2e_cooking');
-  await expect(page.getByText('Cooking is on.')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText('Cooking is on.', { exact: true })).toBeVisible({ timeout: 20_000 });
   await expect(card(page, 'light.e2e_under_cabinet')).toHaveAttribute('data-state', 'on', { timeout: 40_000 });
 });
 
