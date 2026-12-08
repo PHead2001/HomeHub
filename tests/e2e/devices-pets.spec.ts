@@ -637,7 +637,9 @@ test('Add pet with a PIN and a camera photo, refused without one; the photo chan
     await expect(dialog).toBeVisible();
     // With the PIN: one pet, the default type and its photo, stored by the server in the pet's folder.
     await save.click();
-    if (await page.getByTestId('who-is-here').isVisible().catch(() => false)) await pick(page, OWNER_UID);
+    // The owner may still be remembered (no "Who's here?" then); either way the PIN pad asks again.
+    await expect(page.getByTestId('who-is-here').or(page.getByTestId('pin-pad'))).toBeVisible();
+    if (await page.getByTestId('who-is-here').count()) await pick(page, OWNER_UID);
     await expect(page.getByTestId('pin-pad')).toBeVisible();
     await enterPin(page, OWNER_PIN);
     await expect.poll(async () => (await byName('Juniper')).length, { timeout: 20_000 }).toBe(1);
@@ -657,12 +659,12 @@ test('Add pet with a PIN and a camera photo, refused without one; the photo chan
     await page.getByTestId('tablet-pet-tab-profile').click();
     await expect(page.getByTestId('tablet-pet-photo')).toBeVisible();
     await page.getByTestId('tablet-pet-photo-choose').setInputFiles({ name: 'chosen.png', mimeType: 'image/png', buffer: another });
-    // Still unlocked for the owner (two idle minutes), or the pad asks again.
-    if (await page.getByTestId('pin-pad').isVisible({ timeout: 2_000 }).catch(() => false)) await enterPin(page, OWNER_PIN);
+    // The same PIN unlock (two idle minutes since its last use): no pad.
     await expect.poll(async () => String((await pet(created.id).get()).get('photoUrl')), { timeout: 20_000 }).not.toBe(first);
+    await expect(page.getByTestId('pin-pad')).toHaveCount(0);
     await page.getByTestId('tablet-pet-photo').getByRole('button', { name: 'Remove photo' }).click();
-    if (await page.getByTestId('pin-pad').isVisible({ timeout: 2_000 }).catch(() => false)) await enterPin(page, OWNER_PIN);
     await expect.poll(async () => (await pet(created.id).get()).get('photoUrl'), { timeout: 20_000 }).toBe('');
+    await expect(page.getByTestId('pin-pad')).toHaveCount(0);
     await closeDialogs(page);
 
     // Feeding the new pet is face level: no PIN pad.

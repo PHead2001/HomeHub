@@ -7,7 +7,7 @@ import { doc, serverTimestamp, writeBatch, type DocumentData, type Firestore as 
 import { adminAuth, adminDb, adminStorageBucket } from '../../src/lib/server/firebase-admin';
 import { DeviceActionError } from '../../src/lib/server/device-gate';
 import { createPetFromTablet, feedPetFromTablet, addCareFromTablet } from '../../src/lib/server/device-pets';
-import { setPetPhotoFromTablet } from '../../src/lib/server/device-pet-photo';
+import { PET_PHOTO_UPLOAD_BUDGETS, setPetPhotoFromTablet } from '../../src/lib/server/device-pet-photo';
 import { createPetFromTabletAction, setPetPhotoFromTabletAction } from '../../src/app/pets/device-actions';
 import { setMyPin, verifyDevicePin } from '../../src/lib/server/pins';
 import { EMPTY_PET_FORM, petFieldsFromForm } from '../../src/lib/pets/pet-draft';
@@ -42,7 +42,13 @@ const folder = (petId: string) => `households/${H}/pets/${petId}/`;
 const objects = async (petId: string) => (await bucket().getFiles({ prefix: folder(petId) }))[0].map((f) => f.name).sort();
 const exists = async (path: string) => (await bucket().file(path).exists())[0];
 const newId = () => `pet-${randomUUID().replace(/-/g, '').slice(0, 20)}`;
-const pinOf = async (t: Tablet, person: Person) => (await verifyDevicePin({ idToken: t.idToken, householdId: H, actorUid: person.uid, pin: '2580' })).pinSessionId;
+// One PIN session per tablet and person (PIN checks have their own per-tablet budget); each use slides it.
+const sessions = new Map<string, string>();
+const pinOf = async (t: Tablet, person: Person) => {
+  const key = `${t.idToken}|${person.uid}`;
+  if (!sessions.has(key)) sessions.set(key, (await verifyDevicePin({ idToken: t.idToken, householdId: H, actorUid: person.uid, pin: '2580' })).pinSessionId);
+  return sessions.get(key)!;
+};
 const pinBase = (t: Tablet, actorUid: string, pinSessionId: string, op = opId()) => ({ idToken: t.idToken, householdId: H, actorUid, pinSessionId, opId: op });
 const activity = async (capability: string) =>
   (await house(H).collection('auditLogs').where('action', '==', 'device.action').get()).docs.map((d) => d.data()).filter((entry) => entry.details?.capability === capability);
@@ -118,7 +124,7 @@ describe('pets.pet.create (PIN level)', () => {
     const stored = (await pet(petId).get()).data()!;
     // The same document the personal create builds from the same form (stamps and the device attribution aside).
     const expected = newPetDocument(petFieldsFromForm(values() as never), '', { uid: owner.uid, name: 'Olive', timeZone: TZ }, before, 'STAMP') as Record<string, unknown> & { mealPlan: Record<string, unknown> };
-    const { deviceAttribution, mealPlan, ...rest } = stored;
+    const { mealPlan, ...rest } = stored;
     const { confirmedAt, ...plan } = mealPlan as Record<string, unknown>;
     assert.ok(confirmedAt instanceof Timestamp);
     const { mealPlan: expectedPlan, ...expectedRest } = expected;
@@ -128,7 +134,8 @@ describe('pets.pet.create (PIN level)', () => {
     assert.deepEqual(plan, expectedPlanFields);
     assert.equal(stored.photoUrl, '');
     assert.equal(stored.dataAiHint, 'cat');
-    assert.equal((deviceAttribution as { deviceId?: string }).deviceId, tablet.deviceId);
+    // Exactly the personal document: no fields of the tablet's own (the activity entry names it).
+    assert.equal('deviceAttribution' in stored, false);
     // One activity entry naming the pet, for the PIN-level actor.
     const entries = (await activity('pets.pet.create')).filter((entry) => entry.targetName === 'Maple');
     assert.equal(entries.length, 1);
@@ -165,10 +172,8 @@ describe('pets.pet.create (PIN level)', () => {
     assert.equal((await createPetFromTablet({ ...pinBase(other, owner.uid, await pinOf(other, owner)), petId, values: values({ name: 'Parity' }) })).status, 'saved');
     const data = (await pet(petId).get()).data()!;
     await pet(petId).delete();
-    const { deviceAttribution: _device, ...rest } = data;
-    void _device;
     const batch = writeBatch(ownerDb);
-    batch.set(doc(ownerDb, pet(petId).path), { ...rest, mealPlan: { ...(rest.mealPlan as DocumentData), confirmedAt: serverTimestamp() } });
+    batch.set(doc(ownerDb, pet(petId).path), { ...data, mealPlan: { ...(data.mealPlan as DocumentData), confirmedAt: serverTimestamp() } });
     await batch.commit();
   });
 
@@ -242,6 +247,20 @@ describe('pets.photo.upload (PIN level)', () => {
     assert.deepEqual(await objects('pet-missing0000000000'), []);
     assert.deepEqual(await objects(petId), []);
     assert.equal((await pet(petId).get()).get('photoUrl'), '');
+  });
+
+  test('the upload budget: the 21st photo from one tablet within the hour is refused and stores nothing', async () => {
+    const rate = await pairTablet(H, owner, created, 'Rate tablet');
+    const petId = await newPet('Budget');
+    const pin = await pinOf(rate, owner);
+    for (let index = 0; index < PET_PHOTO_UPLOAD_BUDGETS.devicePerHour; index += 1) {
+      assert.equal((await setPetPhotoFromTablet(photoRequest(rate, petId, png, 'image/png', pin))).status, 'saved');
+    }
+    const stored = await objects(petId);
+    const url = (await pet(petId).get()).get('photoUrl');
+    await refused(setPetPhotoFromTablet(photoRequest(rate, petId, png, 'image/png', pin)), 'rate_limited');
+    assert.deepEqual(await objects(petId), stored);
+    assert.equal((await pet(petId).get()).get('photoUrl'), url);
   });
 
   test('remove deletes the pet\'s own photo; a legacy photo another pet uses is kept', async () => {

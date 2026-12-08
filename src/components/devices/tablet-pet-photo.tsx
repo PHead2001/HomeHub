@@ -12,7 +12,7 @@
 // (src/lib/server/device-pet-photo.ts). Cards show photos through `PetPhoto` (`next/image` at the
 // card's size: a resized copy, never the stored original).
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Camera, ImageIcon, Loader2, Trash2 } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { toast } from '@/hooks/use-toast';
@@ -87,8 +87,12 @@ export function TabletAddPetDialog({ existingNames, onClose }: { existingNames: 
   const [errors, setErrors] = useState<PetDraftErrors>(NO_DRAFT_ERRORS);
   const [submitted, setSubmitted] = useState(false);
   const form = useTabletSubmit();
+  // One save at a time across both steps (the pet, then its photo): a second tap while the photo
+  // is sent would otherwise start another create for the same pet id.
+  const saving = useRef(false);
+  const [busy, setBusy] = useState(false);
   useUnsavedInput(values.name.trim().length > 0 || Boolean(photo));
-  useBackCloses(true, () => { if (form.busy) return false; onClose(); return true; });
+  useBackCloses(true, () => { if (saving.current) return false; onClose(); return true; });
 
   const change = (patch: Partial<PetFormState>) => {
     const next = { ...values, ...patch };
@@ -114,6 +118,17 @@ export function TabletAddPetDialog({ existingNames, onClose }: { existingNames: 
     }
   };
   const save = async () => {
+    if (saving.current) return;
+    saving.current = true;
+    setBusy(true);
+    try {
+      await saveOnce();
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
+  };
+  const saveOnce = async () => {
     setSubmitted(true);
     if (photoBusy) return;
     const checked = validatePetDraft(values, existingNames);
@@ -144,7 +159,7 @@ export function TabletAddPetDialog({ existingNames, onClose }: { existingNames: 
   };
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !form.busy) onClose(); }}>
+    <Dialog open onOpenChange={(open) => { if (!open && !saving.current) onClose(); }}>
       <DialogContent className="max-h-[min(90vh,calc(var(--dialog-max-h)_-_var(--keyboard-inset,0px)))] max-w-2xl overflow-y-auto" data-testid="tablet-add-pet-dialog">
         <form noValidate onSubmit={(event) => { event.preventDefault(); void save(); }}>
           <DialogHeader>
@@ -162,9 +177,9 @@ export function TabletAddPetDialog({ existingNames, onClose }: { existingNames: 
             photoButtons
           />
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" className={button} disabled={form.busy} onClick={onClose}>Cancel</button>
-            <button type="submit" className={primary} disabled={form.busy || photoBusy} data-testid="tablet-add-pet-save">
-              {form.busy && <Loader2 aria-hidden className="h-4 w-4 animate-spin" />}
+            <button type="button" className={button} disabled={busy} onClick={onClose}>Cancel</button>
+            <button type="submit" className={primary} disabled={busy || photoBusy} data-testid="tablet-add-pet-save">
+              {busy && <Loader2 aria-hidden className="h-4 w-4 animate-spin" />}
               Save pet
             </button>
           </div>

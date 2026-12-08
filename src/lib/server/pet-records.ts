@@ -1096,8 +1096,9 @@ const draftErrorMap = (errors: PetDraftErrors): Record<string, string> => Object
  * pet). The values are checked by the personal form's own `validatePetDraft` (refused
  * `invalid` with the field errors) and become the same document the personal Add dialog
  * writes (`petFieldsFromForm`, `newPetDocument`; a meal plan confirmed by the chosen person
- * at server time, from the household's day), with the server-only `deviceAttribution` and no
- * photo (`pets.photo.upload` sets it afterwards). In one transaction: precheck (a replay
+ * at server time, from the household's day), and no photo (`pets.photo.upload` sets it
+ * afterwards). Like the other pet-document writes it carries no `deviceAttribution` (the rules
+ * do not guard that field on pets); the activity entry names the tablet and the person. In one transaction: precheck (a replay
  * returns the stored answer), the household, the id (a pet already there is a conflict), the
  * household's pets (a name already used, case-insensitively, is refused `duplicate-name`, as
  * the personal create's fresh read), the write, then finalize.
@@ -1123,7 +1124,7 @@ export async function createPetAs(db: Firestore, householdId: string, input: Cre
     if (existing.exists) throw new PetFeedingError('conflict');
     if (duplicatePetName(fields.name, pets.docs.map((entry) => ({ id: entry.id, name: entry.get('name') as unknown })), pet.id)) return { status: 'refused', reason: 'duplicate-name' };
     const data = newPetDocument(fields, '', { uid: actor.uid, name: authorName(ctx), timeZone }, ctx.now, FieldValue.serverTimestamp());
-    tx.create(pet, { ...data, ...deviceExtra(ctx) });
+    tx.create(pet, data);
     const result: PetPinResult = { status: 'saved', petId: pet.id };
     ctx.hooks!.finalize(tx, { targetPath: pet.path, summary: { result }, targetName: fields.name });
     return result;
