@@ -81,8 +81,8 @@ import dynamic from 'next/dynamic';
 import { lookupBarcode } from '@/ai/flows/lookup-barcode-flow';
 import { scanLookupErrorMessage, scanLookupOutcome } from '@/lib/dashboard/quick-add-scan';
 import { VOICE_DISCLOSURE, voiceAutoPreview } from '@/lib/dashboard/voice';
-import { ChoreMode, FeedingMode, ItemMode } from './palette-modes';
-import { bareVerbOffer, feedingModeState, itemModeState, modeBlocker, MODE_PERMISSION, type PaletteMode } from '@/lib/dashboard/palette-mode';
+import { ChoreMode, FeedingMode, ItemMode, MessageMode } from './palette-modes';
+import { bareVerbOffer, feedingModeState, itemModeState, modeBlocker, MODE_COPY, MODE_PERMISSION, type PaletteMode } from '@/lib/dashboard/palette-mode';
 import { choreAnswer, choreWork, CHORES_UNREADABLE, readCommand, shoppingAnswer } from '@/lib/dashboard/command-reading';
 import { MAINTENANCE_LOGS_HREF, shoppingListHref } from '@/lib/dashboard/links';
 
@@ -1222,8 +1222,8 @@ export function CommandPalette({
   ));
   const announcement = index.loading ? 'Loading…' : resultsAnnouncement(options);
   // The phone quick-add sheet's actions (SL3-1): the frequent adds, one tap each, only
-  // those this member may use. "Message house" is the owner and admin announcement on
-  // the Household page (NO-25).
+  // those this member may use. "Message house" opens Message mode (HO3-5), for owners
+  // and admins as on the server; the form on Household > Overview stays.
   const ownerOrAdmin = Boolean(currentMember && (currentMember.status ?? 'active') === 'active' && (currentMember.role === 'owner' || currentMember.role === 'admin'));
   const openMode = (target: PaletteMode) => () => {
     invalidateAi();
@@ -1236,7 +1236,7 @@ export function CommandPalette({
     ...(permissions['pets.addLogs'] ? [{ id: 'feeding', label: 'Feed pets', icon: PawPrint, run: openMode('feeding') }] : []),
     ...(permissions['maintenance.createLogs'] ? [{ id: 'maintenance', label: 'Log maintenance', icon: Wrench, run: () => navigate(MAINTENANCE_LOGS_HREF) }] : []),
     ...(canScan ? [{ id: 'scan', label: 'Scan barcode', icon: ScanBarcode, run: () => setScan({ open: true, status: 'idle' }) }] : []),
-    ...(ownerOrAdmin && permissions['household.view'] ? [{ id: 'message', label: 'Message house', icon: Megaphone, run: () => navigate('/household') }] : []),
+    ...(ownerOrAdmin && permissions['household.view'] ? [{ id: 'message', label: 'Message house', icon: Megaphone, run: openMode('message') }] : []),
   ];
   const showSheetActions = sheet && !text.trim() && sheetActions.length > 0;
   // Why nothing is offered for a question without an answer, or for a negation (QA3-1).
@@ -1396,6 +1396,13 @@ export function CommandPalette({
             onRetry={index.retry}
             onSave={saveFromMode}
             onOpenShopping={() => navigate('/shopping')}
+            onTypeInstead={typeInstead}
+          />
+        ) : mode === 'message' ? (
+          <MessageMode
+            blocker={currentMember && (currentMember.status ?? 'active') === 'active' ? modeBlocker('message', permissions, currentMember.role) : MODE_COPY.message.denied}
+            householdId={currentUser?.householdId ?? null}
+            onSent={close}
             onTypeInstead={typeInstead}
           />
         ) : mode === 'chore' ? (

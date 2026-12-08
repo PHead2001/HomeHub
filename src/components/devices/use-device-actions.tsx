@@ -17,7 +17,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { resumedUndo } from '@/lib/devices/tablet-toasts';
 import { ToastAction } from '@/components/ui/toast';
 import { toast } from '@/hooks/use-toast';
-import type { DeviceCapability, DeviceRefusal, PointsPinPolicy } from '@/lib/devices/action-policy';
+import { requiredLevel, type DeviceCapability, type DeviceRefusal, type PointsPinPolicy } from '@/lib/devices/action-policy';
 import { choreAnswerMeaning, confirmCheckOf, intentFields, queuedFollowUp, queuedSendResult, UNDO_CAPABILITY_OF, type ConfirmCheck } from '@/lib/devices/device-action-answers';
 import { createRevertRegistry, performAction, QUEUE_REFUSAL_COPY, queueRefusal, runUndo, undoReoffer } from '@/lib/devices/undo-flow';
 import { deviceStore } from '@/lib/devices/device-store';
@@ -118,6 +118,7 @@ import {
   undoPutAwayFromTabletAction,
   updateLibraryProductFromTabletAction,
 } from '@/app/shopping/device-actions';
+import { postHouseMessageFromTabletAction } from '@/app/household/house-message-device-actions';
 import type { CardPutInput, LibraryCorrection } from '@/lib/scanner/card-intents';
 import type { TripChoice } from '@/lib/shopping/trip-plan';
 import type { TabletActor } from './tablet-context';
@@ -217,6 +218,13 @@ const SENDERS: Partial<Record<DeviceCapability, (base: Base, intent: Readonly<Re
     items: Array.isArray(intent.items) ? intent.items as TripChoice[] : [],
   }),
   'shopping.putAway.undo': (base) => undoPutAwayFromTabletAction(base),
+  // OD-9 (b), HO3-5: Message the house (face, owners and admins; no Undo, never queued).
+  'house.message': (base, intent) => postHouseMessageFromTabletAction({
+    ...base,
+    message: String(intent.message ?? ''),
+    hours: typeof intent.hours === 'number' ? intent.hours : 0,
+    push: intent.push === true,
+  }),
   // The pantry from a scan (BL-20): Used up and Restock with their Undo (face). An Undo that
   // finds the batch changed since is refused `changed_since` by the server.
   // The Pantry view and Use soon chips (SH3-1, SH3-9) send the batch on screen (`itemId`) instead of a scan.
@@ -571,7 +579,8 @@ export function useDeviceActions(deps: {
       undoable: Boolean(undoCapability),
       record: recordEntry,
       step: (event) => step(opId, event),
-      queueRefusal: queueRefusal({ queueable: canQueue, durable: queue.durable }),
+      // A face-level action that is never queued (a put-away, a house message) needs a connection, not a PIN.
+      queueRefusal: queueRefusal({ queueable: canQueue, durable: queue.durable, pinLevel: Boolean(actor.pinSessionId) || requiredLevel(capability, { pointsPin, actorRole: who.role }) === 'pin' }),
       enqueue: async (sent) => {
         const queued = createQueuedAction({ opId, kind: 'action', ...session.current, capability, actorUid: actor.actorUid, actorName: who.name, intent }, new Date());
         // An attempt that got no answer may have reached the server: it resends with the same opId.

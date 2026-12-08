@@ -81,6 +81,20 @@ export type DeviceCapabilityPolicy = {
    * proof, never queueable. Spends its own durable upload budgets.
    */
   staged?: true;
+  /**
+   * OD-9 (b): a face-level write that cannot be undone (`house.message`: a message the house may
+   * already have been pushed). It takes an opId and an op ledger entry (a resend replays the
+   * stored answer, never a second message), is plain face level without an Undo or Undo proof,
+   * and is never queueable (a message sent hours late is a wrong message). Its operation prevents
+   * duplicates and spends durable rate budgets instead.
+   */
+  sendOnly?: true;
+  /**
+   * The roles the actor must hold, in addition to the permissions (OD-9 (b): messaging the
+   * house is for owners and admins by role, as on a phone). A role here never lowers a level:
+   * it only narrows who may act. The gate re-reads it inside the transaction.
+   */
+  roles?: readonly HouseholdRole[];
 };
 
 // R5: the same permission names as the personal paths (rules and UI), from one place.
@@ -185,6 +199,10 @@ export const DEVICE_ACTION_POLICY = {
   'chores.upkeep': notOnTablets('chores'),
   'notifications.dismiss': notOnTablets('home'),
   'notifications.dismiss.undo': notOnTablets('home'),
+  // OD-9 (b), HO3-5: Message the house from a tablet, at face level for an owner or admin (by
+  // role, as on a phone), with presets or custom text; no Undo (it may already be pushed), never
+  // queued; duplicate prevention and durable per-person, per-tablet and per-household budgets.
+  'house.message': { section: 'home', levelClass: 'face', permissions: ['notifications.view'], roles: ['owner', 'admin'], sendOnly: true },
 
   // --- Shopping (supersedes JC-24, which kept the section read-only) ------------
   // Adding and ticking items are face* for the selected member with the personal path's
@@ -389,10 +407,12 @@ export const policyOf = (capability: DeviceCapability): DeviceCapabilityPolicy =
  * The gate decides with it; the tablet offers a face only what it allows.
  */
 export const policyPermits = (
-  policy: Pick<DeviceCapabilityPolicy, 'permissions' | 'permissionsAll'>,
+  policy: Pick<DeviceCapabilityPolicy, 'permissions' | 'permissionsAll' | 'roles'>,
   has: (permission: HouseholdPermission) => boolean,
+  role?: HouseholdRole | null,
 ): boolean =>
-  (!policy.permissions || policy.permissions.some(has)) && (!policy.permissionsAll || policy.permissionsAll.every(has));
+  (!policy.permissions || policy.permissions.some(has)) && (!policy.permissionsAll || policy.permissionsAll.every(has))
+  && (!policy.roles || (Boolean(role) && policy.roles.includes(role as HouseholdRole)));
 
 /** An Undo capability (`….undo`): it takes the original action's opId. */
 export const isUndoCapability = (capability: DeviceCapability): boolean => capability.endsWith('.undo');

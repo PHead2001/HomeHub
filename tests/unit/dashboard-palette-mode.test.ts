@@ -163,6 +163,24 @@ describe('QA-15: mode permissions and states', () => {
     }
   });
 
+  it('Message mode (HO3-5) is for owners and admins with the household, as on the server', () => {
+    assert.equal(modeBlocker('message', { 'household.view': true }, 'owner'), null);
+    assert.equal(modeBlocker('message', { 'household.view': true }, 'admin'), null);
+    for (const role of ['member', 'child', 'guest', null, undefined] as const) {
+      assert.equal(modeBlocker('message', { 'household.view': true }, role), MODE_COPY.message.denied, String(role));
+    }
+    assert.equal(modeBlocker('message', {}, 'owner'), MODE_COPY.message.denied);
+  });
+
+  it('Message mode sends from its own field; its text never reaches the AI reader', () => {
+    const source = readFileSync(resolve(process.cwd(), 'src/components/command/palette-modes.tsx'), 'utf8');
+    const message = source.slice(source.indexOf('export function MessageMode'));
+    assert.match(message, /useHouseMessageSend\(/);
+    assert.doesNotMatch(message, /readWithAi|parseQuickAdd|onText|quick-add-ai/);
+    const palette = readFileSync(resolve(process.cwd(), 'src/components/command/command-palette.tsx'), 'utf8');
+    assert.match(palette, /id: 'message', label: 'Message house', icon: Megaphone, run: openMode\('message'\)/);
+  });
+
   it('Feeding: denied, loading, failed, empty and ready', () => {
     const base = { canFeed: true, canViewPets: true, loading: false, failed: false, pets: [maple, oreo] };
     assert.deepEqual(feedingModeState({ ...base, canFeed: false }), { status: 'denied', message: MODE_COPY.feeding.denied });

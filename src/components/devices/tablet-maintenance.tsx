@@ -1,15 +1,19 @@
 'use client';
 
 // Maintenance on a registered wall tablet (M8b; docs/modules/devices/README.md, "Maintenance on
-// the tablet"; audit 15, 16, 17.2; WT-4, WT-6, WT-18, WT-20, WT-22; MA-26). The personal page's
-// own pieces: the live listeners (`useMaintenanceLiveData`, through the device read rules, with
-// the tablet's denied-listener recovery), the reminder builder, `needsDoing` and the shared
-// Needs doing panel and reminder cards. Every write is a device action through the shell
-// (`runAction`: "Who's here?", the person's own permissions, the Undo journal and toast, the
-// offline queue): Done, Snooze and Log service are face-level with Undo and never ask for the
-// chore points PIN; a schedule edit and a delete ask for the person's PIN. Nothing here writes
-// with the client SDK. Record forms, attachments (upload and delete), receipts, the AI summary,
-// QR labels, renewals and Update mileage stay on phones.
+// the tablet"; audit 15, 16, 17.2; WT-4, WT-6, WT-18, WT-20, WT-22; MA-26; audit 3 MA3-1, MA3-5).
+// The personal page's own pieces: the live listeners (`useMaintenanceLiveData`, through the
+// device read rules, with the tablet's denied-listener recovery), the reminder builder,
+// `needsDoing` and the shared Needs doing panel and reminder cards. Four areas (MA3-5): Needs
+// doing (the tablet's room first, then "Elsewhere in the household", then Coming up; MA3-1),
+// Assets, Vehicles and History, with the home health score; reading is device level (no face,
+// no PIN). Every write is a device action through the shell (`runAction`: "Who's here?", the
+// person's own permissions, the Undo journal and toast, the offline queue): Done, Snooze, Log
+// service (Log replacement on a filter) and Add filter to list are face-level with Undo and
+// never ask for the chore points PIN; a schedule edit and a delete ask for the person's PIN.
+// Nothing here writes with the client SDK. Record forms, attachments (upload and delete),
+// receipts, private details (serial number, purchase, VIN, plate, insurer), costs, the AI
+// summary, QR labels, renewals and Update mileage stay on phones.
 
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { Wrench } from 'lucide-react';
@@ -20,6 +24,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { FilterChips } from '@/components/maintenance/filter-chips';
 import { NeedsDoingPanel } from '@/components/maintenance/needs-doing-panel';
 import type { MarkDoneResult, ReminderBusy } from '@/components/maintenance/reminder-list';
 import { useMaintenanceLiveData } from '@/components/maintenance/use-maintenance-data';
@@ -28,13 +33,19 @@ import { useBackCloses } from '@/hooks/use-back-closes';
 import { useUnsavedInput } from '@/hooks/use-shell-busy';
 import { COMING_UP_DAYS } from '@/lib/maintenance/coming-up';
 import { householdDayZone, useHouseholdToday } from '@/lib/household-day';
-import { needsDoing } from '@/lib/maintenance/needs-doing';
-import { findReminderSchedule, quickCompletionValues, type ScheduleCompletionTarget } from '@/lib/maintenance/schedules';
+import { computeHomeHealth } from '@/lib/maintenance/health';
+import { needsDoing, needsDoingByRoom } from '@/lib/maintenance/needs-doing';
+import { findReminderSchedule, getAssetScheduleMode, getVehicleScheduleMode, quickCompletionValues, type ScheduleCompletionTarget } from '@/lib/maintenance/schedules';
 import { TABLET_DENIED_RECOVERY_MS } from '@/lib/devices/tablet-listener';
 import {
-  completeIntentOf, deleteConfirmation, latestLogsOf, maintenanceRoomView, ownFileCount, needsMileageReading, reminderSubject, scheduleEditIntentOf, scheduleNameOf, snoozeIntentOf, type RoomChoice,
+  assetDetails, completeIntentOf, deleteConfirmation, filterListEntry, isFilterSchedule, latestLogsOf, maintenanceRoomView, ownFileCount, needsMileageReading, reminderSubject,
+  scheduleEditIntentOf, scheduleFacts, scheduleNameOf, snoozeIntentOf, vehicleDetails, type RoomChoice,
 } from '@/lib/devices/tablet-maintenance';
 import type { HomeAsset, MaintenanceAttachment, MaintenanceLog, Vehicle } from '@/lib/types';
+import {
+  TabletAssetsArea, TabletComingUp, TabletHealthSummary, TabletHistoryArea, TabletMaintenanceAreaPanel, TabletMaintenanceTabs, TabletRecordDetails, TabletVehiclesArea,
+  useTabletListDestination, type TabletMaintenanceArea,
+} from './tablet-maintenance-areas';
 import { useTablet } from './tablet-context';
 import { useTabletSubmit } from './use-tablet-submit';
 
@@ -64,7 +75,11 @@ export function TabletMaintenanceView() {
   const [choice, setChoice] = useState<RoomChoice>(null);
   const roomView = maintenanceRoomView(settings.room, choice);
   const recordRoom = settings.room?.trim() ?? '';
-  const needs = useMemo(() => needsDoing({ reminders, assets, vehicles, roomName: roomView.room }), [reminders, assets, vehicles, roomView.room]);
+  // MA3-1: room-aware, not room-exclusive: the room's items lead, the rest of the household follows.
+  const needs = useMemo(() => needsDoingByRoom({ reminders, assets, vehicles, roomName: roomView.room }), [reminders, assets, vehicles, roomView.room]);
+  const shownInNeeds = useMemo(() => new Set(needs.whole.reminders.map((reminder) => reminder.id)), [needs.whole]);
+  const health = useMemo(() => computeHomeHealth({ assets, vehicles, today, timeZone }), [assets, vehicles, today, timeZone]);
+  const [area, setArea] = useState<TabletMaintenanceArea>('needs');
   const [busy, setBusy] = useState<ReminderBusy>(null);
   // Bumped when an action is taken back (Undo, or a queued one dropped): the cards start over.
   const [epoch, setEpoch] = useState(0);
@@ -131,27 +146,92 @@ export function TabletMaintenanceView() {
     ? "This couldn't be loaded right now. It tries again on its own."
     : live.ready ? null : 'Loading…';
 
+  const openRecord = (record: RecordRef) => setOpen(record);
+  const panelProps = {
+    reminderListProps,
+    reminderListEpoch: epoch,
+    peekFor: (item: { detail: string }) => <span>{item.detail}</span>,
+    openTarget: (target: { targetType: 'home_asset' | 'vehicle'; targetId: string }) => setOpen({ targetType: target.targetType, targetId: target.targetId }),
+    headingLevel: 'h2' as const,
+  };
+
   return (
     <section className="mx-auto max-w-5xl space-y-4 p-6" data-testid="tablet-view-maintenance" aria-labelledby="tablet-view-maintenance-title">
-      <h1 id="tablet-view-maintenance-title" className="flex items-center gap-3 font-headline text-3xl font-bold">
-        <Wrench aria-hidden className="h-7 w-7 text-primary" />
-        Maintenance
-      </h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 id="tablet-view-maintenance-title" className="flex items-center gap-3 font-headline text-3xl font-bold">
+          <Wrench aria-hidden className="h-7 w-7 text-primary" />
+          Maintenance
+        </h1>
+        {!status && <TabletHealthSummary health={health} />}
+      </div>
       {status ? <p className="text-lg text-muted-foreground">{status}</p> : (
-        <div className="[&_button]:min-h-12 [&_button]:min-w-12" data-testid="tablet-maintenance-needs" data-room={roomView.room ?? ''}>
-          <NeedsDoingPanel
-            needs={needs}
-            room={roomView.room}
-            roomChips={recordRoom ? [{ value: recordRoom, label: recordRoom, count: needsDoing({ reminders, assets, vehicles, roomName: recordRoom }).count }] : []}
-            onRoomChange={(value) => setChoice(value ? null : { room: recordRoom, all: true })}
-            reminderListProps={reminderListProps}
-            reminderListEpoch={epoch}
-            peekFor={(item) => <span>{item.detail}</span>}
-            openTarget={(target) => setOpen({ targetType: target.targetType, targetId: target.targetId })}
-          />
-        </div>
+        <>
+          <TabletMaintenanceTabs area={area} onArea={setArea} needsCount={needs.whole.count} />
+          {area === 'needs' && (
+            <TabletMaintenanceAreaPanel area="needs">
+              {recordRoom && (
+                <FilterChips
+                  label="Room"
+                  chips={[{ value: recordRoom, label: recordRoom, count: needsDoing({ reminders, assets, vehicles, roomName: recordRoom }).count }]}
+                  selected={roomView.room}
+                  allLabel="All rooms"
+                  onSelect={(value) => setChoice(value ? null : { room: recordRoom, all: true })}
+                />
+              )}
+              <div className="space-y-4 [&_button]:min-h-12 [&_button]:min-w-12" data-testid="tablet-maintenance-needs" data-room={roomView.room ?? ''}>
+                {roomView.room ? (
+                  <>
+                    <div data-testid="tablet-maintenance-room">
+                      <NeedsDoingPanel
+                        {...panelProps}
+                        needs={needs.room}
+                        room={roomView.room}
+                        title={roomView.room}
+                        emptyTitle={`${roomView.room} is up to date`}
+                        emptyDescription={needs.elsewhere.count > 0 ? `Nothing is due in ${roomView.room}. Work elsewhere in the household is below.` : `Nothing is due in ${roomView.room} right now.`}
+                        testId="tablet-maintenance-room-panel"
+                        countTestId="tablet-maintenance-room-count"
+                      />
+                    </div>
+                    <div data-testid="tablet-maintenance-elsewhere">
+                      <NeedsDoingPanel
+                        {...panelProps}
+                        needs={needs.elsewhere}
+                        room={null}
+                        title="Elsewhere in the household"
+                        description="Other rooms, things with no room, and vehicles: overdue first, then due today and due soon."
+                        emptyTitle="Nothing needs doing elsewhere"
+                        emptyDescription="Nothing else in the household is overdue, due soon or flagged."
+                        testId="tablet-maintenance-elsewhere-panel"
+                        countTestId="tablet-maintenance-elsewhere-count"
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <NeedsDoingPanel {...panelProps} needs={needs.whole} room={null} title="All rooms" testId="tablet-maintenance-all-panel" countTestId="tablet-maintenance-all-count" />
+                )}
+              </div>
+              <TabletComingUp reminders={reminders} shown={shownInNeeds} today={today} timeZone={timeZone} onOpen={openRecord} />
+            </TabletMaintenanceAreaPanel>
+          )}
+          {area === 'assets' && (
+            <TabletMaintenanceAreaPanel area="assets">
+              <TabletAssetsArea assets={assets} room={recordRoom || null} health={health} timeZone={timeZone} onOpen={openRecord} />
+            </TabletMaintenanceAreaPanel>
+          )}
+          {area === 'vehicles' && (
+            <TabletMaintenanceAreaPanel area="vehicles">
+              <TabletVehiclesArea vehicles={vehicles} health={health} timeZone={timeZone} onOpen={openRecord} />
+            </TabletMaintenanceAreaPanel>
+          )}
+          {area === 'history' && (
+            <TabletMaintenanceAreaPanel area="history">
+              <TabletHistoryArea logs={logs} assets={assets} vehicles={vehicles} onOpen={openRecord} />
+            </TabletMaintenanceAreaPanel>
+          )}
+        </>
       )}
-      <p className="text-sm text-muted-foreground">Adding or editing records, files, receipts and summaries stay in HomeHub on a phone.</p>
+      <p className="text-sm text-muted-foreground">Adding or editing records, files, receipts, costs and private details (serial numbers, purchase, VIN, plate) stay in HomeHub on a phone.</p>
       {logTarget && (
         <TabletLogServiceDialog
           key={logTarget.reminder?.id ?? logTarget.record?.targetId ?? 'log'}
@@ -170,7 +250,10 @@ export function TabletMaintenanceView() {
           vehicles={vehicles}
           logs={logs}
           attachments={attachments}
+          today={today}
+          timeZone={timeZone}
           onLog={(record) => setLogTarget({ reminder: null, target: null, record, askMileage: record.targetType === 'vehicle' })}
+          onLogSchedule={(target) => setLogTarget({ reminder: null, target, record: null, askMileage: needsMileageReading(target) || target.targetType === 'vehicle' })}
           onClose={() => setOpen(null)}
         />
       )}
@@ -316,14 +399,20 @@ function TabletLogServiceDialog({ entry, assets, vehicles, today, onReverted, on
 }
 
 /**
- * One asset or vehicle on the tablet (read-only details): its schedules with **Edit schedule**
- * (PIN), its latest logs with **Delete** (PIN), **Log maintenance** (face) and **Delete** the record
- * (PIN; its logs stay as history and its own files go). Nothing else of the record is editable here.
+ * One asset or vehicle on the tablet (MA3-5): its routine details and notes (read-only, device
+ * level; never the serial number, purchase, VIN, plate or insurer, nor files), its schedules
+ * with how often, when last done and by whom, next due and a filter's size, each with **Log
+ * service** (**Log replacement** on a filter; face, the completion with Undo), **Add filter to
+ * list** (face, `shopping.add` onto the household's list, when the Shopping section is on) and
+ * **Edit schedule** (PIN); its latest logs with **Delete** (PIN), **Log maintenance** (face) and
+ * **Delete** the record (PIN; its logs stay as history and its own files go). Nothing else of the
+ * record is editable here.
  */
-function TabletMaintenanceRecordSheet({ record, assets, vehicles, logs, attachments, onLog, onClose }: {
-  record: RecordRef; assets: HomeAsset[]; vehicles: Vehicle[]; logs: MaintenanceLog[]; attachments: MaintenanceAttachment[]; onLog: (record: RecordRef) => void; onClose: () => void;
+function TabletMaintenanceRecordSheet({ record, assets, vehicles, logs, attachments, today, timeZone, onLog, onLogSchedule, onClose }: {
+  record: RecordRef; assets: HomeAsset[]; vehicles: Vehicle[]; logs: MaintenanceLog[]; attachments: MaintenanceAttachment[]; today: string; timeZone: string;
+  onLog: (record: RecordRef) => void; onLogSchedule: (target: ScheduleCompletionTarget) => void; onClose: () => void;
 }) {
-  const { runAction } = useTablet();
+  const { runAction, householdId, settings } = useTablet();
   const asset = record.targetType === 'home_asset' ? assets.find((item) => item.id === record.targetId) : undefined;
   const vehicle = record.targetType === 'vehicle' ? vehicles.find((item) => item.id === record.targetId) : undefined;
   const [editing, setEditing] = useState<ScheduleCompletionTarget | null>(null);
@@ -338,12 +427,26 @@ function TabletMaintenanceRecordSheet({ record, assets, vehicles, logs, attachme
     : vehicle ? (vehicle.serviceSchedules ?? []).map((schedule, scheduleIndex) => ({ targetType: 'vehicle' as const, vehicle, schedule, scheduleIndex })) : [];
   // The latest five by date (the listener reads logs unordered).
   const ownLogs = latestLogsOf(logs, record);
+  // "Add filter to list" (MA3-5): only with the Shopping section on (`shopping.add` is a Shopping
+  // device action) and a filter schedule on a home asset; the list is the household's usual one.
+  const filterEntries = asset ? schedules.map((target) => filterListEntry(asset, scheduleNameOf(target))) : [];
+  const listDestination = useTabletListDestination(householdId, Boolean(settings.sections.shopping) && filterEntries.some(Boolean));
   const run = async (key: string, request: Parameters<typeof runAction>[0], after?: () => void) => {
     if (pending) return;
     setPending(key);
     try {
       const outcome = await runAction(request);
       if (outcome.ok) after?.();
+    } finally {
+      setPending(null);
+    }
+  };
+  // Add filter to list (face, `shopping.add` with its Undo): one tap at a time, as the other sheet actions.
+  const addToList = async (key: string, entry: string, list: { id: string; name: string }) => {
+    if (pending) return;
+    setPending(key);
+    try {
+      await runAction({ capability: 'shopping.add', label: `Add to ${list.name}`, intent: { listId: list.id, entries: [{ name: entry, quantity: 1 }] } });
     } finally {
       setPending(null);
     }
@@ -359,19 +462,51 @@ function TabletMaintenanceRecordSheet({ record, assets, vehicles, logs, attachme
         </DialogHeader>
         {name && (
           <div className="space-y-5">
+            <TabletRecordDetails details={asset ? assetDetails(asset, timeZone) : vehicle ? vehicleDetails(vehicle, timeZone) : []} notes={asset?.notes ?? vehicle?.notes} />
             <section className="space-y-2" aria-label="Schedules">
               <h2 className="font-headline text-lg font-semibold">Schedules</h2>
               {schedules.length === 0 ? <p className="text-muted-foreground">No schedules.</p> : (
                 <ul className="space-y-2">
-                  {schedules.map((target) => (
-                    <li key={`${target.scheduleIndex}`} className="flex min-h-14 items-center justify-between gap-3 rounded-xl border border-border px-4 py-2">
-                      <span className="min-w-0">
-                        <span className="block text-base font-medium">{scheduleNameOf(target)}</span>
-                        <span className="block text-sm text-muted-foreground">{target.schedule.nextDueDate ? `Next due ${formatDate(target.schedule.nextDueDate)}` : 'No due date'}</span>
-                      </span>
-                      <button type="button" className={BUTTON} onClick={() => setEditing(target)} data-testid="tablet-maintenance-edit-schedule">Edit schedule</button>
-                    </li>
-                  ))}
+                  {schedules.map((target) => {
+                    const scheduleName = scheduleNameOf(target);
+                    const facts = scheduleFacts(target, logs, { today, timeZone, notes: asset?.notes ?? vehicle?.notes });
+                    const listEntry = filterEntries[target.scheduleIndex] ?? null;
+                    // A checklist item is never due, so it has nothing to complete (as the personal detail's `!checklist`).
+                    const checklist = (target.targetType === 'home_asset' ? getAssetScheduleMode(target.schedule) : getVehicleScheduleMode(target.schedule)) === 'checklist';
+                    const lines = [
+                      facts.interval,
+                      facts.filterSize ? `Filter size ${facts.filterSize}` : null,
+                      facts.lastDone ? `Last done ${facts.lastDone}` : 'Not logged yet',
+                      facts.nextDue ? `Next due ${facts.nextDue}` : 'No due date',
+                    ].filter(Boolean);
+                    return (
+                      <li key={`${target.scheduleIndex}`} className="space-y-2 rounded-xl border border-border px-4 py-3" data-testid={`tablet-maintenance-schedule-${target.scheduleIndex}`}>
+                        <span className="block min-w-0">
+                          <span className="block text-base font-medium">{scheduleName}</span>
+                          {lines.map((line) => <span key={line} className="block text-sm text-muted-foreground">{line}</span>)}
+                        </span>
+                        <span className="flex flex-wrap gap-2">
+                          {!checklist && (
+                            <button type="button" className={PRIMARY} onClick={() => { onLogSchedule(target); onClose(); }} data-testid="tablet-maintenance-log-schedule">
+                              {isFilterSchedule(scheduleName) ? 'Log replacement' : 'Log service'}
+                            </button>
+                          )}
+                          {listEntry && settings.sections.shopping && (
+                            <button
+                              type="button"
+                              className={BUTTON}
+                              disabled={pending !== null || !listDestination}
+                              onClick={() => { if (listDestination) void addToList(`list:${target.scheduleIndex}`, listEntry, listDestination); }}
+                              data-testid="tablet-maintenance-add-filter"
+                            >
+                              {listDestination ? `Add filter to ${listDestination.name}` : listDestination === null ? 'No shopping list yet' : 'Add filter to list'}
+                            </button>
+                          )}
+                          <button type="button" className={BUTTON} onClick={() => setEditing(target)} data-testid="tablet-maintenance-edit-schedule">Edit schedule</button>
+                        </span>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </section>
@@ -405,7 +540,7 @@ function TabletMaintenanceRecordSheet({ record, assets, vehicles, logs, attachme
                 <button type="button" className={PRIMARY} onClick={() => { onLog(record); onClose(); }} data-testid="tablet-maintenance-log-record">Log maintenance</button>
               </span>
             </div>
-            <p className="text-sm text-muted-foreground">Deleting and editing schedules ask for your PIN.</p>
+            <p className="text-sm text-muted-foreground">Deleting and editing schedules ask for your PIN. Serial numbers, purchase details, files and receipts are in HomeHub on a phone.</p>
           </div>
         )}
         {editing && <TabletScheduleEditDialog target={editing} onClose={() => setEditing(null)} />}

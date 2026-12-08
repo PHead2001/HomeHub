@@ -25,7 +25,6 @@ import { assignableRoles } from '@/lib/permissions';
 import { memberColorMap } from '@/lib/member-colors';
 import type { HouseholdMember, HouseholdRole, InviteCode, PermissionOverrides } from '@/lib/types';
 import { EmptyState } from '@/components/empty-state';
-import { FieldError, fieldErrorProps } from '@/components/field-error';
 import { MemberAvatarStack } from '@/components/member-avatar';
 import { NumberTicker } from '@/components/motion/number-ticker';
 import { Stagger } from '@/components/motion/stagger';
@@ -51,7 +50,6 @@ import {
   remindPendingMembersAction,
   expireGuestPassesAction,
   removeMemberAction,
-  renameHouseholdAction,
   revokeAllInvitesAction,
   revokeInviteAction,
   transferOwnershipAction,
@@ -59,12 +57,10 @@ import {
   type HouseholdActionResult,
 } from '@/app/household/actions';
 import { ConfirmActionDialog, type ConfirmRequest } from '@/components/household/confirm-action-dialog';
-import { WeekStartSetting } from '@/components/household/week-start-setting';
 import { readWeekStartsOn } from '@/lib/chores/week-start';
 import {
   AUDIT_FILTERS,
   AUDIT_PAGE_SIZE,
-  HOUSEHOLD_NAME_MAX,
   absoluteTime,
   canSeeMemberOverrides,
   filterAuditLogs,
@@ -80,7 +76,6 @@ import {
   showSoloMembersState,
   transferOwnershipDescription,
   memberStat,
-  householdNameError,
   inviteState,
   isActiveInvite,
   memberName,
@@ -91,7 +86,7 @@ import { MemberCard, type MemberActions } from '@/components/household/member-ca
 import { PendingMemberBanner } from '@/components/household/pending-member-banner';
 import { ALL_ROLES, RolesPanel } from '@/components/household/roles-panel';
 import { InviteRoleSelect, type InviteRoleChoice } from '@/components/household/invite-role-select';
-import { TimeZoneSetting } from '@/components/household/time-zone-setting';
+import { HouseholdSettingsCard } from '@/components/household/household-settings-card';
 import { InvitePassSelect, type InvitePassChoice } from '@/components/household/invite-pass-select';
 import { TabletGuestPassDialog } from '@/components/household/tablet-guest-pass-dialog';
 import { accessUntilMs, guestPassLabel, readGuestPassHours } from '@/lib/guest-pass';
@@ -190,12 +185,6 @@ export function HouseholdManagementClient() {
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState('');
   const [isDeleting, setIsDeleting] = useState(false);
-  // The rename field follows the live name until someone edits it.
-  const [nameDraft, setNameDraft] = useState<string | null>(null);
-  const nameTouched = nameDraft !== null;
-  const householdName = nameDraft ?? householdDisplayName;
-  const [nameSubmitted, setNameSubmitted] = useState(false);
-  const [isSavingName, setIsSavingName] = useState(false);
   const [isGeneratingInvite, setIsGeneratingInvite] = useState(false);
   // HO-16, HO-23: an optional suggested role for the next code, and the invite whose
   // QR code and link are shown.
@@ -296,26 +285,6 @@ export function HouseholdManagementClient() {
       console.error(failTitle, error);
       toastError(error, failTitle);
       return null;
-    }
-  };
-
-  const nameError = householdNameError(householdName);
-  const showNameError = nameSubmitted && nameError;
-
-  const saveHouseholdName = async () => {
-    setNameSubmitted(true);
-    if (!household?.id || nameError || !canRename) return;
-    setIsSavingName(true);
-    try {
-      const householdId = household.id;
-      const renamed = await runAction('Could not rename the household', (idToken) =>
-        renameHouseholdAction({ idToken, householdId, name: householdName.trim() }));
-      if (!renamed) return;
-      setNameDraft(null);
-      setNameSubmitted(false);
-      toast({ title: 'Household renamed', description: `It's now called ${renamed.name}.` });
-    } finally {
-      setIsSavingName(false);
     }
   };
 
@@ -576,6 +545,8 @@ export function HouseholdManagementClient() {
           </TabsList>
 
           <TabsContent value="overview" className="space-y-4 pt-4">
+            {/* HO3-5: Message the house comes first (owners and admins by role, as the server checks, NO-25). */}
+            {isOwnerOrAdminRole && household?.id && <HouseMessageCard householdId={household.id} />}
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4 md:gap-4">
               <SummaryCard icon={Home} label="Household" value={householdDisplayName} />
               <SummaryCard
@@ -596,55 +567,22 @@ export function HouseholdManagementClient() {
               <SummaryCard icon={Shield} label="Your role" value={currentMember ? roleLabel(currentMember.role) : 'Member'} />
               <SummaryCard icon={UserPlus} label="Active invites" value={<NumberTicker value={activeInvites.length} />} title={String(activeInvites.length)} />
             </div>
-            <Card>
-              <CardHeader>
-                <CardTitle>Household name</CardTitle>
-                <CardDescription>Everyone in the household sees this name. Changing it never changes your invite codes or data.</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                {canRename ? (
-                  <form
-                    noValidate
-                    className="grid gap-2"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void saveHouseholdName();
-                    }}
-                  >
-                    <Label htmlFor="household-name">Display name</Label>
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
-                      <div className="grid flex-1 gap-1.5">
-                        <Input
-                          {...fieldErrorProps('household-name', showNameError)}
-                          value={householdName}
-                          maxLength={HOUSEHOLD_NAME_MAX}
-                          autoComplete="off"
-                          onChange={(event) => setNameDraft(event.target.value)}
-                        />
-                        <FieldError id="household-name">{showNameError}</FieldError>
-                      </div>
-                      <Button type="submit" disabled={isSavingName || (!nameTouched && !nameSubmitted)}>
-                        {isSavingName && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                        Save
-                      </Button>
-                    </div>
-                  </form>
-                ) : (
-                  <p className="break-words font-semibold">{householdDisplayName}</p>
-                )}
-                <details className="text-xs text-muted-foreground">
-                  <summary className="inline-flex min-h-[var(--target-min)] cursor-pointer items-center">Support details</summary>
-                  <div className="grid gap-1 pb-1">
-                    <span>Household ID (used by support; you never need to type it)</span>
-                    <span className="break-all font-code">{household.id}</span>
-                  </div>
-                </details>
-              </CardContent>
-            </Card>
-            <TimeZoneSetting householdId={household.id} timeZone={household.timeZone} canEdit={isOwnerOrAdminRole} />
-            <WeekStartSetting householdId={household.id} canEdit={isOwnerOrAdminRole} />
-            {/* NO-25: owners and admins (by role, as the server checks) can message the house. */}
-            {isOwnerOrAdminRole && household?.id && <HouseMessageCard householdId={household.id} />}
+            <HouseholdSettingsCard
+              householdId={household.id}
+              name={householdDisplayName}
+              timeZone={household.timeZone}
+              weekStartsOn={household.weekStartsOn}
+              canRename={canRename}
+              canEditSettings={isOwnerOrAdminRole}
+            >
+              <details className="text-xs text-muted-foreground">
+                <summary className="inline-flex min-h-[var(--target-min)] cursor-pointer items-center">Support details</summary>
+                <div className="grid gap-1 pb-1">
+                  <span>Household ID (used by support; you never need to type it)</span>
+                  <span className="break-all font-code">{household.id}</span>
+                </div>
+              </details>
+            </HouseholdSettingsCard>
           </TabsContent>
 
           {canManageInvites && (

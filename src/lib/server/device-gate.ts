@@ -373,8 +373,8 @@ const evaluate = (
   // Step 8: capability.
   if (policy.levelClass === 'admin-pin') {
     if (actor.role !== 'owner' && actor.role !== 'admin') throw new DeviceActionError('admin_pin_required');
-  } else if (!policyPermits(policy, permission => actor.permissions[permission] === true)) {
-    // One of `permissions`, and every one of `permissionsAll` (M8a).
+  } else if (!policyPermits(policy, permission => actor.permissions[permission] === true, actor.role)) {
+    // One of `permissions`, every one of `permissionsAll` (M8a), and one of `roles` (OD-9 b).
     throw new DeviceActionError('forbidden');
   }
   // Step 9: the level this action needs now.

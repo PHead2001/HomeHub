@@ -11,13 +11,19 @@
  *   saves through the palette's shopping save (Shopping's `addItemsToList` and its
  *   save status).
  * - Chore: what needs doing, read like a typed chore, then the usual preview.
+ * - Message: "Message the house" (HO3-5): a preset or a short text, sent at once to
+ *   everyone (pushed to phones, held during quiet hours). Owners and admins only; the
+ *   text is never read by the AI reader. One opId per message (`useHouseMessageSend`).
  * Without the permission a mode says why instead of offering a dead control.
  */
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type Ref } from 'react';
-import { CheckSquare, Loader2, PawPrint, Search, ShoppingCart, type LucideIcon } from 'lucide-react';
+import { CheckSquare, Loader2, Megaphone, PawPrint, Search, ShoppingCart, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { FeedAgainDialog, useFeedAction } from '@/components/pets/use-feed-action';
 import { useAuth } from '@/hooks/use-auth';
+import { useToast } from '@/hooks/use-toast';
+import { useHouseMessageSend } from '@/components/household/use-house-message';
+import { HOUSE_ANNOUNCEMENT_MAX_LENGTH, QUICK_MESSAGE_HOURS, QUICK_MESSAGE_PRESETS, QUICK_MESSAGE_PUSH } from '@/lib/house-announcements';
 import { playFeedback } from '@/lib/feedback';
 import { DEFAULT_PORTION, formatPortion } from '@/lib/pets/care';
 import { cn } from '@/lib/utils';
@@ -34,7 +40,7 @@ import {
 import type { ChoreIntent, QuickAddContext, QuickAddPet, ShoppingIntent } from '@/lib/dashboard/quick-add';
 import { feedingHistory, mealLineOf } from './quick-add-actions';
 
-const MODE_ICON: Record<PaletteMode, LucideIcon> = { feeding: PawPrint, item: ShoppingCart, chore: CheckSquare };
+const MODE_ICON: Record<PaletteMode, LucideIcon> = { feeding: PawPrint, item: ShoppingCart, chore: CheckSquare, message: Megaphone };
 
 const fieldClass = 'h-[var(--target-min)] w-full min-w-0 rounded-md border border-input bg-background px-3 text-base outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
@@ -353,6 +359,97 @@ export function ChoreMode({
           </div>
           {error && <p id="palette-chore-error" className="mt-1 text-sm text-destructive">{error}</p>}
         </form>
+      )}
+    </ModeShell>
+  );
+}
+
+/** Message mode: the quick presets, or a short text and Send (HO3-5). */
+export function MessageMode({
+  blocker,
+  householdId,
+  onSent,
+  onTypeInstead,
+}: {
+  blocker: string | null;
+  householdId: string | null;
+  /** After the message is sent (or was already sent a moment ago): the palette closes. */
+  onSent: () => void;
+  onTypeInstead: () => void;
+}) {
+  const { toast } = useToast();
+  const { send, saving } = useHouseMessageSend(householdId);
+  const [text, setText] = useState('');
+  const [sending, setSending] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (message: string) => {
+    if (saving || !message.trim()) return;
+    setError(null);
+    setSending(message);
+    const result = await send({ message, hours: QUICK_MESSAGE_HOURS, push: QUICK_MESSAGE_PUSH });
+    setSending(null);
+    if (!result.ok) {
+      setError(result.message);
+      return;
+    }
+    toast(result.duplicate
+      ? { title: 'Already sent', description: 'That message went to the house a moment ago, so it was not sent again.' }
+      : { title: 'Message sent to the house', description: message.trim() });
+    onSent();
+  };
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    void run(text);
+  };
+  return (
+    <ModeShell mode="message" onTypeInstead={onTypeInstead}>
+      {blocker ? <Notice>{blocker}</Notice> : (
+        <div>
+          <p className="mb-2 text-sm text-muted-foreground">Everyone gets it in their notifications and on their phone (held during quiet hours). Wall tablets show it for {QUICK_MESSAGE_HOURS} hours.</p>
+          <ul className="grid grid-cols-2 gap-2" aria-label="Quick messages">
+            {QUICK_MESSAGE_PRESETS.map((preset) => (
+              <li key={preset}>
+                <button
+                  type="button"
+                  onClick={() => void run(preset)}
+                  disabled={saving}
+                  aria-busy={sending === preset || undefined}
+                  className="flex min-h-14 w-full items-center gap-2 rounded-lg border bg-card px-3 py-2 text-left text-base font-medium transition-ui hover:border-primary/40 hover:bg-muted disabled:opacity-70"
+                  data-testid="palette-message-preset"
+                >
+                  {sending === preset && <Loader2 aria-hidden className="h-4 w-4 shrink-0 animate-spin" />}
+                  <span className="min-w-0">{preset}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <form onSubmit={submit} noValidate className="mt-3">
+            <label htmlFor="palette-message-text" className="mb-1 block text-sm text-muted-foreground">Or write your own</label>
+            <div className="flex gap-2">
+              <input
+                id="palette-message-text"
+                value={text}
+                maxLength={HOUSE_ANNOUNCEMENT_MAX_LENGTH}
+                onChange={(event) => {
+                  setText(event.target.value);
+                  setError(null);
+                }}
+                enterKeyHint="send"
+                autoComplete="off"
+                placeholder="Dinner at 6"
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? 'palette-message-error' : undefined}
+                className={fieldClass}
+                data-testid="palette-message-input"
+              />
+              <Button type="submit" disabled={saving || !text.trim()} data-testid="palette-message-send">
+                {sending !== null && sending === text && <Loader2 aria-hidden className="mr-2 h-4 w-4 animate-spin" />}
+                Send
+              </Button>
+            </div>
+          </form>
+          {error && <p id="palette-message-error" role="alert" className="mt-2 text-sm text-destructive" data-testid="palette-message-error">{error}</p>}
+        </div>
       )}
     </ModeShell>
   );

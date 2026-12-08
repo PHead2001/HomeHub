@@ -181,6 +181,10 @@ describe('round 2: nothing that needs a PIN or a durable queue is ever queued (A
     assert.equal(queueRefusal({ queueable: true, durable: true }), null);
     assert.equal(queueRefusal({ queueable: false, durable: true }), 'needs-pin');
     assert.equal(queueRefusal({ queueable: true, durable: false }), 'not-durable');
+    // A face-level action that is never queued (put-away, a house message, OD-9 b) needs a connection, not a PIN.
+    assert.equal(queueRefusal({ queueable: false, durable: true, pinLevel: false }), 'needs-connection');
+    assert.equal(queueRefusal({ queueable: false, durable: true, pinLevel: true }), 'needs-pin');
+    assert.doesNotMatch(QUEUE_REFUSAL_COPY['needs-connection'], /PIN/);
     assert.equal(memoryStore().durable, false, 'the IndexedDB fallback is not durable');
     assert.match(QUEUE_REFUSAL_COPY['not-durable'], /Couldn't save offline on this tablet/);
   });
@@ -217,7 +221,8 @@ describe('round 2: nothing that needs a PIN or a durable queue is ever queued (A
     const runtime = readFileSync('src/components/devices/use-device-actions.tsx', 'utf8');
     assert.match(runtime, /const canQueue = !actor\.pinSessionId && queueAllowed\(capability, \{ pointsPin, actorRole: who\.role \}\);/);
     // The decisions themselves are in performAction (model-tested); the runtime passes the refusal in.
-    assert.match(runtime, /queueRefusal: queueRefusal\(\{ queueable: canQueue, durable: queue\.durable \}\),/);
+    // The refusal says "needs a PIN" only for a PIN-level action (a face-level one never queued needs a connection).
+    assert.match(runtime, /queueRefusal: queueRefusal\(\{ queueable: canQueue, durable: queue\.durable, pinLevel: Boolean\(actor\.pinSessionId\) \|\| requiredLevel\(capability, \{ pointsPin, actorRole: who\.role \}\) === 'pin' \}\),/);
     assert.match(runtime, /case 'not-queued':\s*reverts\.current\.forget\(opId\);\s*toast\(\{ variant: 'destructive', description: QUEUE_REFUSAL_COPY\[result\.reason\] \}\);\s*return \{ ok: false \};/);
     assert.match(runtime, /queueRefusal: queueRefusal\(\{ queueable: queueAllowed\(undoCapability,/);
   });

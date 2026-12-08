@@ -9,7 +9,7 @@ import { queueAllowed } from '../../src/lib/devices/offline-queue';
 // and queue decisions that follow from the proven Undo and the points-PIN setting.
 
 describe('what the tablet sends', () => {
-  it('sends the chore capabilities, every Pets capability (F4b-1, F4b-2, and PE3-8 Add pet) but photos (their own server action) and the separate slot confirmation, the maintenance actions with a tablet action (M8b), and shopping add, tick, Not bought, item edits, Remove and Put away with their Undo', () => {
+  it('sends the chore capabilities, every Pets capability (F4b-1, F4b-2, and PE3-8 Add pet) but photos (their own server action) and the separate slot confirmation, the maintenance actions with a tablet action (M8b), shopping add, tick, Not bought, item edits, Remove and Put away with their Undo, and Message the house (HO3-5)', () => {
     const notSent = new Set(['pets.photo.upload', 'pets.slots.confirm']);
     const expected = [
       'chores.complete', 'chores.complete.undo', 'chores.take', 'chores.take.undo', 'chores.steps.tick', 'chores.steps.tick.undo',
@@ -21,6 +21,8 @@ describe('what the tablet sends', () => {
       'shopping.untick', 'shopping.untick.undo', 'shopping.editItem', 'shopping.editItem.undo', 'shopping.remove', 'shopping.remove.undo', 'shopping.putAway', 'shopping.putAway.undo',
       'pantry.useUp', 'pantry.useUp.undo', 'pantry.restock', 'pantry.restock.undo',
       'pantry.outOf', 'pantry.outOf.undo', 'pantry.discard', 'pantry.discard.undo', 'pantry.edit', 'pantry.move', 'pantry.delete',
+      // OD-9 (b): no Undo, never queued.
+      'house.message',
     ].sort();
     // Attachments are not on tablets: their delete is classified but never sent.
     assert.equal(SENDABLE_CAPABILITIES.has('maintenance.attachment.delete'), false);
@@ -98,6 +100,24 @@ describe('reading the answers', () => {
   it('every Undo answer reads as undone', () => {
     for (const status of ['undone', 'untaken', 'already', 'not_applied']) {
       assert.deepEqual(choreAnswerMeaning('chores.complete.undo', { status }, 'Dishes'), { undoable: false, message: 'Undone.' });
+    }
+  });
+});
+
+describe('Message the house from a tablet (HO3-5, OD-9 b)', () => {
+  it('reads sent and duplicate answers without an Undo; anything else is a retryable notice', () => {
+    assert.deepEqual(choreAnswerMeaning('house.message', { result: { status: 'sent', id: 'n1' } }, 'Dinner is ready.'), { undoable: false, message: 'Sent to the house: Dinner is ready.' });
+    assert.deepEqual(choreAnswerMeaning('house.message', { result: { status: 'duplicate', id: 'n1' } }, 'Dinner is ready.'), { undoable: false, message: 'Already sent just now: Dinner is ready.' });
+    assert.deepEqual(choreAnswerMeaning('house.message', {}, 'Dinner is ready.'), { undoable: false, notice: true, message: "Couldn't send. Try again." });
+    assert.equal(UNDO_CAPABILITY_OF['house.message' as keyof typeof UNDO_CAPABILITY_OF], undefined);
+  });
+
+  it('is plain face level and never queued, whatever the points-PIN setting', () => {
+    for (const pointsPin of ['off', 'kids', 'everyone'] as const) {
+      for (const actorRole of ['owner', 'admin'] as const) {
+        assert.equal(requiredLevel('house.message', { pointsPin, actorRole }), 'face', `${pointsPin} ${actorRole}`);
+        assert.equal(queueAllowed('house.message', { pointsPin, actorRole }), false, `${pointsPin} ${actorRole}`);
+      }
     }
   });
 });

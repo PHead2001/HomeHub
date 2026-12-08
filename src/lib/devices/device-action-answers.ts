@@ -66,6 +66,8 @@ export const SENDABLE_CAPABILITIES: ReadonlySet<DeviceCapability> = new Set<Devi
   // The Pantry view (SH3-1, SH3-9): Out of this and Log as discarded with their Undo (face);
   // correct, move and delete (PIN).
   'pantry.outOf', 'pantry.outOf.undo', 'pantry.discard', 'pantry.discard.undo', 'pantry.edit', 'pantry.move', 'pantry.delete',
+  // Message the house (OD-9 b, HO3-5): face, owners and admins; no Undo, never queued.
+  'house.message',
 ]);
 
 /** The PIN-level pantry actions (SH3-1): no Undo of their own. */
@@ -278,6 +280,13 @@ const str = (value: unknown) => (typeof value === 'string' ? value : '');
 /** The tablet's reading of a successful answer from a device action (chores and pets). */
 export function choreAnswerMeaning(capability: DeviceCapability, data: unknown, label: string): ActionMeaning {
   const value = (data ?? {}) as Record<string, unknown>;
+  if (capability === 'house.message') {
+    // No Undo: a message may already be on its way to phones (OD-9 b).
+    const result = (value.result ?? {}) as Record<string, unknown>;
+    if (result.status === 'sent') return { undoable: false, message: `Sent to the house: ${label}` };
+    if (result.status === 'duplicate') return { undoable: false, message: `Already sent just now: ${label}` };
+    return { undoable: false, notice: true, message: "Couldn't send. Try again." };
+  }
   if (isFeedCapability(capability)) {
     const result = (value.result ?? {}) as Record<string, unknown>;
     // "Feed again?" answered with Cancel: nothing was written, nothing to say.

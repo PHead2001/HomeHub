@@ -31,15 +31,20 @@ export type UndoAnswer = { ok: true; data?: unknown } | { ok: false; code: Devic
  * session, and the server refuses a PIN-level queued request), or the queue isn't durable
  * here (no IndexedDB: nothing would survive a reload, so nothing is promised).
  */
-export type QueueRefusal = 'needs-pin' | 'not-durable';
+export type QueueRefusal = 'needs-pin' | 'needs-connection' | 'not-durable';
 
-/** Whether an action or Undo may be saved on the tablet for later (null: yes). */
-export const queueRefusal = (input: { queueable: boolean; durable: boolean }): QueueRefusal | null =>
-  !input.queueable ? 'needs-pin' : !input.durable ? 'not-durable' : null;
+/**
+ * Whether an action or Undo may be saved on the tablet for later (null: yes). `pinLevel: false`
+ * marks an action that is never queued although it needs no PIN (a put-away, a house message,
+ * OD-9 b), so the tablet does not say it needs a PIN.
+ */
+export const queueRefusal = (input: { queueable: boolean; durable: boolean; pinLevel?: boolean }): QueueRefusal | null =>
+  !input.queueable ? (input.pinLevel === false ? 'needs-connection' : 'needs-pin') : !input.durable ? 'not-durable' : null;
 
 /** The tablet's words for a refused offline save. */
 export const QUEUE_REFUSAL_COPY: Record<QueueRefusal, string> = {
   'needs-pin': 'That needs a PIN, so it needs a connection. Try again when the tablet is back online.',
+  'needs-connection': "That can't wait for the connection, so it wasn't sent. Try again when the tablet is back online.",
   'not-durable': "Couldn't save offline on this tablet. Try again when connected.",
 };
 
