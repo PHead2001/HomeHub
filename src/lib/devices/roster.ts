@@ -30,8 +30,9 @@ export const personMay = (person: RosterPerson, permissions: readonly HouseholdP
   !permissions || !person.permissions || permissions.some((permission) => person.permissions![permission]);
 
 /** Whether this person may use a capability under its policy (one-of and all-of permissions, `policyPermits`), as far as the tablet knows. */
-export const personMayUse = (person: RosterPerson, policy: Pick<DeviceCapabilityPolicy, 'permissions' | 'permissionsAll'>): boolean =>
-  !person.permissions || policyPermits(policy, (permission) => person.permissions![permission] === true);
+export const personMayUse = (person: RosterPerson, policy: Pick<DeviceCapabilityPolicy, 'permissions' | 'permissionsAll' | 'roles'>): boolean =>
+  (!policy.roles || policy.roles.includes(person.role))
+  && (!person.permissions || policyPermits(policy, (permission) => person.permissions![permission] === true, person.role));
 
 const ELIGIBLE = new Set(['owner', 'admin', 'member', 'child', 'guest']);
 
