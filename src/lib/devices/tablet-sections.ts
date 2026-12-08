@@ -98,6 +98,51 @@ export function stepTapAction(entry: ChoreEntry, step: string, done: boolean): {
   return { capability: 'chores.steps.tick', done: true };
 }
 
+/**
+ * CH3-8: the open chore a tablet's sheet shows, by id, with its details: today's work, the
+ * week's list, then a room's entries (an undated chore is listed only in its rooms, so a room
+ * view opens it from there). Null when no open chore with that id is known.
+ */
+export function openChoreEntry(facts: DashboardFacts, choreId: string): ChoreEntry | null {
+  const chores = facts.chores;
+  if (!chores) return null;
+  const listed = [...(chores.todayWork ?? []), ...(chores.upcoming ?? [])].find((entry) => entry.id === choreId);
+  if (listed) return listed;
+  for (const room of chores.rooms) {
+    const entry = room.chores.find((candidate) => candidate.id === choreId && candidate.details);
+    if (!entry?.details) continue;
+    const first = chores.rooms.find((candidate) => candidate.id === entry.details!.roomIds[0]) ?? room;
+    return { ...entry, mine: false, due: entry.due ?? 'none', room: first.name, days: null };
+  }
+  return null;
+}
+
+/** A step's state while the tablet's own tick or untick of it is on its way (or waiting offline): `want` from `from`. */
+export type PendingStep = { want: boolean; from: boolean };
+
+/**
+ * CH3-1: the steps as the sheet shows them: a step with a pending change of its own shows what
+ * was asked while the live chore still has it as it was at the tap; otherwise the live state.
+ */
+export function shownSteps(steps: ReadonlyArray<{ name: string; done: boolean }>, pending: Readonly<Record<string, PendingStep>>): Array<{ name: string; done: boolean }> {
+  return steps.map((step) => {
+    const local = pending[step.name];
+    return { ...step, done: local && local.from === step.done ? local.want : step.done };
+  });
+}
+
+/**
+ * CH3-1: the pending changes to retire: the live chore now has the step as asked (the write
+ * landed, or someone else made the same change), or the step is gone. Once retired, the live
+ * chore is the only truth, so a later change on a phone shows at once.
+ */
+export function settledSteps(steps: ReadonlyArray<{ name: string; done: boolean }>, pending: Readonly<Record<string, PendingStep>>): string[] {
+  return Object.keys(pending).filter((name) => {
+    const step = steps.find((candidate) => candidate.name === name);
+    return !step || step.done === pending[name].want;
+  });
+}
+
 export type WeekStrip = {
   /** Today's household progress (done of scheduled). */
   progress: { done: number; total: number };

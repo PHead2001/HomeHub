@@ -27,6 +27,10 @@ import {
   doneReward,
   isDueNow,
   lastDoneLabel,
+  openChoreEntry,
+  settledSteps,
+  shownSteps,
+  type PendingStep,
   rewardLine,
   stepTapAction,
   stepsLabel,
@@ -45,12 +49,10 @@ const ChoreScopeContext = createContext<ChoreScope>({ open: () => undefined, cel
 /** The row a list shows: a section entry (with `details`) or a room's short entry. */
 export type TabletChore = Pick<ChoreEntry, 'id' | 'task' | 'overdue' | 'assigneeKey'> & Partial<Pick<ChoreEntry, 'due' | 'details'>>;
 
-/** Every open chore the section facts know (today's work and the week's), by id. */
+/** Every open chore the section facts know (today's work, the week's, a room's undated ones), by id. */
 const useOpenChore = (choreId: string | null): ChoreEntry | null => {
   const { data } = useTablet();
-  if (!choreId) return null;
-  const chores = data.sectionFacts?.chores;
-  return [...(chores?.todayWork ?? []), ...(chores?.upcoming ?? [])].find((entry) => entry.id === choreId) ?? null;
+  return choreId ? openChoreEntry(data.sectionFacts ?? {}, choreId) : null;
 };
 
 /**
@@ -153,9 +155,10 @@ function TabletChoreSheet({ choreId, onClose }: { choreId: string; onClose: () =
   const { runAction, household } = useTablet();
   const entry = useOpenChore(choreId);
   const complete = useCompleteChore();
-  // Each step's state while its own action is on its way (or waiting offline): shown until the
-  // live chore's step differs from what it was at the tap (the write landed, or someone else changed it).
-  const [pending, setPending] = useState<Record<string, { want: boolean; from: boolean }>>({});
+  // Each step's state while its own action is on its way (or waiting offline): shown while the
+  // live chore still has the step as it was at the tap, and retired once the live chore has it
+  // as asked, so a later change on a phone is shown as it is.
+  const [pending, setPending] = useState<Record<string, PendingStep>>({});
   const [busy, setBusy] = useState<string | null>(null);
   useBackCloses(true, onClose);
   // Completed (here, on a phone, or by its last step) or gone: it leaves the open lists and the sheet closes.
@@ -166,16 +169,20 @@ function TabletChoreSheet({ choreId, onClose }: { choreId: string; onClose: () =
   }, [entry, onClose]);
   if (!entry) return null;
   const details = entry.details;
-  const steps = details?.steps ?? [];
+  const live = details?.steps ?? [];
+  // Retire what the live chore now confirms (during render, never in an effect: one more render, then none to retire).
+  const settled = settledSteps(live, pending);
+  if (settled.length > 0) {
+    setPending((current) => settledSteps(live, current).reduce((next, name) => without(next, name), current));
+  }
+  const steps = shownSteps(live, pending);
+  // The entry as the sheet shows it: the last-step decision counts this tablet's own changes still on their way (offline too).
+  const shown: ChoreEntry = details ? { ...entry, details: { ...details, steps } } : entry;
   const due = isDueNow(entry);
-  const shownDone = (step: { name: string; done: boolean }) => {
-    const local = pending[step.name];
-    return local && local.from === step.done ? local.want : step.done;
-  };
 
   const tap = async (name: string, done: boolean) => {
     if (busy) return;
-    const action = stepTapAction(entry, name, done);
+    const action = stepTapAction(shown, name, done);
     setBusy(name);
     setPending((current) => ({ ...current, [name]: { want: !done, from: done } }));
     try {
@@ -222,11 +229,11 @@ function TabletChoreSheet({ choreId, onClose }: { choreId: string; onClose: () =
           {steps.length > 0 && (
             <section aria-labelledby="tablet-chore-steps-title" className="space-y-2">
               <h3 id="tablet-chore-steps-title" className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-                Steps <span className="tabular-nums" data-testid="tablet-chore-sheet-progress">{stepsLabel({ ...entry, details: { ...details!, steps: steps.map((step) => ({ ...step, done: shownDone(step) })) } })}</span>
+                Steps <span className="tabular-nums" data-testid="tablet-chore-sheet-progress">{stepsLabel(shown)}</span>
               </h3>
               <ul className="space-y-2">
                 {steps.map((step, index) => {
-                  const done = shownDone(step);
+                  const done = step.done;
                   return (
                     <li key={step.name}>
                       <button

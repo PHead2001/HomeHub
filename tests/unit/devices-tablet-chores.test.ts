@@ -8,7 +8,10 @@ import {
   choreGroups,
   doneReward,
   lastDoneLabel,
+  openChoreEntry,
   rewardLine,
+  settledSteps,
+  shownSteps,
   stepTapAction,
   stepsLabel,
   tabletRoomOf,
@@ -42,6 +45,8 @@ const choreDocs = [
   open('mine', { roomIds: ['hall'], createdByUid: 'sam', sourceType: 'temporary' }),
   open('tomorrow-1', { roomIds: ['kitchen'], dueDate: tomorrow, originalDueDate: tomorrow }),
   open('tomorrow-2', { roomIds: ['garage'], dueDate: tomorrow, originalDueDate: tomorrow }),
+  // No date: listed only in its room (never in today's work or the week's list).
+  open('undated', { roomIds: ['garage'], dueDate: '', originalDueDate: '', subTasks: ['Sweep', 'Tidy'], notes: 'Whenever.' }),
 ];
 
 const section = computeChoreFacts(choreDocs, rooms, viewer, now, new Set(), zone, members, SECTION_LIMITS);
@@ -91,6 +96,29 @@ describe('section facts carry the details a tablet row and sheet need (CH3-1, CH
   });
 });
 
+describe('the sheet finds every open chore a tablet lists (CH3-8, Codex 4844315047)', () => {
+  it('an undated chore in a room view opens its sheet, with its steps and notes', () => {
+    assert.equal(entry('undated'), undefined, 'not in today\'s work or the week\'s list');
+    const garage = section.rooms.find((room) => room.id === 'garage')!;
+    const row = garage.chores.find((chore) => chore.id === 'undated')!;
+    assert.deepEqual(row.details?.steps, [{ name: 'Sweep', done: false }, { name: 'Tidy', done: false }], 'the room row has its steps');
+    const opened = openChoreEntry(facts, 'undated')!;
+    assert.equal(opened.details?.notes, 'Whenever.');
+    assert.equal(opened.room, 'Garage');
+    assert.equal(opened.due, 'none');
+    // Not due: Done is not offered and the last step is only recorded.
+    assert.deepEqual(stepTapAction({ ...opened, details: { ...opened.details!, steps: [{ name: 'Sweep', done: true }, { name: 'Tidy', done: false }] } }, 'Tidy', false), { capability: 'chores.steps.tick', done: true });
+  });
+
+  it('a listed chore comes from the lists; an unknown or completed id opens nothing; previews never carry room details', () => {
+    assert.equal(openChoreEntry(facts, 'dishes'), entry('dishes'));
+    assert.equal(openChoreEntry(facts, 'nope'), null);
+    const preview = computeChoreFacts(choreDocs, rooms, viewer, now, new Set(), zone, members, PREVIEW_LIMITS);
+    for (const room of preview.rooms) for (const chore of room.chores) assert.equal(chore.details, undefined, chore.id);
+    assert.equal(openChoreEntry({ chores: preview }, 'undated'), null);
+  });
+});
+
 describe("today's work with this tablet's room first (CH3-6)", () => {
   it('matches the tablet room by name, ignoring case and spaces', () => {
     assert.deepEqual(tabletRoomOf(facts, ' kitchen '), { id: 'kitchen', name: 'Kitchen' });
@@ -129,6 +157,31 @@ describe('steps on the tablet (CH3-1)', () => {
     assert.deepEqual(stepTapAction(lastOpen, 'Bottom rack', false), { capability: 'chores.complete' });
     // Not due yet (CH-2): the step is only recorded.
     assert.deepEqual(stepTapAction({ ...lastOpen, due: 'later' }, 'Bottom rack', false), { capability: 'chores.steps.tick', done: true });
+  });
+
+  it('a step changed here shows as asked until the live chore confirms it, then the live chore wins (Codex 4844315017)', () => {
+    const live = [{ name: 'A', done: false }, { name: 'B', done: false }];
+    const pending = { A: { want: true, from: false } };
+    // On its way: shown ticked, not yet settled.
+    assert.deepEqual(shownSteps(live, pending), [{ name: 'A', done: true }, { name: 'B', done: false }]);
+    assert.deepEqual(settledSteps(live, pending), []);
+    // The write lands: settled, so the override is retired.
+    const landed = [{ name: 'A', done: true }, { name: 'B', done: false }];
+    assert.deepEqual(settledSteps(landed, pending), ['A']);
+    // Once retired, a phone unticking it shows at once (the old override would have shown it ticked again).
+    const afterPhone = [{ name: 'A', done: false }, { name: 'B', done: false }];
+    assert.deepEqual(shownSteps(afterPhone, {}), afterPhone);
+    // A step that is gone retires its override too.
+    assert.deepEqual(settledSteps([{ name: 'B', done: false }], pending), ['A']);
+  });
+
+  it('the last-step decision counts this tablet\'s own changes still on their way, offline too (Codex 4844315037)', () => {
+    const dishes = entry('dishes'); // Top rack, Bottom rack open; Cutlery done
+    const pending = { 'Top rack': { want: true, from: false } }; // queued offline
+    const steps = shownSteps(dishes.details!.steps, pending);
+    const shown: ChoreEntry = { ...dishes, details: { ...dishes.details!, steps } };
+    assert.deepEqual(stepTapAction(shown, 'Bottom rack', false), { capability: 'chores.complete' }, 'the second open step is the last one as shown');
+    assert.deepEqual(stepTapAction(dishes, 'Bottom rack', false), { capability: 'chores.steps.tick', done: true }, 'the live entry alone would only tick it');
   });
 });
 

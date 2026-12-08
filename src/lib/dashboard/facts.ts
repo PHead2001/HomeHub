@@ -70,6 +70,9 @@ export type RoomState = {
     assigneeKey?: string;
     /** The assignee's name (never an email), as in `ChoreEntry.assignee`. */
     assignee?: string | null;
+    /** Section views only, as in `ChoreEntry`: an undated chore is listed only here, so a room's tablet opens its sheet from this (CH3-8). */
+    due?: ChoreEntry['due'];
+    details?: ChoreDetails;
   }>;
 };
 
@@ -524,6 +527,8 @@ export function computeChoreFacts(
     const dueLabel = `${cadence ? `${cadence}, ` : ''}${days === null ? 'no date' : `due ${relativeDays(days)}`}`;
     // The same assignment identity in a room's list as in today's work (a tablet's Take needs it).
     const assignee = assigneeOf(chore);
+    const details = limits.details && !completed ? choreDetailsOf(chore, roomIds, days) : undefined;
+    const due: ChoreEntry['due'] = days === null ? 'none' : days < 0 ? 'overdue' : days === 0 ? 'today' : 'later';
     for (const roomId of mineOnly ? [] : roomIds) {
       const room = roomMap.get(roomId)
         ?? (roomId === GENERAL_ROOM_ID ? ensureRoom(GENERAL_ROOM_ID, 'Around the house') : ensureRoom(UNKNOWN_ROOM_ID, UNKNOWN_ROOM_NAME));
@@ -539,7 +544,7 @@ export function computeChoreFacts(
       // HP-10b: generated occurrences beyond the upcoming window are not listed.
       if (days !== null && days > UPCOMING_DAYS) continue;
       const entries = roomOrder.get(room.id) ?? [];
-      entries.push({ chore: { id: chore.id, task: text(chore.task, 'Chore'), dueLabel, overdue: days !== null && days < 0, assigneeKey: assignee.key, assignee: assignee.name }, days: days ?? Number.MAX_SAFE_INTEGER });
+      entries.push({ chore: { id: chore.id, task: text(chore.task, 'Chore'), dueLabel, overdue: days !== null && days < 0, assigneeKey: assignee.key, assignee: assignee.name, ...(details ? { due, details } : {}) }, days: days ?? Number.MAX_SAFE_INTEGER });
       roomOrder.set(room.id, entries);
     }
 
@@ -557,7 +562,6 @@ export function computeChoreFacts(
     }
     if (days !== null && days < 0) overdueTotal += 1;
     const firstRoom = roomMap.get(roomIds[0]);
-    const details = limits.details ? choreDetailsOf(chore, roomIds, days) : undefined;
     openWithDays.push({
       entry: {
         id: chore.id,
@@ -567,7 +571,7 @@ export function computeChoreFacts(
         mine,
         assignee: assignee.name,
         assigneeKey: assignee.key,
-        due: days === null ? 'none' : days < 0 ? 'overdue' : days === 0 ? 'today' : 'later',
+        due,
         room: firstRoom?.name,
         missed: missedBy.get(chore.id) ?? 0,
         days,

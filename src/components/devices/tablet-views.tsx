@@ -207,8 +207,6 @@ function ChoresView({ roomId }: { roomId?: string }) {
   const household = choresSection(data.sectionFacts ?? {});
   const personDone = usePersonDoneOnTablet(household?.kind === 'today' ? household.work : null);
   const houseClean = useHouseCleanOnTablet(household?.kind === 'today' ? household.work.length : null, data.sectionFacts?.chores, data.sections.chores);
-  // A room view's short entries, with their steps and details from the week's list (CH3-1).
-  const full = new Map((data.sectionFacts?.chores?.upcoming ?? []).map((entry) => [entry.id, entry]));
   return (
     <Section title={room ? `Chores: ${room.name}` : "Today's chores"} icon={CheckSquare} testId="tablet-view-chores" empty={status}>
       <TabletChoreScope>
@@ -218,7 +216,7 @@ function ChoresView({ roomId }: { roomId?: string }) {
         {room ? (
           room.chores.length === 0 ? <p className="text-lg text-muted-foreground">Nothing due in {room.name}.</p> : (
             <ul className="space-y-2">
-              {room.chores.map((chore) => <ChoreRow key={chore.id} chore={full.get(chore.id) ?? chore} detail={[chore.assignee ?? (chore.assigneeKey ? null : 'Unassigned'), chore.dueLabel].filter(Boolean).join(' · ')} />)}
+              {room.chores.map((chore) => <ChoreRow key={chore.id} chore={chore} detail={[chore.assignee ?? (chore.assigneeKey ? null : 'Unassigned'), chore.dueLabel].filter(Boolean).join(' · ')} />)}
             </ul>
           )
         ) : work.length === 0 ? (

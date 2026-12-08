@@ -190,6 +190,82 @@ test('CH3-1 and CH3-8: the sheet shows notes, steps tick with Undo, the last ste
   await expect(page.getByTestId('tablet-chore-a3-steps')).toHaveCount(0);
 });
 
+test('a step ticked here and then unticked on a phone shows unticked, and the next tap ticks it again (Codex 4844315017)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  await seedChore('a3-sync', { task: 'Audit synced steps', roomIds: ['kitchen'], subTasks: ['One', 'Two', 'Three'] });
+  const page = tabletPage();
+  await forget(page);
+  await openChores(page);
+  await page.getByTestId('tablet-chore-open-a3-sync').click();
+  const sheet = page.getByTestId('tablet-chore-sheet');
+  const box = sheet.getByTestId('tablet-chore-step-0');
+  await box.click();
+  await pickIfAsked(page, KID.uid);
+  await expect.poll(async () => (await chore('a3-sync').get()).get('completedSubTasks'), { timeout: 15_000 }).toEqual(['One']);
+  await expect(box).toHaveAttribute('aria-checked', 'true');
+  // A phone unticks it: the tablet follows the live chore.
+  await chore('a3-sync').update({ completedSubTasks: FieldValue.arrayRemove('One') });
+  await expect(box).toHaveAttribute('aria-checked', 'false', { timeout: 15_000 });
+  await expect(sheet.getByTestId('tablet-chore-sheet-progress')).toHaveText('0/3 steps');
+  // The next tap ticks it (not an untick from a stale state).
+  await box.click();
+  await pickIfAsked(page, KID.uid);
+  await expect.poll(async () => (await chore('a3-sync').get()).get('completedSubTasks'), { timeout: 15_000 }).toEqual(['One']);
+  await sheet.getByTestId('tablet-chore-sheet-close').click();
+});
+
+test('offline: ticking every step queues the completion, which syncs once with the credit (Codex 4844315037)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  test.setTimeout(90_000);
+  await seedChore('a3-offline', { task: 'Audit offline steps', roomIds: ['kitchen'], subTasks: ['One', 'Two'] });
+  const page = tabletPage();
+  await forget(page);
+  await openChores(page);
+  await page.getByTestId('tablet-chore-open-a3-offline').click();
+  const sheet = page.getByTestId('tablet-chore-sheet');
+  await expect(sheet).toBeVisible();
+  await tablet!.context.setOffline(true);
+  try {
+    await sheet.getByTestId('tablet-chore-step-0').click();
+    await pickIfAsked(page, KID.uid);
+    await expect(sheet.getByTestId('tablet-chore-step-0')).toHaveAttribute('aria-checked', 'true');
+    await expect(sheet.getByTestId('tablet-chore-step-0')).toBeEnabled();
+    // The second open step is the last one as shown: it is queued as the completion.
+    await sheet.getByTestId('tablet-chore-step-1').click();
+    await pickIfAsked(page, KID.uid);
+    await expect(sheet.getByTestId('tablet-chore-step-1')).toHaveAttribute('aria-checked', 'true');
+    expect((await chore('a3-offline').get()).get('isCompleted')).toBe(false);
+  } finally {
+    await tablet!.context.setOffline(false);
+  }
+  await expect.poll(async () => (await chore('a3-offline').get()).get('isCompleted'), { timeout: 45_000 }).toBe(true);
+  const stored = (await chore('a3-offline').get()).data()!;
+  expect(stored.completedByUid).toBe(KID.uid);
+  expect([...stored.completedSubTasks].sort()).toEqual(['One', 'Two']);
+});
+
+test('a room view opens the sheet of an undated chore, with its steps (Codex 4844315047)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  await seedChore('a3-undated', { task: 'Audit undated garage chore', roomIds: ['garage'], dueDate: '', subTasks: ['Sweep', 'Tidy'], notes: 'Whenever there is time.' });
+  const page = tabletPage();
+  await forget(page);
+  await page.goto('/chores?room=garage');
+  await expect(page.getByTestId('tablet-view-chores')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('tablet-chore-steps-a3-undated')).toHaveText('0/2 steps', { timeout: 15_000 });
+  await page.getByTestId('tablet-chore-open-a3-undated').click();
+  const sheet = page.getByTestId('tablet-chore-sheet');
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByTestId('tablet-chore-notes')).toHaveText('Whenever there is time.');
+  // Not due: no Done, and a step is only recorded.
+  await expect(sheet.getByTestId('tablet-chore-sheet-done')).toHaveCount(0);
+  await sheet.getByTestId('tablet-chore-step-0').click();
+  await pickIfAsked(page, KID.uid);
+  await expect.poll(async () => (await chore('a3-undated').get()).get('completedSubTasks'), { timeout: 15_000 }).toEqual(['Sweep']);
+  expect((await chore('a3-undated').get()).get('isCompleted')).toBe(false);
+  await sheet.getByTestId('tablet-chore-sheet-close').click();
+  await page.getByTestId('tablet-rail-chores').click();
+});
+
 test('photo proof: a kid finishing on the tablet is refused and the chore stays open', async ({}, testInfo) => {
   desktopOnly(testInfo);
   seededTemplates.push('a3-tpl-photo');
