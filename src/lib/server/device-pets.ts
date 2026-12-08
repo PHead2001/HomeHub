@@ -21,6 +21,7 @@ import {
   addNoteAs,
   addWeightAs,
   correctFeedTimeAs,
+  createPetAs,
   deleteLogAs,
   deleteNoteAs,
   doseGivenAtOf,
@@ -256,9 +257,13 @@ export const setCourseFinishedFromTablet = (input: DevicePetsRequest & { petId: 
 export const saveCourseFromTablet = (input: DevicePetsRequest & { petId: unknown; courseId?: unknown; create?: unknown; values: unknown; legacyKey?: unknown; base?: unknown }, options: DevicePetsOptions = {}) =>
   pinAction(input.legacyKey !== undefined && input.legacyKey !== null ? 'pets.medication.confirmLegacy' : 'pets.course.edit', input, options, (ctx, h) => saveCourseAs(adminDb, h, { petId: input.petId, courseId: input.courseId, create: input.create === true, values: input.values, legacyKey: input.legacyKey, base: input.base }, ctx));
 
-/** `pets.profile.edit`: rename, vet contact, weight unit (no photo: not on tablets). */
+/** `pets.profile.edit`: rename, vet contact, weight unit (the photo: `setPetPhotoFromTablet`, device-pet-photo.ts). */
 export const editPetProfileFromTablet = (input: DevicePetsRequest & Omit<ProfileAsInput, 'petId'> & { petId: unknown }, options: DevicePetsOptions = {}) =>
   pinAction('pets.profile.edit', input, options, (ctx, h) => editProfileAs(adminDb, h, { petId: input.petId, name: input.name, vetName: input.vetName, vetClinic: input.vetClinic, vetPhone: input.vetPhone, weightUnit: input.weightUnit }, ctx));
+
+/** `pets.pet.create` (PE3-8): a new pet from the Add pet form, under the form's own id. */
+export const createPetFromTablet = (input: DevicePetsRequest & { petId: unknown; values: unknown }, options: DevicePetsOptions = {}) =>
+  pinAction('pets.pet.create', input, options, (ctx, h) => createPetAs(adminDb, h, { petId: input.petId, values: input.values }, ctx));
 
 /** `pets.slots.edit`: the meal plan, confirmed by the chosen person. */
 export const saveMealPlanFromTablet = (input: DevicePetsRequest & { petId: unknown; rows: unknown }, options: DevicePetsOptions = {}) =>

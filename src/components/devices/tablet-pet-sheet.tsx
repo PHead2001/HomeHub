@@ -8,7 +8,7 @@
 // Give dose dialog, which sends `pets.dose.give` on a tablet), a behaviour note and a weighing
 // (face level with Undo), and the PIN-level actions (JC-14: course finish, resume, create and
 // edit; note pin, unpin, edit and delete; deleting older entries; a feeding's time; the
-// profile and meal times; deleting the pet; a legacy medication's schedule). The shell asks
+// profile, its photo (PE3-8) and meal times; deleting the pet; a legacy medication's schedule). The shell asks
 // "Who's here?" and, for PIN-level actions only, the PIN pad. Reads are the personal Pets
 // readers (`useMedicationState` with offline doses and legacy countdowns, `usePinnedNotes`,
 // `useBehaviourEntries`, `usePetWeights`, `usePetLogs` across both date shapes) and the shared
@@ -40,6 +40,7 @@ import { useBehaviourEntries, usePetWeights, usePinnedNotes } from '@/components
 import { usePetLogs, type PetLogKind } from '@/components/pets/pet-log-api';
 import { useNow } from '@/components/pets/use-now';
 import { useTabletSubmit } from './use-tablet-submit';
+import { TabletPetPhotoControls } from './tablet-pet-photo';
 import { householdDateLabel, toDate } from '@/lib/pets/care';
 import { toast } from '@/hooks/use-toast';
 import { formatWeight, petWeightUnit, weightHistory, WEIGHT_UNITS, type WeightUnit } from '@/lib/pets/weights';
@@ -543,6 +544,8 @@ function ProfilePanel({ petId, petName, onDeleted }: { petId: string; petName: s
   };
   return (
     <div className="space-y-5">
+      {/* PE3-8: the photo (PIN level), set as soon as it is taken or chosen. */}
+      <TabletPetPhotoControls pet={{ id: petId, name: current.name.trim() || petName }} photoUrl={text('photoUrl')} type={text('type') || null} hint={text('dataAiHint') || null} />
       <form className="grid gap-2" onSubmit={(event) => { event.preventDefault(); void saveProfile(); }} data-testid="tablet-profile-form">
         <label className="grid gap-1 text-base">Name<Input className={field} value={current.name} maxLength={40} onChange={(event) => setForm({ ...current, name: event.target.value })} /></label>
         <label className="grid gap-1 text-base">Vet<Input className={field} value={current.vetName} maxLength={80} onChange={(event) => setForm({ ...current, vetName: event.target.value })} /></label>
@@ -552,7 +555,6 @@ function ProfilePanel({ petId, petName, onDeleted }: { petId: string; petName: s
           {WEIGHT_UNITS.map((entry) => <button key={entry} type="button" role="radio" aria-checked={current.weightUnit === entry} className={cn(button, current.weightUnit === entry && 'border-primary text-primary')} onClick={() => setForm({ ...current, weightUnit: entry })}>{entry}</button>)}
           <button type="submit" className={primary} disabled={!form || profileForm.busy}>Save profile</button>
         </div>
-        <p className="text-sm text-muted-foreground">Photos are changed from a phone.</p>
       </form>
       <section className="space-y-2" aria-label="Meal times">
         <h3 className="text-lg font-medium">Meal times</h3>

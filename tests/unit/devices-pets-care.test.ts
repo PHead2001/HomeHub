@@ -29,11 +29,11 @@ import { doseConfirmOf, doseRepeatReason } from '../../src/lib/pets/medication-c
 const read = (path: string) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
 
 describe('what the tablet sends for pets (F4b-2)', () => {
-  it('doses, notes and weights with their Undo; the PIN-level actions; never pet create or photos', () => {
+  it('doses, notes and weights with their Undo; the PIN-level actions (PE3-8: with Add pet); a photo never through the runtime', () => {
     for (const capability of ['pets.dose.give', 'pets.dose.give.old', 'pets.dose.undo', 'pets.note.add', 'pets.note.undo', 'pets.weight.add', 'pets.weight.undo', ...PET_PIN_CAPABILITIES] as const) {
       assert.ok(SENDABLE_CAPABILITIES.has(capability), capability);
     }
-    assert.equal(SENDABLE_CAPABILITIES.has('pets.pet.create'), false);
+    assert.ok(PET_PIN_CAPABILITIES.has('pets.pet.create'));
     assert.equal(SENDABLE_CAPABILITIES.has('pets.photo.upload'), false);
     assert.equal(UNDO_CAPABILITY_OF['pets.dose.give'], 'pets.dose.undo');
     assert.equal(UNDO_CAPABILITY_OF['pets.dose.give.old'], 'pets.dose.undo');
