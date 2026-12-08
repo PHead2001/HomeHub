@@ -222,6 +222,11 @@ test('HO3-5: at 1263x722 the message presets, the custom text and Send fit on sc
     await expect(page.getByTestId('tablet-house-message-input')).toBeInViewport();
     await expect(page.getByTestId('tablet-house-message-send')).toBeInViewport();
     await expect(page.getByTestId('tablet-house-message-send')).toBeDisabled();
+    // A long custom text (the 200-character limit) keeps the panel on screen.
+    await page.getByTestId('tablet-house-message-input').fill('x'.repeat(250));
+    await expect(page.getByTestId('tablet-house-message-input')).toHaveValue('x'.repeat(200));
+    await expect(page.getByTestId('tablet-house-message-send')).toBeInViewport();
+    await page.getByTestId('tablet-house-message-input').fill('');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.getByRole('button', { name: 'Back to Add' }).click();
     await expect(page.getByTestId('tablet-quick-add-input')).toBeVisible();

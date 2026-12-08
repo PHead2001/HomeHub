@@ -81,11 +81,13 @@ export async function postHouseMessageAs(
     const now = ctx.now;
     const actor = ctx.actor;
     const device = actor.device ?? null;
-    const [household, member, latest, record] = await Promise.all([
+    const ref = householdRef.collection('notifications').doc(ctx.opId ? `${HOUSE_ANNOUNCEMENT_SOURCE_TYPE}-${ctx.opId}` : `${HOUSE_ANNOUNCEMENT_SOURCE_TYPE}-${now.getTime()}-${actor.uid}`);
+    const [household, member, latest, record, existing] = await Promise.all([
       tx.get(householdRef),
       tx.get(householdRef.collection('members').doc(actor.uid)),
       tx.get(latestRef(db, id)),
       device ? tx.get(householdRef.collection('devices').doc(device.deviceId)) : Promise.resolve(null),
+      tx.get(ref),
     ]);
     if (!household.exists) throw new HouseAnnouncementError('not_found', 'That household no longer exists.');
     if (household.get('deletingAt')) throw new HouseAnnouncementError('household_deleting', 'This household is being deleted.');
@@ -94,6 +96,9 @@ export async function postHouseMessageAs(
       throw new HouseAnnouncementError('not_member', 'You are not part of this household.');
     }
     if (data?.role !== 'owner' && data?.role !== 'admin') throw new HouseAnnouncementError('forbidden', 'Only owners and admins can message the house.');
+    // The notice's ID comes from the opId, which every member can see on the notice: an opId another
+    // person (or another surface's ledger) already used never overwrites that message.
+    if (existing.exists) throw new OperationError('conflict');
     // Duplicate prevention (OD-9 b): the same text again within the window (a double tap, two
     // people pressing "Dinner is ready." at once) is the message already sent.
     const last = latest.data();
@@ -114,7 +119,6 @@ export async function postHouseMessageAs(
     const name = publicDisplayName(typeof data?.displayName === 'string' ? data.displayName : actor.name, '');
     const room = record?.exists ? readDeviceSettings(record.data()).room.trim() : '';
     const expiresAt = new Date(now.getTime() + checked.value.hours * 60 * 60 * 1000);
-    const ref = householdRef.collection('notifications').doc(ctx.opId ? `${HOUSE_ANNOUNCEMENT_SOURCE_TYPE}-${ctx.opId}` : `${HOUSE_ANNOUNCEMENT_SOURCE_TYPE}-${now.getTime()}-${actor.uid}`);
     const title = name ? `House message from ${name}` : 'House message';
     tx.set(ref, {
       householdId: id,

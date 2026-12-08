@@ -60,7 +60,8 @@ export function TabletQuickAdd({ onClose }: { onClose: () => void }) {
     onClose();
     void runAction({
       capability: 'house.message',
-      label: trimmed,
+      // The prompt and the toast show a short label; the whole text is sent.
+      label: trimmed.length > 60 ? `${trimmed.slice(0, 57).trimEnd()}…` : trimmed,
       intent: { message: trimmed, hours: QUICK_MESSAGE_HOURS, push: QUICK_MESSAGE_PUSH },
     });
   };

@@ -130,8 +130,7 @@ describe('Message the house from a tablet (OD-9 b)', () => {
     assert.deepEqual(again.result, first.result);
     assert.equal((await notices()).length, 1);
     assert.equal(await budgetCount(`house-message:device:${H}:${kitchen.deviceId}`), before, 'the replay spent nothing');
-    await assert.rejects(send(kitchen, owner, op, { message: 'Something else' }, new Date(at.getTime() + 6_000)),
-      (error: unknown) => (error instanceof DeviceActionError || error instanceof OperationError));
+    await refused(send(kitchen, owner, op, { message: 'Something else' }, new Date(at.getTime() + 6_000)), 'conflict');
     assert.equal((await notices()).length, 1);
   });
 
@@ -210,5 +209,16 @@ describe('Message the house from a tablet (OD-9 b)', () => {
     await assert.rejects(postHouseAnnouncement(admin, { householdId: H, message: 'Plumber at 3', hours: 6, push: false, opId: op }, new Date(at.getTime() + 4 * 60_000)),
       (error: unknown) => error instanceof OperationError);
     await assert.rejects(postHouseAnnouncement(admin, { householdId: H, message: 'Plumber at 4', hours: 6, push: false, opId: 'not-a-uuid' }, at));
+  });
+
+  test("an opId someone else already used (it is on the notice) never overwrites that message", async () => {
+    const op = opId();
+    const first = await postHouseAnnouncement(owner, { householdId: H, message: 'Bins go out tonight', hours: 6, push: false, opId: op }, at);
+    const before = (await house(H).collection('notifications').doc(first.id).get()).data();
+    await assert.rejects(postHouseAnnouncement(admin, { householdId: H, message: 'Spoofed text', hours: 2, push: true, opId: op }, new Date(at.getTime() + 5 * 60_000)),
+      (error: unknown) => error instanceof OperationError && error.code === 'conflict');
+    await refused(send(kitchen, admin, op, { message: 'Spoofed from a tablet' }, new Date(at.getTime() + 6 * 60_000)), 'conflict');
+    assert.deepEqual((await house(H).collection('notifications').doc(first.id).get()).data(), before);
+    assert.equal((await notices()).length, 1);
   });
 });
