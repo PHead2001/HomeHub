@@ -65,6 +65,13 @@ const pick = async (page: Page, uid: string) => {
 const pinIfAsked = async (page: Page) => {
   if (await page.getByTestId('pin-pad').waitFor({ state: 'visible', timeout: 3_000 }).then(() => true, () => false)) await enterPin(page, OWNER_PIN);
 };
+/**
+ * The Undo of one action's own toast. Toasts of earlier actions can still be on screen (each
+ * Undo lasts 10 s; a shopping add and a pantry action are separate toasts), so the first Undo
+ * on the page is not necessarily this action's: in CI the previous test's "Add to list" Undo
+ * was still showing when Tossed it ran, and `.first()` took the add back instead.
+ */
+const undoFor = (page: Page, message: RegExp) => page.locator('[data-tablet-toasts] li').filter({ hasText: message }).getByTestId('tablet-undo');
 const product = (page: Page, name: string) => page.getByTestId('tablet-pantry-product').filter({ hasText: name });
 
 const openPantry = async (page: Page) => {
@@ -150,12 +157,12 @@ test('Used one takes a package for the face chosen (no PIN); Undo puts it back',
   await expect(page.getByTestId('pin-pad')).toHaveCount(0);
   await expect.poll(() => packagesOf('e2e-pantry-milk'), { timeout: 15_000 }).toBe(1);
   expect((await stock('e2e-pantry-milk').get()).get('updatedByUid')).toBe(OWNER_UID);
-  await page.getByTestId('tablet-undo').first().click();
+  await undoFor(page, /Used one E2E Pantry Milk/).click();
   await expect.poll(() => packagesOf('e2e-pantry-milk'), { timeout: 15_000 }).toBe(2);
   // +1 for the face remembered.
   await product(page, 'E2E Pantry Milk').getByRole('button', { name: 'One more E2E Pantry Milk' }).click();
   await expect.poll(() => packagesOf('e2e-pantry-milk'), { timeout: 15_000 }).toBe(3);
-  await page.getByTestId('tablet-undo').first().click();
+  await undoFor(page, /One more E2E Pantry Milk/).click();
   await expect.poll(() => packagesOf('e2e-pantry-milk'), { timeout: 15_000 }).toBe(2);
 });
 
@@ -177,7 +184,7 @@ test('Out of this empties the product with Undo, then asks before adding to the 
   await expect(page.getByTestId('tablet-pantry-ask')).toContainText(`Add to ${LIST_NAME}?`);
   expect((await itemsNamed('e2e pantry peas')).length).toBe(0);
   // Undo brings the package back and withdraws the question.
-  await page.getByTestId('tablet-undo').first().click();
+  await undoFor(page, /Out of E2E Pantry Peas/).click();
   await expect.poll(() => packagesOf('e2e-pantry-peas'), { timeout: 15_000 }).toBe(1);
   await expect(page.getByTestId('tablet-pantry-ask')).toHaveCount(0);
   await expect(product(page, 'E2E Pantry Peas')).toBeVisible();
@@ -202,8 +209,10 @@ test('a Use soon chip opens the sheet: Tossed it with Undo, and Open in pantry b
   await page.getByTestId('tablet-pantry-sheet-toss').click();
   await pick(page, OWNER_UID);
   await expect.poll(() => packagesOf('e2e-pantry-yogurt'), { timeout: 15_000 }).toBe(0);
-  await page.getByTestId('tablet-undo').first().click();
+  await undoFor(page, /Logged E2E Pantry Yogurt as thrown away/).click();
   await expect.poll(() => packagesOf('e2e-pantry-yogurt'), { timeout: 15_000 }).toBe(1);
+  // Only the toss was taken back: the peas added to the list in the test before are still there.
+  expect((await itemsNamed('e2e pantry peas')).length).toBe(1);
   await chip.click();
   await page.getByTestId('tablet-pantry-sheet-open').click();
   await expect(page.getByTestId('tablet-pantry')).toBeVisible();
@@ -294,7 +303,7 @@ test('Restock one in a Use soon sheet adds to the batch the sheet shows, even wh
     await pick(page, OWNER_UID);
     await expect.poll(() => packagesOf('e2e-pantry-yogurt'), { timeout: 15_000 }).toBe(2);
     expect(await packagesOf('e2e-pantry-yogurt-0')).toBe(1);
-    await page.getByTestId('tablet-undo').first().click();
+    await undoFor(page, /One more E2E Pantry Yogurt/).click();
     await expect.poll(() => packagesOf('e2e-pantry-yogurt'), { timeout: 15_000 }).toBe(1);
   } finally {
     await earlier.delete().catch(() => undefined);
