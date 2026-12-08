@@ -1,7 +1,9 @@
 # Settings for Backend (on Cloud Run).
 # See https://firebase.google.com/docs/app-hosting/configure#cloud-run
 runConfig:
-  minInstances: 0
+  # One instance stays warm so the first request after a quiet spell doesn't wait for a
+  # cold start (audit 3 PF-7: cold p50 2.8 s against a 1 s budget). Costs one always-on instance.
+  minInstances: 1
   # maxInstances: 100
   # concurrency: 80
   # cpu: 1
