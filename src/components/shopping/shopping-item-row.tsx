@@ -218,10 +218,11 @@ export const ShoppingItemRow = memo(forwardRef<HTMLDivElement, RowProps>(functio
         onDragEnd={swipeEnabled ? handleDragEnd : undefined}
         className="relative flex items-center gap-1 rounded-md bg-card transition-colors hover:bg-secondary"
       >
-        {canToggle ? (
+        {/* A pending new row keeps its checkbox, disabled until the server's item arrives. */}
+        {canTick ? (
           <label
             htmlFor={checkboxId}
-            className={cn(rowTarget, 'cursor-pointer select-none')}
+            className={cn(rowTarget, pendingRow ? 'select-none' : 'cursor-pointer select-none')}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={clearPress}
@@ -234,6 +235,7 @@ export const ShoppingItemRow = memo(forwardRef<HTMLDivElement, RowProps>(functio
             <Checkbox
               id={checkboxId}
               checked={purchased}
+              disabled={pendingRow}
               onCheckedChange={() => onToggle(item)}
               className="h-6 w-6 rounded-full"
             />

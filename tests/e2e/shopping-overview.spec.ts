@@ -1,13 +1,15 @@
 import { expect, test, type Browser, type BrowserContext, type Page, type TestInfo } from '@playwright/test';
 import { getApps, initializeApp } from 'firebase-admin/app';
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import { fixedNow } from './test-helpers';
 
 // S8a (SH-11a–c, SH-28c, SH-10g/h): the Shopping overview shows the household's
 // Grocery list inline, grouped by aisle and tickable with Undo, with a large
 // quick-add field, the pantry's expiring chips and "… is shopping · n left" when
 // another session ticks; laid out for the wall tablet (1263 × 818 touch).
-// No fixed clock here: "is shopping" compares the server's purchasedAt with now.
+// "is shopping" compares the server's purchasedAt with now. A tick is a server operation
+// (EH-23) stamped with the server clock, which the emulator run pins to `fixedNow`
+// (HOMEHUB_TEST_NOW), so the session reading it runs at that instant too.
 const projectId = 'demo-homehub-e2e';
 const householdId = 'the-foxy-residence-e2e';
 const adminApp = getApps().find((app) => app.name === 'shopping-overview-e2e')
@@ -167,6 +169,7 @@ test.describe('shopping overview: the Grocery list on the overview', () => {
     const a = await session(browser);
     const b = await session(browser);
     try {
+      await a.page.clock.setFixedTime(fixedNow);
       await openOverview(a.page);
       await b.page.goto(`/shopping?list=${LIST_ID}`);
       await expect(b.page.locator('#item-needed-ov-milk')).toBeVisible();
@@ -179,9 +182,9 @@ test.describe('shopping overview: the Grocery list on the overview', () => {
       // Ticked elsewhere: gone from A's overview without a reload.
       await expect(a.page.locator('#item-needed-ov-milk')).toHaveCount(0);
 
-      // Another member's ticks name them (written as that member would: own uid, server time).
+      // Another member's ticks name them (written as that member's tick would be: own uid, the server clock).
       for (const id of ['ov-chips', 'ov-cheese']) {
-        await items.doc(id).update({ status: 'purchased', purchasedByUid: 'e2e-admin-uid', purchasedAt: FieldValue.serverTimestamp(), purchaseOpId: `admin-${id}` });
+        await items.doc(id).update({ status: 'purchased', purchasedByUid: 'e2e-admin-uid', purchasedAt: Timestamp.fromDate(fixedNow), purchaseOpId: `admin-${id}` });
       }
       // Most recent shopper first (Morgan Admin's display name, first name only).
       await expect(activity).toHaveText('Morgan and You are shopping · 1 left', { timeout: 15_000 });

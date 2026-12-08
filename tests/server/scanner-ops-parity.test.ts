@@ -750,8 +750,9 @@ describe('personal path only', () => {
       (error: unknown) => error instanceof PersonalScanError && error.code === 'wrong_account');
     assert.equal((await itemsNamed('Milk')).length, 0);
     await seedItem('milk');
-    for (const write of [tickShoppingItemForMember, removeShoppingItemForMember]) {
-      await assert.rejects(write({ ...personalRequest(sam, opId()), uid: max.uid, listId: LIST, itemId: 'milk' }, personalOptions()),
+    // Remove needs shopping.delete, which the owner has.
+    for (const [write, who] of [[tickShoppingItemForMember, sam], [removeShoppingItemForMember, owner]] as const) {
+      await assert.rejects(write({ ...personalRequest(who, opId()), uid: max.uid, listId: LIST, itemId: 'milk' }, personalOptions()),
         (error: unknown) => error instanceof PersonalScanError && error.code === 'wrong_account');
     }
     assert.equal((await item('milk').get()).get('status'), 'needed');
