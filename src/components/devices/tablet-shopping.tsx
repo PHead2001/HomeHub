@@ -170,7 +170,6 @@ function KitchenQuickAdd({ list, items, aliases }: { list: KitchenList; items: r
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [round, setRound] = useState<KitchenChoiceRound | null>(null);
-  const [note, setNote] = useState<string | null>(null);
   // One opId per text and answers: a retry of the same words after a lost answer replays on
   // the server (never adding twice); new words or other answers are a new add.
   const attempt = useRef<{ text: string; listId: string; answers: string; opId: string } | null>(null);
@@ -199,9 +198,9 @@ function KitchenQuickAdd({ list, items, aliases }: { list: KitchenList; items: r
       const outcome = await runAction({ capability: 'shopping.add', label: `Add to ${list.name}`, opId: attempt.current.opId, intent: { listId: list.id, entries: sent } });
       const status = ((outcome.data ?? {}) as { result?: { status?: string } }).result?.status;
       if (status === 'target_changed') {
-        // The chosen item was bought or removed meanwhile: nothing was added; Add asks again.
+        // The chosen item was bought or removed meanwhile: nothing was added (the tablet's notice
+        // says so); the text stays and the next Add asks again, as a new add.
         attempt.current = null;
-        setNote('That item was bought or removed meanwhile. Press Add again.');
         return;
       }
       if (outcome.ok || outcome.queued) {
@@ -216,7 +215,6 @@ function KitchenQuickAdd({ list, items, aliases }: { list: KitchenList; items: r
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy || entries.length === 0 || asking) return;
-    setNote(null);
     // Ask once, before anything is sent, about entries that only resemble a needed item.
     const pending = items && navigator.onLine !== false ? choicesToAsk(entries, candidates, { aliases }) : [];
     if (pending.length > 0) {
@@ -293,7 +291,6 @@ function KitchenQuickAdd({ list, items, aliases }: { list: KitchenList; items: r
       </div>
     )}
     {typing && !asking && <p role="status" aria-live="polite" className="px-1 text-base text-muted-foreground" data-testid="tablet-quick-add-suggestion">{typing}</p>}
-    {note && !asking && <p role="status" className="px-1 text-base text-muted-foreground" data-testid="tablet-quick-add-note">{note}</p>}
     </div>
   );
 }
@@ -929,7 +926,7 @@ export function TabletShoppingView({ listId }: { listId?: string }) {
           )}
           {/* Always on screen while the rows scroll under it. */}
           <div className="sticky top-0 z-10 space-y-2 bg-background pb-2">
-            <div className="flex gap-2">
+            <div className="flex items-start gap-2">
               <div className="min-w-0 flex-1"><KitchenQuickAdd key={list.id} list={list} items={liveItems} aliases={aliases} /></div>
               {!scanning && (
                 <button

@@ -9,7 +9,8 @@ import { addScannedItemsAction } from '@/app/shopping/scanner-actions';
  * (`addShoppingItemsForMember`, the person's `shopping.add` with its op ledger) instead of the
  * client's merge transaction, so the household alias it teaches ("milk" means "Whole milk") is
  * written by the server in the same transaction as the merge (`rememberAlias`). Online only:
- * offline nothing is asked, so nothing is confirmed. One opId per call.
+ * offline nothing is asked, so nothing is confirmed. The caller gives the opId and resends with the
+ * same one when a send never answered (`sendWithResend`), so a lost answer never merges twice.
  *
  * - `merged`: the item was raised (and the alias remembered when it teaches one);
  * - `target_changed`: the item was bought or removed meanwhile; nothing was written (the
@@ -22,6 +23,7 @@ export type ConfirmedMergeOutcome =
   | { status: 'failed'; code: string };
 
 export async function mergeConfirmedOnServer(input: {
+  opId: string;
   householdId: string;
   listId: string;
   targetId: string;
@@ -34,7 +36,7 @@ export async function mergeConfirmedOnServer(input: {
     idToken: await user.getIdToken(),
     householdId: input.householdId,
     uid: user.uid,
-    opId: crypto.randomUUID(),
+    opId: input.opId,
     listId: input.listId,
     entries: [{
       name,

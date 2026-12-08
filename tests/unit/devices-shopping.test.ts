@@ -74,6 +74,10 @@ describe('what the tablet sends and how it reads the answers', () => {
     assert.equal(choreAnswerMeaning('shopping.tick', { result: { status: 'already', byName: 'sam@example.test' } }, 'Milk').message, 'Already in the cart.');
     assert.equal(choreAnswerMeaning('shopping.tick', { result: { status: 'gone' } }, 'Milk').message, 'That item was removed meanwhile.');
     assert.equal(choreAnswerMeaning('shopping.add', { result: { status: 'gone' } }, 'Add').message, 'That list was removed meanwhile.');
+    // SH3-4: the item chosen with "Increase quantity" in the kitchen quick add was bought or removed first.
+    const changed = choreAnswerMeaning('shopping.add', { result: { status: 'target_changed', itemIds: ['milk'] } }, 'Add');
+    assert.equal(changed.message, 'That item was bought or removed meanwhile. Press Add again.');
+    assert.equal(changed.undoable, false);
     for (const status of ['undone', 'already', 'not_applied']) {
       assert.deepEqual(choreAnswerMeaning('shopping.tick.undo', { status }, 'Milk'), { undoable: false, message: 'Undone.' });
     }

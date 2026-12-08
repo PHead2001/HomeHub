@@ -13,6 +13,7 @@ import { findMergeTarget, mergeTargetFor } from '../../src/lib/shopping/items';
 import { aliasKeyOf, aliasToRemember, aliasesFromDocs, aliasesToPrune, MAX_HOUSEHOLD_ALIASES, readStoredAlias } from '../../src/lib/products/aliases';
 import { cardDraft, listMatch } from '../../src/lib/barcode/scan-card';
 import { buildProductCard } from '../../src/lib/barcode/product-card';
+import { answerWithin, sendWithResend } from '../../src/lib/shopping/resend';
 import { readPantryBatch } from '../../src/lib/shopping/pantry-batches';
 
 const needed = (id: string, name: string, extra: Partial<ProductCandidate> = {}): ProductCandidate => ({ id, name, source: 'shopping', status: 'needed', ...extra });
@@ -432,11 +433,42 @@ describe('household aliases (SH3-4: learned from a confirmed merge, stored by th
     assert.equal(match.kind === 'ask' && match.itemId, 'whole');
   });
 
+  test('a confirmed merge with no answer is resent once with the same opId, never with a new one', async () => {
+    const seen: string[] = [];
+    let calls = 0;
+    const answer = await sendWithResend(async (opId) => {
+      seen.push(opId);
+      calls += 1;
+      if (calls === 1) throw new Error('dropped');
+      return { status: 'merged' };
+    }, 'op-1');
+    assert.deepEqual(answer, { status: 'merged' });
+    assert.deepEqual(seen, ['op-1', 'op-1'], 'the resend reuses the opId, so the server answers from its ledger');
+    // An answer, even a refusal, is never resent.
+    const once: string[] = [];
+    assert.deepEqual(await sendWithResend(async (opId) => { once.push(opId); return { status: 'failed', code: 'forbidden' }; }, 'op-2'), { status: 'failed', code: 'forbidden' });
+    assert.deepEqual(once, ['op-2']);
+    // Two sends without an answer: the caller hears it (and never sends a third time).
+    let tries = 0;
+    await assert.rejects(sendWithResend(async () => { tries += 1; throw new Error('dropped'); }, 'op-3'));
+    assert.equal(tries, 2);
+    // A slow answer is "not yet" (null); the call goes on.
+    let finish: (value: string) => void = () => undefined;
+    const slow = new Promise<string>((resolve) => { finish = resolve; });
+    assert.equal(await answerWithin(slow, 5), null);
+    finish('late');
+    assert.equal(await slow, 'late');
+    assert.equal(await answerWithin(Promise.resolve('now'), 1000), 'now');
+  });
+
   test('every caller passes the household aliases; the phone confirms through the server', () => {
     const read = (path: string) => readFileSync(join(process.cwd(), path), 'utf8');
     const addItems = read('src/lib/shopping/add-items.ts');
     assert.match(addItems, /if \(entry\.mergeTargetId && findMergeTarget\(knownItems, entry\.name\)\?\.id !== target\.id\) return mergeConfirmed\(entry, target\);/);
     assert.match(read('src/lib/shopping/confirmed-merge.ts'), /mergeInto: input\.targetId,\s*rememberAlias: true,/);
+    // One opId per confirmed merge, reused by its resend.
+    assert.match(addItems, /const opId = crypto\.randomUUID\(\);[\s\S]*sendWithResend\(\(id\) => mergeConfirmedOnServer\(\{ opId: id,/);
+    assert.match(read('src/lib/shopping/confirmed-merge.ts'), /opId: input\.opId,/);
     assert.match(read('src/components/shopping/quick-add-bar.tsx'), /choicesToAsk\(entries, products, \{ aliases \}\)/);
     assert.match(read('src/components/shopping-list-client.tsx'), /const aliases = useProductAliases\(householdId\);/);
     assert.match(read('src/components/command/command-palette.tsx'), /choicesToAsk\(shoppingItems, products, \{ aliases \}\)/);

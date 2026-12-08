@@ -698,7 +698,9 @@ test('scan: Used up takes one package for the face chosen, with Undo; the last o
     await scan();
     await scan();
     await expect.poll(async () => (await stock.get()).get('packages'), { timeout: 15_000 }).toBe(0);
-    await page.unroute('**/*', slowActions);
+    // Wait for a request still held by the slow route: one released after the route is gone
+    // throws "Route is already handled" into whichever test runs next.
+    await page.unrouteAll({ behavior: 'wait' });
     await expect(panel.getByTestId('tablet-scan-ask')).toContainText('Add to');
     expect((await itemsNamed('e2e tablet beans')).length).toBe(0);
     await panel.getByTestId('tablet-scan-ask').getByRole('button', { name: 'Add', exact: true }).click();

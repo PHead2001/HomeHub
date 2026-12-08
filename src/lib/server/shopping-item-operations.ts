@@ -19,8 +19,9 @@ import { removeUndonePhoto, type RememberPhotoClaim, type UndonePhoto } from '@/
 // tablets" and "Server operations"; docs/modules/devices/README.md, "Device actions: shopping";
 // audit 3 EH-23). One implementation per operation, shared by every surface: a wall tablet's
 // device actions (src/lib/server/device-shopping.ts) and a person's scans
-// (src/lib/server/personal-scanner.ts). The personal Shopping page still writes typed items
-// with the client SDK under the rules (add-items.ts, tick.ts). Each operation runs with the
+// (src/lib/server/personal-scanner.ts). The personal Shopping page writes most typed items
+// with the client SDK under the rules (add-items.ts, tick.ts); a confirmed merge into an item
+// the automatic match would not pick comes here (confirmed-merge.ts) so its alias is server-only. Each operation runs with the
 // Admin SDK in one transaction, in the order every `…As` operation follows
 // (operation-context.ts): the authority re-check and the context's precheck first, then the
 // reads, then the writes, the finalize last. It knows nothing of the surface: refusals are

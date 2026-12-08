@@ -38,7 +38,8 @@ import type { ShoppingListItem } from '@/lib/types';
 import { mergeIntoNeededItem } from './item-transactions';
 import { mergeStampOf } from '@/lib/dashboard/quick-add-undo';
 import { findMergeTarget, itemNameKey, mergeTargetFor, type QuickAddEntry } from './items';
-import { mergeConfirmedOnServer } from './confirmed-merge';
+import { mergeConfirmedOnServer, type ConfirmedMergeOutcome } from './confirmed-merge';
+import { answerWithin, sendWithResend } from './resend';
 import { initialCategory, lateResultTarget, rememberedCategories, shouldApplyLateCategory, type CategorySource } from './local-categories';
 import { peekSettled, settleTimedOutMerge, trackWrite, type SaveState, type SettledState, type TrackWriteDeps } from './save-status';
 
@@ -117,6 +118,8 @@ onHouseholdForgotten((householdId) => {
 // user and flow, so a second submission waits for the first instead of failing busy.
 let aiQueue: Promise<unknown> = Promise.resolve();
 const AI_CLIENT_TIMEOUT_MS = 20_000;
+/** How long a confirmed merge through the server is waited for before it shows as pending (SH3-4). */
+const CONFIRMED_MERGE_WAIT_MS = 8_000;
 
 const trackDeps = (kind: TrackWriteDeps['kind'], cacheReflectsWrite?: () => Promise<boolean>): TrackWriteDeps => ({
   kind,
@@ -240,22 +243,50 @@ export async function addItemsToList({
    * since makes Undo keep the item, never take back someone else's edit).
    */
   const mergeConfirmed = async (entry: AddEntry, target: KnownItem): Promise<EntryOutcome> => {
+    // One opId for this merge: a send that never answered is resent with it, so the server's
+    // ledger answers the resend and a merge whose answer was lost is never applied twice.
+    const opId = crypto.randomUUID();
+    const editStamp = mergeStampOf(target);
+    const call = sendWithResend((id) => mergeConfirmedOnServer({ opId: id, householdId, listId, targetId: target.id, entry }), opId);
+    const failedWith = (answer: ConfirmedMergeOutcome) => new Error(answer.status === 'gone' ? 'This list was deleted.' : `Could not add it (${answer.status === 'failed' ? answer.code : 'failed'}).`);
     let error: unknown = null;
-    const answer = await mergeConfirmedOnServer({ householdId, listId, targetId: target.id, entry }).catch((caught: unknown) => {
-      error = caught;
-      return { status: 'failed', code: 'failed' } as const;
+    const answer = await answerWithin(call, CONFIRMED_MERGE_WAIT_MS).catch((caught: unknown) => {
+      // Sent twice with no answer: it may have been applied, so it is never retried here.
+      error = new Error('No answer from HomeHub. It may have been saved: check the list before adding it again.', { cause: caught });
+      return { status: 'failed', code: 'unknown' } as const;
     });
-    if (answer.status === 'merged') {
-      const editStamp = mergeStampOf(target);
-      return {
-        entry, name: target.name, merged: true, itemId: target.id, state: 'saved', category: target.category, editStamp,
-        settled: Promise.resolve('saved'), saveTarget: Promise.resolve({ itemId: target.id, merged: true, editStamp }),
-      };
+    const merged = (): EntryOutcome => ({
+      entry, name: target.name, merged: true, itemId: target.id, state: 'saved', category: target.category, editStamp,
+      settled: Promise.resolve('saved'), saveTarget: Promise.resolve({ itemId: target.id, merged: true, editStamp }),
+    });
+    if (answer === null) {
+      // No answer in time: shown pending until it settles (as a timed-out client merge).
+      let fallback: EntryOutcome | null = null;
+      const settled = call.then(async (late): Promise<SettledState> => {
+        if (late.status === 'merged') return 'saved';
+        if (late.status === 'target_changed') {
+          fallback = await create(entry, false);
+          if (fallback.state === 'failed') onLateError?.(entry.name, fallback.error);
+          return fallback.settled;
+        }
+        onLateError?.(entry.name, failedWith(late));
+        return 'failed';
+      }, (caught: unknown): SettledState => {
+        onLateError?.(entry.name, caught);
+        return 'failed';
+      });
+      const saveTarget = settled.then((state): SaveTarget | null => {
+        if (state !== 'saved') return null;
+        const created = fallback as EntryOutcome | null;
+        if (!created) return { itemId: target.id, merged: true, editStamp };
+        return created.itemId ? { itemId: created.itemId, merged: false } : null;
+      });
+      return { entry, name: target.name, merged: true, state: 'uncertain', category: target.category, settled, saveTarget };
     }
+    if (answer.status === 'merged') return merged();
     // Bought or removed meanwhile: a new item, as a client merge that finds it gone.
     if (answer.status === 'target_changed') return create(entry, !offline);
-    const reason = error ?? new Error(answer.status === 'gone' ? 'This list was deleted.' : `Could not add it (${answer.status === 'failed' ? answer.code : 'failed'}).`);
-    return { entry, name: entry.name, merged: false, state: 'failed', category: target.category, error: reason, settled: Promise.resolve('failed') };
+    return { entry, name: entry.name, merged: false, state: 'failed', category: target.category, error: error ?? failedWith(answer), settled: Promise.resolve('failed') };
   };
 
   // Each entry is its own write, so one failure never hides which were saved.
