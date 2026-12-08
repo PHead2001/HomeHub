@@ -10,7 +10,7 @@ import {
   choiceQuestion, choicesToAsk, firstSuggestion, sameDraft, forList, mergePreview, neededSuggestion, pantryLine, requestedLine, typingLine,
 } from '../../src/lib/products/suggestion';
 import { findMergeTarget, mergeTargetFor } from '../../src/lib/shopping/items';
-import { aliasKeyOf, aliasToRemember, aliasesFromDocs, aliasesToPrune, createForgottenAliases, MAX_HOUSEHOLD_ALIASES, readStoredAlias } from '../../src/lib/products/aliases';
+import { aliasKeyOf, aliasToRemember, aliasesFromDocs, aliasesToPrune, createForgottenAliases, MAX_HOUSEHOLD_ALIASES, readStoredAlias, timeMillis } from '../../src/lib/products/aliases';
 import { cardDraft, listMatch } from '../../src/lib/barcode/scan-card';
 import { buildProductCard } from '../../src/lib/barcode/product-card';
 import { answerWithin, createUnresolvedOps, RESEND_DELAYS_MS, sendUntilAnswered, unresolvedMergeKey, UnresolvedSendError } from '../../src/lib/shopping/resend';
@@ -576,6 +576,42 @@ describe('forgotten aliases override the alias data until it catches up (SH3-4)'
     forgotten.restore('h1', 'milk');
     const data = [milk];
     assert.equal(forgotten.hide('h1', data), data);
+  });
+
+  test('a newer confirmation of the forgotten key clears the override without an empty snapshot in between', () => {
+    const forgotten = createForgottenAliases();
+    const old = { ...milk, confirmedAt: 1_000 };
+    forgotten.forget('h1', 'milk', old.confirmedAt);
+    assert.deepEqual(forgotten.hide('h1', [old, eggs]), [eggs], 'the alias forgotten stays hidden');
+    forgotten.settle('h1', [old, eggs]);
+    assert.deepEqual(forgotten.hide('h1', [old]), [], 'still the same confirmation: still forgotten');
+    // Another member (or the tablet) taught "milk" again, this time as Skim milk; the listener
+    // reconnects and its first confirmed snapshot already holds the new alias.
+    const again = { key: 'milk', alias: 'milk', name: 'Skim milk', confirmedAt: 5_000 };
+    const data = [eggs, again];
+    assert.equal(forgotten.hide('h1', data), data, 'shown before any settle (a cached palette read too)');
+    let heard = 0;
+    forgotten.subscribe(() => { heard += 1; });
+    forgotten.settle('h1', data);
+    assert.equal(heard, 1, 'the override ended');
+    assert.deepEqual(forgotten.hide('h1', [old]), [old], 'nothing is hidden any more');
+  });
+
+  test('without a known confirmation time, the key stays hidden until it is absent', () => {
+    const forgotten = createForgottenAliases();
+    forgotten.forget('h1', 'milk');
+    const again = { ...milk, confirmedAt: 9_000 };
+    assert.deepEqual(forgotten.hide('h1', [again]), []);
+    forgotten.forget('h1', 'egg', 2_000);
+    assert.deepEqual(forgotten.hide('h1', [eggs]), [], 'an alias with no readable time is the one forgotten');
+  });
+
+  test('confirmedAt is read from the stored Timestamp', () => {
+    assert.equal(timeMillis({ toMillis: () => 1234 }), 1234);
+    assert.equal(timeMillis({ seconds: 2, nanoseconds: 5_000_000 }), 2005);
+    assert.equal(timeMillis('2026-01-01'), null);
+    assert.equal(timeMillis(undefined), null);
+    assert.deepEqual(readStoredAlias('milk', { alias: 'Milk', name: 'Whole milk', confirmedAt: { toMillis: () => 42 } }), { key: 'milk', alias: 'Milk', name: 'Whole milk', confirmedAt: 42 });
   });
 
   test('subscribers hear each change, and only changes', () => {

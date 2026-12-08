@@ -19,8 +19,22 @@ export const MAX_HOUSEHOLD_ALIASES = 200;
 /** The longest alias key (document id) stored. */
 export const MAX_ALIAS_KEY_LENGTH = 200;
 
-/** A stored alias as clients read it: the typed name, the product it means, and its key. */
-export type StoredAlias = HouseholdAlias & { key: string };
+/**
+ * A stored alias as clients read it: the typed name, the product it means, and its key, with
+ * `confirmedAt` (milliseconds) when the document carries a readable time: a Forget remembers it,
+ * so a newer confirmation of the same key is told apart from the one forgotten.
+ */
+export type StoredAlias = HouseholdAlias & { key: string; confirmedAt?: number };
+
+/** Milliseconds of a stored time (a Firestore Timestamp, or its seconds and nanoseconds), or null. */
+export function timeMillis(value: unknown): number | null {
+  if (!value || typeof value !== 'object') return null;
+  const stamp = value as { toMillis?: unknown; seconds?: unknown; nanoseconds?: unknown };
+  const millis = typeof stamp.toMillis === 'function'
+    ? (stamp.toMillis as () => unknown)()
+    : typeof stamp.seconds === 'number' ? stamp.seconds * 1000 + (typeof stamp.nanoseconds === 'number' ? Math.floor(stamp.nanoseconds / 1e6) : 0) : null;
+  return typeof millis === 'number' && Number.isFinite(millis) ? millis : null;
+}
 
 /**
  * The document id an alias is stored under: the typed name's product key, so "Milk", "milk."
@@ -52,7 +66,8 @@ export function readStoredAlias(id: string, data: Record<string, unknown> | unde
   const { alias, name } = data;
   if (typeof alias !== 'string' || typeof name !== 'string' || !alias.trim() || !name.trim()) return null;
   if (aliasKeyOf(alias) !== id) return null;
-  return { key: id, alias, name };
+  const confirmedAt = timeMillis(data.confirmedAt);
+  return { key: id, alias, name, ...(confirmedAt !== null ? { confirmedAt } : {}) };
 }
 
 /** Alias documents as the matcher takes them (ignoring any that are out of shape), at most the cap. */
@@ -88,24 +103,31 @@ export function aliasesToPrune(
  * The aliases this device has forgotten ("Not the same? Forget") that its alias data may still
  * hold. The listener (and the command palette's one-shot read) catches up with the server's
  * delete a moment later, and a forgotten alias must never be offered again on the very next add.
- * A key is hidden from the moment Forget is tapped (`forget`) until alias data the server
- * confirmed no longer holds it (`settle`), or until the Forget fails or this device teaches the
+ * `forget` records the key with the `confirmedAt` of the alias forgotten (null when unknown):
+ * from then on that alias is hidden, but a confirmation of the same key newer than it (taught
+ * again by any member or the wall tablet, read before or after the delete was seen) is shown.
+ * The override ends when alias data the server confirmed no longer holds that alias (`settle`:
+ * the key absent, or confirmed again since), or when the Forget fails or this device teaches the
  * same alias again (`restore`). Scoped by household; `version` changes on every change, for
  * `useSyncExternalStore`.
  */
 export type ForgottenAliases = {
-  forget(householdId: string, key: string): void;
+  forget(householdId: string, key: string, confirmedAt?: number | null): void;
   restore(householdId: string, key: string): void;
   /** `aliases` without the forgotten ones; the same array when none of them is forgotten. */
-  hide<T extends { key: string }>(householdId: string | null | undefined, aliases: readonly T[]): readonly T[];
-  /** Server-confirmed alias data arrived: a forgotten key it no longer holds is done with. */
-  settle(householdId: string, aliases: ReadonlyArray<{ key: string }>): void;
+  hide<T extends { key: string; confirmedAt?: number }>(householdId: string | null | undefined, aliases: readonly T[]): readonly T[];
+  /** Server-confirmed alias data arrived: a forgotten alias it no longer holds is done with. */
+  settle(householdId: string, aliases: ReadonlyArray<{ key: string; confirmedAt?: number }>): void;
   subscribe(listener: () => void): () => void;
   version(): number;
 };
 
+/** Whether `alias` is the one forgotten (confirmed at `forgotten`, null: unknown), not a newer confirmation. */
+const isForgotten = (alias: { confirmedAt?: number }, forgotten: number | null) =>
+  forgotten === null || alias.confirmedAt === undefined || alias.confirmedAt <= forgotten;
+
 export function createForgottenAliases(): ForgottenAliases {
-  const byHousehold = new Map<string, Set<string>>();
+  const byHousehold = new Map<string, Map<string, number | null>>();
   const listeners = new Set<() => void>();
   let version = 0;
   const changed = () => {
@@ -113,10 +135,11 @@ export function createForgottenAliases(): ForgottenAliases {
     for (const listener of listeners) listener();
   };
   return {
-    forget(householdId, key) {
-      const keys = byHousehold.get(householdId) ?? new Set<string>();
-      if (keys.has(key)) return;
-      keys.add(key);
+    forget(householdId, key, confirmedAt = null) {
+      const keys = byHousehold.get(householdId) ?? new Map<string, number | null>();
+      const stamp = confirmedAt ?? null;
+      if (keys.has(key) && keys.get(key) === stamp) return;
+      keys.set(key, stamp);
       byHousehold.set(householdId, keys);
       changed();
     },
@@ -129,16 +152,17 @@ export function createForgottenAliases(): ForgottenAliases {
     hide(householdId, aliases) {
       const keys = householdId ? byHousehold.get(householdId) : undefined;
       if (!keys || keys.size === 0) return aliases;
-      const kept = aliases.filter((alias) => !keys.has(alias.key));
+      const kept = aliases.filter((alias) => !keys.has(alias.key) || !isForgotten(alias, keys.get(alias.key) ?? null));
       return kept.length === aliases.length ? aliases : kept;
     },
     settle(householdId, aliases) {
       const keys = byHousehold.get(householdId);
       if (!keys) return;
-      const present = new Set(aliases.map((alias) => alias.key));
+      const present = new Map(aliases.map((alias) => [alias.key, alias] as const));
       let dropped = false;
-      for (const key of [...keys]) {
-        if (!present.has(key)) {
+      for (const [key, stamp] of [...keys]) {
+        const current = present.get(key);
+        if (!current || !isForgotten(current, stamp)) {
           keys.delete(key);
           dropped = true;
         }

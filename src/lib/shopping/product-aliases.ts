@@ -46,11 +46,12 @@ export function useProductAliases(householdId: string | null | undefined): reado
 
 /**
  * "Not the same? Forget": removes one alias through the server. The alias stops being offered on
- * this device at once (before the server answers) and comes back if the server refuses; throws
+ * this device at once (before the server answers) and comes back if the server refuses; a newer
+ * confirmation of the same name (`confirmedAt` of the alias forgotten) is still offered; throws
  * with the refusal when it fails.
  */
-export async function forgetProductAlias(householdId: string, aliasKey: string): Promise<void> {
-  forgottenAliases.forget(householdId, aliasKey);
+export async function forgetProductAlias(householdId: string, aliasKey: string, confirmedAt?: number | null): Promise<void> {
+  forgottenAliases.forget(householdId, aliasKey, confirmedAt);
   try {
     const user = auth.currentUser;
     if (!user) throw new Error('Your sign-in could not be verified. Sign in again.');
