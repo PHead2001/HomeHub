@@ -614,6 +614,31 @@ describe('forgotten aliases override the alias data until it catches up (SH3-4)'
     assert.deepEqual(readStoredAlias('milk', { alias: 'Milk', name: 'Whole milk', confirmedAt: { toMillis: () => 42 } }), { key: 'milk', alias: 'Milk', name: 'Whole milk', confirmedAt: 42 });
   });
 
+  test('a read taken before the delete keeps it hidden after the override settles; a failed Forget brings it back', () => {
+    const forgotten = createForgottenAliases();
+    const old = { ...milk, confirmedAt: 1_000 };
+    // The palette loaded its index while the Forget was pending, and keeps it as read.
+    const paletteRead = [old, eggs];
+    forgotten.forget('h1', 'milk', old.confirmedAt);
+    assert.deepEqual(forgotten.hide('h1', paletteRead), [eggs]);
+    // The Shopping page's listener sees the delete: that confirmation stays hidden in the stale read.
+    forgotten.settle('h1', [eggs]);
+    assert.deepEqual(forgotten.hide('h1', paletteRead), [eggs]);
+    // A Forget that fails restores it: the open palette's own data shows it again.
+    const other = createForgottenAliases();
+    other.forget('h1', 'milk', old.confirmedAt);
+    assert.deepEqual(other.hide('h1', paletteRead), [eggs]);
+    other.restore('h1', 'milk');
+    assert.equal(other.hide('h1', paletteRead), paletteRead);
+  });
+
+  test('the palette index keeps the aliases as read and hides the forgotten ones only when it returns them', () => {
+    const source = readFileSync(join(process.cwd(), 'src/components/command/use-command-index.ts'), 'utf8');
+    assert.match(source, /aliases: aliasDocs \? aliasesFromDocs\(aliasDocs\.docs\) : \[\]/);
+    assert.match(source, /forgottenAliases\.hide\(householdId, index\.aliases\)/);
+    assert.doesNotMatch(source, /forgottenAliases\.hide\(householdId, aliasesFromDocs/);
+  });
+
   test('subscribers hear each change, and only changes', () => {
     const forgotten = createForgottenAliases();
     let heard = 0;

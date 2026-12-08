@@ -106,9 +106,11 @@ export function aliasesToPrune(
  * `forget` records the key with the `confirmedAt` of the alias forgotten (null when unknown):
  * from then on that alias is hidden, but a confirmation of the same key newer than it (taught
  * again by any member or the wall tablet, read before or after the delete was seen) is shown.
- * The override ends when alias data the server confirmed no longer holds that alias (`settle`:
- * the key absent, or confirmed again since), or when the Forget fails or this device teaches the
- * same alias again (`restore`). Scoped by household; `version` changes on every change, for
+ * Readers keep the alias data as read and hide at use, so `restore` (the Forget failed, or this
+ * device teaches the same alias again) brings the alias back everywhere, an open palette included.
+ * Server-confirmed data that holds a newer confirmation ends the override (`settle`); data
+ * without the key ends it only when the forgotten confirmation is unknown, because a known one
+ * is never confirmed again and keeps hiding it in any read taken before the delete. Scoped by household; `version` changes on every change, for
  * `useSyncExternalStore`.
  */
 export type ForgottenAliases = {
@@ -116,7 +118,7 @@ export type ForgottenAliases = {
   restore(householdId: string, key: string): void;
   /** `aliases` without the forgotten ones; the same array when none of them is forgotten. */
   hide<T extends { key: string; confirmedAt?: number }>(householdId: string | null | undefined, aliases: readonly T[]): readonly T[];
-  /** Server-confirmed alias data arrived: a forgotten alias it no longer holds is done with. */
+  /** Server-confirmed alias data arrived: ends the override it shows is over (see above). */
   settle(householdId: string, aliases: ReadonlyArray<{ key: string; confirmedAt?: number }>): void;
   subscribe(listener: () => void): () => void;
   version(): number;
@@ -162,7 +164,10 @@ export function createForgottenAliases(): ForgottenAliases {
       let dropped = false;
       for (const [key, stamp] of [...keys]) {
         const current = present.get(key);
-        if (!current || !isForgotten(current, stamp)) {
+        // Confirmed again since: the override is over. Absent: over only when the forgotten
+        // confirmation is unknown; a known one stays recorded, so a read taken before the delete
+        // (the palette's index) keeps hiding exactly that confirmation, never a newer one.
+        if (current ? !isForgotten(current, stamp) : stamp === null) {
           keys.delete(key);
           dropped = true;
         }

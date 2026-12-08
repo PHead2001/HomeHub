@@ -101,8 +101,7 @@ const rows = (snapshot: QuerySnapshot<DocumentData>) => snapshot.docs.map((d) =>
  */
 const CACHE_MS = 60_000;
 let cache: { key: string; at: number; value: Omit<CommandIndex, 'retry'> } | null = null;
-// SH3-4: an alias forgotten on this device must not come back from a cached index once the
-// override has settled, so any Forget (or its undo) drops the cache.
+// SH3-4: a Forget (or its undo) drops the cached index, so the next open reads the aliases afresh.
 forgottenAliases.subscribe(() => {
   cache = null;
 });
@@ -270,8 +269,8 @@ export function useCommandIndex(open: boolean): CommandIndex {
           // Read as Pantry v2 batches: a legacy measured amount is never counted as packages.
           ...(pantry ? pantryCandidates(rows(pantry).map((item) => readPantryBatch(item.id, item))) : []),
         ],
-        // Never store an alias forgotten on this device: the read may predate the server's delete.
-        aliases: aliasDocs ? forgottenAliases.hide(householdId, aliasesFromDocs(aliasDocs.docs)) : [],
+        // As read: the forgotten ones are hidden at return, so a Forget that fails brings them back.
+        aliases: aliasDocs ? aliasesFromDocs(aliasDocs.docs) : [],
         loading: false,
       };
       // Pantry is search only and templates and list items only answer questions, but a
@@ -299,7 +298,8 @@ export function useCommandIndex(open: boolean): CommandIndex {
     setAttempt((value) => value + 1);
   }, []);
 
-  // SH3-4: an alias forgotten on this device is never offered, even before this read sees the delete.
+  // SH3-4: an alias forgotten on this device is never offered, even before this read sees the delete;
+  // the state keeps the aliases as read, so a Forget the server refuses (`restore`) shows it again.
   const forgottenVersion = useForgottenAliasesVersion();
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `forgottenVersion` is the store's change signal.
   const aliases = useMemo(() => forgottenAliases.hide(householdId, index.aliases), [householdId, index.aliases, forgottenVersion]);
