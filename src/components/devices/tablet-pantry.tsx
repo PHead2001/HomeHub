@@ -93,11 +93,15 @@ function usePantryActions(list: KitchenList | null) {
     const outcome = await runAction({ capability: 'pantry.useUp', label: product.name, intent: { itemId: batch.id }, onReverted: withdraw(token) });
     token.current = askAfter(product.name, outcome);
   });
-  const addOne = (product: PantryProduct) => guard(product.key, async () => {
-    const plan = planAddOne(product.batches);
-    if (!plan) return;
-    // The soonest batch is full (10,000): the server answers that a phone must split it.
-    const batch = plan.kind === 'increment' ? plan.batch : plan.full;
+  /**
+   * One more: on the batch the sheet shows when it names one (a chip, a link, More), else on the
+   * product's soonest batch (the card's +1, `planAddOne`). A full batch (10,000): the server
+   * answers that a phone must split it.
+   */
+  const addOne = (product: PantryProduct, shown?: PantryBatch) => guard(product.key, async () => {
+    const plan = shown ? null : planAddOne(product.batches);
+    const batch = shown ?? (plan ? (plan.kind === 'increment' ? plan.batch : plan.full) : undefined);
+    if (!batch) return;
     await runAction({ capability: 'pantry.restock', label: product.name, intent: { itemId: batch.id } });
   });
   const outOf = (product: PantryProduct) => guard(product.key, async () => {
@@ -341,7 +345,7 @@ export function PantryActionSheet({ target, docs, list, today, timeZone, onClose
           <button type="button" disabled={batch.packages <= 0} className={cn(BIG, 'bg-primary text-primary-foreground')} onClick={() => faceThen(() => actions.usedOne(product, batch.packages > 0 ? batch : undefined))} data-testid="tablet-pantry-sheet-use">
             <Minus aria-hidden className="h-5 w-5" /> Used one
           </button>
-          <button type="button" className={cn(BIG, 'border bg-background')} onClick={() => faceThen(() => actions.addOne(product))} data-testid="tablet-pantry-sheet-restock">
+          <button type="button" className={cn(BIG, 'border bg-background')} onClick={() => faceThen(() => actions.addOne(product, batch))} data-testid="tablet-pantry-sheet-restock">
             <Plus aria-hidden className="h-5 w-5" /> Restock one
           </button>
           <button type="button" className={cn(BIG, 'border bg-background')} onClick={() => faceThen(() => actions.outOf(product))} data-testid="tablet-pantry-sheet-out">

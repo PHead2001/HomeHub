@@ -121,6 +121,13 @@ describe('Correct on the tablet sends only what was changed, on the batch it ope
     assert.match(view, /const changes = pantryEditChanges\(editBase\.base, draft\);/);
     assert.match(view, /data-testid="tablet-pantry-edit-gone"/);
   });
+
+  it('Restock one in the sheet adds to the batch the sheet shows; the card\'s +1 keeps the soonest batch', () => {
+    const view = readFileSync('src/components/devices/tablet-pantry.tsx', 'utf8');
+    assert.match(view, /faceThen\(\(\) => actions\.addOne\(product, batch\)\)/);
+    assert.match(view, /const batch = shown \?\? \(plan \? /);
+    assert.match(view, /onClick=\{\(\) => void actions\.addOne\(product\)\}/);
+  });
 });
 
 describe('the pantry address on a tablet (HP3-34)', () => {

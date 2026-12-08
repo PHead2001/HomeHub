@@ -276,6 +276,31 @@ test('Correct keeps another member\'s change to a field left alone, and never mo
   }
 });
 
+test('Restock one in a Use soon sheet adds to the batch the sheet shows, even when an earlier batch arrives (Codex #349)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  const earlier = stock('e2e-pantry-yogurt-0');
+  try {
+    await forget(page);
+    await openPantry(page);
+    await page.getByTestId('tablet-shopping-pantry').click();
+    await expect(page.getByRole('heading', { name: LIST_NAME })).toBeVisible({ timeout: 20_000 });
+    await page.getByTestId('tablet-shopping-expiring-chip').filter({ hasText: 'E2E Pantry Yogurt' }).click();
+    await expect(page.getByTestId('tablet-pantry-sheet')).toBeVisible();
+    // Another member puts an earlier-expiring batch of the same product in while the sheet is open.
+    await earlier.set({ name: 'E2E Pantry Yogurt', nameKey: 'e2e pantry yogurt', location: 'Fridge', unit: 'items', packages: 1, packageSize: null, quantity: 1, expiryDate: day(-6), schemaVersion: 2, barcode: null, addedByUid: OWNER_UID });
+    await expect(page.getByTestId('tablet-pantry-sheet-batch')).toContainText('2 batches');
+    await page.getByTestId('tablet-pantry-sheet-restock').click();
+    await pick(page, OWNER_UID);
+    await expect.poll(() => packagesOf('e2e-pantry-yogurt'), { timeout: 15_000 }).toBe(2);
+    expect(await packagesOf('e2e-pantry-yogurt-0')).toBe(1);
+    await page.getByTestId('tablet-undo').first().click();
+    await expect.poll(() => packagesOf('e2e-pantry-yogurt'), { timeout: 15_000 }).toBe(1);
+  } finally {
+    await earlier.delete().catch(() => undefined);
+  }
+});
+
 test('at 1263x722 the summary, search and the first products are on screen', async ({}, testInfo) => {
   desktopOnly(testInfo);
   const page = tabletPage();
