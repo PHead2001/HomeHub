@@ -9,6 +9,7 @@ import {
   commandAllowed,
   CONFIRM_READ_MAX_AGE_MS,
   createLatestSender,
+  createSliderEdit,
   keepLastGoodRead,
   roomControlCatalogue,
   settleCommand,
@@ -282,6 +283,20 @@ describe('AU3-6: pending, sent and confirmed on the tablet', () => {
     assert.equal(fresh.fetchedAt, 1_100);
     now = 1_200;
     assert.equal((await cache.get('h', 'v', load)).value, 2, 'and the confirm read becomes the shared one');
+  });
+
+  it('a slider sends only an edit, and an untouched slider follows the read (Codex review of #360)', () => {
+    const slider = createSliderEdit(40);
+    assert.equal(slider.commit(), null, 'clicking the thumb where it is sends nothing');
+    slider.sync(80);
+    assert.equal(slider.commit(), null, 'a value from the read is never sent back');
+    slider.change(60);
+    slider.sync(80);
+    assert.equal(slider.commit(), 60, 'an edit in progress is kept over the read');
+    assert.equal(slider.commit(), null, 'a second key-up after the commit sends nothing');
+    slider.sync(30);
+    slider.change(35);
+    assert.equal(slider.commit(), 35);
   });
 
   it('a failed send never stops the next value', async () => {

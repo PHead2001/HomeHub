@@ -19,6 +19,7 @@ import {
   COMMAND_TIMEOUT_MS,
   ROOM_CONTROLS_REFRESH_MS,
   createLatestSender,
+  createSliderEdit,
   keepLastGoodRead,
   settleCommand,
   shownState,
@@ -102,13 +103,16 @@ function Slider({ label, min, max, step, value, onPreview, onCommit, testId, uni
   label: string; min: number; max: number; step: number; value: number; unit: string;
   onPreview: (value: number) => void; onCommit: (value: number) => void; testId: string;
 }) {
-  const latest = useRef(value);
+  // Only an edit is ever sent; the read's value replaces the slider's own while nothing is edited.
+  const edit = useRef(createSliderEdit(value));
+  useEffect(() => { edit.current.sync(value); }, [value]);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
   const commit = () => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
-    onCommit(latest.current);
+    const next = edit.current.commit();
+    if (next !== null) onCommit(next);
   };
   return (
     <label className="flex flex-col gap-1 text-sm text-muted-foreground">
@@ -124,8 +128,9 @@ function Slider({ label, min, max, step, value, onPreview, onCommit, testId, uni
         data-testid={testId}
         onChange={(event) => {
           // Shown at once; sent when the finger lifts, or after a short pause while dragging.
-          latest.current = Number(event.target.value);
-          onPreview(latest.current);
+          const next = Number(event.target.value);
+          edit.current.change(next);
+          onPreview(next);
           if (timer.current) clearTimeout(timer.current);
           timer.current = setTimeout(commit, 400);
         }}

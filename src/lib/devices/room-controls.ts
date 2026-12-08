@@ -214,6 +214,35 @@ export const snapPercentage = (value: number, step: number): number => {
 };
 
 /**
+ * A slider's edit state (AU3-6): a commit (finger lifted, key released, a pause while dragging)
+ * sends a value only when the person changed it since the last commit. Clicking the thumb where it
+ * is, or moving focus with the keyboard, sends nothing; and a value the read brings in (another
+ * phone or the wall switch changed it) replaces the slider's own when nothing is being edited, so
+ * an untouched slider never sends an old value back.
+ */
+export function createSliderEdit(initial: number) {
+  let value = initial;
+  let edited = false;
+  return {
+    /** The person moved the slider. */
+    change(next: number) {
+      value = next;
+      edited = true;
+    },
+    /** The read's value, taken only while nothing is being edited. */
+    sync(next: number) {
+      if (!edited) value = next;
+    },
+    /** The value to send, or null when nothing was edited since the last commit. */
+    commit(): number | null {
+      if (!edited) return null;
+      edited = false;
+      return value;
+    },
+  };
+}
+
+/**
  * Coalesces a slider's changes (AU3-6): one send at a time per control, and while one is out only
  * the latest value waits; earlier ones are dropped, never sent. With `merge`, a new value is merged
  * into the waiting one instead of replacing it (a light's brightness and warmth sliders share one
