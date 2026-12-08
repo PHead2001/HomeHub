@@ -1897,8 +1897,11 @@ describe('content shapes: shopping', () => {
     await assertSucceeds(updateDoc(item(users.owner, 'pkg-cups'), { status: 'purchased' }));
     await assertFails(updateDoc(item(users.member, 'pkg-cups'), { packageText: 'x'.repeat(81) }));
     // An Undo of a delete re-creates the item with its package as written.
+    // The client's own restore document (restoreItemData + restoreDocument) keeps both fields.
+    const restored = restoreShape(cups({ packageText: 'x'.repeat(80) }), users.owner.uid, 'restore-pkg-max');
+    assert.deepEqual([restored.packageText, restored.packageUnresolved], ['x'.repeat(80), true]);
     await assertSucceeds(deleteDoc(item(users.owner, 'pkg-max')));
-    await assertSucceeds(setDoc(item(users.owner, 'pkg-max'), cups({ packageText: 'x'.repeat(80), restoredByUid: users.owner.uid })));
+    await assertSucceeds(setDoc(item(users.owner, 'pkg-max'), restored));
   });
 
   // S3: shopping-list-client.tsx tick / un-tick / Undo, item-edit-sheet.tsx edits, and

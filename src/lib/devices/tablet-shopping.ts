@@ -10,7 +10,7 @@ import { toDateValue } from '@/lib/dashboard/dates';
 import { attributionLabel } from '@/lib/shopping/attribution';
 import { shoppingActivity, type ShoppingActivity } from '@/lib/shopping/overview';
 import { resolveListDestination } from '@/lib/shopping/destination';
-import { packageTextOf } from '@/lib/shopping/scan';
+import { storedPackageText } from '@/lib/shopping/scan';
 import type { ShoppingList, ShoppingListItem } from '@/lib/types';
 
 export type TabletShoppingItem = { id: string; name: string; quantity: number };
@@ -81,7 +81,7 @@ export type KitchenItem = Pick<ShoppingListItem, 'id' | 'name' | 'quantity' | 'c
 
 export const kitchenItems = (docs: ReadonlyArray<{ id: string } & Record<string, unknown>>): KitchenItem[] => docs.map((doc) => {
   const purchaseOpId = typeof doc.purchaseOpId === 'string' ? doc.purchaseOpId : undefined;
-  const packageText = packageTextOf(doc.packageText);
+  const packageText = storedPackageText(doc.packageText);
   const deviceTick = doc.purchaseDeviceAttribution && typeof doc.purchaseDeviceAttribution === 'object' ? doc.purchaseDeviceAttribution as { purchaseOpId?: unknown } : null;
   return {
     id: doc.id,

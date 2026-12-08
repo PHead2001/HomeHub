@@ -21,7 +21,7 @@ import { addDays, diffDays, isDayString, localDay, localMinutes, safeTimeZone, t
 import type { PantryItemLocation, PantryItemUnit } from '@/lib/types';
 import { pantryItemUnitCategories } from '../types';
 import { itemNameKey } from './items';
-import { packageTextOf } from './scan';
+import { storedPackageText } from './scan';
 import { eligibleGroceryLists, resolveGroceryDestination } from './destination';
 import type { SaveState } from './save-status';
 
@@ -138,7 +138,7 @@ export function readPantryBatch(id: string, data: Record<string, unknown> | null
     packageSize,
     expiryDate: toDay(record.expiryDate, zone),
     barcode: typeof record.barcode === 'string' && record.barcode ? record.barcode : null,
-    packageText: packageTextOf(record.packageText),
+    packageText: storedPackageText(record.packageText),
     legacy,
     needsRepair: repairAmount !== null,
     repairAmount,
@@ -732,7 +732,7 @@ export function pantryBatchFields(input: PantryBatchInput) {
     quantity: legacyQuantity({ unit: input.unit, packages, packageSize }),
     schemaVersion: PANTRY_SCHEMA_VERSION,
   };
-  const packageText = packageTextOf(input.packageText);
+  const packageText = storedPackageText(input.packageText);
   return {
     ...fields,
     ...(input.barcode ? { barcode: input.barcode.slice(0, 128) } : {}),

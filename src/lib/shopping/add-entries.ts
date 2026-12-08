@@ -26,7 +26,7 @@
  * Null when anything is out of shape.
  */
 import { MAX_ITEM_QUANTITY, MAX_QUICK_ADD_ITEMS, itemNameKey, normalizeItemName } from './items';
-import { packCountOf, packageSize, packageTextOf } from './scan';
+import { packCountOf, packageSize, storedPackageText } from './scan';
 
 export type AddEntryChoice = { mergeInto?: string; forceNew?: true; rememberAlias?: true };
 
@@ -63,7 +63,7 @@ export function parseAddEntries(value: unknown): AddEntryInput[] | null {
     if (packCount !== undefined && (!packaged || !packCountOf(packCount))) return null;
     // An unresolved package: its text and the marker together, and only without a size.
     if ((packageText === undefined) !== (packageUnresolved === undefined)) return null;
-    const unresolved = packageText === undefined ? null : packageTextOf(packageText);
+    const unresolved = packageText === undefined ? null : storedPackageText(packageText);
     if (packageText !== undefined && (!unresolved || packageUnresolved !== true || packaged)) return null;
     if (mergeInto !== undefined && !itemId(mergeInto)) return null;
     if (forceNew !== undefined && forceNew !== true) return null;

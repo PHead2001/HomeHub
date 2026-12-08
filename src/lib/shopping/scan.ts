@@ -62,7 +62,7 @@ export function scanToShoppingEntry(result: ScannedProduct): ScanEntry | null {
  * `MAX_PACKAGE_TEXT_LENGTH` characters, or null (not a string, empty, or too long, never cut
  * by the server: the card sends it already cut).
  */
-export function packageTextOf(value: unknown): string | null {
+export function storedPackageText(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const text = value.replace(/\s+/g, ' ').trim();
   return text && text.length <= MAX_PACKAGE_TEXT_LENGTH ? text : null;
@@ -82,5 +82,5 @@ export function formatPackageSize(size: unknown, sizeUnit: unknown, packCount?: 
  * package as written when its size is unresolved ("100 cups", "Pack of 500"), else empty.
  */
 export function packageNoteOf(item: { size?: unknown; sizeUnit?: unknown; packCount?: unknown; packageText?: unknown; packageUnresolved?: unknown }): string {
-  return formatPackageSize(item.size, item.sizeUnit, item.packCount) || (packageTextOf(item.packageText) ?? '');
+  return formatPackageSize(item.size, item.sizeUnit, item.packCount) || (storedPackageText(item.packageText) ?? '');
 }

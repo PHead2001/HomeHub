@@ -4,7 +4,7 @@ import { Timestamp, type DocumentReference, type DocumentSnapshot, type Firestor
 import { isDocId } from '@functions/shared/push-media';
 import { slugify } from '@/lib/utils';
 import { normalizeGtin } from '@/lib/barcode/gtin';
-import { packageTextOf } from '@/lib/shopping/scan';
+import { storedPackageText } from '@/lib/shopping/scan';
 import { packagesAfter, planRestock, planUsedUp } from '@/lib/barcode/pantry-by-barcode';
 import { isDayString, safeTimeZone } from '@functions/shared/calendar';
 import {
@@ -262,7 +262,7 @@ const putOf = (input: PantryPutInput | null | undefined): { scanned: { barcode: 
   // An unresolved package: its text and the marker together, and never beside a size.
   const unresolvedGiven = input?.packageText !== undefined && input.packageText !== null;
   if (unresolvedGiven !== (input?.packageUnresolved !== undefined && input.packageUnresolved !== null)) throw new PantryOperationError();
-  const packageText = unresolvedGiven ? packageTextOf(input!.packageText) : null;
+  const packageText = unresolvedGiven ? storedPackageText(input!.packageText) : null;
   if (unresolvedGiven && (!packageText || input!.packageUnresolved !== true || packageSize !== null)) throw new PantryOperationError();
   return {
     scanned,
