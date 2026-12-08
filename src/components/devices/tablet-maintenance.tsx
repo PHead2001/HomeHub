@@ -35,7 +35,7 @@ import { COMING_UP_DAYS } from '@/lib/maintenance/coming-up';
 import { householdDayZone, useHouseholdToday } from '@/lib/household-day';
 import { computeHomeHealth } from '@/lib/maintenance/health';
 import { needsDoing, needsDoingByRoom } from '@/lib/maintenance/needs-doing';
-import { findReminderSchedule, quickCompletionValues, type ScheduleCompletionTarget } from '@/lib/maintenance/schedules';
+import { findReminderSchedule, getAssetScheduleMode, getVehicleScheduleMode, quickCompletionValues, type ScheduleCompletionTarget } from '@/lib/maintenance/schedules';
 import { TABLET_DENIED_RECOVERY_MS } from '@/lib/devices/tablet-listener';
 import {
   assetDetails, completeIntentOf, deleteConfirmation, filterListEntry, isFilterSchedule, latestLogsOf, maintenanceRoomView, ownFileCount, needsMileageReading, reminderSubject,
@@ -471,6 +471,8 @@ function TabletMaintenanceRecordSheet({ record, assets, vehicles, logs, attachme
                     const scheduleName = scheduleNameOf(target);
                     const facts = scheduleFacts(target, logs, { today, timeZone, notes: asset?.notes ?? vehicle?.notes });
                     const listEntry = filterEntries[target.scheduleIndex] ?? null;
+                    // A checklist item is never due, so it has nothing to complete (as the personal detail's `!checklist`).
+                    const checklist = (target.targetType === 'home_asset' ? getAssetScheduleMode(target.schedule) : getVehicleScheduleMode(target.schedule)) === 'checklist';
                     const lines = [
                       facts.interval,
                       facts.filterSize ? `Filter size ${facts.filterSize}` : null,
@@ -484,9 +486,11 @@ function TabletMaintenanceRecordSheet({ record, assets, vehicles, logs, attachme
                           {lines.map((line) => <span key={line} className="block text-sm text-muted-foreground">{line}</span>)}
                         </span>
                         <span className="flex flex-wrap gap-2">
-                          <button type="button" className={PRIMARY} onClick={() => { onLogSchedule(target); onClose(); }} data-testid="tablet-maintenance-log-schedule">
-                            {isFilterSchedule(scheduleName) ? 'Log replacement' : 'Log service'}
-                          </button>
+                          {!checklist && (
+                            <button type="button" className={PRIMARY} onClick={() => { onLogSchedule(target); onClose(); }} data-testid="tablet-maintenance-log-schedule">
+                              {isFilterSchedule(scheduleName) ? 'Log replacement' : 'Log service'}
+                            </button>
+                          )}
                           {listEntry && settings.sections.shopping && (
                             <button
                               type="button"

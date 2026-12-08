@@ -81,7 +81,10 @@ const seedHvac = async () => {
   await asset(HVAC_ID).set({
     householdId: householdRef.id, name: HVAC_NAME, category: 'HVAC', location: 'Hallway', status: 'active', createdAt: 'x', updatedAt: 'x',
     serialNumber: 'E2E-SERIAL-PRIVATE', purchasePrice: 4321, notes: 'Takes a 16 x 25 x 1 filter.',
-    schedules: [{ id: 'filter', mode: 'scheduled', scheduleName: 'Replace HVAC filter', frequencyType: 'months', intervalValue: 3, lastCompletedDate: chicagoDayPlus(-60), nextDueDate: chicagoDayPlus(30) }],
+    schedules: [
+      { id: 'filter', mode: 'scheduled', scheduleName: 'Replace HVAC filter', frequencyType: 'months', intervalValue: 3, lastCompletedDate: chicagoDayPlus(-60), nextDueDate: chicagoDayPlus(30) },
+      { id: 'thermostat', mode: 'checklist', scheduleName: 'Check thermostat batteries' },
+    ],
   });
 };
 
@@ -415,6 +418,11 @@ test('Coming up, the home health score and Assets (room first); an asset opens i
   await expect(sheet).not.toContainText('E2E-SERIAL-PRIVATE');
   await expect(sheet).not.toContainText('4,321');
   await expect(schedule.getByTestId('tablet-maintenance-log-schedule')).toHaveText('Log replacement');
+  // A checklist item is never due: nothing to complete, as on a phone; it can still be edited (PIN).
+  const checklist = sheet.getByTestId('tablet-maintenance-schedule-1');
+  await expect(checklist).toContainText('Check thermostat batteries');
+  await expect(checklist.getByTestId('tablet-maintenance-log-schedule')).toHaveCount(0);
+  await expect(checklist.getByTestId('tablet-maintenance-edit-schedule')).toBeVisible();
   expect(await smallControls(page)).toEqual([]);
   // At 1263x722 (the URL bar showing) the sheet scrolls inside: its last actions are reachable.
   await page.setViewportSize({ width: 1263, height: 722 });
@@ -441,7 +449,7 @@ test('Log replacement from an asset (face, the completion, Undo) and Add filter 
   await page.getByTestId('tablet-maintenance-tab-assets').click();
   await page.getByTestId(`tablet-maintenance-asset-${HVAC_ID}`).click();
   const sheet = page.getByTestId('tablet-maintenance-record');
-  await sheet.getByTestId('tablet-maintenance-log-schedule').click();
+  await sheet.getByTestId('tablet-maintenance-schedule-0').getByTestId('tablet-maintenance-log-schedule').click();
   const dialog = page.getByTestId('tablet-maintenance-log');
   await expect(dialog).toBeVisible();
   const save = dialog.getByTestId('tablet-maintenance-log-save');
