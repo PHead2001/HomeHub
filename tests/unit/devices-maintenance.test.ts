@@ -4,7 +4,10 @@ import { describe, it } from 'node:test';
 import { choreAnswerMeaning, queuedSendResult, SENDABLE_CAPABILITIES, UNDO_CAPABILITY_OF } from '../../src/lib/devices/device-action-answers';
 import { DEVICE_ACTION_POLICY, requiredLevel } from '../../src/lib/devices/action-policy';
 import { dropNotice, queueAllowed } from '../../src/lib/devices/offline-queue';
-import { maintenanceRoomView } from '../../src/lib/devices/tablet-maintenance';
+import {
+  assetDetails, filterListEntry, filterSizeOf, maintenanceRoomView, scheduleFacts, soonestDue, tabletAssetOrder, tabletHistory, tabletVehicleOrder, vehicleDetails,
+} from '../../src/lib/devices/tablet-maintenance';
+import type { HomeAsset, MaintenanceLog, Vehicle } from '../../src/lib/types';
 
 // Maintenance on the tablet (M8b; docs/modules/devices/README.md, "Device actions: maintenance"):
 // what the tablet sends, how each answer reads, which offer Undo, what the queue keeps or
@@ -125,5 +128,101 @@ describe('tablet entries stay inside the request budget, and timing schedules a 
     assert.equal(timed.values[0].mode, 'scheduled');
     const renamed = scheduleEditIntentOf(target, { scheduleName: 'Clean the coils', intervalValue: null, frequencyType: 'months', nextDueDate: null }) as { values: Array<Record<string, unknown>> };
     assert.equal(renamed.values[0].mode, 'checklist');
+  });
+});
+
+describe('what the tablet shows, read-only (MA3-5)', () => {
+  const hvac: HomeAsset = {
+    id: 'hvac', householdId: 'h', name: 'Central HVAC', category: 'HVAC', location: 'Hallway', brand: 'Carrier', model: 'X1', serialNumber: 'SN-SECRET',
+    purchaseDate: '2020-01-01', purchasePrice: 5000, warrantyExpiration: '2030-01-01', warrantyProvider: 'Carrier', status: 'active',
+    notes: 'Filter is 16 x 25 x 1, MERV 8.', createdAt: '', updatedAt: '',
+    schedules: [
+      { id: 'filter', mode: 'scheduled', scheduleName: 'Replace HVAC filter', frequencyType: 'months', intervalValue: 3, lastCompletedDate: '2026-09-01', nextDueDate: '2026-12-01' },
+      { id: 'tune', mode: 'scheduled', scheduleName: 'Tune-up', frequencyType: 'years', intervalValue: 1, nextDueDate: '2027-04-01' },
+    ],
+  };
+  const car: Vehicle = {
+    id: 'car', householdId: 'h', nickname: 'Family car', year: 2019, make: 'Honda', model: 'Civic', vin: 'VIN-SECRET', licensePlate: 'PLATE-SECRET', insuranceProvider: 'Insurer',
+    purchasePrice: 20000, currentMileage: 42000, registrationExpiration: '2027-02-01', status: 'active', createdAt: '', updatedAt: '',
+    serviceSchedules: [{ id: 'oil', mode: 'scheduled', serviceName: 'Oil change', intervalMiles: 5000, intervalMonths: 6, nextDueMileage: 45000, nextDueDate: '2027-01-15' }],
+  };
+
+  it('routine details only: never the serial number, purchase, VIN, plate or insurer', () => {
+    const asset = JSON.stringify(assetDetails(hvac));
+    assert.match(asset, /Hallway/);
+    assert.match(asset, /Carrier/);
+    assert.match(asset, /Until Jan 1, 2030/);
+    for (const secret of ['SN-SECRET', '5000', '5,000', '2020']) assert.ok(!asset.includes(secret), secret);
+    const vehicle = JSON.stringify(vehicleDetails(car));
+    assert.match(vehicle, /2019 Honda Civic/);
+    assert.match(vehicle, /42,000 mi/);
+    assert.match(vehicle, /Expires Feb 1, 2027/);
+    for (const secret of ['VIN-SECRET', 'PLATE-SECRET', 'Insurer', '20000', '20,000']) assert.ok(!vehicle.includes(secret), secret);
+  });
+
+  it('a filter size is read from the notes; "Add filter to list" names it, only for a filter schedule', () => {
+    assert.equal(filterSizeOf('Filter is 16 x 25 x 1, MERV 8.'), '16 x 25 x 1');
+    assert.equal(filterSizeOf('uses a 20x20 filter'), '20 x 20');
+    assert.equal(filterSizeOf('14 by 20 by 1'), '14 x 20 x 1');
+    assert.equal(filterSizeOf(undefined, 'no size here'), null);
+    assert.equal(filterListEntry(hvac, 'Replace HVAC filter'), 'Filter 16 x 25 x 1 for Central HVAC');
+    assert.equal(filterListEntry({ name: 'Dishwasher' }, 'Clean dishwasher filter'), 'Filter for Dishwasher');
+    assert.equal(filterListEntry(hvac, 'Tune-up'), null);
+    assert.ok((filterListEntry({ name: 'x'.repeat(300), notes: '' }, 'filter') ?? '').length <= 120);
+  });
+
+  it("a schedule's facts answer \"when did we last change it, and what size?\"", () => {
+    const logs = [
+      { id: 'l1', targetType: 'home_asset', assetId: 'hvac', title: 'Replace HVAC filter', date: '2026-10-20', doneByName: 'Sam', completion: { scheduleId: 'filter' } },
+      { id: 'l2', targetType: 'home_asset', assetId: 'hvac', title: 'Replace HVAC filter', date: '2026-08-01', doneByName: 'sam@example.test' },
+    ] as unknown as MaintenanceLog[];
+    const target = { targetType: 'home_asset', asset: hvac, schedule: hvac.schedules![0], scheduleIndex: 0 } as never;
+    const facts = scheduleFacts(target, logs, { today: '2026-11-05', timeZone: 'America/Chicago', notes: hvac.notes });
+    assert.equal(facts.interval, 'Every 3 months');
+    assert.equal(facts.filterSize, '16 x 25 x 1');
+    assert.match(facts.lastDone ?? '', /^Oct 20, 2026 \(.+ ago\) by Sam$/);
+    assert.equal(facts.nextDue, 'Dec 1, 2026');
+    // No log: the schedule's own completion day, with no name; an email is never shown.
+    const bare = scheduleFacts(target, [logs[1]], { today: '2026-11-05', timeZone: 'America/Chicago', notes: hvac.notes });
+    assert.match(bare.lastDone ?? '', /^Sep 1, 2026/);
+    assert.ok(!(bare.lastDone ?? '').includes('@'));
+    const oil = scheduleFacts({ targetType: 'vehicle', vehicle: car, schedule: car.serviceSchedules![0], scheduleIndex: 0 } as never, [], { today: '2026-11-05', timeZone: 'America/Chicago' });
+    assert.equal(oil.interval, 'Every 5,000 miles or 6 months');
+    assert.equal(oil.lastDone, null);
+    assert.equal(oil.nextDue, 'Jan 15, 2027 or 45,000 mi');
+    assert.equal(oil.filterSize, null);
+  });
+
+  it("assets: the tablet's room first, then the rest, retired last; vehicles: active first", () => {
+    const assets = [
+      { name: 'Washer', location: 'Laundry', status: 'active' },
+      { name: 'Old fridge', location: 'Kitchen', status: 'retired' },
+      { name: 'Dishwasher', location: ' kitchen ', status: 'active' },
+      { name: 'Attic fan', location: undefined, status: 'active' },
+    ] as HomeAsset[];
+    assert.deepEqual(tabletAssetOrder(assets, 'Kitchen').map((a) => a.name), ['Dishwasher', 'Attic fan', 'Washer', 'Old fridge']);
+    assert.deepEqual(tabletAssetOrder(assets, null).map((a) => a.name), ['Attic fan', 'Dishwasher', 'Washer', 'Old fridge']);
+    const vehicles = [{ nickname: 'Truck', status: 'sold' }, { nickname: 'Van', status: 'active' }, { nickname: 'Bike', status: 'needs_attention' }] as Vehicle[];
+    assert.deepEqual(tabletVehicleOrder(vehicles).map((v) => v.nickname), ['Bike', 'Van', 'Truck']);
+    assert.equal(soonestDue(hvac.schedules), '2026-12-01');
+    assert.equal(soonestDue([]), null);
+  });
+
+  it('history: newest first, what it was for and who, never cost or an email; a removed record opens nothing', () => {
+    const logs = [
+      { id: 'a', targetType: 'home_asset', assetId: 'hvac', title: 'Replace HVAC filter', date: '2026-10-20', doneByName: 'Sam', cost: 987 },
+      { id: 'b', targetType: 'vehicle', vehicleId: 'car', title: 'Oil change', date: '2026-11-01', doneByName: 'alex@example.test' },
+      { id: 'c', targetType: 'general', formerTargetType: 'home_asset', formerTargetName: 'Old boiler', title: 'Serviced', date: '2025-01-01' },
+      { id: 'd', targetType: 'home_asset', assetId: 'gone', title: 'Fixed', date: '' },
+    ] as unknown as MaintenanceLog[];
+    const rows = tabletHistory(logs, [hvac], [car]);
+    assert.deepEqual(rows.map((row) => row.log.id), ['b', 'a', 'c', 'd']);
+    assert.deepEqual(rows.map((row) => row.target), ['Family car', 'Central HVAC', 'Old boiler', 'General']);
+    assert.equal(rows[0].detail, 'Nov 1, 2026');
+    assert.equal(rows[1].detail, 'Oct 20, 2026 · by Sam');
+    assert.ok(!JSON.stringify(rows.map((row) => [row.title, row.target, row.detail])).includes('987'));
+    assert.deepEqual(rows[1].record, { targetType: 'home_asset', targetId: 'hvac' });
+    assert.equal(rows[2].record, null);
+    assert.equal(rows[3].record, null);
   });
 });
