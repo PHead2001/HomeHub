@@ -182,9 +182,10 @@ test.describe('shopping overview: the Grocery list on the overview', () => {
       // Ticked elsewhere: gone from A's overview without a reload.
       await expect(a.page.locator('#item-needed-ov-milk')).toHaveCount(0);
 
-      // Another member's ticks name them (written as that member's tick would be: own uid, the server clock).
+      // Another member's ticks name them (written as that member's tick would be: own uid, the
+      // server clock, a minute after this member's on the pinned clock).
       for (const id of ['ov-chips', 'ov-cheese']) {
-        await items.doc(id).update({ status: 'purchased', purchasedByUid: 'e2e-admin-uid', purchasedAt: Timestamp.fromDate(fixedNow), purchaseOpId: `admin-${id}` });
+        await items.doc(id).update({ status: 'purchased', purchasedByUid: 'e2e-admin-uid', purchasedAt: Timestamp.fromMillis(fixedNow.getTime() + 60_000), purchaseOpId: `admin-${id}` });
       }
       // Most recent shopper first (Morgan Admin's display name, first name only).
       await expect(activity).toHaveText('Morgan and You are shopping · 1 left', { timeout: 15_000 });
