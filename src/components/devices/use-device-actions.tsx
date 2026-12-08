@@ -107,9 +107,18 @@ import {
   takePantryItemFromTabletAction,
   undoShoppingAddFromTabletAction,
   undoShoppingTickFromTabletAction,
+  untickShoppingItemFromTabletAction,
+  undoShoppingUntickFromTabletAction,
+  editShoppingItemFromTabletAction,
+  undoShoppingEditFromTabletAction,
+  removeShoppingItemFromTabletAction,
+  undoShoppingRemoveFromTabletAction,
+  putAwayFromTabletAction,
+  undoPutAwayFromTabletAction,
   updateLibraryProductFromTabletAction,
 } from '@/app/shopping/device-actions';
 import type { CardPutInput, LibraryCorrection } from '@/lib/scanner/card-intents';
+import type { TripChoice } from '@/lib/shopping/trip-plan';
 import type { TabletActor } from './tablet-context';
 
 type Answer = { ok: true; data: unknown } | { ok: false; code: DeviceRefusal; retryAfterSec?: number };
@@ -183,6 +192,28 @@ const SENDERS: Partial<Record<DeviceCapability, (base: Base, intent: Readonly<Re
   'shopping.add.undo': (base) => undoShoppingAddFromTabletAction(base),
   'shopping.tick': (base, intent) => tickShoppingItemFromTabletAction({ ...base, listId: String(intent.listId ?? ''), itemId: String(intent.itemId ?? '') }),
   'shopping.tick.undo': (base) => undoShoppingTickFromTabletAction(base),
+  // The cart and the item sheet (SH3-7, SH3-8): the item sheet sends only the fields it changed;
+  // Put away sends the dialog's choices with the opId as the trip id.
+  'shopping.untick': (base, intent) => untickShoppingItemFromTabletAction({ ...base, listId: String(intent.listId ?? ''), itemId: String(intent.itemId ?? '') }),
+  'shopping.untick.undo': (base) => undoShoppingUntickFromTabletAction(base),
+  'shopping.editItem': (base, intent) => editShoppingItemFromTabletAction({
+    ...base,
+    listId: String(intent.listId ?? ''),
+    itemId: String(intent.itemId ?? ''),
+    ...(typeof intent.name === 'string' ? { name: intent.name } : {}),
+    ...(typeof intent.quantity === 'number' ? { quantity: intent.quantity } : {}),
+    ...(typeof intent.category === 'string' ? { category: intent.category } : {}),
+  }),
+  'shopping.editItem.undo': (base) => undoShoppingEditFromTabletAction(base),
+  'shopping.remove': (base, intent) => removeShoppingItemFromTabletAction({ ...base, listId: String(intent.listId ?? ''), itemId: String(intent.itemId ?? '') }),
+  'shopping.remove.undo': (base) => undoShoppingRemoveFromTabletAction(base),
+  'shopping.putAway': (base, intent) => putAwayFromTabletAction({
+    ...base,
+    listId: String(intent.listId ?? ''),
+    mode: intent.mode === 'putAway' ? 'putAway' : 'putAwayAndClear',
+    items: Array.isArray(intent.items) ? intent.items as TripChoice[] : [],
+  }),
+  'shopping.putAway.undo': (base) => undoPutAwayFromTabletAction(base),
   // The pantry from a scan (BL-20): Used up and Restock with their Undo (face). An Undo that
   // finds the batch changed since is refused `changed_since` by the server.
   // The Pantry view and Use soon chips (SH3-1, SH3-9) send the batch on screen (`itemId`) instead of a scan.

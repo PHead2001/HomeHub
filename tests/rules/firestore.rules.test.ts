@@ -3623,6 +3623,12 @@ describe('content shapes: shopping S5–S8 stage', () => {
     await assertFails(deleteDoc(usual(users.owner)));
   });
 
+  test('scan credits (SH3-7) are server-only: no client reads or writes them', async () => {
+    await assertFails(getDoc(doc(hh(users.owner), 'scan-credits', 'purchase-1')));
+    await assertFails(getDocs(collection(hh(users.member), 'scan-credits')));
+    await assertFails(setDoc(doc(hh(users.owner), 'scan-credits', 'purchase-1'), { purchaseOpId: 'purchase-1', quantity: 1, consumedByTripId: null }));
+  });
+
   test('items: the pantry credit fields are server-only', async () => {
     await assertFails(setDoc(listItem(users.member, 'forged'), {
       name: 'Milk', quantity: 1, category: 'Dairy', createdAt: new Date(), status: 'needed', pantryCreditedAt: serverTimestamp(),

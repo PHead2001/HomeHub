@@ -8,7 +8,23 @@ import { personalOperationContext, type OperationContext, type OperationUndoCont
 import { OperationError } from '@/lib/server/operation-errors';
 import { assertQueuedFresh, personalLedger } from '@/lib/server/personal-ops';
 import type { DeviceCapability } from '@/lib/devices/action-policy';
-import { addShoppingItemsAs, undoShoppingAddAs, type AddExtras, type AddResult, type ShoppingUndoResult } from '@/lib/server/shopping-item-operations';
+import {
+  addShoppingItemsAs,
+  editShoppingItemAs,
+  removeShoppingItemAs,
+  undoShoppingAddAs,
+  undoShoppingEditAs,
+  undoShoppingRemoveAs,
+  undoShoppingUntickAs,
+  untickShoppingItemAs,
+  type AddExtras,
+  type AddResult,
+  type ItemEditInput,
+  type ItemEditResult,
+  type RemoveResult,
+  type ShoppingUndoResult,
+  type UntickResult,
+} from '@/lib/server/shopping-item-operations';
 import {
   addOneToBatchAs,
   deletePantryBatchesAs,
@@ -88,7 +104,7 @@ export class PersonalScanError extends Error {
 type Authorized = { ctx: OperationContext & { undo?: OperationUndoContext['undo'] }; householdId: string };
 
 /** The permission each personal capability needs (the pantry rules' own: a delete needs shopping.delete); every other one shopping.edit. */
-const PERMISSION_OF: Partial<Record<DeviceCapability, 'shopping.edit' | 'shopping.delete'>> = { 'pantry.delete': 'shopping.delete' };
+const PERMISSION_OF: Partial<Record<DeviceCapability, 'shopping.edit' | 'shopping.delete'>> = { 'pantry.delete': 'shopping.delete', 'shopping.remove': 'shopping.delete' };
 
 const authorize = async (capability: DeviceCapability, input: PersonalScanRequest, options: PersonalScanOptions): Promise<Authorized> => {
   if (!input || typeof input !== 'object' || exceedsPayloadBudget(input, PERSONAL_REQUEST_MAX_BYTES)) throw new OperationError('invalid');
@@ -270,4 +286,49 @@ export async function movePantryBatchesForMember(input: PersonalScanRequest & Pa
 export async function deletePantryBatchesForMember(input: PersonalScanRequest & PantryBatchesTarget, options: PersonalScanOptions = {}): Promise<PantryBatchesResult> {
   const { ctx, householdId } = await authorize('pantry.delete', input, options);
   return plain(await deletePantryBatchesAs(adminDb, householdId, { itemIds: input.itemIds }, ctx));
+}
+
+/* The cart and the item sheet (SH3-7, SH3-8): the operations a wall tablet runs, for a person. */
+
+type ItemTarget = { listId: unknown; itemId: unknown };
+
+/** "Not bought" (`shopping.untick`): a purchased item back on the list; the purchase kept for the Undo. */
+export async function untickShoppingItemForMember(input: PersonalScanRequest & ItemTarget, options: PersonalScanOptions = {}): Promise<UntickResult> {
+  const { ctx, householdId } = await authorize('shopping.untick', input, options);
+  return plain(await untickShoppingItemAs(adminDb, householdId, { listId: input.listId, itemId: input.itemId }, ctx));
+}
+
+/** `shopping.untick.undo`: back in the cart as it was, while nobody wrote the item since. */
+export async function undoShoppingUntickForMember(input: PersonalScanRequest, options: PersonalScanOptions = {}): Promise<ShoppingUndoResult> {
+  const { ctx, householdId } = await authorize('shopping.untick.undo', input, options);
+  return plain(await undoShoppingUntickAs(adminDb, householdId, undoContextOf(ctx)));
+}
+
+/** `shopping.editItem`: the changed fields of an item (name, quantity, aisle). */
+export async function editShoppingItemForMember(input: PersonalScanRequest & ItemEditInput, options: PersonalScanOptions = {}): Promise<ItemEditResult> {
+  const { ctx, householdId } = await authorize('shopping.editItem', input, options);
+  return plain(await editShoppingItemAs(adminDb, householdId, {
+    listId: input.listId, itemId: input.itemId,
+    ...(input.name !== undefined ? { name: input.name } : {}),
+    ...(input.quantity !== undefined ? { quantity: input.quantity } : {}),
+    ...(input.category !== undefined ? { category: input.category } : {}),
+  }, ctx));
+}
+
+/** `shopping.editItem.undo`: every changed field back, while nobody wrote the item since. */
+export async function undoShoppingEditForMember(input: PersonalScanRequest, options: PersonalScanOptions = {}): Promise<ShoppingUndoResult> {
+  const { ctx, householdId } = await authorize('shopping.editItem.undo', input, options);
+  return plain(await undoShoppingEditAs(adminDb, householdId, undoContextOf(ctx)));
+}
+
+/** `shopping.remove` (shopping.delete): the item deleted, kept for the Undo. */
+export async function removeShoppingItemForMember(input: PersonalScanRequest & ItemTarget, options: PersonalScanOptions = {}): Promise<RemoveResult> {
+  const { ctx, householdId } = await authorize('shopping.remove', input, options);
+  return plain(await removeShoppingItemAs(adminDb, householdId, { listId: input.listId, itemId: input.itemId }, ctx));
+}
+
+/** `shopping.remove.undo`: the item back as it was, while it is absent and its list exists. */
+export async function undoShoppingRemoveForMember(input: PersonalScanRequest, options: PersonalScanOptions = {}): Promise<ShoppingUndoResult> {
+  const { ctx, householdId } = await authorize('shopping.remove.undo', input, options);
+  return plain(await undoShoppingRemoveAs(adminDb, householdId, undoContextOf(ctx)));
 }

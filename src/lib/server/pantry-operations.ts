@@ -5,6 +5,8 @@ import { isDocId } from '@functions/shared/push-media';
 import { slugify } from '@/lib/utils';
 import { normalizeGtin } from '@/lib/barcode/gtin';
 import { storedPackageText } from '@/lib/shopping/scan';
+import { itemNameKey } from '@/lib/shopping/items';
+import { SCAN_CREDITS, isAlreadyCredited, scanCreditOf } from '@/lib/shopping/trip-plan';
 import { packagesAfter, planRestock, planUsedUp } from '@/lib/barcode/pantry-by-barcode';
 import { isDayString, safeTimeZone } from '@functions/shared/calendar';
 import {
@@ -101,6 +103,82 @@ const batchesIn = async (tx: FirebaseFirestore.Transaction, db: Firestore, house
   return (await tx.get(pantryOf(db, householdId))).docs.map((doc) => readPantryBatch(doc.id, doc.data(), timeZone));
 };
 
+/* -------------------------------------------------------------------------- */
+/* The cart: a scan of a purchased item records it (SH3-7)                     */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * A purchased cart item a scan reliably matches, and its scan credit as read: `room` is what
+ * the scan may still record (the item's quantity less the credit so far).
+ */
+type CartMatch = { creditRef: DocumentReference; purchaseOpId: string; listId: string; itemId: string; before: number; room: number };
+
+/**
+ * The purchased item (status purchased, on any of the household's lists) a scan is the
+ * purchase of, read in the scan's transaction before any write, or null. Reliable only:
+ * exactly one purchased item with the scanned barcode (either form), or, when none has it,
+ * exactly one purchased item without a barcode under the same name (`itemNameKey`). An item
+ * whose purchase is already in the pantry (a put-away's stamp, or a scan credit as large as its
+ * quantity or used by a trip) is not a candidate; one without a purchase id (older) never is.
+ * Two candidates are ambiguous: nothing is recorded, and the put-away credits the purchase in full.
+ */
+const cartMatchIn = async (tx: FirebaseFirestore.Transaction, db: Firestore, householdId: string, scanned: { barcode: string; name: string }): Promise<CartMatch | null> => {
+  const house = db.collection('households').doc(householdId);
+  const lists = await tx.get(house.collection('shopping-lists'));
+  const purchased = (await Promise.all(lists.docs.map((list) => tx.get(list.ref.collection('items').where('status', '==', 'purchased')))))
+    .flatMap((query) => query.docs)
+    .filter((doc) => isDocId(doc.get('purchaseOpId')) && !isAlreadyCredited(doc.data()));
+  const codeOf = (doc: FirebaseFirestore.QueryDocumentSnapshot) => {
+    const code = normalizeGtin(doc.get('barcode'));
+    return code.ok ? code.id : null;
+  };
+  const byCode = purchased.filter((doc) => codeOf(doc) === scanned.barcode);
+  const key = itemNameKey(scanned.name);
+  const candidates = byCode.length > 0 ? byCode
+    : key ? purchased.filter((doc) => !doc.get('barcode') && itemNameKey(String(doc.get('name') ?? '')) === key) : [];
+  if (candidates.length === 0) return null;
+  const credits = await tx.getAll(...candidates.map((doc) => house.collection(SCAN_CREDITS).doc(String(doc.get('purchaseOpId')))));
+  const open = candidates.flatMap((doc, index): CartMatch[] => {
+    const credit = credits[index];
+    if (credit.exists && credit.get('consumedByTripId')) return [];
+    const quantity = Number(doc.get('quantity'));
+    const before = scanCreditOf(credit.exists ? credit.data() : undefined);
+    const room = Number.isInteger(quantity) ? quantity - before : 0;
+    return room > 0 ? [{ creditRef: credit.ref, purchaseOpId: String(doc.get('purchaseOpId')), listId: doc.ref.parent.parent!.id, itemId: doc.id, before, room }] : [];
+  });
+  return open.length === 1 ? open[0] : null;
+};
+
+/** What a scan recorded on the cart, kept in its ledger summary for the Undo. */
+type CartCredit = { path: string; purchaseOpId: string; quantity: number };
+
+/** The scan credit's write: `packages` more, capped at the item's quantity (so it errs toward the put-away adding the rest). */
+const cartCreditWrite = (tx: FirebaseFirestore.Transaction, match: CartMatch | null, packages: number, ctx: OperationContext): CartCredit | null => {
+  if (!match) return null;
+  const quantity = Math.min(packages, match.room);
+  if (quantity <= 0) return null;
+  tx.set(match.creditRef, {
+    purchaseOpId: match.purchaseOpId,
+    listId: match.listId,
+    itemId: match.itemId,
+    quantity: match.before + quantity,
+    consumedByTripId: null,
+    updatedByUid: ctx.actor.uid,
+    updatedAt: Timestamp.fromDate(ctx.now),
+  });
+  return { path: match.creditRef.path, purchaseOpId: match.purchaseOpId, quantity };
+};
+
+/** The scan credit a ledger entry recorded, or null (none, or out of shape). */
+const cartCreditOf = (db: Firestore, householdId: string, value: unknown): { ref: DocumentReference; quantity: number } | null => {
+  const credit = value as Partial<CartCredit> | null | undefined;
+  const prefix = `households/${householdId}/${SCAN_CREDITS}/`;
+  if (!credit || typeof credit.path !== 'string' || !credit.path.startsWith(prefix)) return null;
+  const id = credit.path.slice(prefix.length);
+  if (!isDocId(id) || !Number.isInteger(credit.quantity) || credit.quantity! <= 0) return null;
+  return { ref: db.collection('households').doc(householdId).collection(SCAN_CREDITS).doc(id), quantity: credit.quantity! };
+};
+
 /** The ledger's replay, for the same product only (an opId sent for another product is a conflict). */
 const replayFor = <T,>(replay: { summary: Record<string, unknown> } | undefined, barcode: string): T | null => {
   if (!replay) return null;
@@ -162,6 +240,7 @@ export async function restockPantryItemAs(db: Firestore, householdId: string, in
     const replayed = replayFor<PantryRestockResult>(replay, scanned.barcode);
     if (replayed) return replayed;
     const plan = planRestock(await batchesIn(tx, db, householdId), scanned);
+    const cart = await cartMatchIn(tx, db, householdId, scanned);
     if (plan.kind === 'add-one' && plan.plan.kind === 'increment') {
       const batch = plan.plan.batch;
       const before = batch.packages;
@@ -173,8 +252,9 @@ export async function restockPantryItemAs(db: Firestore, householdId: string, in
       }
       const ref = pantry.doc(batch.id);
       tx.update(ref, packagesUpdate(batch, after, ctx.actor.uid, ctx.now));
+      const cartCredit = cartCreditWrite(tx, cart, 1, ctx);
       const result: PantryRestockResult = { status: 'restocked', itemId: batch.id, name: plan.product.name, created: false, before, after };
-      ctx.hooks?.finalize(tx, { targetPath: ref.path, summary: { result, barcode: scanned.barcode }, targetName: plan.product.name });
+      ctx.hooks?.finalize(tx, { targetPath: ref.path, summary: { result, barcode: scanned.barcode, ...(cartCredit ? { cartCredit } : {}) }, targetName: plan.product.name });
       return result;
     }
     // Nothing stocked: a new batch of one; the soonest batch full (10,000): an overflow batch of one.
@@ -185,8 +265,9 @@ export async function restockPantryItemAs(db: Firestore, householdId: string, in
     const fields = pantryBatchFields(batchInput);
     const ref = pantry.doc(slugify(fields.name));
     tx.create(ref, { ...fields, addedByUid: ctx.actor.uid, updatedByUid: ctx.actor.uid, updatedAt: Timestamp.fromDate(ctx.now) });
+    const cartCredit = cartCreditWrite(tx, cart, 1, ctx);
     const result: PantryRestockResult = { status: 'restocked', itemId: ref.id, name: fields.name, created: true };
-    ctx.hooks?.finalize(tx, { targetPath: ref.path, summary: { result, barcode: scanned.barcode }, targetName: fields.name });
+    ctx.hooks?.finalize(tx, { targetPath: ref.path, summary: { result, barcode: scanned.barcode, ...(cartCredit ? { cartCredit } : {}) }, targetName: fields.name });
     return result;
   });
 }
@@ -299,6 +380,7 @@ export async function putInPantryAs(db: Firestore, householdId: string, input: P
     if (replayed) return replayed;
     const batches = await batchesIn(tx, db, householdId);
     const saved = await rememberRead(tx, db, householdId, remembered);
+    const cart = await cartMatchIn(tx, db, householdId, scanned);
     const fields = pantryBatchFields(batch);
     const target = findPantryMergeTarget(batches, fields);
     const after = target && !target.legacy && !target.needsRepair ? packagesAfter(target.packages, fields.packages) : null;
@@ -315,7 +397,8 @@ export async function putInPantryAs(db: Firestore, householdId: string, input: P
     }
     const library = rememberWrite(tx, db, householdId, remembered, saved, ctx);
     if (library) result = { ...result, library };
-    ctx.hooks?.finalize(tx, { targetPath: ref.path, summary: { result, barcode: scanned.barcode }, targetName: result.name });
+    const cartCredit = cartCreditWrite(tx, cart, fields.packages, ctx);
+    ctx.hooks?.finalize(tx, { targetPath: ref.path, summary: { result, barcode: scanned.barcode, ...(cartCredit ? { cartCredit } : {}) }, targetName: result.name });
     return result;
   });
 }
@@ -362,11 +445,19 @@ const undoCount = async (db: Firestore, householdId: string, ctx: PantryUndoCont
     const stored = (planned.summary.result ?? {}) as Record<string, unknown>;
     if (stored.status !== kind) throw new OperationError('not_undoable');
     const libraryRef = rememberedRefOf(db, householdId, stored);
-    const [snapshot, ledger, product] = await Promise.all([
+    const cartCredit = kind === 'restocked' ? cartCreditOf(db, householdId, planned.summary.cartCredit) : null;
+    const [snapshot, ledger, product, credit] = await Promise.all([
       tx.get(ref),
       tx.get(ctx.undo.ledgerRef),
       libraryRef ? tx.get(libraryRef) : Promise.resolve(null),
+      cartCredit ? tx.get(cartCredit.ref) : Promise.resolve(null),
     ]);
+    // A scan that recorded a cart purchase (SH3-7) is undone only while that record still
+    // stands unused: once a put-away took it into account (or it is gone), taking the package
+    // back would leave the purchase short in the pantry, so it is `changed_since`.
+    if (cartCredit && !(credit?.exists && !credit.get('consumedByTripId') && Number(credit.get('quantity')) >= cartCredit.quantity)) {
+      throw new OperationError('changed_since');
+    }
     if (stored.created === true) {
       // A batch this restock created: deleted while it is still that document (created in the
       // restock's own commit, so not deleted and restored since) and nobody wrote to it since.
@@ -378,6 +469,11 @@ const undoCount = async (db: Firestore, householdId: string, ctx: PantryUndoCont
       if (typeof before !== 'number' || typeof after !== 'number') throw new OperationError('not_undoable');
       if (!untouchedSince(snapshot, ledger, after)) throw new OperationError('changed_since');
       tx.update(ref, packagesUpdate({ unit: snapshot.get('unit') as PantryBatch['unit'] }, before, ctx.actor.uid, ctx.now));
+    }
+    if (cartCredit && credit) {
+      const left = Number(credit.get('quantity')) - cartCredit.quantity;
+      if (left > 0) tx.update(cartCredit.ref, { quantity: left, updatedByUid: ctx.actor.uid, updatedAt: Timestamp.fromDate(ctx.now) });
+      else tx.delete(cartCredit.ref);
     }
     // A product the card saved with this action: removed while still untouched, else kept.
     const library = rememberUndo(tx, product, ledger, ctx.actor.uid);
