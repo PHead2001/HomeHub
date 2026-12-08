@@ -1,6 +1,7 @@
 import 'server-only';
 
-import type { TxAuthorityCheck } from '@/lib/server/operation-context';
+import { isLedgerEntry, undoPlan, type OperationContext, type OperationHooks, type OperationUndoContext, type TxAuthorityCheck } from '@/lib/server/operation-context';
+import { OperationError } from '@/lib/server/operation-errors';
 import { FieldValue, Timestamp, type DocumentSnapshot, type Firestore } from 'firebase-admin/firestore';
 import { slugify } from '@/lib/utils';
 import { safeTimeZone } from '../../../functions/src/shared/calendar';
@@ -11,13 +12,18 @@ import { itemNameKey } from '@/lib/shopping/items';
 import {
   MAX_TRIP_DOCUMENT_BYTES,
   MAX_TRIP_WRITES,
+  SCAN_CREDITS,
   chunked,
   decideTripItems,
   firestoreDocumentBytes,
+  isDocId,
+  isTripId,
   largestFittingCount,
+  parseTripInput,
   planPantryReversal,
   planTripPantry,
   purchasesCreditedBy,
+  scanCreditOf,
   tripPlanWrites,
   tripTargetStillValid,
   tripUndoOpen,
@@ -81,6 +87,8 @@ type TripItemRecord = {
   location: string | null;
   expiryDate: string | null;
   credited: boolean;
+  /** Put in the pantry in full by scans (SH3-7): stamped by a "Put away" like a credited item, nothing added. */
+  byScan?: boolean;
   cleared: boolean;
   /** The cleared item as it was, to put back if Undo finds it absent. */
   data: Record<string, unknown> | null;
@@ -127,7 +135,11 @@ const usualWrite = (fields: UsualFields) => ({
  *    (`decideTripItems`); items gone, un-ticked, renamed, re-counted or bought
  *    again stay as they are. A purchase already in the pantry (its credit
  *    stamp, or an earlier trip that credited its purchase id, which survives a
- *    delete and its Undo) is cleared but never credited or counted again.
+ *    delete and its Undo) is cleared but never credited or counted again. What
+ *    scans already put in the pantry for a purchase (its unused scan credit,
+ *    `scan-credits/{purchaseOpId}`, SH3-7) is subtracted: the trip credits only
+ *    the rest, and marks the credit as used by it (`consumedScanCredits`; Undo
+ *    hands it back).
  * 3. Re-reads each planned pantry merge target (planned from a read made just
  *    before the transaction) and the usuals.
  * 4. Takes the longest run of those items, in the order sent, whose writes fit
@@ -148,7 +160,15 @@ const usualWrite = (fields: UsualFields) => ({
  */
 export async function applyTrip(
   db: Firestore,
-  { householdId, uid, input, nowMs, authorize }: { householdId: string; uid: string; input: TripInput; nowMs: number; authorize?: TxAuthorityCheck },
+  { householdId, uid, input, nowMs, authorize, hooks, afterPrecheck, device }: {
+    householdId: string; uid: string; input: TripInput; nowMs: number; authorize?: TxAuthorityCheck;
+    /** A ledger's hooks (a wall tablet's put-away, keyed by the trip id): precheck before any read, finalize last. */
+    hooks?: OperationHooks;
+    /** Runs right after the precheck (the actor's permissions as just re-read); throws to refuse. */
+    afterPrecheck?: () => void;
+    /** The tablet's attribution (read after the precheck), stored on the trip document. */
+    device?: () => Record<string, unknown> | null | undefined;
+  },
 ): Promise<TripSummary> {
   const house = householdRef(db, householdId);
   const listRef = house.collection('shopping-lists').doc(input.listId);
@@ -163,9 +183,21 @@ export async function applyTrip(
 
   return db.runTransaction(async (transaction) => {
     await authorize?.(transaction);
+    // A tablet's ledger first: a replay of the same trip id answers as before and writes nothing.
+    const { replay } = (await hooks?.precheck(transaction)) ?? {};
+    if (replay) {
+      if (replay.targetPath !== tripRef.path) throw new OperationError('conflict');
+      return replay.summary.result as TripSummary;
+    }
+    afterPrecheck?.();
+    const attribution = device?.() ?? null;
+    const done = (summary: TripSummary, noop: boolean) => {
+      hooks?.finalize(transaction, { targetPath: tripRef.path, summary: noop ? { result: summary, noop: true } : { result: summary } });
+      return summary;
+    };
     // --- Reads (all before any write; recomputed on every retry) ---
     const trip = await transaction.get(tripRef);
-    if (trip.exists) return summaryOf(input.tripId, trip.data() ?? {}, true);
+    if (trip.exists) return done(summaryOf(input.tripId, trip.data() ?? {}, true), true);
     // Expiry days are household days (D-6): a legacy ISO expiry is read in the household's zone.
     const timeZone = safeTimeZone((await transaction.get(house)).get('timeZone'));
     const list = await transaction.get(listRef);
@@ -178,18 +210,25 @@ export async function applyTrip(
       const found = await transaction.get(trips.where('creditedPurchaseOpIds', 'array-contains-any', group));
       earlier.push(...found.docs.map((snapshot) => snapshot.data()));
     }
-    const decision = decideTripItems(input.items, read, purchasesCreditedBy(earlier, purchaseIds));
+    // What scans already put in the pantry for these purchases (SH3-7): the trip credits only the rest.
+    const creditRefs = purchaseIds.filter((id) => isDocId(id)).map((id) => house.collection(SCAN_CREDITS).doc(id));
+    const creditSnapshots = creditRefs.length > 0 ? await transaction.getAll(...creditRefs) : [];
+    const scanCredits = new Map(creditSnapshots.flatMap((snapshot) => {
+      const quantity = scanCreditOf(snapshot.exists ? snapshot.data() : undefined);
+      return quantity > 0 ? [[snapshot.id, quantity] as const] : [];
+    }));
+    const decision = decideTripItems(input.items, read, purchasesCreditedBy(earlier, purchaseIds), scanCredits);
     // "Put away" keeps the items on the list: only the ones it credits are part of it.
-    const eligible = input.mode === 'putAwayAndClear' ? decision.apply : decision.apply.filter((entry) => entry.credit);
+    const eligible = input.mode === 'putAwayAndClear' ? decision.apply : decision.apply.filter((entry) => entry.credit || entry.byScan);
     const nothing: TripSummary = {
       tripId: input.tripId, listId: input.listId, mode: input.mode, applied: false, alreadyApplied: false, credited: 0, cleared: [], skipped: decision.skipped, deferred: [],
     };
-    if (eligible.length === 0) return nothing;
+    if (eligible.length === 0) return done(nothing, true);
     type Entry = (typeof eligible)[number];
 
     const creditsOf = (entries: readonly Entry[]) => entries.filter((entry) => entry.credit).map((entry) => ({
       name: String(entry.data.name),
-      quantity: Number(entry.data.quantity),
+      quantity: entry.quantity,
       location: entry.choice.location!,
       expiryDate: entry.choice.expiryDate,
       // A package the scan card kept as written (SH3-22) goes to the pantry with the purchase.
@@ -253,7 +292,7 @@ export async function applyTrip(
         for (const packages of newBatches) createBatch(plan, packages);
       }
 
-      const records: TripItemRecord[] = entries.map(({ choice, data, credit }) => ({
+      const records: TripItemRecord[] = entries.map(({ choice, data, credit, byScan }) => ({
         itemId: choice.itemId,
         name: String(data.name),
         quantity: Number(data.quantity),
@@ -262,12 +301,13 @@ export async function applyTrip(
         location: credit ? choice.location : null,
         expiryDate: credit ? choice.expiryDate : null,
         credited: credit,
+        ...(byScan ? { byScan: true } : {}),
         cleared: clear,
         data: clear ? data : null,
       }));
       for (const record of records) {
         if (record.cleared) writes.push(() => transaction.delete(itemRef(record.itemId)));
-        else if (record.credited) {
+        else if (record.credited || record.byScan) {
           writes.push(() => transaction.update(itemRef(record.itemId), {
             pantryCreditedAt: FieldValue.serverTimestamp(),
             creditTripId: input.tripId,
@@ -289,8 +329,13 @@ export async function applyTrip(
         const fields = usualAfterTrip(snapshot.exists ? snapshot.data() : undefined, { ...bought, tripId: input.tripId, atMs: nowMs });
         writes.push(() => transaction.set(snapshot.ref, usualWrite(fields), { merge: true }));
       }
-      const creditedPurchaseOpIds = [...new Set(records.flatMap((record) => (record.credited && record.purchaseOpId ? [record.purchaseOpId] : [])))];
-      return { writes, effects, records, usualIds: [...usuals.keys()], creditedPurchaseOpIds };
+      const creditedPurchaseOpIds = [...new Set(records.flatMap((record) => ((record.credited || record.byScan) && record.purchaseOpId ? [record.purchaseOpId] : [])))];
+      // The scan credits this trip took into account are used up (its Undo hands them back).
+      const consumedScanCredits = [...new Set(entries.flatMap((entry) => (entry.scanned > 0 && entry.choice.seen.purchaseOpId ? [entry.choice.seen.purchaseOpId] : [])))];
+      for (const purchaseOpId of consumedScanCredits) {
+        writes.push(() => transaction.update(house.collection(SCAN_CREDITS).doc(purchaseOpId), { consumedByTripId: input.tripId }));
+      }
+      return { writes, effects, records, usualIds: [...usuals.keys()], creditedPurchaseOpIds, consumedScanCredits };
     };
     // The trip document for the first `count` items (the rest are deferred).
     const tripOf = (count: number) => {
@@ -305,10 +350,12 @@ export async function applyTrip(
         appliedByUid: uid,
         items: plan.records,
         creditedPurchaseOpIds: plan.creditedPurchaseOpIds,
+        consumedScanCredits: plan.consumedScanCredits,
         pantryEffects: plan.effects,
         skipped: decision.skipped,
         deferred,
         usualIds: plan.usualIds,
+        ...(attribution ? { deviceAttribution: attribution } : {}),
         undoneAt: null,
         undoneByUid: null,
       };
@@ -328,7 +375,7 @@ export async function applyTrip(
     // --- Writes ---
     for (const write of writes) write();
     transaction.create(tripRef, document);
-    return summaryOf(input.tripId, { listId: input.listId, mode: input.mode, items: records, skipped: decision.skipped, deferred }, false);
+    return done(summaryOf(input.tripId, { listId: input.listId, mode: input.mode, items: records, skipped: decision.skipped, deferred }, false), false);
   });
 }
 
@@ -357,81 +404,168 @@ export async function undoTripOnServer(
   db: Firestore,
   { householdId, uid, tripId, nowMs, authorize }: { householdId: string; uid: string; tripId: string; nowMs: number; authorize?: TxAuthorityCheck },
 ): Promise<TripUndoSummary> {
+  return db.runTransaction(async (transaction) => {
+    await authorize?.(transaction);
+    return undoTripIn(db, transaction, { householdId, uid, tripId, nowMs });
+  });
+}
+
+/** The body of a trip's Undo, inside the caller's transaction (all reads, then the writes). */
+async function undoTripIn(
+  db: Firestore,
+  transaction: FirebaseFirestore.Transaction,
+  { householdId, uid, tripId, nowMs }: { householdId: string; uid: string; tripId: string; nowMs: number },
+): Promise<TripUndoSummary> {
   const house = householdRef(db, householdId);
   const trips = house.collection('trips');
   const tripRef = trips.doc(tripId);
   const pantry = house.collection('pantry-inventory');
 
-  return db.runTransaction(async (transaction) => {
-    await authorize?.(transaction);
-    const trip = await transaction.get(tripRef);
-    if (!trip.exists) throw new TripRefused('not_found');
-    const data = trip.data() ?? {};
-    if (data.undoneAt) return { tripId, alreadyUndone: true, restored: 0, reversed: 0, clamped: 0, kept: [] };
-    const latest = await transaction.get(trips.orderBy('appliedAt', 'desc').limit(1));
-    if (latest.docs[0]?.id !== tripId) throw new TripRefused('not_latest');
-    const appliedAt = data.appliedAt instanceof Timestamp ? data.appliedAt : null;
-    if (!tripUndoOpen(appliedAt?.toMillis() ?? null, nowMs)) throw new TripRefused('expired');
-    const timeZone = safeTimeZone((await transaction.get(house)).get('timeZone'));
+  const trip = await transaction.get(tripRef);
+  if (!trip.exists) throw new TripRefused('not_found');
+  const data = trip.data() ?? {};
+  if (data.undoneAt) return { tripId, alreadyUndone: true, restored: 0, reversed: 0, clamped: 0, kept: [] };
+  const latest = await transaction.get(trips.orderBy('appliedAt', 'desc').limit(1));
+  if (latest.docs[0]?.id !== tripId) throw new TripRefused('not_latest');
+  const appliedAt = data.appliedAt instanceof Timestamp ? data.appliedAt : null;
+  if (!tripUndoOpen(appliedAt?.toMillis() ?? null, nowMs)) throw new TripRefused('expired');
+  const timeZone = safeTimeZone((await transaction.get(house)).get('timeZone'));
 
-    const listRef = house.collection('shopping-lists').doc(String(data.listId));
-    const items = (Array.isArray(data.items) ? data.items : []) as TripItemRecord[];
-    const effects = readEffects(data.pantryEffects);
-    const usualIds = (Array.isArray(data.usualIds) ? data.usualIds : []).filter((id): id is string => typeof id === 'string');
-    const list = await transaction.get(listRef);
-    const pantrySnapshots = effects.length > 0 ? await transaction.getAll(...effects.map((effect) => pantry.doc(effect.pantryId))) : [];
-    const itemSnapshots: DocumentSnapshot[] = items.length > 0
-      ? await transaction.getAll(...items.map((item) => listRef.collection('items').doc(item.itemId)))
-      : [];
-    const usualSnapshots = usualIds.length > 0 ? await transaction.getAll(...usualIds.map((id) => house.collection('shopping-usuals').doc(id))) : [];
+  const listRef = house.collection('shopping-lists').doc(String(data.listId));
+  const items = (Array.isArray(data.items) ? data.items : []) as TripItemRecord[];
+  const effects = readEffects(data.pantryEffects);
+  const usualIds = (Array.isArray(data.usualIds) ? data.usualIds : []).filter((id): id is string => typeof id === 'string');
+  const list = await transaction.get(listRef);
+  const pantrySnapshots = effects.length > 0 ? await transaction.getAll(...effects.map((effect) => pantry.doc(effect.pantryId))) : [];
+  const itemSnapshots: DocumentSnapshot[] = items.length > 0
+    ? await transaction.getAll(...items.map((item) => listRef.collection('items').doc(item.itemId)))
+    : [];
+  const usualSnapshots = usualIds.length > 0 ? await transaction.getAll(...usualIds.map((id) => house.collection('shopping-usuals').doc(id))) : [];
+  const consumed = (Array.isArray(data.consumedScanCredits) ? data.consumedScanCredits : []).filter((id): id is string => isDocId(id));
+  const creditSnapshots = consumed.length > 0 ? await transaction.getAll(...consumed.map((id) => house.collection(SCAN_CREDITS).doc(id))) : [];
 
-    const summary: TripUndoSummary = { tripId, alreadyUndone: false, restored: 0, reversed: 0, clamped: 0, kept: [] };
-    const stamp = { updatedByUid: uid, updatedAt: FieldValue.serverTimestamp() };
-    effects.forEach((effect, index) => {
-      const snapshot = pantrySnapshots[index];
-      const current = snapshot.exists ? snapshot.data() : undefined;
-      const untouched = Boolean(current) && sameTime(current!.updatedAt, appliedAt) && current!.updatedByUid === data.appliedByUid;
-      const reversal = planPantryReversal(effect, current, untouched, timeZone);
-      if (reversal.kind === 'skip') {
-        summary.kept.push(effect.name);
-        return;
+  const summary: TripUndoSummary = { tripId, alreadyUndone: false, restored: 0, reversed: 0, clamped: 0, kept: [] };
+  const stamp = { updatedByUid: uid, updatedAt: FieldValue.serverTimestamp() };
+  effects.forEach((effect, index) => {
+    const snapshot = pantrySnapshots[index];
+    const current = snapshot.exists ? snapshot.data() : undefined;
+    const untouched = Boolean(current) && sameTime(current!.updatedAt, appliedAt) && current!.updatedByUid === data.appliedByUid;
+    const reversal = planPantryReversal(effect, current, untouched, timeZone);
+    if (reversal.kind === 'skip') {
+      summary.kept.push(effect.name);
+      return;
+    }
+    summary.reversed += 1;
+    if (reversal.kind === 'delete') {
+      transaction.delete(snapshot.ref);
+      return;
+    }
+    if (reversal.clamped) summary.clamped += 1;
+    const batch = readPantryBatch(snapshot.id, current, timeZone);
+    transaction.update(snapshot.ref, {
+      packages: reversal.packages,
+      quantity: reversal.packages,
+      schemaVersion: 2,
+      ...(current?.nameKey === undefined ? { nameKey: batch.nameKey } : {}),
+      ...stamp,
+    });
+  });
+  items.forEach((item, index) => {
+    const snapshot = itemSnapshots[index];
+    if (item.cleared) {
+      if (!snapshot.exists && list.exists && item.data) {
+        transaction.set(snapshot.ref, item.data);
+        summary.restored += 1;
       }
-      summary.reversed += 1;
-      if (reversal.kind === 'delete') {
-        transaction.delete(snapshot.ref);
-        return;
-      }
-      if (reversal.clamped) summary.clamped += 1;
-      const batch = readPantryBatch(snapshot.id, current, timeZone);
-      transaction.update(snapshot.ref, {
-        packages: reversal.packages,
-        quantity: reversal.packages,
-        schemaVersion: 2,
-        ...(current?.nameKey === undefined ? { nameKey: batch.nameKey } : {}),
-        ...stamp,
-      });
+    } else if ((item.credited || item.byScan) && snapshot.exists && snapshot.get('creditTripId') === tripId) {
+      transaction.update(snapshot.ref, { pantryCreditedAt: FieldValue.delete(), creditTripId: FieldValue.delete() });
+    }
+  });
+  // The scan credits this trip used count again (only while still marked as its own).
+  for (const snapshot of creditSnapshots) {
+    if (snapshot.exists && snapshot.get('consumedByTripId') === tripId) transaction.update(snapshot.ref, { consumedByTripId: null });
+  }
+  usualSnapshots.forEach((snapshot) => {
+    const reversal = usualWithoutTrip(snapshot.exists ? snapshot.data() : undefined, tripId);
+    if (reversal.action === 'delete') transaction.delete(snapshot.ref);
+    else if (reversal.action === 'set') transaction.set(snapshot.ref, usualWrite(reversal.fields), { merge: true });
+  });
+  transaction.update(tripRef, {
+    undoneAt: FieldValue.serverTimestamp(),
+    undoneByUid: uid,
+    undo: { restored: summary.restored, reversed: summary.reversed, clamped: summary.clamped, kept: summary.kept },
+  });
+  return summary;
+}
+
+
+/* -------------------------------------------------------------------------- */
+/* Put away from a wall tablet (SH3-7): the same trip, recorded by opId        */
+/* -------------------------------------------------------------------------- */
+
+/** A put-away the operation could not apply (nothing written): the list is gone, or the trip is too large. */
+export type PutAwayOutcome = { status: 'applied'; trip: TripSummary } | { status: 'refused'; code: 'list_missing' | 'too_large' };
+
+/**
+ * A trip put away as an actor (`shopping.putAway` on a wall tablet, SH3-7): `applyTrip`, the
+ * phone's own transaction, with the context's ledger hooks and the opId as the trip id, so a
+ * resend never applies it twice and the Undo is by opId. "Put away & clear" deletes the items,
+ * so it needs the permission a phone's clear needs (shopping.delete), checked on the actor as
+ * re-read in the transaction (`mayClear`); without it only "Put away" is allowed (`forbidden`).
+ */
+export async function putAwayTripAs(
+  db: Firestore,
+  householdId: string,
+  input: { listId: unknown; mode: unknown; items: unknown },
+  ctx: OperationContext,
+  mayClear: () => boolean,
+): Promise<PutAwayOutcome> {
+  const trip = parseTripInput({ tripId: ctx.opId, listId: input?.listId, mode: input?.mode, items: input?.items });
+  if (!trip) throw new OperationError('invalid');
+  try {
+    const summary = await applyTrip(db, {
+      householdId, uid: ctx.actor.uid, input: trip, nowMs: ctx.now.getTime(), authorize: ctx.authorize, hooks: ctx.hooks,
+      afterPrecheck: () => {
+        if (trip.mode === 'putAwayAndClear' && !mayClear()) throw new OperationError('forbidden');
+      },
+      device: () => ctx.actor.device ?? null,
     });
-    items.forEach((item, index) => {
-      const snapshot = itemSnapshots[index];
-      if (item.cleared) {
-        if (!snapshot.exists && list.exists && item.data) {
-          transaction.set(snapshot.ref, item.data);
-          summary.restored += 1;
-        }
-      } else if (item.credited && snapshot.exists && snapshot.get('creditTripId') === tripId) {
-        transaction.update(snapshot.ref, { pantryCreditedAt: FieldValue.delete(), creditTripId: FieldValue.delete() });
-      }
-    });
-    usualSnapshots.forEach((snapshot) => {
-      const reversal = usualWithoutTrip(snapshot.exists ? snapshot.data() : undefined, tripId);
-      if (reversal.action === 'delete') transaction.delete(snapshot.ref);
-      else if (reversal.action === 'set') transaction.set(snapshot.ref, usualWrite(reversal.fields), { merge: true });
-    });
-    transaction.update(tripRef, {
-      undoneAt: FieldValue.serverTimestamp(),
-      undoneByUid: uid,
-      undo: { restored: summary.restored, reversed: summary.reversed, clamped: summary.clamped, kept: summary.kept },
-    });
-    return summary;
+    return { status: 'applied', trip: summary };
+  } catch (error) {
+    if (error instanceof TripRefused && (error.code === 'list_missing' || error.code === 'too_large')) return { status: 'refused', code: error.code };
+    throw error;
+  }
+}
+
+export type PutAwayUndoResult =
+  | { status: 'undone'; restored: number; reversed: number; clamped: number; kept: string[] }
+  /** Undone before (here or on a phone), or the put-away changed nothing. */
+  | { status: 'already' }
+  | { status: 'not_applied' };
+
+/**
+ * The Undo of a tablet's put-away (`shopping.putAway.undo`): the trip's own Undo
+ * (`undoTripOnServer`'s rules: only the household's latest trip, each effect reversed only on
+ * what nobody changed since, a cleared item put back only while absent), by the original's
+ * opId, the original person, inside the tablet's window. A later trip is `changed_since`.
+ */
+export async function undoPutAwayAs(db: Firestore, householdId: string, ctx: OperationUndoContext): Promise<PutAwayUndoResult> {
+  return db.runTransaction(async (tx): Promise<PutAwayUndoResult> => {
+    const planned = await undoPlan(tx, ctx);
+    if (!isLedgerEntry(planned)) return planned;
+    const prefix = `households/${householdId}/trips/`;
+    const tripId = planned.targetPath?.startsWith(prefix) ? planned.targetPath.slice(prefix.length) : '';
+    if (!isTripId(tripId)) throw new OperationError('not_undoable');
+    let summary: TripUndoSummary;
+    try {
+      summary = await undoTripIn(db, tx, { householdId, uid: ctx.actor.uid, tripId, nowMs: ctx.now.getTime() });
+    } catch (error) {
+      if (error instanceof TripRefused) throw new OperationError(error.code === 'expired' ? 'undo_expired' : 'changed_since');
+      throw error;
+    }
+    if (summary.alreadyUndone) return { status: 'already' };
+    const result: PutAwayUndoResult = { status: 'undone', restored: summary.restored, reversed: summary.reversed, clamped: summary.clamped, kept: summary.kept };
+    ctx.hooks!.finalize(tx, { targetPath: planned.targetPath!, summary: { result }, undo: 'reversed' });
+    return result;
   });
 }

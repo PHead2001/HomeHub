@@ -2367,6 +2367,13 @@ service cloud.firestore {
         allow write: if false;
       }
 
+      // Scan credits (SH3-7): what scans put in the pantry for a purchased cart item, keyed by
+      // its purchaseOpId. Written and read only by the server (a scan, a put-away and their
+      // Undo, src/lib/server/pantry-operations.ts and shopping-trips.ts).
+      match /scan-credits/{purchaseOpId} {
+        allow read, write: if false;
+      }
+
       // Usuals (one per item nameKey): created, counted and deleted only by the
       // server; clients may correct the name and category.
       match /shopping-usuals/{nameKey} {

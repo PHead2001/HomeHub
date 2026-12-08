@@ -26,6 +26,11 @@ export const UNDO_CAPABILITY_OF: Partial<Record<DeviceCapability, DeviceCapabili
   // Shopping: adding items and ticking one.
   'shopping.add': 'shopping.add.undo',
   'shopping.tick': 'shopping.tick.undo',
+  // The cart and the item sheet (SH3-7, SH3-8): Not bought, an edit, Remove and Put away.
+  'shopping.untick': 'shopping.untick.undo',
+  'shopping.editItem': 'shopping.editItem.undo',
+  'shopping.remove': 'shopping.remove.undo',
+  'shopping.putAway': 'shopping.putAway.undo',
   // The pantry from a scan (BL-20): Used up and Restock.
   'pantry.useUp': 'pantry.useUp.undo',
   'pantry.restock': 'pantry.restock.undo',
@@ -51,6 +56,9 @@ export const SENDABLE_CAPABILITIES: ReadonlySet<DeviceCapability> = new Set<Devi
   'maintenance.editSchedules', 'maintenance.log.delete', 'maintenance.record.delete',
   // Shopping: add and tick with their Undo (face).
   'shopping.add', 'shopping.add.undo', 'shopping.tick', 'shopping.tick.undo',
+  // The cart and the item sheet (SH3-7, SH3-8), each with its Undo (face).
+  'shopping.untick', 'shopping.untick.undo', 'shopping.editItem', 'shopping.editItem.undo',
+  'shopping.remove', 'shopping.remove.undo', 'shopping.putAway', 'shopping.putAway.undo',
   // The pantry from a scan (BL-20): Used up and Restock with their Undo (face).
   'pantry.useUp', 'pantry.useUp.undo', 'pantry.restock', 'pantry.restock.undo',
   // The Pantry view (SH3-1, SH3-9): Out of this and Log as discarded with their Undo (face);
@@ -76,11 +84,28 @@ const shoppingNoop = (capability: DeviceCapability, result: Record<string, unkno
     const by = publicDisplayName(str(result.byName), '');
     return by ? `Already in the cart: ${by} ticked it.` : 'Already in the cart.';
   }
-  if (result.status === 'gone') return capability === 'shopping.add' ? 'That list was removed meanwhile.' : 'That item was removed meanwhile.';
+  if (result.status === 'gone') return capability === 'shopping.add' ? 'That list was removed meanwhile.' : capability === 'shopping.editItem' ? 'That item was bought or removed meanwhile.' : 'That item was removed meanwhile.';
+  if (result.status === 'not_purchased') return 'That item is not in the cart any more.';
+  if (result.status === 'refused') return result.code === 'too_large' ? 'That is too much for one put-away. Put some items away first.' : 'That list was removed meanwhile.';
   // SH3-4: the item chosen with "Increase quantity" was bought or removed before the add arrived.
   if (result.status === 'target_changed') return 'That item was bought or removed meanwhile. Press Add again.';
   return "Couldn't save. Try again.";
 };
+
+/** What a put-away did (SH3-7): "Put away 3 items and cleared them." */
+export function putAwayMessage(trip: Record<string, unknown>): string {
+  const credited = typeof trip.credited === 'number' ? trip.credited : 0;
+  const cleared = Array.isArray(trip.cleared) ? trip.cleared.length : 0;
+  const skipped = Array.isArray(trip.skipped) ? trip.skipped.length : 0;
+  const deferred = Array.isArray(trip.deferred) ? trip.deferred.length : 0;
+  const items = (count: number) => (count === 1 ? '1 item' : `${count} items`);
+  const parts = [credited > 0 ? `Put away ${items(credited)}` : 'Nothing new for the pantry'];
+  if (cleared > 0) parts.push(`cleared ${items(cleared)} from the list`);
+  let message = `${parts.join(' and ')}.`;
+  if (skipped > 0) message += ` ${items(skipped)} changed meanwhile and stayed.`;
+  if (deferred > 0) message += ` ${items(deferred)} left for another put-away.`;
+  return message;
+}
 
 /** "Milk", "Milk and Eggs", "Milk, Eggs and 2 more". */
 export function addedNames(items: ReadonlyArray<{ name?: unknown }>): string {
@@ -307,6 +332,20 @@ export function choreAnswerMeaning(capability: DeviceCapability, data: unknown, 
     if (result.status === 'ticked') return { undoable: true, message: `${label} is in the cart.` };
     return { undoable: false, notice: true, message: shoppingNoop(capability, result) };
   }
+  if (capability === 'shopping.untick' || capability === 'shopping.editItem' || capability === 'shopping.remove') {
+    const result = (value.result ?? {}) as Record<string, unknown>;
+    if (result.status === 'unticked') return { undoable: true, message: `${str(result.name) || label} is back on the list.` };
+    if (result.status === 'saved') return { undoable: true, message: `${str(result.name) || label} saved.` };
+    if (result.status === 'removed') return { undoable: true, message: `${str(result.name) || label} removed.` };
+    return { undoable: false, notice: true, message: shoppingNoop(capability, result) };
+  }
+  if (capability === 'shopping.putAway') {
+    const result = (value.result ?? {}) as Record<string, unknown>;
+    const trip = (result.trip ?? {}) as Record<string, unknown>;
+    if (result.status === 'applied' && trip.applied === true) return { undoable: true, message: putAwayMessage(trip) };
+    if (result.status === 'applied') return { undoable: false, notice: true, message: 'Nothing was put away: the cart changed meanwhile.' };
+    return { undoable: false, notice: true, message: shoppingNoop(capability, result) };
+  }
   if (capability === 'pantry.useUp') {
     const result = (value.result ?? {}) as Record<string, unknown>;
     if (result.status === 'used') {
@@ -460,7 +499,15 @@ export function queuedSendResult(capability: DeviceCapability, answer: { ok: tru
   if (capability === 'pantry.useUp.undo' || capability === 'pantry.restock.undo' || capability === 'pantry.outOf.undo' || capability === 'pantry.discard.undo') {
     return ['undone', 'already', 'not_applied'].includes(str(value.status)) ? { ok: true } : { ok: false, code: 'changed_since' };
   }
-  if (capability === 'shopping.add.undo' || capability === 'shopping.tick.undo') {
+  if (capability === 'shopping.untick' || capability === 'shopping.editItem' || capability === 'shopping.remove') {
+    // A queued Not bought, edit or Remove of an item bought, put away or removed meanwhile: dropped with a notice that says why.
+    const result = (value.result ?? {}) as Record<string, unknown>;
+    if (result.status === 'unticked' || result.status === 'saved' || result.status === 'removed') return { ok: true };
+    const why = shoppingNoop(capability, result);
+    return { ok: false, code: 'invalid_input', reason: `${why.charAt(0).toLowerCase()}${why.slice(1)}` };
+  }
+  if (capability === 'shopping.add.undo' || capability === 'shopping.tick.undo' || capability === 'shopping.untick.undo'
+    || capability === 'shopping.editItem.undo' || capability === 'shopping.remove.undo' || capability === 'shopping.putAway.undo') {
     return ['undone', 'already', 'not_applied'].includes(str(value.status)) ? { ok: true } : { ok: false, code: 'changed_since' };
   }
   if (capability === 'chores.complete.undo' || capability === 'chores.take.undo' || capability === 'chores.steps.tick.undo' || capability === 'pets.feed.undo' || capability === 'pets.care.undo'

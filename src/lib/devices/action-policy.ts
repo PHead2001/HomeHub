@@ -109,6 +109,10 @@ const SHOP_EDIT = ['shopping.edit'] as const satisfies readonly HouseholdPermiss
 const faceStar = (section: DeviceSection, permissions: readonly HouseholdPermission[], extra: Partial<DeviceCapabilityPolicy> = {}): DeviceCapabilityPolicy => ({
   section, levelClass: 'face', permissions, faceNeedsUndoProof: true, queueable: true, ...extra,
 });
+/** Face-level once proven, never queued (an action planned on what is shown, applied live). */
+const faceStarLive = (section: DeviceSection, permissions: readonly HouseholdPermission[], extra: Partial<DeviceCapabilityPolicy> = {}): DeviceCapabilityPolicy => ({
+  section, levelClass: 'face', permissions, faceNeedsUndoProof: true, ...extra,
+});
 const pin = (section: DeviceSection, permissions: readonly HouseholdPermission[], extra: Partial<DeviceCapabilityPolicy> = {}): DeviceCapabilityPolicy => ({
   section, levelClass: 'pin', permissions, ...extra,
 });
@@ -183,15 +187,26 @@ export const DEVICE_ACTION_POLICY = {
   // --- Shopping (supersedes JC-24, which kept the section read-only) ------------
   // Adding and ticking items are face* for the selected member with the personal path's
   // permission (shopping.edit, as the rules ask of a phone) and a verified Undo (only the
-  // original person, as on a phone). Never subject to the points PIN (WT-22d). Removing a list
-  // item, put-away and Scan to tick stay off tablets for now (no device operation); the pantry
-  // has its own capabilities below.
+  // original person, as on a phone). Never subject to the points PIN (WT-22d). Scan to tick
+  // stays off tablets (no device operation); the pantry has its own capabilities below.
   'shopping.add': faceStar('shopping', SHOP_EDIT),
   'shopping.add.undo': faceStar('shopping', SHOP_EDIT, { actorRule: 'original-actor' }),
   'shopping.tick': faceStar('shopping', SHOP_EDIT),
   'shopping.tick.undo': faceStar('shopping', SHOP_EDIT, { actorRule: 'original-actor' }),
-  'shopping.remove': notOnTablets('shopping'),
-  'shopping.putAway': notOnTablets('shopping'),
+  // The cart and the item sheet (SH3-7, SH3-8; WT-6, OD-9): Not bought, an item's quantity,
+  // name and aisle, and Remove are face* with Undo, with the permission a phone needs for the
+  // same write (a delete needs shopping.delete). Put away (& clear) is face* with Undo too
+  // (WT-6 lists put-away-and-clear as face level); clearing also needs shopping.delete,
+  // checked on the actor inside the operation. A put-away is never queued: it is planned on
+  // the cart as shown and applied live (an offline tablet keeps the dialog open).
+  'shopping.untick': faceStar('shopping', SHOP_EDIT),
+  'shopping.untick.undo': faceStar('shopping', SHOP_EDIT, { actorRule: 'original-actor' }),
+  'shopping.editItem': faceStar('shopping', SHOP_EDIT),
+  'shopping.editItem.undo': faceStar('shopping', SHOP_EDIT, { actorRule: 'original-actor' }),
+  'shopping.remove': faceStar('shopping', ['shopping.delete']),
+  'shopping.remove.undo': faceStar('shopping', SHOP_EDIT, { actorRule: 'original-actor' }),
+  'shopping.putAway': faceStarLive('shopping', SHOP_EDIT),
+  'shopping.putAway.undo': faceStarLive('shopping', SHOP_EDIT, { actorRule: 'original-actor' }),
   'shopping.usedUp': notOnTablets('shopping'),
   // The pantry from the kitchen tablet's scan (BL-20, BL-21): Used up and Restock with their
   // Undo, face once proven, with the permission the pantry rules ask of a phone.
@@ -331,6 +346,16 @@ export const UNDO_PROVEN: ReadonlySet<DeviceCapability> = new Set<DeviceCapabili
   'shopping.add.undo',
   'shopping.tick',
   'shopping.tick.undo',
+  // The cart and the item sheet (SH3-7, SH3-8): tests/server/device-cart-undo.test.ts, the seven
+  // cases of 10.4 for Not bought, an edit, Remove and Put away (& clear).
+  'shopping.untick',
+  'shopping.untick.undo',
+  'shopping.editItem',
+  'shopping.editItem.undo',
+  'shopping.remove',
+  'shopping.remove.undo',
+  'shopping.putAway',
+  'shopping.putAway.undo',
   // The pantry on tablets (BL-20): tests/server/device-pantry-undo.test.ts, the seven cases of
   // 10.4 for pantry.useUp and pantry.restock (an added package and a created batch). The scan
   // card's Put in pantry and Add to list (SH3-22), recorded as pantry.restock and shopping.add
@@ -389,6 +414,10 @@ export const UNDO_OF = {
   'maintenance.snooze.undo': ['maintenance.snooze'],
   'shopping.add.undo': ['shopping.add'],
   'shopping.tick.undo': ['shopping.tick'],
+  'shopping.untick.undo': ['shopping.untick'],
+  'shopping.editItem.undo': ['shopping.editItem'],
+  'shopping.remove.undo': ['shopping.remove'],
+  'shopping.putAway.undo': ['shopping.putAway'],
   'pantry.useUp.undo': ['pantry.useUp'],
   'pantry.restock.undo': ['pantry.restock'],
   'pantry.outOf.undo': ['pantry.outOf'],

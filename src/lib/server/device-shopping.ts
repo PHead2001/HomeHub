@@ -10,13 +10,23 @@ import type { DeviceCapability } from '@/lib/devices/action-policy';
 import { deviceRememberOf, withPhotoClaim } from '@/lib/server/device-library-photo';
 import {
   addShoppingItemsAs,
+  editShoppingItemAs,
+  removeShoppingItemAs,
   tickShoppingItemAs,
   undoShoppingAddAs,
+  undoShoppingEditAs,
+  undoShoppingRemoveAs,
   undoShoppingTickAs,
+  undoShoppingUntickAs,
+  untickShoppingItemAs,
   type AddResult,
+  type ItemEditResult,
+  type RemoveResult,
   type ShoppingUndoResult,
   type TickResult,
+  type UntickResult,
 } from '@/lib/server/shopping-item-operations';
+import { putAwayTripAs, undoPutAwayAs, type PutAwayOutcome, type PutAwayUndoResult } from '@/lib/server/shopping-trips';
 import {
   saveProductToLibraryAs,
   updateLibraryProductAs,
@@ -49,9 +59,12 @@ export type DeviceShoppingRequest = {
 /** `clock`: the server clock (the real time unless a test injects one); read again at every precheck. */
 export type DeviceShoppingOptions = { clock?: () => Date; clientAddress?: string };
 
-const sized = (input: unknown) => {
-  if (!input || typeof input !== 'object' || exceedsPayloadBudget(input, DEVICE_REQUEST_MAX_BYTES)) throw new DeviceActionError('invalid_input');
+const sized = (input: unknown, budget = DEVICE_REQUEST_MAX_BYTES) => {
+  if (!input || typeof input !== 'object' || exceedsPayloadBudget(input, budget)) throw new DeviceActionError('invalid_input');
 };
+
+/** A put-away carries up to 200 cart items as shown (`MAX_TRIP_ITEMS`), so its request may be larger. */
+const TRIP_REQUEST_MAX_BYTES = 64 * 1024;
 
 const authorize = (capability: DeviceCapability, input: DeviceShoppingRequest, options: DeviceShoppingOptions) => authorizeDeviceAction({
   idToken: input.idToken as string,
@@ -125,6 +138,87 @@ export async function undoShoppingTickFromTablet(input: DeviceShoppingRequest, o
   sized(input);
   const authority = await authorize('shopping.tick.undo', input, options);
   return answer(await undoShoppingTickAs(adminDb, authority.householdId, deviceUndoContext(authority)).catch(asDeviceError));
+}
+
+export type ItemIntent = { listId: unknown; itemId: unknown };
+
+/**
+ * `shopping.untick` (the cart's "Not bought", SH3-7): a purchased item back on the list for the
+ * selected person; the purchase it reverses is kept for the Undo. Not in the cart: `not_purchased`.
+ */
+export async function untickShoppingItemFromTablet(input: DeviceShoppingRequest & ItemIntent, options: DeviceShoppingOptions = {}): Promise<{ result: UntickResult; level: 'face' | 'pin' }> {
+  sized(input);
+  const authority = await authorize('shopping.untick', input, options);
+  const result = await untickShoppingItemAs(adminDb, authority.householdId, { listId: input.listId, itemId: input.itemId }, deviceOperationContext(authority)).catch(asDeviceError);
+  return { result: answer(result), level: levelOf(authority) };
+}
+
+/** `shopping.untick.undo`: back in the cart as it was; `changed_since` when anyone wrote the item since. */
+export async function undoShoppingUntickFromTablet(input: DeviceShoppingRequest, options: DeviceShoppingOptions = {}): Promise<ShoppingUndoResult> {
+  sized(input);
+  const authority = await authorize('shopping.untick.undo', input, options);
+  return answer(await undoShoppingUntickAs(adminDb, authority.householdId, deviceUndoContext(authority)).catch(asDeviceError));
+}
+
+/** The item sheet's changed fields only (SH3-8): any of the name, quantity and aisle. */
+export type ItemEditIntent = ItemIntent & { name?: unknown; quantity?: unknown; category?: unknown };
+
+/** `shopping.editItem` (the item sheet, SH3-8): the changed fields, signed by the selected person. */
+export async function editShoppingItemFromTablet(input: DeviceShoppingRequest & ItemEditIntent, options: DeviceShoppingOptions = {}): Promise<{ result: ItemEditResult; level: 'face' | 'pin' }> {
+  sized(input);
+  const authority = await authorize('shopping.editItem', input, options);
+  const result = await editShoppingItemAs(adminDb, authority.householdId, {
+    listId: input.listId, itemId: input.itemId,
+    ...(input.name !== undefined ? { name: input.name } : {}),
+    ...(input.quantity !== undefined ? { quantity: input.quantity } : {}),
+    ...(input.category !== undefined ? { category: input.category } : {}),
+  }, deviceOperationContext(authority)).catch(asDeviceError);
+  return { result: answer(result), level: levelOf(authority) };
+}
+
+/** `shopping.editItem.undo`: every changed field back; `changed_since` when anyone wrote the item since. */
+export async function undoShoppingEditFromTablet(input: DeviceShoppingRequest, options: DeviceShoppingOptions = {}): Promise<ShoppingUndoResult> {
+  sized(input);
+  const authority = await authorize('shopping.editItem.undo', input, options);
+  return answer(await undoShoppingEditAs(adminDb, authority.householdId, deviceUndoContext(authority)).catch(asDeviceError));
+}
+
+/** `shopping.remove` (the item sheet's Remove, SH3-8; shopping.delete): the item deleted, kept for the Undo. */
+export async function removeShoppingItemFromTablet(input: DeviceShoppingRequest & ItemIntent, options: DeviceShoppingOptions = {}): Promise<{ result: RemoveResult; level: 'face' | 'pin' }> {
+  sized(input);
+  const authority = await authorize('shopping.remove', input, options);
+  const result = await removeShoppingItemAs(adminDb, authority.householdId, { listId: input.listId, itemId: input.itemId }, deviceOperationContext(authority)).catch(asDeviceError);
+  return { result: answer(result), level: levelOf(authority) };
+}
+
+/** `shopping.remove.undo`: the item back as it was while it is still absent and its list exists. */
+export async function undoShoppingRemoveFromTablet(input: DeviceShoppingRequest, options: DeviceShoppingOptions = {}): Promise<ShoppingUndoResult> {
+  sized(input);
+  const authority = await authorize('shopping.remove.undo', input, options);
+  return answer(await undoShoppingRemoveAs(adminDb, authority.householdId, deviceUndoContext(authority)).catch(asDeviceError));
+}
+
+/** The put-away dialog's choices (the phone's `TripChoice`s) and mode; the opId is the trip id. */
+export type PutAwayIntent = { listId: unknown; mode: unknown; items: unknown };
+
+/**
+ * `shopping.putAway` (the cart's Put away & clear, SH3-7): the phone's trip (`applyTrip`) for
+ * the selected person, keyed by the opId. Clearing needs the selected person's shopping.delete
+ * (as re-read in the transaction); without it only Put away is allowed (`forbidden`).
+ */
+export async function putAwayFromTablet(input: DeviceShoppingRequest & PutAwayIntent, options: DeviceShoppingOptions = {}): Promise<{ result: PutAwayOutcome; level: 'face' | 'pin' }> {
+  sized(input, TRIP_REQUEST_MAX_BYTES);
+  const authority = await authorize('shopping.putAway', input, options);
+  const result = await putAwayTripAs(adminDb, authority.householdId, { listId: input.listId, mode: input.mode, items: input.items }, deviceOperationContext(authority),
+    () => authority.actor?.permissions['shopping.delete'] === true).catch(asDeviceError);
+  return { result: answer(result), level: levelOf(authority) };
+}
+
+/** `shopping.putAway.undo`: the trip's own Undo, by the original's opId; a later trip is `changed_since`. */
+export async function undoPutAwayFromTablet(input: DeviceShoppingRequest, options: DeviceShoppingOptions = {}): Promise<PutAwayUndoResult> {
+  sized(input);
+  const authority = await authorize('shopping.putAway.undo', input, options);
+  return answer(await undoPutAwayAs(adminDb, authority.householdId, deviceUndoContext(authority)).catch(asDeviceError));
 }
 
 export type LibrarySaveIntent = LibrarySaveInput;

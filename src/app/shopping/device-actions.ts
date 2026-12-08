@@ -6,6 +6,14 @@ import {
   tickShoppingItemFromTablet,
   undoShoppingAddFromTablet,
   undoShoppingTickFromTablet,
+  untickShoppingItemFromTablet,
+  undoShoppingUntickFromTablet,
+  editShoppingItemFromTablet,
+  undoShoppingEditFromTablet,
+  removeShoppingItemFromTablet,
+  undoShoppingRemoveFromTablet,
+  putAwayFromTablet,
+  undoPutAwayFromTablet,
   saveProductToLibraryFromTablet,
   updateLibraryProductFromTablet,
 } from '@/lib/server/device-shopping';
@@ -30,6 +38,7 @@ import { discardLibraryPhotoFromTablet, uploadLibraryPhotoFromTablet } from '@/l
 import { clientAddress, trustedProxyHopsFromEnv, UNKNOWN_CLIENT } from '@/lib/devices/client-address';
 import type { DeviceRefusal } from '@/lib/devices/action-policy';
 import type { CardPutInput, CardRemember, LibraryCorrection } from '@/lib/scanner/card-intents';
+import type { TripChoice, TripMode } from '@/lib/shopping/trip-plan';
 
 // Shopping actions a registered wall tablet calls with its own ID token and the selected
 // person (docs/modules/devices/README.md, "Device actions: shopping"). Each passes the device
@@ -84,6 +93,43 @@ export async function tickShoppingItemFromTabletAction(input: Request & { listId
 
 export async function undoShoppingTickFromTabletAction(input: Request) {
   return run('Tablet shopping tick Undo', (address) => undoShoppingTickFromTablet(input, { clientAddress: address }));
+}
+
+// The cart and the item sheet (SH3-7, SH3-8): Not bought, an edit, Remove and Put away (& clear),
+// each face once proven with its Undo. Logic: src/lib/server/device-shopping.ts.
+
+type ItemRequest = Request & { listId: string; itemId: string };
+
+export async function untickShoppingItemFromTabletAction(input: ItemRequest) {
+  return run('Tablet shopping not bought', (address) => untickShoppingItemFromTablet(input, { clientAddress: address }));
+}
+
+export async function undoShoppingUntickFromTabletAction(input: Request) {
+  return run('Tablet shopping not bought Undo', (address) => undoShoppingUntickFromTablet(input, { clientAddress: address }));
+}
+
+export async function editShoppingItemFromTabletAction(input: ItemRequest & { name?: string; quantity?: number; category?: string }) {
+  return run('Tablet shopping item edit', (address) => editShoppingItemFromTablet(input, { clientAddress: address }));
+}
+
+export async function undoShoppingEditFromTabletAction(input: Request) {
+  return run('Tablet shopping item edit Undo', (address) => undoShoppingEditFromTablet(input, { clientAddress: address }));
+}
+
+export async function removeShoppingItemFromTabletAction(input: ItemRequest) {
+  return run('Tablet shopping remove', (address) => removeShoppingItemFromTablet(input, { clientAddress: address }));
+}
+
+export async function undoShoppingRemoveFromTabletAction(input: Request) {
+  return run('Tablet shopping remove Undo', (address) => undoShoppingRemoveFromTablet(input, { clientAddress: address }));
+}
+
+export async function putAwayFromTabletAction(input: Request & { listId: string; mode: TripMode; items: TripChoice[] }) {
+  return run('Tablet put away', (address) => putAwayFromTablet(input, { clientAddress: address }));
+}
+
+export async function undoPutAwayFromTabletAction(input: Request) {
+  return run('Tablet put away Undo', (address) => undoPutAwayFromTablet(input, { clientAddress: address }));
 }
 
 // The pantry from the kitchen tablet's scan (BL-20): Used up and Restock with their Undo.

@@ -51,7 +51,7 @@ import { useTablet } from './tablet-context';
 import { publicDisplayName } from '@/lib/member-directory';
 import { useBackCloses } from '@/hooks/use-back-closes';
 
-type Tab = 'medication' | 'notes' | 'weight' | 'history' | 'profile';
+export type Tab = 'medication' | 'notes' | 'weight' | 'history' | 'profile';
 const TABS: { key: Tab; label: string }[] = [
   { key: 'medication', label: 'Medication' },
   { key: 'notes', label: 'Notes' },
@@ -586,12 +586,21 @@ function ProfilePanel({ petId, petName, onDeleted }: { petId: string; petName: s
   );
 }
 
-/** A pet's current medication on the tablet board: the personal reader (courses with offline doses, legacy countdowns) on the shared clock. */
-export function TabletMedicationChips({ petId, onGive }: { petId: string; onGive: (courseId?: string) => void }) {
+/**
+ * A pet's current medication on the tablet board: the personal reader (courses with offline
+ * doses, legacy countdowns) on the shared clock. The card reads it once, for its chips and for
+ * its attention highlight (an overdue dose, PE3-4).
+ */
+export function useTabletPetMedication(petId: string) {
   const { householdId, household } = useTablet();
   const now = useNow();
   const medication = useMedicationState(householdId, petId, now, household?.timeZone ?? null);
-  // Unreadable or still loading: no chips (the board's row still shows the pet).
-  if (medication.error || medication.dues.length === 0) return null;
-  return <MedicationChips dues={medication.dues} max={2} onSelect={(due) => onGive(due.courseId ?? undefined)} />;
+  return { dues: medication.dues, failed: Boolean(medication.error), loading: medication.loading };
+}
+
+/** The card's medication chips (already tappable: a chip opens Give dose for its course). */
+export function TabletMedicationChips({ medication, onGive }: { medication: ReturnType<typeof useTabletPetMedication>; onGive: (courseId?: string) => void }) {
+  // Unreadable or still loading: no chips (the card still shows the pet).
+  if (medication.failed || medication.dues.length === 0) return null;
+  return <MedicationChips dues={medication.dues} max={2} wrap onSelect={(due) => onGive(due.courseId ?? undefined)} />;
 }

@@ -12,7 +12,7 @@
 // the tablet's read rules (the Shopping section switch); every write is a device action.
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
-import { Circle, Clock, Plus, Refrigerator, ScanLine, ShoppingBasket, ShoppingCart, X } from 'lucide-react';
+import { Circle, Clock, MoreHorizontal, Plus, Refrigerator, ScanLine, ShoppingBasket, ShoppingCart, X } from 'lucide-react';
 import type { DocumentReference, DocumentSnapshot, Query, QuerySnapshot } from 'firebase/firestore';
 import { Input } from '@/components/ui/input';
 import { useUnsavedInput } from '@/hooks/use-shell-busy';
@@ -38,6 +38,7 @@ import { cn } from '@/lib/utils';
 import { PANTRY_HREF } from '@/lib/dashboard/links';
 import { useTablet } from './tablet-context';
 import { AskAddPrompt, PantryActionSheet, TabletPantryView, usePantryActions, type PantrySheetTarget } from './tablet-pantry';
+import { TabletCart, TabletItemSheet } from './tablet-cart';
 import { BarcodeScanner, type ScanSource } from '../barcode-scanner';
 import { ScanCard } from '../barcode/scan-card';
 import { localLibraryLookup, type LocalLibraryEntry } from '@/lib/barcode/library-fill';
@@ -119,15 +120,15 @@ function useMinuteClock(): number {
 }
 
 /** One needed item: a single tap ticks it for the person chosen in "Who's here?". */
-function KitchenRow({ item, attribution, busy, onTick }: { item: KitchenItem; attribution: string | null; busy: boolean; onTick: (item: KitchenItem) => void }) {
+function KitchenRow({ item, attribution, busy, onTick, onMore }: { item: KitchenItem; attribution: string | null; busy: boolean; onTick: (item: KitchenItem) => void; onMore: (item: KitchenItem) => void }) {
   return (
-    <li>
+    <li className="flex items-stretch gap-1.5">
       <button
         type="button"
         onClick={() => onTick(item)}
         disabled={busy}
         aria-label={`Tick ${item.name}`}
-        className="flex min-h-14 w-full items-center gap-3 rounded-xl border border-border bg-card px-4 py-2 text-left disabled:opacity-60"
+        className="flex min-h-14 min-w-0 flex-1 items-center gap-3 rounded-xl border border-border bg-card px-4 py-2 text-left disabled:opacity-60"
         data-testid={`tablet-shopping-item-${item.id}`}
       >
         <Circle aria-hidden className="h-6 w-6 shrink-0 text-primary" />
@@ -140,6 +141,16 @@ function KitchenRow({ item, attribution, busy, onTick }: { item: KitchenItem; at
           </span>
           {attribution && <span className="block text-sm text-muted-foreground" data-testid={`tablet-shopping-attribution-${item.id}`}>{attribution}</span>}
         </span>
+      </button>
+      {/* SH3-8: the item sheet (quantity, name, aisle, Remove), a visible button rather than a long press. */}
+      <button
+        type="button"
+        onClick={() => onMore(item)}
+        aria-label={`Change ${item.name}`}
+        className="inline-flex min-h-14 w-12 shrink-0 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground"
+        data-testid={`tablet-shopping-more-${item.id}`}
+      >
+        <MoreHorizontal aria-hidden className="h-6 w-6" />
       </button>
     </li>
   );
@@ -869,6 +880,9 @@ export function TabletShoppingView({ listId, pantry: pantryMode = false, focusIt
   // SH3-9: a Use soon chip opens the pantry's action sheet for its batch.
   const pantryActions = usePantryActions(list);
   const [chipSheet, setChipSheet] = useState<PantrySheetTarget | null>(null);
+  // SH3-7 / SH3-8: the cart (from "3 in the cart") and a row's item sheet (from its "⋯").
+  const [cartOpen, setCartOpen] = useState(false);
+  const [sheetItemId, setSheetItemId] = useState<string | null>(null);
   const counts = new Map((shoppingListsSection(data.sectionFacts ?? {}) ?? []).map((entry) => [entry.id, entry.needed]));
 
   // One tick per row at a time (a double tap credits once); the live list removes a ticked row.
@@ -1039,14 +1053,31 @@ export function TabletShoppingView({ listId, pantry: pantryMode = false, focusIt
                   <h2 className="mb-1 px-1 text-sm font-semibold uppercase tracking-wide text-primary">{group.category}</h2>
                   <ul className="space-y-2">
                     {group.items.map((item) => (
-                      <KitchenRow key={item.id} item={item} attribution={kitchenAttribution(item, names, now)} busy={ticking.has(item.id)} onTick={(target) => void tick(target)} />
+                      <KitchenRow key={item.id} item={item} attribution={kitchenAttribution(item, names, now)} busy={ticking.has(item.id)} onTick={(target) => void tick(target)} onMore={(target) => setSheetItemId(target.id)} />
                     ))}
                   </ul>
                 </section>
               ))}
             </div>
           )}
-          {inCart > 0 && <p className="text-sm text-muted-foreground" data-testid="tablet-shopping-in-cart">{inCart} in the cart.</p>}
+          {inCart > 0 && (
+            <button
+              type="button"
+              onClick={() => setCartOpen(true)}
+              className="inline-flex min-h-12 items-center gap-2 rounded-full border border-border bg-card px-4 text-base font-medium"
+              data-testid="tablet-shopping-in-cart"
+            >
+              <ShoppingBasket aria-hidden className="h-5 w-5 text-primary" /> {inCart} in the cart
+            </button>
+          )}
+          <TabletCart open={cartOpen} onOpenChange={setCartOpen} list={list} items={liveItems ?? []} today={today} offline={offline} />
+          <TabletItemSheet
+            itemId={sheetItemId}
+            list={list}
+            items={liveItems ?? []}
+            categories={config?.value?.list ?? DEFAULT_SHOPPING_CATEGORIES}
+            onClose={() => setSheetItemId(null)}
+          />
         </>
       )}
       <PantryActionSheet
