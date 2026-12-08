@@ -11,7 +11,7 @@ import { discardLibraryPhotoFromTablet, uploadLibraryPhotoFromTablet } from '../
 import { putInPantryFromTablet, undoPantryRestockFromTablet } from '../../src/lib/server/device-pantry';
 import { addShoppingItemsFromTablet, undoShoppingAddFromTablet } from '../../src/lib/server/device-shopping';
 import { putInPantryForMember, undoPantryRestockForMember } from '../../src/lib/server/personal-scanner';
-import { LIBRARY_PHOTO_UPLOAD_BUDGETS, TABLET_PHOTO_MAX_BYTES } from '../../src/lib/server/library-photo-uploads';
+import { LIBRARY_PHOTO_UPLOAD_BUDGETS, TABLET_PHOTO_MAX_BYTES, libraryPhotos, type LibraryPhotoBucket } from '../../src/lib/server/library-photo-uploads';
 import { photoPathAcceptedOnCreate, photoUrlAcceptedOnCreate } from '../../src/lib/barcode/library-writes';
 import { sweepExpiredLibraryPhotoUploads } from '../../functions/src/library-photo-sweep';
 import { deleteDeviceUsers, personToken, seedHousehold, type Person } from './device-test-helpers';
@@ -50,7 +50,15 @@ const product = (id: string) => house(H).collection('barcode-library').doc(id);
 const pantry = () => house(H).collection('pantry-inventory');
 const list = () => house(H).collection('shopping-lists').doc(LIST);
 const exists = async (path: string) => (await bucket().file(path).exists())[0];
-const photoPath = (uploadId: string, ext = 'png') => `households/${H}/barcode-library/tablet-${uploadId}.${ext}`;
+// Each upload's object path, as the server chose it (a fresh UUID, never the upload id), read
+// from its ticket when the upload answered.
+const paths = new Map<string, string>();
+const photoPath = (uploadId: string) => {
+  const path = paths.get(uploadId);
+  assert.ok(path, 'an upload made by this test');
+  return path;
+};
+const TABLET_PATH = new RegExp(`^households/${H}/barcode-library/tablet-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](png|jpg|webp)$`);
 
 const request = (who: Person = sam, on: Tablet = tablet, householdId = H) => ({ idToken: on.idToken, householdId, actorUid: who.uid });
 
@@ -98,6 +106,7 @@ const upload = async (bytes: Buffer = png, contentType = 'image/png', on: Tablet
   const uploadId = randomUUID();
   const answer = await uploadLibraryPhotoFromTablet({ ...request(who, on), uploadId, contentType, data: bytes.toString('base64') });
   assert.deepEqual(answer, { uploadId, status: 'ready' });
+  paths.set(uploadId, (await ticket(uploadId).get()).get('path'));
   return uploadId;
 };
 
@@ -107,8 +116,11 @@ const putWithPhoto = (uploadId: string, extra: Record<string, unknown> = {}, op 
 describe('library.photo: the upload', () => {
   test('a valid photo is checked, re-encoded without its metadata and stored at the path the server chooses; a retry answers the same', async () => {
     const uploadId = await upload(jpegWithExif, 'image/jpeg');
-    const path = photoPath(uploadId, 'jpg');
-    assert.ok(await exists(path), 'stored at households/{h}/barcode-library/tablet-{uploadId}.jpg');
+    const path = photoPath(uploadId);
+    assert.match(path, TABLET_PATH);
+    assert.ok(path.endsWith('.jpg'));
+    assert.ok(!path.includes(uploadId), 'the object is named by the server, never by the upload id');
+    assert.ok(await exists(path), 'stored at households/{h}/barcode-library/tablet-{objectId}.jpg');
     assert.ok(photoPathAcceptedOnCreate(H, path));
     const stored = (await ticket(uploadId).get()).data()!;
     assert.equal(stored.state, 'ready');
@@ -361,11 +373,65 @@ describe('rate limits', () => {
       } catch (error) {
         assert.ok(error instanceof DeviceActionError && error.code === 'rate_limited', String(error));
         assert.equal((await ticket(uploadId).get()).exists, false);
-        assert.equal(await exists(photoPath(uploadId)), false);
+        const [stored] = await bucket().getFiles({ prefix: `households/${H}/barcode-library/` });
+        assert.equal(stored.length, attempt, 'no photo for the refused upload');
         refusedAt = attempt;
         break;
       }
     }
     assert.equal(refusedAt, LIBRARY_PHOTO_UPLOAD_BUDGETS.devicePerHour, 'refused exactly past the hourly budget');
+  });
+});
+
+describe('library.photo: a used upload id (#342 review)', () => {
+  const bytesOf = async (url: string) => {
+    const response = await fetch(url);
+    assert.equal(response.status, 200);
+    return Buffer.from(await response.arrayBuffer());
+  };
+
+  test('an upload id sent again after a card took its photo makes a new object; the product\'s photo and link are untouched', async () => {
+    const uploadId = await upload();
+    await putWithPhoto(uploadId);
+    const saved = (await product(EAN).get()).data()!;
+    const before = await bytesOf(saved.imageUrl);
+    // The id is no secret once used (the ticket is gone). Another tablet, then the same one, send it again.
+    for (const on of [hall, tablet]) {
+      const again = await uploadLibraryPhotoFromTablet({ ...request(sam, on), uploadId, contentType: 'image/jpeg', data: jpegWithExif.toString('base64') });
+      assert.deepEqual(again, { uploadId, status: 'ready' });
+      const fresh = (await ticket(uploadId).get()).data()!;
+      assert.equal(fresh.deviceId, on.deviceId);
+      assert.match(fresh.path, TABLET_PATH);
+      assert.notEqual(fresh.path, saved.imagePath, 'a new object, never the product\'s');
+      assert.equal((await discardLibraryPhotoFromTablet({ ...request(sam, on), uploadId })).status, 'discarded');
+      assert.equal(await exists(fresh.path), false);
+    }
+    const after = (await product(EAN).get()).data()!;
+    assert.equal(after.imagePath, saved.imagePath);
+    assert.equal(after.imageUrl, saved.imageUrl, 'the stored link is unchanged');
+    assert.ok(before.equals(await bytesOf(after.imageUrl)), 'the same photo, still served by its link');
+  });
+
+  test('the photo is written create-only (the request fails rather than replace an object at its path)', async () => {
+    // The Storage emulator does not enforce generation preconditions on uploads, so this checks the
+    // condition sent with the write; production Cloud Storage refuses it with 412 when the object exists.
+    const real = libraryPhotos.bucket;
+    const saves: unknown[] = [];
+    libraryPhotos.bucket = () => {
+      const inner = real()!;
+      return { name: inner.name, file: (path: string) => {
+        const target = inner.file(path);
+        return { save: (data, options) => { saves.push(options.preconditionOpts); return target.save(data, options); },
+          getMetadata: () => target.getMetadata(), delete: (options) => target.delete(options) };
+      } } as LibraryPhotoBucket;
+    };
+    let uploadId: string;
+    try {
+      uploadId = await upload();
+    } finally {
+      libraryPhotos.bucket = real;
+    }
+    assert.deepEqual(saves, [{ ifGenerationMatch: 0 }]);
+    assert.ok(await exists(photoPath(uploadId)));
   });
 });

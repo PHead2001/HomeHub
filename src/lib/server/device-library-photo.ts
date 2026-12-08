@@ -108,7 +108,10 @@ export async function uploadLibraryPhotoFromTablet(input: DevicePhotoRequest, op
   const db = adminDb;
   const householdId = authority.householdId;
   const ref = libraryPhotoUploadRefOf(db, householdId, uploadId);
-  const path = tabletPhotoPath(householdId, uploadId, PROOF_IMAGE_TYPES[contentType]);
+  // A fresh object for every upload, named by the server, never by the tablet's upload id: an id
+  // used again after a card took its photo (its ticket is gone then, and the product's `imagePath`
+  // shows nothing usable) makes a new object, never a write over the product's photo.
+  const path = tabletPhotoPath(householdId, randomUUID(), PROOF_IMAGE_TYPES[contentType]);
   const begun = await db.runTransaction(async (tx): Promise<'new' | 'ready' | 'busy'> => {
     await authority.hooks.precheck(tx);
     const existing = await tx.get(ref);
@@ -155,8 +158,10 @@ export async function uploadLibraryPhotoFromTablet(input: DevicePhotoRequest, op
     return refuse('unavailable');
   }
   try {
+    // Create-only: the write fails rather than replace an object already at this path.
     await bucket.file(path).save(encoded, {
       resumable: false,
+      preconditionOpts: { ifGenerationMatch: 0 },
       contentType,
       metadata: { contentType, metadata: { firebaseStorageDownloadTokens: token, uploadId, deviceId: authority.deviceId } },
     });

@@ -15,7 +15,7 @@ import {
 // Product photos from a wall tablet's scan card (SH3-23; docs/modules/barcode-library/README.md,
 // "Tablet photos"). Registered devices have no Storage access and no Storage rule: the tablet sends
 // the photo's bytes to a device action (src/lib/server/device-library-photo.ts), the server decodes
-// and re-encodes them, chooses the path (`households/{h}/barcode-library/tablet-{uploadId}.{ext}`,
+// and re-encodes them, chooses the path (`households/{h}/barcode-library/tablet-{objectId}.{ext}`, a fresh server UUID per upload,
 // the folder and one-segment shape the library's rules and `photoPathAcceptedOnCreate` accept),
 // writes them with the Admin SDK and records an upload ticket
 // (`households/{h}/library-photo-uploads/{uploadId}`: the tablet, the person, the path, the
@@ -53,9 +53,12 @@ export const isUploadId = (value: unknown): value is string => typeof value === 
 export const libraryPhotoUploadRefOf = (db: Firestore, householdId: string, uploadId: string): DocumentReference =>
   db.collection('households').doc(householdId).collection(LIBRARY_PHOTO_UPLOAD_FOLDER).doc(uploadId);
 
-/** The object path the server chooses for an upload (never the client). */
-export const tabletPhotoPath = (householdId: string, uploadId: string, extension: string) =>
-  `households/${householdId}/${LIBRARY_PHOTO_FOLDER}/${TABLET_PHOTO_PREFIX}${uploadId}.${extension}`;
+/**
+ * The object path the server chooses for an upload: `objectId` is a fresh server UUID, never the
+ * tablet's upload id, so no request can name an object a product already holds.
+ */
+export const tabletPhotoPath = (householdId: string, objectId: string, extension: string) =>
+  `households/${householdId}/${LIBRARY_PHOTO_FOLDER}/${TABLET_PHOTO_PREFIX}${objectId}.${extension}`;
 
 /** A Firebase Storage download URL (the shape the library rules accept), with the object's own token. */
 export const downloadUrlOf = (host: string, bucketName: string, path: string, token: string) =>
@@ -65,7 +68,7 @@ export const downloadUrlOf = (host: string, bucketName: string, path: string, to
 export type LibraryPhotoBucket = {
   name: string;
   file(path: string): {
-    save(data: Uint8Array, options: { resumable: false; contentType: string; metadata: { contentType: string; metadata: Record<string, string> } }): Promise<unknown>;
+    save(data: Uint8Array, options: { resumable: false; preconditionOpts: { ifGenerationMatch: 0 }; contentType: string; metadata: { contentType: string; metadata: Record<string, string> } }): Promise<unknown>;
     getMetadata(): Promise<[{ metadata?: Record<string, unknown> | null }]>;
     delete(options?: { ignoreNotFound?: boolean }): Promise<unknown>;
   };
