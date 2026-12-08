@@ -16,6 +16,7 @@ import {
   type DeviceShoppingRequest,
 } from '../../src/lib/server/device-shopping';
 import { applyTrip } from '../../src/lib/server/shopping-trips';
+import { putInPantryFromTablet, restockPantryItemFromTablet, undoPantryRestockFromTablet } from '../../src/lib/server/device-pantry';
 import { createDeviceRepairCode, redeemDeviceCode, updateDeviceSettings } from '../../src/lib/server/device-management';
 import { UNDO_PROVEN, requiredLevel } from '../../src/lib/devices/action-policy';
 import { deleteDeviceUsers, nonce, seedHousehold, signIn, type Person } from './device-test-helpers';
@@ -143,6 +144,7 @@ beforeEach(async () => {
   await adminDb.recursiveDelete(pantry());
   await adminDb.recursiveDelete(house(H).collection('trips'));
   await adminDb.recursiveDelete(house(H).collection('shopping-usuals'));
+  await adminDb.recursiveDelete(house(H).collection('scan-credits'));
   await list().set({ name: 'Groceries', type: 'Grocery', description: '', icon: 'ShoppingCart' });
 });
 
@@ -516,5 +518,108 @@ describe('shopping.putAway (Put away & clear)', () => {
     const fresh = { ...spare, idToken: (await signIn(repaired.customToken)).idToken };
     await refused(undoPutAway(fresh, owner, spareOp, {}, later(1000)), 'not_undoable');
     assert.equal(await packagesOf('Milk'), 2);
+  });
+});
+
+describe('a scan of a purchased cart item is recorded, so a put-away never adds it twice (SH3-7)', () => {
+  const MILK_CODE = '4006381333931';
+  const scan = (op: string, when: Date = at, name = 'Milk') => restockPantryItemFromTablet({ ...request(tablet, owner.uid, op), barcode: MILK_CODE, name }, opts(when));
+  const undoScan = (op: string, when: Date) => undoPantryRestockFromTablet(request(tablet, owner.uid, op), opts(when));
+  const milkTotal = async () => (await pantry().where('name', '==', 'Milk').get()).docs.reduce((sum, doc) => sum + Number(doc.get('packages')), 0);
+  const credit = async () => (await house(H).collection('scan-credits').doc('purchase-milk').get()).data() ?? null;
+  const seedScannedCart = async () => {
+    await seedBought('milk', { barcode: MILK_CODE });
+    await seedBought('towels', { name: 'Paper towels', nameKey: 'paper towels', quantity: 1, category: 'Household' });
+  };
+
+  test('scan 1 of 2, then Put away & clear: the trip credits only the other one; its Undo hands the scan credit back', async () => {
+    await seedScannedCart();
+    await scan(opId());
+    assert.deepEqual([(await credit())?.quantity, (await credit())?.consumedByTripId], [1, null]);
+    assert.equal((await stored('milk'))!.status, 'purchased', 'a scan never changes the item');
+    const op = opId();
+    const { result } = await putAway(tablet, owner, op, {}, later(1000));
+    assert.ok(result.status === 'applied' && result.trip.credited === 1);
+    assert.equal(await milkTotal(), 2, 'one scanned + one put away');
+    assert.equal((await credit())?.consumedByTripId, op);
+    assert.equal((await undoPutAway(tablet, owner, op, {}, later(2000))).status, 'undone');
+    assert.equal(await milkTotal(), 1, "the scan's package stays");
+    assert.equal((await credit())?.consumedByTripId, null);
+  });
+
+  test('scan everything, then Put away & clear: nothing is added again, the item is cleared and the usual still counts', async () => {
+    await seedScannedCart();
+    await scan(opId());
+    await scan(opId(), later(500));
+    assert.equal((await credit())?.quantity, 2);
+    const { result } = await putAway(tablet, owner, opId(), {}, later(1000));
+    assert.ok(result.status === 'applied' && result.trip.credited === 0);
+    assert.deepEqual([...result.trip.cleared].sort(), ['milk', 'towels']);
+    assert.equal(await milkTotal(), 2);
+    assert.ok((await house(H).collection('shopping-usuals').get()).docs.some((doc) => doc.get('name') === 'Milk'), 'Milk counted as a usual');
+    // A third scan finds nothing to record: the purchase is cleared.
+    await scan(opId(), later(3000));
+    assert.equal((await credit())?.quantity, 2);
+  });
+
+  test('scan, its Undo, then the put-away credits everything', async () => {
+    await seedScannedCart();
+    const op = opId();
+    await scan(op);
+    assert.equal((await undoScan(op, later(500))).status, 'undone');
+    assert.equal(await credit(), null);
+    const { result } = await putAway(tablet, owner, opId(), {}, later(1000));
+    assert.ok(result.status === 'applied' && result.trip.credited === 1);
+    assert.equal(await milkTotal(), 2);
+  });
+
+  test("a scan's Undo after a put-away used it is changed_since; after that put-away's Undo it goes through", async () => {
+    await seedScannedCart();
+    const op = opId();
+    await scan(op);
+    const trip = opId();
+    await putAway(tablet, owner, trip, {}, later(1000));
+    await refused(undoScan(op, later(2000)), 'changed_since');
+    assert.equal(await milkTotal(), 2);
+    assert.equal((await undoPutAway(tablet, owner, trip, {}, later(3000))).status, 'undone');
+    assert.equal(await milkTotal(), 1);
+    assert.equal((await undoScan(op, later(4000))).status, 'undone');
+    assert.equal(await milkTotal(), 0);
+    assert.equal(await credit(), null);
+  });
+
+  test('a delete and its Undo (the same purchase back) keeps the record: the put-away still credits only the rest', async () => {
+    await seedScannedCart();
+    await scan(opId());
+    const data = (await item('milk').get()).data()!;
+    await item('milk').delete();
+    await item('milk').set(data);
+    const { result } = await putAway(tablet, owner, opId(), {}, later(1000));
+    assert.ok(result.status === 'applied' && result.trip.credited === 1);
+    assert.equal(await milkTotal(), 2);
+  });
+
+  test('only a reliable match is recorded: two purchases with the barcode are ambiguous; without one, a single same-name item without a barcode matches', async () => {
+    await seedBought('milk', { barcode: MILK_CODE });
+    await seedBought('milk2', { barcode: MILK_CODE, quantity: 1 });
+    await scan(opId());
+    assert.equal((await house(H).collection('scan-credits').get()).size, 0, 'ambiguous: nothing recorded');
+
+    await adminDb.recursiveDelete(list().collection('items'));
+    await seedBought('milk');
+    await seedBought('oat', { name: 'Milk', nameKey: 'milk', barcode: '96385074' });
+    await scan(opId(), later(1000));
+    const credits = (await house(H).collection('scan-credits').get()).docs.map((doc) => [doc.id, doc.get('quantity')]);
+    assert.deepEqual(credits, [['purchase-milk', 1]], 'the same name without a barcode; another product with its own barcode is not a match');
+  });
+
+  test('Put in pantry records what it put in, capped at the purchased quantity', async () => {
+    await seedScannedCart();
+    const { result } = await putInPantryFromTablet({ ...request(tablet, owner.uid, opId()), barcode: MILK_CODE, name: 'Milk', packages: 6 }, opts());
+    assert.equal(result.status, 'restocked');
+    assert.equal((await credit())?.quantity, 2);
+    const { result: trip } = await putAway(tablet, owner, opId(), {}, later(1000));
+    assert.ok(trip.status === 'applied' && trip.trip.credited === 0);
+    assert.equal(await milkTotal(), 6);
   });
 });

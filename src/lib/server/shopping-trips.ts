@@ -12,15 +12,18 @@ import { itemNameKey } from '@/lib/shopping/items';
 import {
   MAX_TRIP_DOCUMENT_BYTES,
   MAX_TRIP_WRITES,
+  SCAN_CREDITS,
   chunked,
   decideTripItems,
   firestoreDocumentBytes,
+  isDocId,
   isTripId,
   largestFittingCount,
   parseTripInput,
   planPantryReversal,
   planTripPantry,
   purchasesCreditedBy,
+  scanCreditOf,
   tripPlanWrites,
   tripTargetStillValid,
   tripUndoOpen,
@@ -130,7 +133,11 @@ const usualWrite = (fields: UsualFields) => ({
  *    (`decideTripItems`); items gone, un-ticked, renamed, re-counted or bought
  *    again stay as they are. A purchase already in the pantry (its credit
  *    stamp, or an earlier trip that credited its purchase id, which survives a
- *    delete and its Undo) is cleared but never credited or counted again.
+ *    delete and its Undo) is cleared but never credited or counted again. What
+ *    scans already put in the pantry for a purchase (its unused scan credit,
+ *    `scan-credits/{purchaseOpId}`, SH3-7) is subtracted: the trip credits only
+ *    the rest, and marks the credit as used by it (`consumedScanCredits`; Undo
+ *    hands it back).
  * 3. Re-reads each planned pantry merge target (planned from a read made just
  *    before the transaction) and the usuals.
  * 4. Takes the longest run of those items, in the order sent, whose writes fit
@@ -201,7 +208,14 @@ export async function applyTrip(
       const found = await transaction.get(trips.where('creditedPurchaseOpIds', 'array-contains-any', group));
       earlier.push(...found.docs.map((snapshot) => snapshot.data()));
     }
-    const decision = decideTripItems(input.items, read, purchasesCreditedBy(earlier, purchaseIds));
+    // What scans already put in the pantry for these purchases (SH3-7): the trip credits only the rest.
+    const creditRefs = purchaseIds.filter((id) => isDocId(id)).map((id) => house.collection(SCAN_CREDITS).doc(id));
+    const creditSnapshots = creditRefs.length > 0 ? await transaction.getAll(...creditRefs) : [];
+    const scanCredits = new Map(creditSnapshots.flatMap((snapshot) => {
+      const quantity = scanCreditOf(snapshot.exists ? snapshot.data() : undefined);
+      return quantity > 0 ? [[snapshot.id, quantity] as const] : [];
+    }));
+    const decision = decideTripItems(input.items, read, purchasesCreditedBy(earlier, purchaseIds), scanCredits);
     // "Put away" keeps the items on the list: only the ones it credits are part of it.
     const eligible = input.mode === 'putAwayAndClear' ? decision.apply : decision.apply.filter((entry) => entry.credit);
     const nothing: TripSummary = {
@@ -212,7 +226,7 @@ export async function applyTrip(
 
     const creditsOf = (entries: readonly Entry[]) => entries.filter((entry) => entry.credit).map((entry) => ({
       name: String(entry.data.name),
-      quantity: Number(entry.data.quantity),
+      quantity: entry.quantity,
       location: entry.choice.location!,
       expiryDate: entry.choice.expiryDate,
       // A package the scan card kept as written (SH3-22) goes to the pantry with the purchase.
@@ -313,7 +327,12 @@ export async function applyTrip(
         writes.push(() => transaction.set(snapshot.ref, usualWrite(fields), { merge: true }));
       }
       const creditedPurchaseOpIds = [...new Set(records.flatMap((record) => (record.credited && record.purchaseOpId ? [record.purchaseOpId] : [])))];
-      return { writes, effects, records, usualIds: [...usuals.keys()], creditedPurchaseOpIds };
+      // The scan credits this trip took into account are used up (its Undo hands them back).
+      const consumedScanCredits = [...new Set(entries.flatMap((entry) => (entry.scanned > 0 && entry.choice.seen.purchaseOpId ? [entry.choice.seen.purchaseOpId] : [])))];
+      for (const purchaseOpId of consumedScanCredits) {
+        writes.push(() => transaction.update(house.collection(SCAN_CREDITS).doc(purchaseOpId), { consumedByTripId: input.tripId }));
+      }
+      return { writes, effects, records, usualIds: [...usuals.keys()], creditedPurchaseOpIds, consumedScanCredits };
     };
     // The trip document for the first `count` items (the rest are deferred).
     const tripOf = (count: number) => {
@@ -328,6 +347,7 @@ export async function applyTrip(
         appliedByUid: uid,
         items: plan.records,
         creditedPurchaseOpIds: plan.creditedPurchaseOpIds,
+        consumedScanCredits: plan.consumedScanCredits,
         pantryEffects: plan.effects,
         skipped: decision.skipped,
         deferred,
@@ -418,6 +438,8 @@ async function undoTripIn(
     ? await transaction.getAll(...items.map((item) => listRef.collection('items').doc(item.itemId)))
     : [];
   const usualSnapshots = usualIds.length > 0 ? await transaction.getAll(...usualIds.map((id) => house.collection('shopping-usuals').doc(id))) : [];
+  const consumed = (Array.isArray(data.consumedScanCredits) ? data.consumedScanCredits : []).filter((id): id is string => isDocId(id));
+  const creditSnapshots = consumed.length > 0 ? await transaction.getAll(...consumed.map((id) => house.collection(SCAN_CREDITS).doc(id))) : [];
 
   const summary: TripUndoSummary = { tripId, alreadyUndone: false, restored: 0, reversed: 0, clamped: 0, kept: [] };
   const stamp = { updatedByUid: uid, updatedAt: FieldValue.serverTimestamp() };
@@ -456,6 +478,10 @@ async function undoTripIn(
       transaction.update(snapshot.ref, { pantryCreditedAt: FieldValue.delete(), creditTripId: FieldValue.delete() });
     }
   });
+  // The scan credits this trip used count again (only while still marked as its own).
+  for (const snapshot of creditSnapshots) {
+    if (snapshot.exists && snapshot.get('consumedByTripId') === tripId) transaction.update(snapshot.ref, { consumedByTripId: null });
+  }
   usualSnapshots.forEach((snapshot) => {
     const reversal = usualWithoutTrip(snapshot.exists ? snapshot.data() : undefined, tripId);
     if (reversal.action === 'delete') transaction.delete(snapshot.ref);

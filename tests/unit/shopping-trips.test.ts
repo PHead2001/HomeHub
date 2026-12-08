@@ -13,6 +13,7 @@ import {
   MAX_TRIP_DOCUMENT_BYTES,
   expiryForPick,
   isAlreadyCredited,
+  scanCreditOf,
   largestFittingCount,
   offerEmptyListDelete,
   parseTripInput,
@@ -120,6 +121,29 @@ describe('which items a trip applies to (SH-2b/c)', () => {
       new Map([['milk', stored('Milk', 1, { pantryCreditedAt: ts(2_000), purchasedAt: ts(1_000) })], ['rice', stored('Rice')]]),
     );
     assert.deepEqual(stamped.apply.map((entry) => [entry.choice.itemId, entry.alreadyCredited]), [['milk', true], ['rice', false]]);
+  });
+
+  test('a scan credit (SH3-7) is subtracted: the trip credits only the rest, none left is no credit, and the usual still counts', () => {
+    const read = new Map<string, Record<string, unknown> | undefined>([
+      ['milk', stored('Milk', 3)],
+      ['rice', stored('Rice', 2)],
+      ['tea', stored('Tea', 1)],
+    ]);
+    const { apply } = decideTripItems(
+      [choice('milk', 'Milk', 3), choice('rice', 'Rice', 2), choice('tea', 'Tea', 1)],
+      read,
+      new Set(),
+      new Map([['op-milk', 1], ['op-rice', 2], ['op-other', 5]]),
+    );
+    assert.deepEqual(apply.map((entry) => [entry.choice.itemId, entry.credit, entry.alreadyCredited, entry.quantity, entry.scanned]), [
+      ['milk', true, false, 2, 1],
+      ['rice', false, false, 0, 2],
+      ['tea', true, false, 1, 0],
+    ]);
+    assert.equal(scanCreditOf({ quantity: 2, consumedByTripId: null }), 2);
+    assert.equal(scanCreditOf({ quantity: 2, consumedByTripId: 'trip-1' }), 0, 'used by a trip');
+    assert.equal(scanCreditOf({ quantity: 1.5 }), 0);
+    assert.equal(scanCreditOf(undefined), 0);
   });
 
   test('earlier credits are found by purchase id on trips that are not undone', () => {

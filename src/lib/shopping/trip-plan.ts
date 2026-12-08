@@ -215,14 +215,35 @@ export function tripGroup<T extends { id: string; name: string; purchaseOpId?: s
 
 export type SkipReason = 'gone' | 'not-purchased' | 'changed';
 
+/**
+ * Scan credits (SH3-7): a scan that put a purchased cart item in the pantry records it in
+ * `households/{h}/scan-credits/{purchaseOpId}` (server-only), so a later put-away credits only
+ * the rest and scan-then-clear never adds anything twice. Keyed by the purchase, not stored on
+ * the item, so it survives a delete and its Undo (the restored item keeps its purchase id) and a
+ * scan never changes the item. `consumedByTripId`: the trip that took it into account (its Undo
+ * hands it back).
+ */
+export const SCAN_CREDITS = 'scan-credits';
+
+/** The packages a scan credit still stands for: its quantity while no trip has used it, else 0. */
+export function scanCreditOf(data: Record<string, unknown> | undefined): number {
+  if (!data || data.consumedByTripId) return 0;
+  const quantity = Number(data.quantity);
+  return Number.isInteger(quantity) && quantity > 0 ? quantity : 0;
+}
+
 export type TripItemDecision = {
   /**
    * Items the trip applies to: credited (when they have a shelf and their
    * purchase is not yet in the pantry) and, with clear, cleared.
    * `alreadyCredited`: an earlier trip already put this purchase away (and
    * counted it in the usuals), so this trip neither credits nor counts it.
+   * `quantity`: what the trip credits, the item's quantity less what scans
+   * already put in the pantry for this purchase (`scanned`, see
+   * `scanCreditOf`); none left is no credit, but the usual still counts (a
+   * scan never counts one).
    */
-  apply: Array<{ choice: TripChoice; data: Record<string, unknown>; credit: boolean; alreadyCredited: boolean }>;
+  apply: Array<{ choice: TripChoice; data: Record<string, unknown>; credit: boolean; alreadyCredited: boolean; quantity: number; scanned: number }>;
   /** Items left exactly as they are. */
   skipped: Array<{ itemId: string; name: string; reason: SkipReason }>;
 };
@@ -240,6 +261,7 @@ export function decideTripItems(
   choices: readonly TripChoice[],
   read: ReadonlyMap<string, Record<string, unknown> | undefined>,
   creditedPurchases: ReadonlySet<string> = new Set(),
+  scanCredits: ReadonlyMap<string, number> = new Map(),
 ): TripItemDecision {
   const apply: TripItemDecision['apply'] = [];
   const skipped: TripItemDecision['skipped'] = [];
@@ -258,7 +280,9 @@ export function decideTripItems(
       skipped.push({ itemId: choice.itemId, name, reason: 'changed' });
     } else {
       const alreadyCredited = isAlreadyCredited(data) || (choice.seen.purchaseOpId !== null && creditedPurchases.has(choice.seen.purchaseOpId));
-      apply.push({ choice, data, credit: choice.location !== null && !alreadyCredited, alreadyCredited });
+      const scanned = choice.seen.purchaseOpId !== null ? scanCredits.get(choice.seen.purchaseOpId) ?? 0 : 0;
+      const quantity = Math.max(0, Number(data.quantity) - scanned);
+      apply.push({ choice, data, credit: choice.location !== null && !alreadyCredited && quantity > 0, alreadyCredited, quantity, scanned });
     }
   }
   return { apply, skipped };
