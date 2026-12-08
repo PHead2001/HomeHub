@@ -13,7 +13,7 @@ import { findMergeTarget, mergeTargetFor } from '../../src/lib/shopping/items';
 import { aliasKeyOf, aliasToRemember, aliasesFromDocs, aliasesToPrune, MAX_HOUSEHOLD_ALIASES, readStoredAlias } from '../../src/lib/products/aliases';
 import { cardDraft, listMatch } from '../../src/lib/barcode/scan-card';
 import { buildProductCard } from '../../src/lib/barcode/product-card';
-import { answerWithin, sendWithResend } from '../../src/lib/shopping/resend';
+import { answerWithin, createUnresolvedOps, RESEND_DELAYS_MS, sendUntilAnswered, unresolvedMergeKey, UnresolvedSendError } from '../../src/lib/shopping/resend';
 import { readPantryBatch } from '../../src/lib/shopping/pantry-batches';
 
 const needed = (id: string, name: string, extra: Partial<ProductCandidate> = {}): ProductCandidate => ({ id, name, source: 'shopping', status: 'needed', ...extra });
@@ -433,25 +433,46 @@ describe('household aliases (SH3-4: learned from a confirmed merge, stored by th
     assert.equal(match.kind === 'ask' && match.itemId, 'whole');
   });
 
-  test('a confirmed merge with no answer is resent once with the same opId, never with a new one', async () => {
+  test('a confirmed merge with no answer is resent with the same opId until the server answers', async () => {
     const seen: string[] = [];
+    const waits: number[] = [];
+    const wait = async (ms: number) => { waits.push(ms); };
     let calls = 0;
-    const answer = await sendWithResend(async (opId) => {
+    const answer = await sendUntilAnswered(async (opId) => {
       seen.push(opId);
       calls += 1;
-      if (calls === 1) throw new Error('dropped');
+      if (calls < 4) throw new Error('dropped');
       return { status: 'merged' };
-    }, 'op-1');
+    }, 'op-1', { wait });
     assert.deepEqual(answer, { status: 'merged' });
-    assert.deepEqual(seen, ['op-1', 'op-1'], 'the resend reuses the opId, so the server answers from its ledger');
-    // An answer, even a refusal, is never resent.
+    assert.deepEqual(seen, ['op-1', 'op-1', 'op-1', 'op-1'], 'every resend reuses the opId, so the server answers from its ledger');
+    assert.deepEqual(waits, [RESEND_DELAYS_MS[0], RESEND_DELAYS_MS[1], RESEND_DELAYS_MS[2]]);
+    // An answer before any send was lost, even a refusal, is definite and never resent.
     const once: string[] = [];
-    assert.deepEqual(await sendWithResend(async (opId) => { once.push(opId); return { status: 'failed', code: 'forbidden' }; }, 'op-2'), { status: 'failed', code: 'forbidden' });
+    assert.deepEqual(await sendUntilAnswered(async (opId) => { once.push(opId); return { status: 'failed', code: 'forbidden' }; }, 'op-2', { wait, isDefinite: () => false }), { status: 'failed', code: 'forbidden' });
     assert.deepEqual(once, ['op-2']);
-    // Two sends without an answer: the caller hears it (and never sends a third time).
+    // The last delay repeats: it keeps sending while the caller holds the opId.
+    waits.length = 0;
     let tries = 0;
-    await assert.rejects(sendWithResend(async () => { tries += 1; throw new Error('dropped'); }, 'op-3'));
-    assert.equal(tries, 2);
+    let holding = true;
+    const stopped = sendUntilAnswered(async () => { tries += 1; if (tries === 12) holding = false; throw new Error('dropped'); }, 'op-3', { wait, keepGoing: () => holding });
+    await assert.rejects(stopped, (error: unknown) => error instanceof UnresolvedSendError && error.opId === 'op-3' && /may have been saved/.test(error.message));
+    assert.equal(tries, 12, 'never a fixed number of sends: it stops only when the caller lets go');
+    assert.equal(waits.at(-1), RESEND_DELAYS_MS.at(-1));
+    // After a lost send a refusal of the resend says nothing about the lost one: unknown, not failed.
+    let second = 0;
+    await assert.rejects(sendUntilAnswered(async () => {
+      second += 1;
+      if (second === 1) throw new Error('dropped');
+      return { status: 'failed', code: 'forbidden' };
+    }, 'op-4', { wait, isDefinite: (late) => late.status !== 'failed' }), UnresolvedSendError);
+    // ...while the ledger's kind of answer settles it.
+    let third = 0;
+    assert.deepEqual(await sendUntilAnswered(async () => {
+      third += 1;
+      if (third === 1) throw new Error('dropped');
+      return { status: 'target_changed' };
+    }, 'op-5', { wait, isDefinite: (late) => late.status !== 'failed' }), { status: 'target_changed' });
     // A slow answer is "not yet" (null); the call goes on.
     let finish: (value: string) => void = () => undefined;
     const slow = new Promise<string>((resolve) => { finish = resolve; });
@@ -461,13 +482,50 @@ describe('household aliases (SH3-4: learned from a confirmed merge, stored by th
     assert.equal(await answerWithin(Promise.resolve('now'), 1000), 'now');
   });
 
+  test('an unknown outcome keeps its opId: adding the same entry again reuses it until a definite answer', () => {
+    const ops = createUnresolvedOps();
+    let next = 0;
+    const fresh = () => `op-${(next += 1)}`;
+    const key = unresolvedMergeKey('home', 'groceries', 'whole', { name: 'Milk', quantity: 1 });
+    const first = ops.opIdFor(key, fresh);
+    assert.equal(ops.opIdFor(key, fresh), first, 'a retry while unknown is the same operation');
+    assert.equal(ops.opIdFor(unresolvedMergeKey('home', 'groceries', 'whole', { name: ' milk ', quantity: 1 }), fresh), first, 'the same product name');
+    assert.notEqual(ops.opIdFor(unresolvedMergeKey('home', 'groceries', 'whole', { name: 'Milk', quantity: 2 }), fresh), first, 'another quantity is another add');
+    assert.notEqual(ops.opIdFor(unresolvedMergeKey('home', 'groceries', 'skim', { name: 'Milk', quantity: 1 }), fresh), first, 'another item is another add');
+    assert.equal(ops.holds(key, first), true);
+    ops.settle(key, 'op-other');
+    assert.equal(ops.holds(key, first), true, 'only its own answer releases it');
+    ops.settle(key, first);
+    assert.notEqual(ops.opIdFor(key, fresh), first, 'after a definite answer the next add is new');
+    ops.forget('home');
+    assert.equal(ops.size, 0, 'a household this device stops showing leaves nothing held');
+    const other = unresolvedMergeKey('away|x', 'l', 't', { name: 'Milk', quantity: 1 });
+    ops.opIdFor(other, fresh);
+    ops.forget('away');
+    assert.equal(ops.size, 1, 'another household with a similar id is kept (the parts are encoded)');
+  });
+
+  test('a confirmed merge whose outcome is unknown is "Checking…", never a failure that invites a new add', () => {
+    const addItems = readFileSync(join(process.cwd(), 'src/lib/shopping/add-items.ts'), 'utf8');
+    const merge = addItems.slice(addItems.indexOf('const mergeConfirmed = async'), addItems.indexOf('// Each entry is its own write'));
+    // The opId comes from the held ones and is released only by a definite answer.
+    assert.match(merge, /const opId = unresolvedMerges\.opIdFor\(key, \(\) => crypto\.randomUUID\(\)\);/);
+    assert.match(merge, /sendUntilAnswered\(\(id\) => mergeConfirmedOnServer\(\{ opId: id,[\s\S]*keepGoing: \(\) => unresolvedMerges\.holds\(key, opId\),[\s\S]*\.then\(\(answer\) => \{\s*unresolvedMerges\.settle\(key, opId\);/);
+    // No answer, in the 8 s or after it, is "uncertain" with the same call going on.
+    assert.match(merge, /answerWithin\(call, CONFIRMED_MERGE_WAIT_MS\)\.catch\(\(\) => null\);\s*if \(answer === null\) \{/);
+    assert.match(merge, /state: 'uncertain', category: target\.category, settled, saveTarget \}/);
+    // Only a server answer is a failed entry; no "No answer" failure is made up.
+    assert.equal((merge.match(/state: 'failed'/g) ?? []).length, 1);
+    assert.match(merge, /error: failedWith\(answer\), settled: Promise\.resolve\('failed'\) \}/);
+    assert.doesNotMatch(merge, /code: 'unknown'/);
+    assert.match(addItems, /unresolvedMerges\.forget\(/);
+  });
+
   test('every caller passes the household aliases; the phone confirms through the server', () => {
     const read = (path: string) => readFileSync(join(process.cwd(), path), 'utf8');
     const addItems = read('src/lib/shopping/add-items.ts');
     assert.match(addItems, /if \(entry\.mergeTargetId && findMergeTarget\(knownItems, entry\.name\)\?\.id !== target\.id\) return mergeConfirmed\(entry, target\);/);
     assert.match(read('src/lib/shopping/confirmed-merge.ts'), /mergeInto: input\.targetId,\s*rememberAlias: true,/);
-    // One opId per confirmed merge, reused by its resend.
-    assert.match(addItems, /const opId = crypto\.randomUUID\(\);[\s\S]*sendWithResend\(\(id\) => mergeConfirmedOnServer\(\{ opId: id,/);
     assert.match(read('src/lib/shopping/confirmed-merge.ts'), /opId: input\.opId,/);
     assert.match(read('src/components/shopping/quick-add-bar.tsx'), /choicesToAsk\(entries, products, \{ aliases \}\)/);
     assert.match(read('src/components/shopping-list-client.tsx'), /const aliases = useProductAliases\(householdId\);/);
