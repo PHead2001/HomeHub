@@ -249,6 +249,24 @@ describe('AU3-6: pending, sent and confirmed on the tablet', () => {
     assert.deepEqual(sent, [10, 30], 'the sender still works afterwards');
   });
 
+  it('with merge, a light\'s sliders share one waiting value: brightness 70 then warmth 4000 sends both (Codex review of #360)', async () => {
+    const sent: Array<Record<string, number>> = [];
+    let release: () => void = () => undefined;
+    const sender = createLatestSender<Record<string, number>>(async (value) => {
+      sent.push(value);
+      if (sent.length === 1) await new Promise<void>((resolve) => { release = resolve; });
+    }, (waiting, next) => ({ ...waiting, ...next }));
+    const first = sender({ brightnessPct: 50 });
+    void sender({ brightnessPct: 60 });
+    void sender({ brightnessPct: 70 });
+    void sender({ colorTempKelvin: 4000 });
+    release();
+    await first;
+    assert.deepEqual(sent, [{ brightnessPct: 50 }, { brightnessPct: 70, colorTempKelvin: 4000 }]);
+    await sender({ colorTempKelvin: 3000 });
+    assert.deepEqual(sent[2], { colorTempKelvin: 3000 }, 'nothing waiting: a new value starts afresh');
+  });
+
   it('a confirm read may be at most 1 s old; ordinary reads share the 15-second one (Codex review of #360)', async () => {
     let now = 0;
     let loads = 0;

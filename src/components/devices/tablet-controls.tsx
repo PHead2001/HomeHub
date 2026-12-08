@@ -315,7 +315,7 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
       sender = createLatestSender<ControlSettings>((value) => {
         const current = viewRef.current?.connected ? viewRef.current.controls.find((item) => item.entityId === control.entityId) : undefined;
         return send(current ?? control, 'on', value);
-      });
+      }, (waiting, next) => ({ ...waiting, ...next }));
       senders.current.set(control.entityId, sender);
     }
     void sender(settingsIn);

@@ -215,11 +215,13 @@ export const snapPercentage = (value: number, step: number): number => {
 
 /**
  * Coalesces a slider's changes (AU3-6): one send at a time per control, and while one is out only
- * the latest value waits; earlier ones are dropped, never sent. Resolves when the value pushed (or
+ * the latest value waits; earlier ones are dropped, never sent. With `merge`, a new value is merged
+ * into the waiting one instead of replacing it (a light's brightness and warmth sliders share one
+ * sender: brightness 70 waiting, then warmth 4000, sends both). Resolves when the value pushed (or
  * a later one that replaced it) has been sent. `cancel` drops the waiting value: the tablet calls
  * it before a switch on or off, so an older slider value never turns a device back on after it.
  */
-export function createLatestSender<T>(send: (value: T) => Promise<void>): ((value: T) => Promise<void>) & { cancel: () => void } {
+export function createLatestSender<T>(send: (value: T) => Promise<void>, merge?: (waiting: T, next: T) => T): ((value: T) => Promise<void>) & { cancel: () => void } {
   let inflight: Promise<void> | null = null;
   let waiting: { value: T } | null = null;
   const drain = async (): Promise<void> => {
@@ -235,7 +237,7 @@ export function createLatestSender<T>(send: (value: T) => Promise<void>): ((valu
     inflight = null;
   };
   const push = (value: T) => {
-    waiting = { value };
+    waiting = { value: waiting && merge ? merge(waiting.value, value) : value };
     if (!inflight) inflight = drain();
     return inflight;
   };
