@@ -10,6 +10,15 @@ import {
   updateLibraryProductFromTablet,
 } from '@/lib/server/device-shopping';
 import {
+  addOneToBatchFromTablet,
+  deletePantryBatchesFromTablet,
+  discardPantryFromTablet,
+  editPantryBatchFromTablet,
+  movePantryBatchesFromTablet,
+  outOfPantryFromTablet,
+  undoPantryDiscardFromTablet,
+  undoPantryOutOfFromTablet,
+  takeOneFromBatchFromTablet,
   putInPantryFromTablet,
   restockPantryItemFromTablet,
   undoPantryRestockFromTablet,
@@ -136,4 +145,47 @@ export async function uploadLibraryPhotoFromTabletAction(input: PhotoRequest & {
 /** Skip on a card with an uploaded photo: the upload and its photo are removed. */
 export async function discardLibraryPhotoFromTabletAction(input: PhotoRequest) {
   return run('Tablet product photo discard', (address) => discardLibraryPhotoFromTablet(input, { clientAddress: address }));
+}
+
+// The Pantry view and the Use soon chips (SH3-1, SH3-9): actions on the batch on screen. Used one
+// and +1 are `pantry.useUp` / `pantry.restock` (their Undo above); Out of this and Log as discarded
+// (face, with Undo); correct, move and delete (PIN, no Undo). Logic: src/lib/server/device-pantry.ts.
+
+type BatchRequest = Request & { itemId: string };
+type BatchesRequest = Request & { itemIds: string[] };
+
+export async function takeOneFromBatchFromTabletAction(input: BatchRequest) {
+  return run('Tablet pantry used one', (address) => takeOneFromBatchFromTablet(input, { clientAddress: address }));
+}
+
+export async function addOneToBatchFromTabletAction(input: BatchRequest) {
+  return run('Tablet pantry one more', (address) => addOneToBatchFromTablet(input, { clientAddress: address }));
+}
+
+export async function outOfPantryFromTabletAction(input: BatchesRequest) {
+  return run('Tablet pantry out of this', (address) => outOfPantryFromTablet(input, { clientAddress: address }));
+}
+
+export async function undoPantryOutOfFromTabletAction(input: Request) {
+  return run('Tablet pantry out of this Undo', (address) => undoPantryOutOfFromTablet(input, { clientAddress: address }));
+}
+
+export async function discardPantryFromTabletAction(input: BatchesRequest) {
+  return run('Tablet pantry discard', (address) => discardPantryFromTablet(input, { clientAddress: address }));
+}
+
+export async function undoPantryDiscardFromTabletAction(input: Request) {
+  return run('Tablet pantry discard Undo', (address) => undoPantryDiscardFromTablet(input, { clientAddress: address }));
+}
+
+export async function editPantryBatchFromTabletAction(input: BatchRequest & { name?: string; packages?: number; expiryDate?: string | null }) {
+  return run('Tablet pantry edit', (address) => editPantryBatchFromTablet(input, { clientAddress: address }));
+}
+
+export async function movePantryBatchesFromTabletAction(input: BatchesRequest & { location: string }) {
+  return run('Tablet pantry move', (address) => movePantryBatchesFromTablet(input, { clientAddress: address }));
+}
+
+export async function deletePantryBatchesFromTabletAction(input: BatchesRequest) {
+  return run('Tablet pantry delete', (address) => deletePantryBatchesFromTablet(input, { clientAddress: address }));
 }

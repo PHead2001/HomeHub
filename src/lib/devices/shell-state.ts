@@ -3,8 +3,8 @@
 // (src/components/devices/tablet-shell.tsx) feeds it events with the device clock and
 // the shell busy flag (src/lib/shell/busy.ts) and carries out the effects it returns.
 //
-//   resting ──pick──▶ face(m) ──credited action──▶ face(m) [2 min slide]
-//   face(m) ──Done | other pick | 2 min since last action & idle | idle return──▶ resting / face(m')
+//   resting ──pick──▶ face(m) ──credited action──▶ face(m) [window slide: 2 min by default, OD-9a]
+//   face(m) ──Done | Switch | other pick | window since last action & idle | idle return | ambient──▶ resting / face(m')
 //   any ──PIN verified──▶ pin(m, session) ──gated use──▶ pin(m) [2 idle min slide]
 //   pin(m) ──Done | 2 idle min & idle | pin_session_invalid | idle return──▶ resting (end session)
 //   resting ⇄ ambient (ambient time without input; a tap wakes and never acts)
@@ -15,7 +15,7 @@
 // whatever became due meanwhile. Nothing here carries authority: the server re-checks
 // the person, the level and the PIN session on every action.
 
-import { FACE_MEMORY_MS, creditFace, faceExpired, rememberFace, type FaceMemory } from './face-memory';
+import { DEFAULT_FACE_REMEMBER_SEC, creditFace, faceExpired, rememberFace, type FaceMemory } from './face-memory';
 
 /** A PIN unlock ends after 2 idle minutes (the server slides its session on every gated use). */
 export const PIN_IDLE_MS = 2 * 60 * 1000;
@@ -34,6 +34,8 @@ export type ShellTimers = {
   homeAfterMs: number;
   /** Ambient screen after this long without input (`idle.ambientAfterSec`, never sooner than home). */
   ambientAfterMs: number;
+  /** How long a chosen face is remembered after its last action (`idle.faceRememberSec`, OD-9a; 0: every action asks). */
+  faceMemoryMs: number;
 };
 
 export type ShellState = {
@@ -71,9 +73,10 @@ export const initialShellState = (now: number): ShellState => ({
 });
 
 /** Shell timers from the device record's idle settings (seconds). */
-export const shellTimersFrom = (idle: { homeAfterSec: number; ambientAfterSec: number }): ShellTimers => ({
+export const shellTimersFrom = (idle: { homeAfterSec: number; ambientAfterSec: number; faceRememberSec?: number }): ShellTimers => ({
   homeAfterMs: idle.homeAfterSec * 1000,
   ambientAfterMs: Math.max(idle.ambientAfterSec, idle.homeAfterSec) * 1000,
+  faceMemoryMs: (idle.faceRememberSec ?? DEFAULT_FACE_REMEMBER_SEC) * 1000,
 });
 
 const endPin = (pin: PinUnlock | null): ShellEffect[] => (pin ? [{ kind: 'end-pin-session', sessionId: pin.sessionId }] : []);
@@ -130,14 +133,18 @@ export function shellReducer(state: ShellState, event: ShellEvent, timers: Shell
         effects.push(...endPin(next.pin));
         next = { ...next, pin: null };
       }
-      if (faceExpired(next.face, now)) next = { ...next, face: null };
+      if (faceExpired(next.face, now, timers.faceMemoryMs)) next = { ...next, face: null };
       const idleFor = now - next.lastInputAt;
       if (!next.idleReturned && idleFor >= timers.homeAfterMs) {
         effects.push(...endPin(next.pin));
         effects.push({ kind: 'go-start-page' });
         next = { ...next, face: null, pin: null, idleReturned: true };
       }
-      if (!next.ambient && idleFor >= timers.ambientAfterMs) next = { ...next, ambient: true };
+      // Entering ambient forgets the remembered person and ends a PIN unlock (OD-9a), whatever the window.
+      if (!next.ambient && idleFor >= timers.ambientAfterMs) {
+        effects.push(...endPin(next.pin));
+        next = { ...next, ambient: true, face: null, pin: null };
+      }
       return { state: next, effects };
     }
     default:
@@ -154,7 +161,7 @@ export function nextShellDeadline(state: ShellState, timers: ShellTimers): numbe
   if (state.revoked) return null;
   const candidates: number[] = [];
   if (state.pin) candidates.push(state.pin.lastUsedAt + PIN_IDLE_MS);
-  if (state.face) candidates.push(state.face.lastActionAt + FACE_MEMORY_MS);
+  if (state.face) candidates.push(state.face.lastActionAt + timers.faceMemoryMs);
   if (!state.idleReturned) candidates.push(state.lastInputAt + timers.homeAfterMs);
   if (!state.ambient) candidates.push(state.lastInputAt + timers.ambientAfterMs);
   return candidates.length > 0 ? Math.min(...candidates) : null;

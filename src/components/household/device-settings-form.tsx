@@ -26,6 +26,7 @@ import {
   validateDevicePatch,
 } from '@/lib/devices/settings';
 import { DEVICE_SECTIONS, type DeviceSettings, type DeviceStartPage } from '@/lib/devices/types';
+import { FACE_REMEMBER_OPTIONS } from '@/lib/devices/face-memory';
 
 // Editing a tablet's settings from the Devices list (owners and admins). The form
 // sends only the fields the person changed, so an edit made meanwhile by someone else
@@ -36,6 +37,9 @@ type Option = { id: string; name: string };
 
 const IDLE_HOME_OPTIONS = [30, 60, 120, 300, 600, 1800];
 const IDLE_AMBIENT_OPTIONS = [60, 120, 300, 600, 1200, 1800, 3600, 7200];
+
+/** OD-9a: how long the tablet remembers who tapped their face. */
+const faceRememberLabel = (seconds: number) => (seconds === 0 ? 'Ask for every action' : durationLabel(seconds));
 
 const durationLabel = (seconds: number) => (seconds < 60 ? `${seconds} seconds` : seconds < 3600
   ? `${seconds / 60} ${seconds === 60 ? 'minute' : 'minutes'}`
@@ -312,6 +316,18 @@ export function DeviceSettingsDialog({
                 </SelectContent>
               </Select>
               <FieldError id="device-idle-ambient">{fieldError('idle')}</FieldError>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="device-face-remember">{"Remember who's using it for"}</Label>
+              <Select value={String(draft.idle.faceRememberSec)} onValueChange={value => update({ idle: { ...draft.idle, faceRememberSec: Number(value) } })}>
+                <SelectTrigger id="device-face-remember" className="min-h-12" data-testid="device-face-remember"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {FACE_REMEMBER_OPTIONS.map(seconds => (
+                    <SelectItem key={seconds} value={String(seconds)}>{faceRememberLabel(seconds)}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-sm text-muted-foreground">After someone taps their face. A PIN is always asked again.</p>
             </div>
             <div className="space-y-2">
               <Label htmlFor="device-camera">Camera for scanning</Label>

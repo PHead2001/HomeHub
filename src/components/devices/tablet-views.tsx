@@ -501,7 +501,7 @@ export function TabletView() {
     case 'pets':
       return <PetsView />;
     case 'shopping':
-      return <TabletShoppingView listId={view.listId} />;
+      return <TabletShoppingView listId={view.listId} pantry={view.pantry === true} focusItemId={view.itemId} />;
     case 'maintenance':
       return <TabletMaintenanceView />;
     case 'calendar':

@@ -143,7 +143,7 @@ describe('policy table', () => {
     assert.equal(isDeviceCapability(undefined), false);
   });
 
-  it('UNDO_PROVEN holds exactly the capabilities whose 10.4 proof is recorded (F4a chores, F4b-1 pets feeding and care, F4b-2 doses, notes and weights, M8a maintenance Done, Log service and Snooze, shopping add and tick)', () => {
+  it('UNDO_PROVEN holds exactly the capabilities whose 10.4 proof is recorded (F4a chores, F4b-1 pets feeding and care, F4b-2 doses, notes and weights, M8a maintenance Done, Log service and Snooze, shopping add and tick, the pantry from a scan and from the Pantry view)', () => {
     assert.deepEqual([...UNDO_PROVEN].sort(), [
       'chores.complete', 'chores.complete.undo', 'chores.take', 'chores.take.undo',
       // CH3-1: tests/server/device-chore-steps-undo.test.ts.
@@ -153,6 +153,8 @@ describe('policy table', () => {
       'pets.note.add', 'pets.note.undo', 'pets.weight.add', 'pets.weight.undo',
       'shopping.add', 'shopping.add.undo', 'shopping.tick', 'shopping.tick.undo',
       'pantry.restock', 'pantry.restock.undo', 'pantry.useUp', 'pantry.useUp.undo',
+      // SH3-1, SH3-9: tests/server/device-pantry-view-undo.test.ts.
+      'pantry.outOf', 'pantry.outOf.undo', 'pantry.discard', 'pantry.discard.undo',
     ].sort());
   });
 
@@ -235,6 +237,8 @@ describe('Undo targets (Codex P2: explicit map, no prefix matching)', () => {
     'pantry.useUp.undo': ['pantry.useUp'],
     'pantry.restock.undo': ['pantry.restock'],
     'chores.steps.tick.undo': ['chores.steps.tick'],
+    'pantry.outOf.undo': ['pantry.outOf'],
+    'pantry.discard.undo': ['pantry.discard'],
   };
 
   it('every Undo capability has an explicit list of the actions it reverses, and nothing else is a key', () => {
@@ -321,6 +325,9 @@ describe('audit 3 HH-10: face selection is attribution, not authentication', () 
     'chores.steps.tick', 'chores.steps.tick.undo',
     'maintenance.complete', 'maintenance.complete.undo', 'maintenance.log', 'maintenance.log.undo', 'maintenance.snooze', 'maintenance.snooze.undo',
     'pantry.restock', 'pantry.restock.undo', 'pantry.useUp', 'pantry.useUp.undo',
+    // SH3-1, SH3-9 (owner decision OD-1): consumption from the tablet's Pantry view, with Undo.
+    // Correcting, moving and deleting a pantry record stay PIN level.
+    'pantry.outOf', 'pantry.outOf.undo', 'pantry.discard', 'pantry.discard.undo',
     'pets.care.add', 'pets.care.undo', 'pets.dose.give', 'pets.dose.undo', 'pets.feed', 'pets.feed.backdated', 'pets.feed.undo',
     'pets.note.add', 'pets.note.undo', 'pets.weight.add', 'pets.weight.undo',
     'shopping.add', 'shopping.add.undo', 'shopping.tick', 'shopping.tick.undo',

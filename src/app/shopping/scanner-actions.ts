@@ -5,7 +5,16 @@ import { AuthorizationError } from '@/lib/server/auth';
 import { OperationError } from '@/lib/server/operation-errors';
 import {
   PersonalScanError,
+  addOneToBatchForMember,
   addShoppingItemsForMember,
+  deletePantryBatchesForMember,
+  discardPantryForMember,
+  editPantryBatchForMember,
+  movePantryBatchesForMember,
+  outOfPantryForMember,
+  undoPantryDiscardForMember,
+  undoPantryOutOfForMember,
+  takeOneFromBatchForMember,
   putInPantryForMember,
   restockPantryItemForMember,
   saveProductToLibraryForMember,
@@ -83,4 +92,49 @@ export async function putScannedInPantryAction(input: Request & CardPutInput) {
 
 export async function updateLibraryProductAction(input: Request & LibraryCorrection) {
   return run('updateLibraryProduct', 'Scanner library correction', () => updateLibraryProductForMember(input));
+}
+
+// The pantry actions on a chosen batch (SH3-1, SH3-9): the personal callers of the operations
+// the wall tablet's Pantry view runs (Used one and +1 recorded as `pantry.useUp` / `pantry.restock`,
+// so their Undo is undoPantryUseAction / undoPantryRestockAction; Out of this and Log as
+// discarded with their Undo; correct, move and delete without one). The phone's Pantry page does
+// not call them yet: it still writes through the client SDK under the pantry rules.
+
+type Batch = { itemId: string };
+type Batches = { itemIds: string[] };
+
+export async function takeOneFromBatchAction(input: Request & Batch) {
+  return run('useOneFromBatch', 'Pantry used one', () => takeOneFromBatchForMember(input));
+}
+
+export async function addOneToBatchAction(input: Request & Batch) {
+  return run('addOneToBatch', 'Pantry one more', () => addOneToBatchForMember(input));
+}
+
+export async function outOfPantryAction(input: Request & Batches) {
+  return run('outOfPantry', 'Pantry out of this', () => outOfPantryForMember(input));
+}
+
+export async function undoPantryOutOfAction(input: Request) {
+  return run('undoPantryOutOf', 'Pantry out of this Undo', () => undoPantryOutOfForMember(input));
+}
+
+export async function discardPantryAction(input: Request & Batches) {
+  return run('discardPantry', 'Pantry discard', () => discardPantryForMember(input));
+}
+
+export async function undoPantryDiscardAction(input: Request) {
+  return run('undoPantryDiscard', 'Pantry discard Undo', () => undoPantryDiscardForMember(input));
+}
+
+export async function editPantryBatchAction(input: Request & Batch & { name?: string; packages?: number; expiryDate?: string | null }) {
+  return run('editPantryBatch', 'Pantry edit', () => editPantryBatchForMember(input));
+}
+
+export async function movePantryBatchesAction(input: Request & Batches & { location: string }) {
+  return run('movePantryBatches', 'Pantry move', () => movePantryBatchesForMember(input));
+}
+
+export async function deletePantryBatchesAction(input: Request & Batches) {
+  return run('deletePantryBatches', 'Pantry delete', () => deletePantryBatchesForMember(input));
 }

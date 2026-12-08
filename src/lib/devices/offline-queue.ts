@@ -210,6 +210,8 @@ const ACTION_WORDS: Partial<Record<DeviceCapability, string>> = {
   'shopping.tick': 'tick shopping items',
   'pantry.useUp': 'mark pantry items used up',
   'pantry.restock': 'restock the pantry',
+  'pantry.outOf': 'mark pantry items used up',
+  'pantry.discard': 'log thrown-away food',
 };
 
 /** The one plain notice for dropped entries ("1 change from this tablet couldn't be saved: …"). */

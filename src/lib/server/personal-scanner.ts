@@ -10,6 +10,21 @@ import { assertQueuedFresh, personalLedger } from '@/lib/server/personal-ops';
 import type { DeviceCapability } from '@/lib/devices/action-policy';
 import { addShoppingItemsAs, undoShoppingAddAs, type AddExtras, type AddResult, type ShoppingUndoResult } from '@/lib/server/shopping-item-operations';
 import {
+  addOneToBatchAs,
+  deletePantryBatchesAs,
+  editPantryBatchAs,
+  emptyPantryBatchesAs,
+  movePantryBatchesAs,
+  undoPantryEmptyAs,
+  takeOneFromBatchAs,
+  type PantryBatchRestockResult,
+  type PantryBatchesResult,
+  type PantryBatchTarget,
+  type PantryBatchesTarget,
+  type PantryEditInput,
+  type PantryEditResult,
+  type PantryEmptyResult,
+  type PantryMoveInput,
   putInPantryAs,
   restockPantryItemAs,
   takePantryItemAs,
@@ -72,11 +87,14 @@ export class PersonalScanError extends Error {
 
 type Authorized = { ctx: OperationContext & { undo?: OperationUndoContext['undo'] }; householdId: string };
 
+/** The permission each personal capability needs (the pantry rules' own: a delete needs shopping.delete); every other one shopping.edit. */
+const PERMISSION_OF: Partial<Record<DeviceCapability, 'shopping.edit' | 'shopping.delete'>> = { 'pantry.delete': 'shopping.delete' };
+
 const authorize = async (capability: DeviceCapability, input: PersonalScanRequest, options: PersonalScanOptions): Promise<Authorized> => {
   if (!input || typeof input !== 'object' || exceedsPayloadBudget(input, PERSONAL_REQUEST_MAX_BYTES)) throw new OperationError('invalid');
   if (typeof input.opId !== 'string' || !UUID.test(input.opId)) throw new OperationError('invalid');
   const opId = input.opId.toLowerCase();
-  const member = await authorizeMember({ idToken: input.idToken, householdId: input.householdId }, 'shopping.edit', { verify: options.verify });
+  const member = await authorizeMember({ idToken: input.idToken, householdId: input.householdId }, PERMISSION_OF[capability] ?? 'shopping.edit', { verify: options.verify });
   if (input.uid !== member.uid) throw new PersonalScanError('wrong_account');
   const now = (options.clock ?? (() => serverNow()))();
   let queuedCreatedAt: string | null = null;
@@ -186,4 +204,70 @@ export async function updateLibraryProductForMember(input: PersonalScanRequest &
     barcode: input.barcode, name: input.name, brand: input.brand, variant: input.variant, packageText: input.packageText,
     category: input.category, location: input.location, allergens: input.allergens, nutriScore: input.nutriScore,
   }, ctx));
+}
+
+/*
+ * The pantry actions on a chosen batch (SH3-1, SH3-9), the personal side of the wall tablet's
+ * Pantry view: the same operations, so a person and a tablet behave the same (proven side by
+ * side in tests/server/scanner-ops-parity.test.ts). The phone's Pantry page still writes through
+ * the client SDK under the pantry rules; these are the shared operations' personal callers.
+ */
+
+/** Used one on a chosen batch (recorded as `pantry.useUp`; its Undo is `undoPantryTakeForMember`). */
+export async function takeOneFromBatchForMember(input: PersonalScanRequest & PantryBatchTarget, options: PersonalScanOptions = {}): Promise<PantryUseResult> {
+  const { ctx, householdId } = await authorize('pantry.useUp', input, options);
+  return plain(await takeOneFromBatchAs(adminDb, householdId, { itemId: input.itemId }, ctx));
+}
+
+/** +1 on a chosen batch (recorded as `pantry.restock`; its Undo is `undoPantryRestockForMember`). */
+export async function addOneToBatchForMember(input: PersonalScanRequest & PantryBatchTarget, options: PersonalScanOptions = {}): Promise<PantryBatchRestockResult> {
+  const { ctx, householdId } = await authorize('pantry.restock', input, options);
+  return plain(await addOneToBatchAs(adminDb, householdId, { itemId: input.itemId }, ctx));
+}
+
+/** Out of this (`pantry.outOf`): the chosen batches emptied, used up. */
+export async function outOfPantryForMember(input: PersonalScanRequest & PantryBatchesTarget, options: PersonalScanOptions = {}): Promise<PantryEmptyResult> {
+  const { ctx, householdId } = await authorize('pantry.outOf', input, options);
+  return plain(await emptyPantryBatchesAs(adminDb, householdId, { itemIds: input.itemIds }, 'used', ctx));
+}
+
+/** `pantry.outOf.undo`: by the original's opId only, all or nothing. */
+export async function undoPantryOutOfForMember(input: PersonalScanRequest, options: PersonalScanOptions = {}): Promise<PantryUndoResult> {
+  const { ctx, householdId } = await authorize('pantry.outOf.undo', input, options);
+  return plain(await undoPantryEmptyAs(adminDb, householdId, undoContextOf(ctx)));
+}
+
+/** Log as discarded (`pantry.discard`): the chosen batches emptied, thrown away. */
+export async function discardPantryForMember(input: PersonalScanRequest & PantryBatchesTarget, options: PersonalScanOptions = {}): Promise<PantryEmptyResult> {
+  const { ctx, householdId } = await authorize('pantry.discard', input, options);
+  return plain(await emptyPantryBatchesAs(adminDb, householdId, { itemIds: input.itemIds }, 'discarded', ctx));
+}
+
+/** `pantry.discard.undo`: by the original's opId only, all or nothing. */
+export async function undoPantryDiscardForMember(input: PersonalScanRequest, options: PersonalScanOptions = {}): Promise<PantryUndoResult> {
+  const { ctx, householdId } = await authorize('pantry.discard.undo', input, options);
+  return plain(await undoPantryEmptyAs(adminDb, householdId, undoContextOf(ctx)));
+}
+
+/** `pantry.edit`: a correction to one batch's name, count or expiry. No Undo. */
+export async function editPantryBatchForMember(input: PersonalScanRequest & PantryEditInput, options: PersonalScanOptions = {}): Promise<PantryEditResult> {
+  const { ctx, householdId } = await authorize('pantry.edit', input, options);
+  return plain(await editPantryBatchAs(adminDb, householdId, {
+    itemId: input.itemId,
+    ...(input.name !== undefined ? { name: input.name } : {}),
+    ...(input.packages !== undefined ? { packages: input.packages } : {}),
+    ...(input.expiryDate !== undefined ? { expiryDate: input.expiryDate } : {}),
+  }, ctx));
+}
+
+/** `pantry.move`: the chosen batches to another shelf. No Undo. */
+export async function movePantryBatchesForMember(input: PersonalScanRequest & PantryMoveInput, options: PersonalScanOptions = {}): Promise<PantryBatchesResult> {
+  const { ctx, householdId } = await authorize('pantry.move', input, options);
+  return plain(await movePantryBatchesAs(adminDb, householdId, { itemIds: input.itemIds, location: input.location }, ctx));
+}
+
+/** `pantry.delete` (shopping.delete): the chosen batches removed for good. No Undo. */
+export async function deletePantryBatchesForMember(input: PersonalScanRequest & PantryBatchesTarget, options: PersonalScanOptions = {}): Promise<PantryBatchesResult> {
+  const { ctx, householdId } = await authorize('pantry.delete', input, options);
+  return plain(await deletePantryBatchesAs(adminDb, householdId, { itemIds: input.itemIds }, ctx));
 }

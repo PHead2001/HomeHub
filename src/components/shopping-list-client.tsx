@@ -267,7 +267,8 @@ export function ShoppingListClient({
   const forgetAlias = (entryName: string) => {
     const key = aliasKeyOf(entryName);
     if (!householdId || !key) return;
-    forgetProductAlias(householdId, key).then(
+    // The alias forgotten, by its confirmation time: a newer confirmation of the name is not hidden.
+    forgetProductAlias(householdId, key, aliases.find((alias) => alias.key === key)?.confirmedAt ?? null).then(
       () => toast({ title: 'Forgotten', description: `${entryName} is no longer matched to that item.` }),
       (error: unknown) => toastError(error, 'Could not forget it'),
     );

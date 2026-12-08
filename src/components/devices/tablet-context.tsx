@@ -88,6 +88,8 @@ export type TabletContextValue = {
   goStart: () => void;
   /** "Done": forgets the chosen person and ends a PIN unlock. */
   done: () => void;
+  /** "Switch" (OD-9a): "Who's here?" again; the chosen person replaces the one acting (a PIN unlock ends). */
+  switchPerson: () => void;
   runAction: (request: TabletActionRequest) => Promise<TabletActionOutcome>;
   /**
    * Asks "Who's here?" for an owner or admin (or uses `actorUid`), then a fresh PIN unless

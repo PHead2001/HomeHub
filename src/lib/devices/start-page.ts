@@ -15,7 +15,11 @@ import type { DeviceSectionKey, DeviceSections, DeviceStartPage } from './types'
 /** What the tablet shows. `notices`: household-wide notifications (always on). */
 export type TabletView =
   | { kind: 'home' }
-  | { kind: 'section'; section: DeviceSectionKey; roomId?: string; listId?: string }
+  /**
+   * `pantry`: Shopping's Pantry view (`/shopping?tab=pantry`, SH3-1, HP3-34), with `itemId` a
+   * batch to bring into view (`&item=<id>`, a Use soon chip's "Open in pantry").
+   */
+  | { kind: 'section'; section: DeviceSectionKey; roomId?: string; listId?: string; pantry?: true; itemId?: string }
   | { kind: 'notices' };
 
 export const SECTION_PATHS: Record<DeviceSectionKey, string> = {
@@ -43,8 +47,12 @@ export function viewOfPath(path: string): TabletView | null {
   const section = (Object.keys(SECTION_PATHS) as DeviceSectionKey[]).find((key) => SECTION_PATHS[key] === `/${first}`);
   if (!section) return null;
   const roomId = section === 'chores' ? url.searchParams.get('room') || undefined : undefined;
-  const listId = section === 'shopping' ? url.searchParams.get('list') || undefined : undefined;
-  return { kind: 'section', section, ...(roomId ? { roomId } : {}), ...(listId ? { listId } : {}) };
+  // The personal app's `?tab=pantry` (the dashboard's Pantry chip, the command palette, calendar links) opens the Pantry view.
+  const pantry = section === 'shopping' && url.searchParams.get('tab') === 'pantry';
+  const listId = section === 'shopping' && !pantry ? url.searchParams.get('list') || undefined : undefined;
+  const item = pantry ? url.searchParams.get('item') : null;
+  const itemId = item && item.length <= 200 && !item.includes('/') ? item : undefined;
+  return { kind: 'section', section, ...(roomId ? { roomId } : {}), ...(listId ? { listId } : {}), ...(pantry ? { pantry: true as const } : {}), ...(itemId ? { itemId } : {}) };
 }
 
 export function pathOfView(view: TabletView): string {
@@ -53,6 +61,7 @@ export function pathOfView(view: TabletView): string {
   const base = SECTION_PATHS[view.section];
   if (view.roomId) return `${base}?room=${encodeURIComponent(view.roomId)}`;
   if (view.listId) return `${base}?list=${encodeURIComponent(view.listId)}`;
+  if (view.pantry) return `${base}?tab=pantry${view.itemId ? `&item=${encodeURIComponent(view.itemId)}` : ''}`;
   return base;
 }
 
