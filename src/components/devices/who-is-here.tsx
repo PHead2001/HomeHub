@@ -15,8 +15,8 @@ import { cn } from '@/lib/utils';
 import { useBackCloses } from '@/hooks/use-back-closes';
 import { usePromptTapGuard } from './use-prompt-tap-guard';
 
-export function PersonFace({ person, size = 'lg' }: { person: RosterPerson; size?: 'lg' | 'md' }) {
-  const box = size === 'lg' ? 'h-20 w-20 text-2xl' : 'h-14 w-14 text-lg';
+export function PersonFace({ person, size = 'lg' }: { person: RosterPerson; size?: 'lg' | 'md' | 'sm' }) {
+  const box = size === 'lg' ? 'h-20 w-20 text-2xl' : size === 'md' ? 'h-14 w-14 text-lg' : 'h-8 w-8 text-sm';
   return person.avatarUrl ? (
     // eslint-disable-next-line @next/next/no-img-element -- Storage download URLs, sized here.
     <img src={person.avatarUrl} alt="" className={cn(box, 'rounded-full object-cover')} />

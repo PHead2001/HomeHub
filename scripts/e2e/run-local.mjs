@@ -8,7 +8,7 @@ import {
   E2E_STORAGE_HOST,
   e2eEnvironment,
 } from "./environment.mjs";
-import { shardArgs, specSets } from "./spec-sets.mjs";
+import { extendedShard, parseShard, shardArgs, specSets } from "./spec-sets.mjs";
 
 const updateSnapshots = process.argv.includes("--visual-update");
 const smokeOnly = process.argv.includes("--smoke-only");
@@ -20,20 +20,29 @@ if ([updateSnapshots, smokeOnly, featureOnly, aiOnly, extendedOnly].filter(Boole
   throw new Error("Choose only one focused E2E run mode.");
 }
 
-// CI splits the smoke list across parallel jobs with E2E_SHARD="i/N" (passed to Playwright as
-// --shard=i/N). Unset, nothing changes. Validated here, before the emulators start.
-const smokeShardArgs = shardArgs(process.env.E2E_SHARD);
-if (smokeShardArgs.length > 0 && !smokeOnly) {
-  throw new Error("E2E_SHARD applies only to --smoke-only (npm run test:e2e:ci).");
+// CI splits the smoke list and the extended set across parallel jobs with E2E_SHARD="i/N": the
+// smoke list through Playwright's --shard=i/N, the extended set by whole spec files dealt
+// round-robin (extendedShard). Unset, nothing changes. Validated here, before the emulators start.
+const shard = parseShard(process.env.E2E_SHARD);
+const runShardArgs = shardArgs(process.env.E2E_SHARD);
+if (shard && !smokeOnly && !extendedOnly) {
+  throw new Error("E2E_SHARD applies only to --smoke-only (npm run test:e2e:ci) and --extended-only (npm run test:e2e:extended:ci).");
 }
 
 // Smoke list and extended set (every other non-local, non-visual spec), see spec-sets.mjs.
 // Computed before the emulators start so a stale smoke entry fails immediately.
-const { smoke: smokeSpecs, extended: extendedSpecs } = specSets();
+const { smoke: smokeSpecs, extended: allExtendedSpecs } = specSets();
+const extendedSpecs = extendedOnly && shard ? extendedShard(allExtendedSpecs, shard) : allExtendedSpecs;
 
 if (extendedOnly && extendedSpecs.length === 0) {
-  console.log("No E2E specs outside the smoke list; nothing to run in the extended suite.");
+  console.log(shard
+    ? `No extended E2E specs fall in shard ${shard.current}/${shard.total}; nothing to run.`
+    : "No E2E specs outside the smoke list; nothing to run in the extended suite.");
   process.exit(0);
+}
+if (extendedOnly && shard) {
+  console.log(`Extended shard ${shard.current}/${shard.total}: ${extendedSpecs.length} of ${allExtendedSpecs.length} specs.`);
+  for (const spec of extendedSpecs) console.log(`  ${spec}`);
 }
 
 const firebaseCli = resolve("node_modules/firebase-tools/lib/bin/firebase.js");
@@ -189,15 +198,15 @@ try {
     await runChild(
       process.execPath,
       [playwrightCli, "test", ...extendedSpecs],
-      "Playwright extended suite",
+      shard ? `Playwright extended suite (shard ${shard.current}/${shard.total})` : "Playwright extended suite",
       suiteTimeoutMs
     );
   } else if (smokeOnly) {
     await runChild(process.execPath, [seedScript], "Firebase emulator seed", 60_000);
     await runChild(
       process.execPath,
-      [playwrightCli, "test", ...smokeSpecs, ...smokeShardArgs],
-      smokeShardArgs.length > 0 ? `Playwright smoke suite (${smokeShardArgs[0]})` : "Playwright smoke suite",
+      [playwrightCli, "test", ...smokeSpecs, ...runShardArgs],
+      runShardArgs.length > 0 ? `Playwright smoke suite (${runShardArgs[0]})` : "Playwright smoke suite",
       suiteTimeoutMs
     );
   } else if (updateSnapshots) {
