@@ -5,6 +5,7 @@ import { listChoreSwaps } from '../../src/app/chores/actions';
 import { undoMaintenanceLog } from '../../src/app/maintenance/actions';
 import { deletePetAction } from '../../src/app/pets/actions';
 import { undoTrip } from '../../src/app/shopping/actions';
+import { undoPantryOutOfAction } from '../../src/app/shopping/scanner-actions';
 import { getHomeAssistantStatus } from '../../src/app/automation/actions';
 import { undoQuickAddChore } from '../../src/app/command/actions';
 import { calendarFeedAction } from '../../src/app/calendar/feed-actions';
@@ -74,6 +75,8 @@ const FAMILIES: Record<string, (person: Person) => Promise<unknown>> = {
   'maintenance (authorizeMember)': (p) => undoMaintenanceLog({ ...ctx(p), opId: 'no-such-op' }),
   'pets (authorizeMember)': (p) => deletePetAction({ ...ctx(p), petId: 'no-such-pet' }),
   'shopping (authorizeMember)': (p) => undoTrip({ ...ctx(p), tripId: 'no-such-trip' }),
+  // SH3-1: the pantry actions on a chosen batch (an Undo of something that never happened).
+  'pantry (authorizeMember)': (p) => undoPantryOutOfAction({ ...ctx(p), uid: PEOPLE[p === 'expired' ? 'valid' : p].uid, opId: '00000000-0000-4000-8000-000000000001' }),
   'automation (authorizeMember)': (p) => getHomeAssistantStatus(ctx(p)),
   'quick add (authorizeMember)': (p) => undoQuickAddChore({ ...ctx(p), choreId: 'no-such-chore' }),
   'AI flows (authorizeMember)': (p) => categorizeGroceryItem({ itemName: 'milk' } as never, ctx(p)),

@@ -8,11 +8,30 @@ import { OperationError, type OperationErrorCode } from '../../src/lib/server/op
 import { deviceOperationContext, personalOperationContext } from '../../src/lib/server/operation-context';
 import { personalLedger, personalOpRef } from '../../src/lib/server/personal-ops';
 import { addShoppingItemsAs, type AddResult, type ShoppingUndoResult } from '../../src/lib/server/shopping-item-operations';
-import { restockPantryItemAs, type PantryRestockResult, type PantryUndoResult, type PantryUseResult } from '../../src/lib/server/pantry-operations';
+import {
+  emptyPantryBatchesAs,
+  restockPantryItemAs,
+  type PantryBatchRestockResult,
+  type PantryBatchesResult,
+  type PantryEditResult,
+  type PantryEmptyResult,
+  type PantryRestockResult,
+  type PantryUndoResult,
+  type PantryUseResult,
+} from '../../src/lib/server/pantry-operations';
 import type { LibrarySaveResult } from '../../src/lib/server/library-operations';
 import {
   PersonalScanError,
+  addOneToBatchForMember,
   addShoppingItemsForMember,
+  deletePantryBatchesForMember,
+  discardPantryForMember,
+  editPantryBatchForMember,
+  movePantryBatchesForMember,
+  outOfPantryForMember,
+  undoPantryDiscardForMember,
+  undoPantryOutOfForMember,
+  takeOneFromBatchForMember,
   restockPantryItemForMember,
   saveProductToLibraryForMember,
   takePantryItemForMember,
@@ -28,6 +47,15 @@ import {
   type DeviceShoppingRequest,
 } from '../../src/lib/server/device-shopping';
 import {
+  addOneToBatchFromTablet,
+  deletePantryBatchesFromTablet,
+  discardPantryFromTablet,
+  editPantryBatchFromTablet,
+  movePantryBatchesFromTablet,
+  outOfPantryFromTablet,
+  undoPantryDiscardFromTablet,
+  undoPantryOutOfFromTablet,
+  takeOneFromBatchFromTablet,
   restockPantryItemFromTablet,
   takePantryItemFromTablet,
   undoPantryRestockFromTablet,
@@ -56,7 +84,7 @@ const noEdit: Person = { uid: 'sp-noedit', email: 'sp.noedit@example.test', disp
 const otherOwner: Person = { uid: 'sp-other-owner', email: 'sp.other@example.test', displayName: 'Ola', role: 'owner' };
 const LIST = 'groceries';
 const EAN = '4006381333931';
-const PINS: Record<string, string> = { [sam.uid]: '2580', [max.uid]: '1470' };
+const PINS: Record<string, string> = { [owner.uid]: '3690', [sam.uid]: '2580', [max.uid]: '1470' };
 const created = new Set<string>();
 const time = clock(Date.parse('2026-11-22T15:00:00Z'));
 const tokens: Record<string, string> = {};
@@ -100,6 +128,17 @@ type Surface = {
   restock(who: Person, op: string, scan?: Scan, options?: Options): Promise<PantryRestockResult>;
   undoRestock(who: Person, op: string, options?: Options): Promise<PantryUndoResult>;
   save(who: Person, op: string, input: Product, options?: Options): Promise<LibrarySaveResult>;
+  // The pantry on a chosen batch (SH3-1, SH3-9): the wall tablet's Pantry view and its personal counterpart.
+  useBatch(who: Person, op: string, itemId: string, options?: Options): Promise<PantryUseResult>;
+  addBatch(who: Person, op: string, itemId: string, options?: Options): Promise<PantryBatchRestockResult>;
+  outOf(who: Person, op: string, itemIds: string[], options?: Options): Promise<PantryEmptyResult>;
+  undoOutOf(who: Person, op: string, options?: Options): Promise<PantryUndoResult>;
+  discard(who: Person, op: string, itemIds: string[], options?: Options): Promise<PantryEmptyResult>;
+  undoDiscard(who: Person, op: string, options?: Options): Promise<PantryUndoResult>;
+  /** PIN level on a tablet: the person enters their PIN first. */
+  editBatch(who: Person, op: string, input: { itemId: string; name?: string; packages?: number; expiryDate?: string | null }, options?: Options): Promise<PantryEditResult>;
+  moveBatches(who: Person, op: string, itemIds: string[], location: string, options?: Options): Promise<PantryBatchesResult>;
+  deleteBatches(who: Person, op: string, itemIds: string[], options?: Options): Promise<PantryBatchesResult>;
   /** The surface's refusal for a neutral operation code (or an authorization refusal). */
   refused(promise: Promise<unknown>, code: OperationErrorCode | 'member_removed' | 'other_household'): Promise<void>;
   /** The ledger entry the surface records for this opId. */
@@ -124,6 +163,15 @@ const personal: Surface = {
   restock: (who, op, scan = {}, options) => restockPantryItemForMember({ ...personalRequest(who, op, options), barcode: scan.barcode ?? EAN, name: scan.name ?? 'Beans' }, personalOptions(options)),
   undoRestock: (who, op, options = { when: later(2000) }) => undoPantryRestockForMember(personalRequest(who, op, options), personalOptions(options)),
   save: (who, op, input, options) => saveProductToLibraryForMember({ ...personalRequest(who, op, options), ...input }, personalOptions(options)),
+  useBatch: (who, op, itemId, options) => takeOneFromBatchForMember({ ...personalRequest(who, op, options), itemId }, personalOptions(options)),
+  addBatch: (who, op, itemId, options) => addOneToBatchForMember({ ...personalRequest(who, op, options), itemId }, personalOptions(options)),
+  outOf: (who, op, itemIds, options) => outOfPantryForMember({ ...personalRequest(who, op, options), itemIds }, personalOptions(options)),
+  undoOutOf: (who, op, options = { when: later(2000) }) => undoPantryOutOfForMember(personalRequest(who, op, options), personalOptions(options)),
+  discard: (who, op, itemIds, options) => discardPantryForMember({ ...personalRequest(who, op, options), itemIds }, personalOptions(options)),
+  undoDiscard: (who, op, options = { when: later(2000) }) => undoPantryDiscardForMember(personalRequest(who, op, options), personalOptions(options)),
+  editBatch: (who, op, input, options) => editPantryBatchForMember({ ...personalRequest(who, op, options), ...input }, personalOptions(options)),
+  moveBatches: (who, op, itemIds, location, options) => movePantryBatchesForMember({ ...personalRequest(who, op, options), itemIds, location }, personalOptions(options)),
+  deleteBatches: (who, op, itemIds, options) => deletePantryBatchesForMember({ ...personalRequest(who, op, options), itemIds }, personalOptions(options)),
   refused: async (promise, code) => {
     await assert.rejects(promise, (error: unknown) => {
       if (code === 'member_removed' || code === 'other_household' || code === 'forbidden' && error instanceof AuthorizationError) {
@@ -144,6 +192,15 @@ const deviceRequest = (who: Person, op: string, options: Options = {}): DeviceSh
   ...(options.queuedAgoMs !== undefined ? { queued: { createdAt: new Date((options.when ?? at).getTime() - options.queuedAgoMs).toISOString(), generation: tokenGeneration(tablet.idToken) } } : {}),
 });
 const deviceOptions = (options: Options = {}) => ({ clock: () => options.when ?? at });
+/** One PIN session per person and test (a PIN entry is rate limited per tablet). */
+const pinSessions = new Map<string, string>();
+const pinSession = async (who: Person) => {
+  const known = pinSessions.get(who.uid);
+  if (known) return known;
+  const { pinSessionId } = await verifyDevicePin({ idToken: tablet.idToken, householdId: H, actorUid: who.uid, pin: PINS[who.uid] });
+  pinSessions.set(who.uid, pinSessionId);
+  return pinSessionId;
+};
 const DEVICE_CODES: Record<string, string> = { invalid: 'invalid_input', member_removed: 'actor_not_member', other_household: 'wrong_household' };
 
 const device: Surface = {
@@ -160,6 +217,25 @@ const device: Surface = {
     const { pinSessionId } = await verifyDevicePin({ idToken: tablet.idToken, householdId: H, actorUid: who.uid, pin: PINS[who.uid] });
     return (await saveProductToLibraryFromTablet({ ...deviceRequest(who, op, options), pinSessionId, ...input }, deviceOptions(options))).result;
   },
+  useBatch: async (who, op, itemId, options) => (await takeOneFromBatchFromTablet({ ...deviceRequest(who, op, options), itemId }, deviceOptions(options))).result,
+  addBatch: async (who, op, itemId, options) => (await addOneToBatchFromTablet({ ...deviceRequest(who, op, options), itemId }, deviceOptions(options))).result,
+  outOf: async (who, op, itemIds, options) => (await outOfPantryFromTablet({ ...deviceRequest(who, op, options), itemIds }, deviceOptions(options))).result,
+  undoOutOf: (who, op, options = { when: later(2000) }) => undoPantryOutOfFromTablet(deviceRequest(who, op, options), deviceOptions(options)),
+  discard: async (who, op, itemIds, options) => (await discardPantryFromTablet({ ...deviceRequest(who, op, options), itemIds }, deviceOptions(options))).result,
+  undoDiscard: (who, op, options = { when: later(2000) }) => undoPantryDiscardFromTablet(deviceRequest(who, op, options), deviceOptions(options)),
+  // Correcting, moving and deleting are PIN level on a tablet (WT-6): one PIN entry per person and test.
+  editBatch: async (who, op, input, options) => {
+    const pinSessionId = await pinSession(who);
+    return (await editPantryBatchFromTablet({ ...deviceRequest(who, op, options), pinSessionId, ...input }, deviceOptions(options))).result;
+  },
+  moveBatches: async (who, op, itemIds, location, options) => {
+    const pinSessionId = await pinSession(who);
+    return (await movePantryBatchesFromTablet({ ...deviceRequest(who, op, options), pinSessionId, itemIds, location }, deviceOptions(options))).result;
+  },
+  deleteBatches: async (who, op, itemIds, options) => {
+    const pinSessionId = await pinSession(who);
+    return (await deletePantryBatchesFromTablet({ ...deviceRequest(who, op, options), pinSessionId, itemIds }, deviceOptions(options))).result;
+  },
   refused: async (promise, code) => {
     await assert.rejects(promise, (error: unknown) => {
       assert.ok(error instanceof DeviceActionError, `expected DeviceActionError(${code}), got ${String(error)}`);
@@ -174,7 +250,8 @@ before(async () => {
   await seedHousehold(H, [owner, sam, max, noEdit], { timeZone: 'America/Chicago' });
   await seedHousehold(H2, [otherOwner], { timeZone: 'America/Chicago' });
   tablet = await pairTablet(H, owner, created, 'Kitchen tablet');
-  for (const person of [sam, max, noEdit]) tokens[person.uid] = await personToken(person);
+  for (const person of [owner, sam, max, noEdit]) tokens[person.uid] = await personToken(person);
+  await setMyPin(owner, { householdId: H, pin: PINS[owner.uid] });
   await setMyPin(sam, { householdId: H, pin: PINS[sam.uid] });
   await setMyPin(max, { householdId: H, pin: PINS[max.uid] });
 });
@@ -182,6 +259,7 @@ before(async () => {
 beforeEach(async () => {
   // A fresh minute for each test keeps every call inside the per-tablet rate windows.
   at = time.advance(61_000);
+  pinSessions.clear();
   await adminDb.recursiveDelete(list());
   await adminDb.recursiveDelete(pantry());
   await adminDb.recursiveDelete(house(H).collection('barcode-library'));
@@ -412,6 +490,86 @@ for (const surface of [personal, device]) {
       await house(H2).collection('pantry-inventory').doc('beans').set({ name: 'Beans', nameKey: 'beans', location: 'Pantry', unit: 'items', packages: 3, quantity: 3, schemaVersion: 2, barcode: EAN });
       await surface.refused(surface.restock(sam, opId(), {}, { householdId: H2 }), 'other_household');
       assert.equal((await house(H2).collection('pantry-inventory').doc('beans').get()).get('packages'), 3);
+    });
+
+    test('the Pantry view: Used one and +1 on the chosen batch with their Undo; a replay for another batch is a conflict', async () => {
+      await seedBatch('beans-soon', { packages: 1, quantity: 1, expiryDate: '2026-12-01' });
+      await seedBatch('beans-later', { packages: 2, quantity: 2, expiryDate: '2027-02-01' });
+      const use = opId();
+      assert.deepEqual(await surface.useBatch(sam, use, 'beans-soon'), { status: 'used', itemId: 'beans-soon', name: 'Beans', before: 1, after: 0, remaining: 2, askAddToList: false });
+      assert.equal((await batch('beans-soon').get()).get('updatedByUid'), sam.uid);
+      assert.equal((await surface.ledger(use).get()).get('capability'), 'pantry.useUp');
+      assert.deepEqual(await surface.undoUse(sam, use), { status: 'undone' });
+      assert.equal(await packagesOf('beans-soon'), 1);
+      const add = opId();
+      assert.deepEqual(await surface.addBatch(sam, add, 'beans-later', { when: later(3000) }), { status: 'restocked', itemId: 'beans-later', name: 'Beans', created: false, before: 2, after: 3 });
+      assert.equal((await surface.ledger(add).get()).get('capability'), 'pantry.restock');
+      assert.deepEqual(await surface.undoRestock(sam, add, { when: later(4000) }), { status: 'undone' });
+      assert.equal(await packagesOf('beans-later'), 2);
+      const again = opId();
+      await surface.addBatch(sam, again, 'beans-later', { when: later(5000) });
+      await surface.refused(surface.addBatch(sam, again, 'beans-soon', { when: later(5500) }), 'conflict');
+      assert.deepEqual(await surface.addBatch(sam, opId(), 'gone', { when: later(6000) }), { status: 'gone' });
+    });
+
+    test('the Pantry view: Out of this empties the product (asks to add, adds nothing), a discard is recorded as one, and each Undo puts every package back', async () => {
+      await seedBatch('beans-a', { packages: 2, quantity: 2 });
+      await seedBatch('beans-b', { packages: 1, quantity: 1, expiryDate: '2026-12-01' });
+      const out = opId();
+      assert.deepEqual(await surface.outOf(sam, out, ['beans-a', 'beans-b']), {
+        status: 'emptied', reason: 'used', name: 'Beans', batches: [{ itemId: 'beans-a', before: 2 }, { itemId: 'beans-b', before: 1 }], askAddToList: true,
+      });
+      assert.equal((await list().collection('items').get()).size, 0, 'nothing goes on a list without a tap');
+      assert.equal((await surface.ledger(out).get()).get('capability'), 'pantry.outOf');
+      assert.deepEqual(await surface.undoOutOf(sam, out), { status: 'undone' });
+      assert.deepEqual([await packagesOf('beans-a'), await packagesOf('beans-b')], [2, 1]);
+      const toss = opId();
+      const tossed = await surface.discard(sam, toss, ['beans-b'], { when: later(3000) });
+      assert.ok(tossed.status === 'emptied' && tossed.reason === 'discarded' && !tossed.askAddToList);
+      assert.equal((await surface.ledger(toss).get()).get('capability'), 'pantry.discard');
+      await surface.refused(surface.undoDiscard(max, toss, { when: later(4000) }), 'forbidden');
+      await batch('beans-b').update({ packages: 1, quantity: 1, updatedByUid: max.uid });
+      await surface.refused(surface.undoDiscard(sam, toss, { when: later(5000) }), 'changed_since');
+      assert.equal(await packagesOf('beans-b'), 1);
+    });
+
+    test('the Pantry view: correcting, moving and deleting a batch (PIN on a tablet); deleting needs shopping.delete', async () => {
+      await seedBatch('beans-a');
+      await seedBatch('beans-b');
+      assert.deepEqual(await surface.editBatch(sam, opId(), { itemId: 'beans-a', name: 'Black beans', packages: 4, expiryDate: '2027-01-15' }), { status: 'saved', itemId: 'beans-a', name: 'Black beans' });
+      const edited = (await batch('beans-a').get()).data()!;
+      assert.deepEqual([edited.name, edited.nameKey, edited.packages, edited.quantity, edited.expiryDate, edited.updatedByUid], ['Black beans', 'black beans', 4, 4, '2027-01-15', sam.uid]);
+      assert.deepEqual(await surface.moveBatches(sam, opId(), ['beans-a', 'beans-b'], 'Fridge', { when: later(1000) }), { status: 'moved', name: 'Black beans', count: 2, location: 'Fridge' });
+      assert.equal((await batch('beans-b').get()).get('location'), 'Fridge');
+      await surface.refused(surface.editBatch(sam, opId(), { itemId: 'beans-a', packages: 0 }, { when: later(2000) }), 'invalid');
+      await surface.refused(surface.deleteBatches(sam, opId(), ['beans-a'], { when: later(3000) }), 'forbidden');
+      assert.equal((await batch('beans-a').get()).exists, true);
+      assert.deepEqual(await surface.deleteBatches(owner, opId(), ['beans-a', 'beans-b'], { when: later(4000) }), { status: 'deleted', name: 'Black beans', count: 2 });
+      assert.equal((await pantry().get()).size, 0);
+    });
+
+    test('a member removed mid-request (after authorization, before the write) empties nothing', async () => {
+      await seedBatch('beans');
+      const op = opId();
+      let run: () => Promise<unknown>;
+      if (surface.name === 'personal') {
+        const member = await authorizeMember({ idToken: tokens[sam.uid], householdId: H }, 'shopping.edit');
+        const ctx = personalOperationContext({ uid: member.uid, name: '', recheck: member.recheck }, at, op,
+          personalLedger({ db: adminDb, householdId: H, uid: member.uid, capability: 'pantry.outOf', opId: op, now: at }));
+        run = () => emptyPantryBatchesAs(adminDb, H, { itemIds: ['beans'] }, 'used', ctx);
+      } else {
+        const authority = await authorizeDeviceAction({ idToken: tablet.idToken, householdId: H, capability: 'pantry.outOf', actorUid: sam.uid, opId: op }, { clock: () => at });
+        run = () => emptyPantryBatchesAs(adminDb, H, { itemIds: ['beans'] }, 'used', deviceOperationContext(authority));
+      }
+      const membership = (await house(H).collection('members').doc(sam.uid).get()).data()!;
+      await house(H).collection('members').doc(sam.uid).delete();
+      try {
+        await surface.refused(run(), 'member_removed');
+      } finally {
+        await house(H).collection('members').doc(sam.uid).set(membership);
+      }
+      assert.equal(await packagesOf('beans'), 3);
+      assert.equal((await surface.ledger(op).get()).exists, false);
     });
 
     test('two people on the same list at once: concurrent additions of one product all count', async () => {

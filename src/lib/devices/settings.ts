@@ -11,6 +11,7 @@ import {
   type DeviceSettings,
   type DeviceStartPage,
 } from './types';
+import { DEFAULT_FACE_REMEMBER_SEC, isFaceRememberSec } from './face-memory';
 
 export const DEVICE_NAME_MAX = 40;
 export const DEVICE_ROOM_MAX = 40;
@@ -31,7 +32,7 @@ export const DEVICE_SECTION_LABELS: Record<DeviceSectionKey, string> = {
 export const defaultSections = (): DeviceSections => ({ chores: true, shopping: true, pets: true, calendar: true, maintenance: true });
 export const defaultComfort = (): DeviceComfort => ({ theme: 'system', textScale: 115, motion: 'system', sound: true });
 export const defaultDisplay = (): DeviceDisplay => ({ weather: false, weatherPlace: null, temperatureUnit: 'C', seasonal: true });
-export const defaultIdle = (): DeviceIdle => ({ homeAfterSec: 120, ambientAfterSec: 600 });
+export const defaultIdle = (): DeviceIdle => ({ homeAfterSec: 120, ambientAfterSec: 600, faceRememberSec: DEFAULT_FACE_REMEMBER_SEC });
 
 export const defaultDeviceSettings = (name: string, room: string, sections?: DeviceSections): DeviceSettings => ({
   name,
@@ -143,7 +144,7 @@ export const readDeviceSettings = (data: Record<string, unknown> | undefined): D
       temperatureUnit: pick(displayIn.temperatureUnit, ['C', 'F'] as const, display.temperatureUnit),
       seasonal: typeof displayIn.seasonal === 'boolean' ? displayIn.seasonal : display.seasonal,
     },
-    idle: { homeAfterSec, ambientAfterSec },
+    idle: { homeAfterSec, ambientAfterSec, faceRememberSec: isFaceRememberSec(idleIn.faceRememberSec) ? idleIn.faceRememberSec : idle.faceRememberSec },
     camera: pick(source.camera, ['front', 'rear'] as const, 'front'),
   };
 };
@@ -179,7 +180,7 @@ const fail = (field: string, message: string, code: 'invalid_input' | 'start_pag
 const ADMIN_KEYS = ['name', 'room', 'sections', 'startPage', 'comfort', 'display', 'idle', 'camera'] as const;
 const COMFORT_KEYS = ['theme', 'textScale', 'motion', 'sound'] as const;
 const DISPLAY_KEYS = ['weather', 'weatherPlace', 'temperatureUnit', 'seasonal'] as const;
-const IDLE_KEYS = ['homeAfterSec', 'ambientAfterSec'] as const;
+const IDLE_KEYS = ['homeAfterSec', 'ambientAfterSec', 'faceRememberSec'] as const;
 
 const sameValue = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
 
@@ -262,6 +263,7 @@ export const validateDevicePatch = (patch: unknown, current: DeviceSettings, sco
     for (const [key, value] of Object.entries(idle)) {
       if (!(IDLE_KEYS as readonly string[]).includes(key)) return fail(`idle.${key}`, 'That setting is not known.');
       if (typeof value !== 'number' || !Number.isInteger(value)) return fail(`idle.${key}`, 'Enter a whole number of seconds.');
+      if (key === 'faceRememberSec' && !isFaceRememberSec(value)) return fail('idle.faceRememberSec', 'Choose how long the tablet remembers who is using it.');
       (next.idle as Record<string, number>)[key] = value;
     }
     if (next.idle.homeAfterSec < IDLE_HOME_MIN_SEC || next.idle.homeAfterSec > IDLE_HOME_MAX_SEC) {

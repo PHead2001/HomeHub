@@ -39,7 +39,7 @@ describe('device settings: defaults and stored records', () => {
     assert.deepEqual(settings.startPage, { kind: 'home' });
     assert.deepEqual(settings.comfort, { theme: 'system', textScale: 115, motion: 'system', sound: true });
     assert.deepEqual(settings.display, { weather: false, weatherPlace: null, temperatureUnit: 'C', seasonal: true });
-    assert.deepEqual(settings.idle, { homeAfterSec: 120, ambientAfterSec: 600 });
+    assert.deepEqual(settings.idle, { homeAfterSec: 120, ambientAfterSec: 600, faceRememberSec: 120 });
     assert.equal(settings.camera, 'front');
   });
 
@@ -127,7 +127,7 @@ describe('device settings: validating an edit', () => {
     refused({ idle: { ambientAfterSec: 7201 } }, 'idle.ambientAfterSec');
     // Raising home above the stored ambient needs ambient raised too.
     refused({ idle: { homeAfterSec: 900 } }, 'idle.ambientAfterSec');
-    assert.deepEqual(ok({ idle: { homeAfterSec: 900, ambientAfterSec: 900 } }).next.idle, { homeAfterSec: 900, ambientAfterSec: 900 });
+    assert.deepEqual(ok({ idle: { homeAfterSec: 900, ambientAfterSec: 900 } }).next.idle, { homeAfterSec: 900, ambientAfterSec: 900, faceRememberSec: 120 });
   });
 
   it('start page in a section that is off is refused (D-T18)', () => {

@@ -9,6 +9,17 @@ import { deviceOperationContext, deviceUndoContext } from '@/lib/server/operatio
 import type { DeviceCapability } from '@/lib/devices/action-policy';
 import { deviceRememberOf, withPhotoClaim } from '@/lib/server/device-library-photo';
 import {
+  addOneToBatchAs,
+  deletePantryBatchesAs,
+  editPantryBatchAs,
+  emptyPantryBatchesAs,
+  movePantryBatchesAs,
+  undoPantryEmptyAs,
+  takeOneFromBatchAs,
+  type PantryBatchRestockResult,
+  type PantryBatchesResult,
+  type PantryEditResult,
+  type PantryEmptyResult,
   putInPantryAs,
   restockPantryItemAs,
   undoPantryRestockAs,
@@ -109,4 +120,86 @@ export async function undoPantryRestockFromTablet(input: DevicePantryRequest, op
   sized(input);
   const authority = await authorize('pantry.restock.undo', input, options);
   return answer(await undoPantryRestockAs(adminDb, authority.householdId, deviceUndoContext(authority)).catch(asDeviceError));
+}
+
+/* The tablet's Pantry view and Use soon chips (SH3-1, SH3-9): actions on the batch on screen. */
+
+/** The chosen batch (a pantry document id). */
+export type BatchIntent = { itemId: unknown };
+/** The chosen batches (one product's on one shelf). */
+export type BatchesIntent = { itemIds: unknown };
+
+/** Used one from the Pantry view: `pantry.useUp` on the chosen batch (its Undo is `undoPantryTakeFromTablet`). */
+export async function takeOneFromBatchFromTablet(input: DevicePantryRequest & BatchIntent, options: DevicePantryOptions = {}): Promise<{ result: PantryUseResult; level: 'face' | 'pin' }> {
+  sized(input);
+  const authority = await authorize('pantry.useUp', input, options);
+  const result = await takeOneFromBatchAs(adminDb, authority.householdId, { itemId: input.itemId }, deviceOperationContext(authority)).catch(asDeviceError);
+  return { result: answer(result), level: levelOf(authority) };
+}
+
+/** +1 from the Pantry view: `pantry.restock` on the chosen batch (its Undo is `undoPantryRestockFromTablet`). */
+export async function addOneToBatchFromTablet(input: DevicePantryRequest & BatchIntent, options: DevicePantryOptions = {}): Promise<{ result: PantryBatchRestockResult; level: 'face' | 'pin' }> {
+  sized(input);
+  const authority = await authorize('pantry.restock', input, options);
+  const result = await addOneToBatchAs(adminDb, authority.householdId, { itemId: input.itemId }, deviceOperationContext(authority)).catch(asDeviceError);
+  return { result: answer(result), level: levelOf(authority) };
+}
+
+/** Out of this (`pantry.outOf`): the product's batches emptied, for the selected person; "Add to list?" is the tablet's question. */
+export async function outOfPantryFromTablet(input: DevicePantryRequest & BatchesIntent, options: DevicePantryOptions = {}): Promise<{ result: PantryEmptyResult; level: 'face' | 'pin' }> {
+  sized(input);
+  const authority = await authorize('pantry.outOf', input, options);
+  const result = await emptyPantryBatchesAs(adminDb, authority.householdId, { itemIds: input.itemIds }, 'used', deviceOperationContext(authority)).catch(asDeviceError);
+  return { result: answer(result), level: levelOf(authority) };
+}
+
+/** `pantry.outOf.undo`: by the original's opId only; `changed_since` when any emptied batch changed since. */
+export async function undoPantryOutOfFromTablet(input: DevicePantryRequest, options: DevicePantryOptions = {}): Promise<PantryUndoResult> {
+  sized(input);
+  const authority = await authorize('pantry.outOf.undo', input, options);
+  return answer(await undoPantryEmptyAs(adminDb, authority.householdId, deviceUndoContext(authority)).catch(asDeviceError));
+}
+
+/** Log as discarded (`pantry.discard`): the batch thrown away, recorded as a discard (not as used), for the selected person. */
+export async function discardPantryFromTablet(input: DevicePantryRequest & BatchesIntent, options: DevicePantryOptions = {}): Promise<{ result: PantryEmptyResult; level: 'face' | 'pin' }> {
+  sized(input);
+  const authority = await authorize('pantry.discard', input, options);
+  const result = await emptyPantryBatchesAs(adminDb, authority.householdId, { itemIds: input.itemIds }, 'discarded', deviceOperationContext(authority)).catch(asDeviceError);
+  return { result: answer(result), level: levelOf(authority) };
+}
+
+/** `pantry.discard.undo`: by the original's opId only; `changed_since` when the batch changed since. */
+export async function undoPantryDiscardFromTablet(input: DevicePantryRequest, options: DevicePantryOptions = {}): Promise<PantryUndoResult> {
+  sized(input);
+  const authority = await authorize('pantry.discard.undo', input, options);
+  return answer(await undoPantryEmptyAs(adminDb, authority.householdId, deviceUndoContext(authority)).catch(asDeviceError));
+}
+
+/** `pantry.edit` (PIN): a correction to one batch's name, count or expiry. */
+export async function editPantryBatchFromTablet(input: DevicePantryRequest & BatchIntent & { name?: unknown; packages?: unknown; expiryDate?: unknown }, options: DevicePantryOptions = {}): Promise<{ result: PantryEditResult }> {
+  sized(input);
+  const authority = await authorize('pantry.edit', input, options);
+  const result = await editPantryBatchAs(adminDb, authority.householdId, {
+    itemId: input.itemId,
+    ...(input.name !== undefined ? { name: input.name } : {}),
+    ...(input.packages !== undefined ? { packages: input.packages } : {}),
+    ...(input.expiryDate !== undefined ? { expiryDate: input.expiryDate } : {}),
+  }, deviceOperationContext(authority)).catch(asDeviceError);
+  return { result: answer(result) };
+}
+
+/** `pantry.move` (PIN): the product's batches to another shelf. */
+export async function movePantryBatchesFromTablet(input: DevicePantryRequest & BatchesIntent & { location: unknown }, options: DevicePantryOptions = {}): Promise<{ result: PantryBatchesResult }> {
+  sized(input);
+  const authority = await authorize('pantry.move', input, options);
+  const result = await movePantryBatchesAs(adminDb, authority.householdId, { itemIds: input.itemIds, location: input.location }, deviceOperationContext(authority)).catch(asDeviceError);
+  return { result: answer(result) };
+}
+
+/** `pantry.delete` (PIN, shopping.delete): the product's batches removed for good. */
+export async function deletePantryBatchesFromTablet(input: DevicePantryRequest & BatchesIntent, options: DevicePantryOptions = {}): Promise<{ result: PantryBatchesResult }> {
+  sized(input);
+  const authority = await authorize('pantry.delete', input, options);
+  const result = await deletePantryBatchesAs(adminDb, authority.householdId, { itemIds: input.itemIds }, deviceOperationContext(authority)).catch(asDeviceError);
+  return { result: answer(result) };
 }

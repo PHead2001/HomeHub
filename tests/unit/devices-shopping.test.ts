@@ -212,6 +212,11 @@ describe('the tablet shell and dashboard', () => {
     assert.match(view, /runAction\(\{ capability: 'shopping\.add'/);
     assert.match(view, /tabletListener<Snapshot>\(/);
     assert.doesNotMatch(read('src/components/devices/tablet-views.tsx'), /read-only on wall tablets/);
+    // The Pantry view and the Use soon chips' sheet (SH3-1, SH3-9) read the view's own pantry listener and write through device actions only.
+    const pantry = read('src/components/devices/tablet-pantry.tsx');
+    assert.doesNotMatch(pantry, /\b(setDoc|updateDoc|addDoc|deleteDoc|runTransaction|writeBatch)\b/);
+    assert.match(view, /<TabletPantryView/);
+    assert.match(view, /<PantryActionSheet/);
   });
 });
 

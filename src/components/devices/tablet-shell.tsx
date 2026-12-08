@@ -750,7 +750,7 @@ function TabletFrame(props: {
     if (policy.levelClass === 'admin-pin') {
       actor = await requestAdmin(request.label);
     } else {
-      const remembered = activeFace(shellRef.current.face, Date.now(), isShellBusy());
+      const remembered = activeFace(shellRef.current.face, Date.now(), isShellBusy(), timers.faceMemoryMs);
       let who = person(remembered?.memberUid) ?? await askPerson('action', request.label);
       actor = null;
       for (let attempt = 0; who && !actor; attempt += 1) {
@@ -799,9 +799,17 @@ function TabletFrame(props: {
     if (answer.code === 'pin_session_invalid' || answer.code === 'pin_required' || answer.code === 'pin_fresh_required') apply({ type: 'pin-invalid' });
     message(answer.code, who, answer.retryAfterSec);
     return { ok: false };
-  }, [apply, askDoseAgain, askFeedAgain, askPerson, deviceActions, household.pointsPin, message, person, pinFor, requestAdmin]);
+  }, [apply, askDoseAgain, askFeedAgain, askPerson, deviceActions, household.pointsPin, message, person, pinFor, requestAdmin, timers.faceMemoryMs]);
 
   const done = useCallback(() => apply({ type: 'done' }), [apply]);
+  // OD-9a: "Switch" beside the person acting: "Who's here?" again; the chosen person replaces them
+  // and any PIN unlock ends (a remembered face never carries PIN level). Cancel keeps who was there.
+  const switchPerson = useCallback(async () => {
+    const who = await askPerson('action', 'Switch to');
+    if (!who) return;
+    apply({ type: 'done' });
+    apply({ type: 'pick', memberUid: who.uid, now: Date.now() });
+  }, [apply, askPerson]);
   const goStart = useCallback(() => router.push(startPath()), [router, startPath]);
 
   // --- Keep-awake, night dimming --------------------------------------------
@@ -834,6 +842,7 @@ function TabletFrame(props: {
     navigate,
     goStart,
     done,
+    switchPerson: () => void switchPerson(),
     runAction,
     requestAdmin,
     idToken,

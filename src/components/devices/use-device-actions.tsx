@@ -87,7 +87,16 @@ import {
   undoSnoozeFromTabletAction,
 } from '@/app/maintenance/device-actions';
 import {
+  addOneToBatchFromTabletAction,
   addShoppingItemsFromTabletAction,
+  deletePantryBatchesFromTabletAction,
+  discardPantryFromTabletAction,
+  editPantryBatchFromTabletAction,
+  movePantryBatchesFromTabletAction,
+  outOfPantryFromTabletAction,
+  undoPantryDiscardFromTabletAction,
+  undoPantryOutOfFromTabletAction,
+  takeOneFromBatchFromTabletAction,
   putInPantryFromTabletAction,
   restockPantryItemFromTabletAction,
   tickShoppingItemFromTabletAction,
@@ -171,17 +180,40 @@ const SENDERS: Partial<Record<DeviceCapability, (base: Base, intent: Readonly<Re
   'shopping.tick.undo': (base) => undoShoppingTickFromTabletAction(base),
   // The pantry from a scan (BL-20): Used up and Restock with their Undo (face). An Undo that
   // finds the batch changed since is refused `changed_since` by the server.
-  'pantry.useUp': (base, intent) => takePantryItemFromTabletAction({ ...base, barcode: String(intent.barcode ?? ''), name: String(intent.name ?? '') }),
+  // The Pantry view and Use soon chips (SH3-1, SH3-9) send the batch on screen (`itemId`) instead of a scan.
+  'pantry.useUp': (base, intent) => (typeof intent.itemId === 'string'
+    ? takeOneFromBatchFromTabletAction({ ...base, itemId: intent.itemId })
+    : takePantryItemFromTabletAction({ ...base, barcode: String(intent.barcode ?? ''), name: String(intent.name ?? '') })),
   'pantry.useUp.undo': (base) => undoPantryTakeFromTabletAction(base),
   // A scan's Restock (one package), or the scan card's Put in pantry (SH3-22, `card: true` with
   // cardPantryIntent's fields), both recorded as pantry.restock with the same Undo.
   'pantry.restock': (base, intent) => (intent.card === true
     ? putInPantryFromTabletAction({ ...(intentFields(intent) as unknown as CardPutInput), ...base })
-    : restockPantryItemFromTabletAction({ ...base, barcode: String(intent.barcode ?? ''), name: String(intent.name ?? '') })),
+    : typeof intent.itemId === 'string'
+      ? addOneToBatchFromTabletAction({ ...base, itemId: intent.itemId })
+      : restockPantryItemFromTabletAction({ ...base, barcode: String(intent.barcode ?? ''), name: String(intent.name ?? '') })),
   // A correction to a saved library product (SH3-22, PIN level), sent by the scan card after its action.
   'library.update': (base, intent) => updateLibraryProductFromTabletAction({ ...(intentFields(intent) as unknown as LibraryCorrection), ...base }),
   'pantry.restock.undo': (base) => undoPantryRestockFromTabletAction(base),
+  // Out of this and Log as discarded (face, with Undo); correct, move and delete (PIN, no Undo).
+  'pantry.outOf': (base, intent) => outOfPantryFromTabletAction({ ...base, itemIds: stringList(intent.itemIds) }),
+  'pantry.outOf.undo': (base) => undoPantryOutOfFromTabletAction(base),
+  'pantry.discard': (base, intent) => discardPantryFromTabletAction({ ...base, itemIds: stringList(intent.itemIds) }),
+  'pantry.discard.undo': (base) => undoPantryDiscardFromTabletAction(base),
+  'pantry.edit': (base, intent) => editPantryBatchFromTabletAction({
+    ...base,
+    itemId: String(intent.itemId ?? ''),
+    ...(typeof intent.name === 'string' ? { name: intent.name } : {}),
+    ...(typeof intent.packages === 'number' ? { packages: intent.packages } : {}),
+    ...(intent.expiryDate === null || typeof intent.expiryDate === 'string' ? { expiryDate: intent.expiryDate as string | null } : {}),
+  }),
+  'pantry.move': (base, intent) => movePantryBatchesFromTabletAction({ ...base, itemIds: stringList(intent.itemIds), location: String(intent.location ?? '') }),
+  'pantry.delete': (base, intent) => deletePantryBatchesFromTabletAction({ ...base, itemIds: stringList(intent.itemIds) }),
 };
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
+}
 
 export const canSend = (capability: DeviceCapability): boolean => Boolean(SENDERS[capability]);
 
