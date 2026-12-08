@@ -14,6 +14,9 @@
  *   same name (the default); `mergeInto: <itemId>` raises that item's quantity instead;
  *   `forceNew: true` always creates a new item. Both at once is out of shape. The operation
  *   re-validates a `mergeInto` target inside its transaction.
+ * - `rememberAlias: true` (only with `mergeInto`): the member answered a product-match
+ *   question with "Increase quantity" (SH3-4); the operation remembers the typed name as a
+ *   household alias of the item's product in the same transaction (src/lib/products/aliases.ts).
  * - Entries without a choice are one per name (repeats add up, capped at 999). Entries with a
  *   choice are never folded into others: each says where it goes.
  *
@@ -22,7 +25,7 @@
 import { MAX_ITEM_QUANTITY, MAX_QUICK_ADD_ITEMS, itemNameKey, normalizeItemName } from './items';
 import { packCountOf, packageSize } from './scan';
 
-export type AddEntryChoice = { mergeInto?: string; forceNew?: true };
+export type AddEntryChoice = { mergeInto?: string; forceNew?: true; rememberAlias?: true };
 
 export type AddEntryInput = {
   name: string;
@@ -42,7 +45,7 @@ export function parseAddEntries(value: unknown): AddEntryInput[] | null {
   const ordered: AddEntryInput[] = [];
   for (const raw of value) {
     if (!raw || typeof raw !== 'object') return null;
-    const { name, quantity, size, sizeUnit, packCount, mergeInto, forceNew } = raw as Record<string, unknown>;
+    const { name, quantity, size, sizeUnit, packCount, mergeInto, forceNew, rememberAlias } = raw as Record<string, unknown>;
     if (typeof name !== 'string' || name.length > 500) return null;
     const clean = normalizeItemName(name);
     if (!clean) return null;
@@ -55,6 +58,8 @@ export function parseAddEntries(value: unknown): AddEntryInput[] | null {
     if (mergeInto !== undefined && !itemId(mergeInto)) return null;
     if (forceNew !== undefined && forceNew !== true) return null;
     if (mergeInto !== undefined && forceNew !== undefined) return null;
+    // A confirmed merge only: an alias is learned from the item the member chose.
+    if (rememberAlias !== undefined && (rememberAlias !== true || mergeInto === undefined)) return null;
     const entry: AddEntryInput = {
       name: clean,
       quantity,
@@ -62,6 +67,7 @@ export function parseAddEntries(value: unknown): AddEntryInput[] | null {
       ...(packCount !== undefined ? { packCount: packCount as number } : {}),
       ...(mergeInto !== undefined ? { mergeInto } : {}),
       ...(forceNew ? { forceNew: true as const } : {}),
+      ...(rememberAlias ? { rememberAlias: true as const } : {}),
     };
     if (mergeInto !== undefined || forceNew) {
       ordered.push(entry);

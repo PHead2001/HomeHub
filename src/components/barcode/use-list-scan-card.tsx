@@ -21,6 +21,7 @@ import { uploadLibraryPhoto } from '@/lib/barcode/library-photo-upload';
 import { addAnswerCopy, restockAnswerLine, type StationAddAnswer } from '@/lib/barcode/station';
 import { downscaleErrorCopy, downscaleImage, PRODUCT_PHOTO_MAX_BYTES } from '@/lib/images/downscale';
 import { shoppingCandidates } from '@/lib/products/matching';
+import { useProductAliases } from '@/lib/shopping/product-aliases';
 import { addToListFromCard, categorizeLate, correctLibraryProduct, putInPantryFromCard, undoScannerIntent, type ScannerAnswer } from '@/lib/scanner/scanner-client';
 import { KEEP_PAGE_OPEN, scannerRefusalCopy, scannerUndoCopy, storedOnDevice } from '@/lib/scanner/copy';
 import { browserStorage } from '@/lib/shopping/overview';
@@ -107,7 +108,8 @@ export function useListScanCard(options: ListScanCardOptions): {
 
   const session = useMemo(() => (householdId && uid ? { uid, householdId } : null), [householdId, uid]);
   const candidates = useMemo(() => shoppingCandidates(items, list?.id), [items, list?.id]);
-  const liveMatch = useMemo(() => (card ? listMatch(card.draft, candidates) : ({ kind: 'none' } as const)), [card, candidates]);
+  const aliases = useProductAliases(householdId);
+  const liveMatch = useMemo(() => (card ? listMatch(card.draft, candidates, aliases) : ({ kind: 'none' } as const)), [card, candidates, aliases]);
   const match = askedMatch ?? liveMatch;
 
   const drainWaiting = useCallback(() => {
@@ -361,8 +363,8 @@ export function useListScanCard(options: ListScanCardOptions): {
       // The list's items still loading: read them now, so a similar item is asked about, never
       // merged by name alone on the server.
       const currentMatch = latest.current.itemsReady === false
-        ? listMatch(draft, shoppingCandidates(await readListItems(householdId, list.id), list.id))
-        : listMatch(draft, candidates);
+        ? listMatch(draft, shoppingCandidates(await readListItems(householdId, list.id), list.id), aliases)
+        : listMatch(draft, candidates, aliases);
       if (currentMatch.kind === 'ask' && !choice) {
         if (started === generation.current) setAskedMatch(currentMatch);
         return;

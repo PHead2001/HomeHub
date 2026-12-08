@@ -12,7 +12,11 @@
  *    transaction (adds the entry's quantity; a scan adds 1). "Still needed" is
  *    the product-matching service's automatic match (`findMergeTarget`), or
  *    the item the member chose for the entry (`mergeTargetId`, SH3-4; null
- *    never merges). Offline nothing merges.
+ *    never merges). Offline nothing merges. A chosen item the automatic match
+ *    would not have picked (a confirmed "Increase quantity" on a similar or
+ *    alias match) is raised by the server's add operation instead
+ *    (`mergeConfirmedOnServer`), which remembers the typed name as a
+ *    household alias in the same transaction (SH3-4).
  * 3. Each write is classified by `trackWrite` (saved / stored-locally / sending /
  *    uncertain / failed), so the caller says only what is known.
  * 4. Then ONE batched AI call per submission (up to 40 names) for the `pending`
@@ -33,7 +37,8 @@ import { buildShoppingListItem } from '@/lib/shopping-items';
 import type { ShoppingListItem } from '@/lib/types';
 import { mergeIntoNeededItem } from './item-transactions';
 import { mergeStampOf } from '@/lib/dashboard/quick-add-undo';
-import { itemNameKey, mergeTargetFor, type QuickAddEntry } from './items';
+import { findMergeTarget, itemNameKey, mergeTargetFor, type QuickAddEntry } from './items';
+import { mergeConfirmedOnServer } from './confirmed-merge';
 import { initialCategory, lateResultTarget, rememberedCategories, shouldApplyLateCategory, type CategorySource } from './local-categories';
 import { peekSettled, settleTimedOutMerge, trackWrite, type SaveState, type SettledState, type TrackWriteDeps } from './save-status';
 
@@ -194,6 +199,7 @@ export async function addItemsToList({
   const saveEntry = async (entry: AddEntry): Promise<EntryOutcome> => {
     const target = allowMerge && !offline ? mergeTargetFor(knownItems, entry) : undefined;
     if (!target) return create(entry, !offline);
+    if (entry.mergeTargetId && findMergeTarget(knownItems, entry.name)?.id !== target.id) return mergeConfirmed(entry, target);
     // The item's version as the merge read it: Undo keeps the item if someone edits, restores or ticks it after (QA-9).
     let editStamp: string | null = null;
     const tracked = await trackWrite(mergeIntoNeededItem(itemsRef(target.id), entry.quantity, (data) => {
@@ -226,6 +232,30 @@ export async function addItemsToList({
       return created.itemId ? { itemId: created.itemId, merged: false } : null;
     });
     return { entry, name: target.name, merged: true, state: tracked.state, category: target.category, settled, saveTarget };
+  };
+
+  /**
+   * A confirmed "Increase quantity" (SH3-4), through the server so the alias is remembered with
+   * the merge. Its Undo is quick add's own: the item's edit stamp as this page knew it (a change
+   * since makes Undo keep the item, never take back someone else's edit).
+   */
+  const mergeConfirmed = async (entry: AddEntry, target: KnownItem): Promise<EntryOutcome> => {
+    let error: unknown = null;
+    const answer = await mergeConfirmedOnServer({ householdId, listId, targetId: target.id, entry }).catch((caught: unknown) => {
+      error = caught;
+      return { status: 'failed', code: 'failed' } as const;
+    });
+    if (answer.status === 'merged') {
+      const editStamp = mergeStampOf(target);
+      return {
+        entry, name: target.name, merged: true, itemId: target.id, state: 'saved', category: target.category, editStamp,
+        settled: Promise.resolve('saved'), saveTarget: Promise.resolve({ itemId: target.id, merged: true, editStamp }),
+      };
+    }
+    // Bought or removed meanwhile: a new item, as a client merge that finds it gone.
+    if (answer.status === 'target_changed') return create(entry, !offline);
+    const reason = error ?? new Error(answer.status === 'gone' ? 'This list was deleted.' : `Could not add it (${answer.status === 'failed' ? answer.code : 'failed'}).`);
+    return { entry, name: entry.name, merged: false, state: 'failed', category: target.category, error: reason, settled: Promise.resolve('failed') };
   };
 
   // Each entry is its own write, so one failure never hides which were saved.

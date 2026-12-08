@@ -20,7 +20,7 @@
  *   on this device, else the Pantry.
  */
 import type { CardListInput, CardPutInput, CardRemember, CardShelf, LibraryCorrection } from '@/lib/scanner/card-intents';
-import { matchProducts, type ProductCandidate } from '@/lib/products/matching';
+import { matchProducts, type HouseholdAlias, type ProductCandidate } from '@/lib/products/matching';
 import { typingLine } from '@/lib/products/suggestion';
 import { MAX_PACKAGE_SIZE, packCountOf } from '@/lib/shopping/scan';
 import { photoUrlAcceptedOnCreate } from './library-writes';
@@ -282,8 +282,9 @@ export type ListMatch =
 /**
  * The SH3-4 matcher over the destination list's items (barcode first, then the name): the
  * strongest still-needed match. A sure match (`auto`) is one more of it; any other is asked.
+ * `aliases`: the household's product aliases (SH3-4), suggested like a similar name (asked).
  */
-export function listMatch(draft: ScanCardDraft, items: readonly ProductCandidate[]): ListMatch {
+export function listMatch(draft: ScanCardDraft, items: readonly ProductCandidate[], aliases: readonly HouseholdAlias[] = []): ListMatch {
   const name = cleanName(draft.name);
   if (!name && !draft.barcode) return { kind: 'none' };
   // Compared by what one purchase holds in total (a multipack's "3 x 150 g" as 450 g), as the
@@ -291,7 +292,7 @@ export function listMatch(draft: ScanCardDraft, items: readonly ProductCandidate
   const info = cardPackage(draft);
   const size = info && info.size ? { amount: Math.round(info.size.amount * info.count * 1000) / 1000, unit: info.size.unit } : null;
   const needed = items.filter((item) => item.source === 'shopping' && item.status !== 'purchased');
-  const match = matchProducts({ name, barcode: draft.barcode, size: size?.amount ?? null, unit: size?.unit ?? null }, needed)[0];
+  const match = matchProducts({ name, barcode: draft.barcode, size: size?.amount ?? null, unit: size?.unit ?? null }, needed, { aliases })[0];
   if (!match) return { kind: 'none' };
   const line = typingLine(match, draft.quantity);
   return match.auto

@@ -10,6 +10,9 @@ import {
   choiceQuestion, choicesToAsk, firstSuggestion, sameDraft, forList, mergePreview, neededSuggestion, pantryLine, requestedLine, typingLine,
 } from '../../src/lib/products/suggestion';
 import { findMergeTarget, mergeTargetFor } from '../../src/lib/shopping/items';
+import { aliasKeyOf, aliasToRemember, aliasesFromDocs, aliasesToPrune, MAX_HOUSEHOLD_ALIASES, readStoredAlias } from '../../src/lib/products/aliases';
+import { cardDraft, listMatch } from '../../src/lib/barcode/scan-card';
+import { buildProductCard } from '../../src/lib/barcode/product-card';
 import { readPantryBatch } from '../../src/lib/shopping/pantry-batches';
 
 const needed = (id: string, name: string, extra: Partial<ProductCandidate> = {}): ProductCandidate => ({ id, name, source: 'shopping', status: 'needed', ...extra });
@@ -347,5 +350,102 @@ describe('suggestion copy (SH3-4)', () => {
     const sized = choicesToAsk([{ name: 'Whole milk', quantity: 1, size: 0.5, sizeUnit: 'gallon' }], shopping);
     assert.equal(sized[0].suggestion.match.kind, 'exact');
     assert.equal(choiceQuestion('Whole milk', sized[0].suggestion.match), 'Whole milk is already on the list in another size.');
+  });
+});
+
+describe('household aliases (SH3-4: learned from a confirmed merge, stored by the server)', () => {
+  test('one alias per typed product name, stored under a key that is a document id', () => {
+    assert.equal(aliasKeyOf('Milk'), 'milk');
+    assert.equal(aliasKeyOf('  MILK. '), aliasKeyOf('milk'));
+    assert.equal(aliasKeyOf('Eggs'), 'egg');
+    assert.equal(aliasKeyOf(''), null);
+    assert.equal(aliasKeyOf('1 gallon'), null, 'a size alone has no product key');
+    assert.equal(aliasKeyOf('x'.repeat(250)), null, 'longer than a key may be');
+    assert.ok(!aliasKeyOf('a/b')?.includes('/'), 'never a path');
+  });
+
+  test('only a name that is not already the product name is worth remembering', () => {
+    assert.equal(aliasToRemember('milk', 'Whole milk'), 'milk');
+    assert.equal(aliasToRemember('Whole milk 128 fl oz', 'Whole milk, 1 gallon'), null, 'the same product name in another size');
+    assert.equal(aliasToRemember('Eggs', 'egg'), null);
+    assert.equal(aliasToRemember('', 'Whole milk'), null);
+    assert.equal(aliasToRemember('milk', ''), null);
+  });
+
+  test('stored documents are read only when they are in shape and filed under their own key', () => {
+    assert.deepEqual(readStoredAlias('milk', { alias: 'Milk', name: 'Whole milk', confirmedByUid: 'u' }), { key: 'milk', alias: 'Milk', name: 'Whole milk' });
+    assert.equal(readStoredAlias('milk', { alias: 'Bread', name: 'Whole milk' }), null, 'filed under another key');
+    assert.equal(readStoredAlias('milk', { alias: 'Milk' }), null);
+    assert.equal(readStoredAlias('milk', { alias: 'Milk', name: 7 }), null);
+    assert.equal(readStoredAlias('milk', undefined), null);
+    const docs = [
+      { id: 'milk', data: () => ({ alias: 'milk', name: 'Whole milk' }) },
+      { id: 'bad', data: () => ({ alias: 'x' }) },
+    ];
+    assert.deepEqual(aliasesFromDocs(docs), [{ key: 'milk', alias: 'milk', name: 'Whole milk' }]);
+    const many = Array.from({ length: MAX_HOUSEHOLD_ALIASES + 5 }, (_, at) => ({ id: `item ${at}`, data: () => ({ alias: `item ${at}`, name: 'Thing' }) }));
+    assert.equal(aliasesFromDocs(many).length, MAX_HOUSEHOLD_ALIASES, 'never more than the cap');
+  });
+
+  test('the cap prunes the oldest confirmed aliases, never one being confirmed', () => {
+    const existing = [
+      { key: 'c', confirmedMs: 300 },
+      { key: 'a', confirmedMs: 100 },
+      { key: 'b', confirmedMs: 200 },
+    ];
+    assert.deepEqual(aliasesToPrune(existing, ['d'], 4), [], 'room for one more');
+    assert.deepEqual(aliasesToPrune(existing, ['d'], 3), ['a'], 'the oldest goes');
+    assert.deepEqual(aliasesToPrune(existing, ['d', 'e'], 3), ['a', 'b']);
+    assert.deepEqual(aliasesToPrune(existing, ['a'], 3), [], 'confirming an alias again takes no room');
+    assert.deepEqual(aliasesToPrune(existing, ['a', 'd'], 3), ['b'], 'the one confirmed again is kept');
+    assert.deepEqual(aliasesToPrune([{ key: 'y', confirmedMs: null }, { key: 'x', confirmedMs: null }, { key: 'z', confirmedMs: 5 }], ['n'], 2), ['x', 'y'], 'unknown times first, then by key');
+    assert.equal(MAX_HOUSEHOLD_ALIASES, 200);
+  });
+
+  test('a stored alias points the typed name at its product, above a merely similar one, and is still asked', () => {
+    const items = [needed('skim', 'Skim milk'), needed('whole', 'Whole milk')];
+    assert.equal(neededSuggestion({ name: 'milk' }, items)?.match.candidate.id, 'skim', 'without the alias: the first similar item in list order');
+    const aliases = [{ alias: 'milk', name: 'Whole milk' }];
+    const suggestion = neededSuggestion({ name: 'Milk' }, items, { aliases });
+    assert.equal(suggestion?.match.candidate.id, 'whole');
+    assert.equal(suggestion?.match.kind, 'alias');
+    assert.equal(suggestion?.match.auto, false, 'suggested, never merged without the tap');
+    const asked = choicesToAsk([{ name: 'milk', quantity: 1 }], items, { aliases });
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0].suggestion.match.candidate.id, 'whole');
+    assert.equal(choiceQuestion('Milk', asked[0].suggestion.match), 'Milk: you chose Whole milk before. It is already on the list.');
+    assert.equal(firstSuggestion([{ name: 'milk', quantity: 2 }], items, { aliases })?.suggestion.match.candidate.id, 'whole');
+    assert.equal(findMergeTarget([{ id: 'whole', name: 'Whole milk', status: 'needed' as const }], 'milk'), undefined, 'the automatic merge never uses aliases');
+  });
+
+  test('an alias follows the product name to a new item, and never crosses into another product', () => {
+    const aliases = [{ alias: 'milk', name: 'Whole milk' }];
+    assert.equal(neededSuggestion({ name: 'milk' }, [needed('new', 'whole milk')], { aliases })?.match.kind, 'alias');
+    assert.equal(neededSuggestion({ name: 'milk' }, [needed('c', 'Coconut milk')], { aliases }), null);
+  });
+
+  test('the scan card asks for an alias match too', () => {
+    const draft = { ...cardDraft(buildProductCard({ barcode: '0008500002043' })), name: 'Milk' };
+    const items = [needed('skim', 'Skim milk'), needed('whole', 'Whole milk')];
+    const match = listMatch(draft, items, [{ alias: 'milk', name: 'Whole milk' }]);
+    assert.equal(match.kind, 'ask');
+    assert.equal(match.kind === 'ask' && match.itemId, 'whole');
+  });
+
+  test('every caller passes the household aliases; the phone confirms through the server', () => {
+    const read = (path: string) => readFileSync(join(process.cwd(), path), 'utf8');
+    const addItems = read('src/lib/shopping/add-items.ts');
+    assert.match(addItems, /if \(entry\.mergeTargetId && findMergeTarget\(knownItems, entry\.name\)\?\.id !== target\.id\) return mergeConfirmed\(entry, target\);/);
+    assert.match(read('src/lib/shopping/confirmed-merge.ts'), /mergeInto: input\.targetId,\s*rememberAlias: true,/);
+    assert.match(read('src/components/shopping/quick-add-bar.tsx'), /choicesToAsk\(entries, products, \{ aliases \}\)/);
+    assert.match(read('src/components/shopping-list-client.tsx'), /const aliases = useProductAliases\(householdId\);/);
+    assert.match(read('src/components/command/command-palette.tsx'), /choicesToAsk\(shoppingItems, products, \{ aliases \}\)/);
+    assert.match(read('src/components/barcode/kitchen-scan-station.tsx'), /listMatch\(card\.draft, candidates, aliases\)/);
+    const tablet = read('src/components/devices/tablet-shopping.tsx');
+    assert.match(tablet, /choicesToAsk\(entries, candidates, \{ aliases \}\)/);
+    assert.match(tablet, /\{ \.\.\.entry, mergeInto: answers\[at\] as string, rememberAlias: true as const \}/);
+    assert.match(tablet, /\{ \.\.\.entry, forceNew: true as const \}/);
+    // Matching stays pure: the alias helpers import no Firebase.
+    assert.doesNotMatch(read('src/lib/products/aliases.ts'), /firebase|@\/lib\/shopping/);
   });
 });

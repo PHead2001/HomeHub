@@ -3320,6 +3320,7 @@ describe('content shapes: shopping S5–S8 stage', () => {
   const settings = (user: Identity, id = 'preferences', household = householdA) => doc(hh(user, household), 'shopping-settings', id);
   const trip = (user: Identity, id = 'trip-1', household = householdA) => doc(hh(user, household), 'trips', id);
   const usual = (user: Identity, id = 'milk', household = householdA) => doc(hh(user, household), 'shopping-usuals', id);
+  const alias = (user: Identity, id = 'milk', household = householdA) => doc(hh(user, household), 'product-aliases', id);
   const barcode = (user: Identity, id: string) => doc(hh(user), 'barcode-library', id);
   const storeData = (user: Identity, overrides: Record<string, unknown> = {}) => ({
     name: 'Corner market', aisleOrder: ['Produce', 'Dairy'], createdByUid: user.uid, updatedAt: serverTimestamp(), ...overrides,
@@ -3349,6 +3350,7 @@ describe('content shapes: shopping S5–S8 stage', () => {
         listId: 'groceries', listName: 'A groceries', appliedAt: now(), appliedByUid: users.member.uid, items: [],
       });
       await setDoc(doc(a, 'shopping-usuals', 'milk'), { name: 'Milk', nameKey: 'milk', category: 'Dairy', count: 3, lastPurchasedAt: now() });
+      await setDoc(doc(a, 'product-aliases', 'milk'), { alias: 'Milk', name: 'Whole milk', confirmedByUid: users.member.uid, confirmedAt: now() });
       await setDoc(doc(a, 'barcode-library', 'owned'), { ...product(), createdByUid: users.member.uid });
       await setDoc(doc(a, 'barcode-library', 'legacy'), product({ name: 'Legacy' }));
       await setDoc(doc(db, 'households', householdB, 'stores', 'b-store'), {
@@ -3521,6 +3523,23 @@ describe('content shapes: shopping S5–S8 stage', () => {
     await assertFails(setDoc(trip(users.owner, 'trip-2'), { listId: 'groceries', items: [] }));
     await assertFails(updateDoc(trip(users.owner), { undoneAt: serverTimestamp(), undoneByUid: users.owner.uid }));
     await assertFails(deleteDoc(trip(users.owner)));
+  });
+
+  test('product aliases (SH3-4): members read them, no client writes them', async () => {
+    await assertSucceeds(getDoc(alias(users.member)));
+    await assertSucceeds(getDoc(alias(users.guest)));
+    await assertSucceeds(getDocs(collection(hh(users.member), 'product-aliases')));
+    await assertFails(getDoc(alias(users.denied)));
+    await assertFails(getDoc(alias(users.pending)));
+    await assertFails(getDoc(alias(users.ownerB)));
+    await assertFails(getDoc(alias(users.stranger)));
+    // Learned only by the server's add and removed only by its Forget action: even the owner cannot write one.
+    for (const user of [users.member, users.owner, users.admin]) {
+      await assertFails(setDoc(alias(user, 'oj'), { alias: 'oj', name: 'Orange juice', confirmedByUid: user.uid, confirmedAt: serverTimestamp() }));
+      await assertFails(updateDoc(alias(user), { name: 'Skim milk' }));
+      await assertFails(deleteDoc(alias(user)));
+    }
+    await assertFails(setDoc(alias(users.ownerB, 'oj', householdB), { alias: 'oj', name: 'Orange juice' }));
   });
 
   test('usuals: clients only correct the name and category, stamped', async () => {

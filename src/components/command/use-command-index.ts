@@ -22,7 +22,8 @@ import { choresRoomHref, PANTRY_HREF, shoppingListHref } from '@/lib/dashboard/l
 import { feedingPlan } from '@/lib/pets/care';
 import type { PetProfile } from '@/lib/pets/types';
 import { publicDisplayName } from '@/lib/member-directory';
-import { pantryCandidates, shoppingCandidates, type ProductCandidate } from '@/lib/products/matching';
+import { pantryCandidates, shoppingCandidates, type HouseholdAlias, type ProductCandidate } from '@/lib/products/matching';
+import { aliasesFromDocs } from '@/lib/products/aliases';
 import { readPantryBatch } from '@/lib/shopping/pantry-batches';
 import type { ChoreSource } from '@/lib/dashboard/command-reading';
 
@@ -79,12 +80,14 @@ export type CommandIndex = {
    * "Whole milk is already on the list · +1" from these, with no extra read.
    */
   products: ProductCandidate[];
+  /** The household's product aliases (SH3-4, `product-aliases`), passed to the matcher with `products`. */
+  aliases: HouseholdAlias[];
   loading: boolean;
   /** Reads the index again (after a failure). */
   retry: () => void;
 };
 
-const EMPTY: Omit<CommandIndex, 'retry'> = { entries: [], members: [], pets: [], lists: [], shoppingDestinationId: null, rooms: [], vehicles: [], assets: [], choreSource: null, unreadItemLists: [], failed: [], products: [], loading: false };
+const EMPTY: Omit<CommandIndex, 'retry'> = { entries: [], members: [], pets: [], lists: [], shoppingDestinationId: null, rooms: [], vehicles: [], assets: [], choreSource: null, unreadItemLists: [], failed: [], products: [], aliases: [], loading: false };
 const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 const str = (value: unknown, fallback = '') => (typeof value === 'string' && value.trim() ? value.trim() : fallback);
 const rows = (snapshot: QuerySnapshot<DocumentData>) => snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Record<string, unknown> & { id: string }));
@@ -123,7 +126,7 @@ export function useCommandIndex(open: boolean): CommandIndex {
     const safe = <T,>(promise: Promise<T>) => promise.catch(() => null);
 
     (async () => {
-      const [members, lists, pets, chores, assets, vehicles, rooms, pantry, templates] = await Promise.all([
+      const [members, lists, pets, chores, assets, vehicles, rooms, pantry, templates, aliasDocs] = await Promise.all([
         safe(getDocsOfflineAware(householdCollectionQuery(base('members')))),
         permissions['shopping.view'] ? safe(getDocsOfflineAware(base('shopping-lists'))) : null,
         permissions['pets.view'] ? safe(getDocsOfflineAware(base('pets'))) : null,
@@ -135,6 +138,8 @@ export function useCommandIndex(open: boolean): CommandIndex {
         permissions['shopping.view'] ? safe(getDocsOfflineAware(base('pantry-inventory'))) : null,
         // Chore templates (QA3-1): repeating chores fold into one series when a question is answered.
         permissions['chores.view'] ? safe(getDocsOfflineAware(base('chore-templates'))) : null,
+        // Product aliases (SH3-4): only sharpen the "already on the list" match; a failed read leaves none.
+        permissions['shopping.view'] ? safe(getDocsOfflineAware(base('product-aliases'))) : null,
       ]);
       // A section that was asked for and failed, or came back empty from the offline
       // cache (which cannot prove there are none), is unknown, never "empty".
@@ -259,6 +264,7 @@ export function useCommandIndex(open: boolean): CommandIndex {
           // Read as Pantry v2 batches: a legacy measured amount is never counted as packages.
           ...(pantry ? pantryCandidates(rows(pantry).map((item) => readPantryBatch(item.id, item))) : []),
         ],
+        aliases: aliasDocs ? aliasesFromDocs(aliasDocs.docs) : [],
         loading: false,
       };
       // Pantry is search only and templates and list items only answer questions, but a

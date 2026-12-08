@@ -128,6 +128,58 @@ test('quick add: credited to the face chosen (no points PIN), the tablet recorde
   await expect.poll(async () => (await itemsNamed('milk')).length + (await itemsNamed('bread')).length, { timeout: 15_000 }).toBe(0);
 });
 
+test('quick add: a similar item on the list is asked about once, and raised with Increase quantity (SH3-4)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  await seedItem('whole-milk', 'Whole milk', { category: 'Dairy' });
+  try {
+    await forget(page);
+    await openKitchen(page);
+    const field = page.getByTestId('tablet-shopping-add-input');
+    await field.fill('milk');
+    await expect(page.getByTestId('tablet-quick-add-suggestion')).toHaveText('Whole milk is already on the list · +1');
+    await page.getByTestId('tablet-shopping-add').click();
+    // Asked before anything is sent: no "Who's here?" yet, nothing written, the text stays.
+    const choice = page.getByTestId('tablet-quick-add-choice');
+    await expect(choice).toHaveCount(1);
+    await expect(choice).toContainText('Milk: Whole milk is already on the list.');
+    await expect(choice).toContainText('Increase quantity: Whole milk: 1 → 2');
+    await expect(page.getByTestId('who-is-here')).toHaveCount(0);
+    await expect(field).toHaveValue('milk');
+    // Large touch targets at face level.
+    const box = await choice.getByTestId('tablet-quick-add-increase').boundingBox();
+    expect(box!.height).toBeGreaterThanOrEqual(56);
+    await choice.getByTestId('tablet-quick-add-increase').click();
+    await pick(page, OWNER_UID);
+    await expect(page.getByTestId('pin-pad')).toHaveCount(0);
+    await expect.poll(async () => (await item('whole-milk').get()).get('quantity'), { timeout: 15_000 }).toBe(2);
+    expect((await itemsNamed('milk')).length, 'never a separate Milk').toBe(0);
+    await expect(field).toHaveValue('');
+    // The confirmed answer taught the household the alias (written by the server's add).
+    await expect.poll(async () => (await householdRef.collection('product-aliases').doc('milk').get()).get('name'), { timeout: 15_000 }).toBe('Whole milk');
+    // Undo takes the quantity back.
+    await page.getByTestId('tablet-undo').first().click();
+    await expect.poll(async () => (await item('whole-milk').get()).get('quantity'), { timeout: 15_000 }).toBe(1);
+    // New text drops a question; "Add as a new item" keeps them apart.
+    await forget(page);
+    await openKitchen(page);
+    await field.fill('milk');
+    await page.getByTestId('tablet-shopping-add').click();
+    await expect(page.getByTestId('tablet-quick-add-choice')).toContainText('you chose Whole milk before');
+    await field.fill('milk ');
+    await expect(page.getByTestId('tablet-quick-add-choice')).toHaveCount(0);
+    await page.getByTestId('tablet-shopping-add').click();
+    await page.getByTestId('tablet-quick-add-new').click();
+    await pick(page, OWNER_UID);
+    await expect.poll(async () => (await itemsNamed('milk')).length, { timeout: 15_000 }).toBe(1);
+    expect((await item('whole-milk').get()).get('quantity')).toBe(1);
+  } finally {
+    await item('whole-milk').delete();
+    for (const doc of await itemsNamed('milk')) await doc.ref.delete();
+    await householdRef.firestore.recursiveDelete(householdRef.collection('product-aliases'));
+  }
+});
+
 // The scan card on the tablet (SH3-22, SH3-23, BL3-3): codes with valid check digits; Open Food
 // Facts is the deterministic fixtures (src/lib/server/barcode-lookup.ts), within the tablet's
 // lookup budgets (one or two lookups here).

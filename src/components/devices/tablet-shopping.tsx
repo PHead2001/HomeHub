@@ -29,7 +29,7 @@ import {
   type KitchenList,
 } from '@/lib/devices/tablet-shopping';
 import { readCategoryConfig } from '@/lib/shopping/category-order';
-import { parseQuickAdd } from '@/lib/shopping/items';
+import { parseQuickAdd, type QuickAddEntry } from '@/lib/shopping/items';
 import { formatPackageSize } from '@/lib/shopping/scan';
 import { expiringChips, neededAisleGroups, preferencesKnown } from '@/lib/shopping/overview';
 import { DEFAULT_SHOPPING_CATEGORIES } from '@/lib/shopping-items';
@@ -49,7 +49,9 @@ import { formOpAfter } from '@/lib/devices/device-action-answers';
 import { cardProductFields, photoUrlAcceptedOnCreate } from '@/lib/barcode/library-writes';
 import { storedNutrition } from '@/lib/barcode/nutrition';
 import { cardListIntent, cardPantryIntent, libraryCorrectionIntent } from '@/lib/scanner/card-intents';
-import { shoppingCandidates } from '@/lib/products/matching';
+import { shoppingCandidates, type HouseholdAlias, type ProductCandidate } from '@/lib/products/matching';
+import { aliasesFromDocs } from '@/lib/products/aliases';
+import { choiceQuestion, choicesToAsk, firstSuggestion, mergePreview, requestedLine, typingLine, type PendingChoice } from '@/lib/products/suggestion';
 import { browserStorage } from '@/lib/shopping/overview';
 import { discardLibraryPhotoFromTabletAction, lookupBarcodeFromTabletAction, uploadLibraryPhotoFromTabletAction } from '@/app/shopping/device-actions';
 import { createCardPhoto, NO_CARD_PHOTO, type CardPhotoState } from '@/lib/barcode/card-photo';
@@ -150,26 +152,58 @@ const subscribeConnection = (onChange: () => void) => {
   };
 };
 
-/** The always-visible quick add: "milk, eggs, 2 bread" onto the shown list (`shopping.add`). */
-function KitchenQuickAdd({ list }: { list: KitchenList }) {
+const NO_ALIASES: readonly HouseholdAlias[] = [];
+
+/** The kitchen quick add's open question (SH3-4): the text it was asked about and the answers so far. */
+type KitchenChoiceRound = { text: string; pending: PendingChoice<QuickAddEntry, ProductCandidate>[]; answers: Record<number, string | null> };
+
+/**
+ * The always-visible quick add: "milk, eggs, 2 bread" onto the shown list (`shopping.add`).
+ * SH3-4: as the phone's quick add, a typed name that matches a still-needed item says so under
+ * the field, and one that only resembles one (or that the household's aliases point at) is
+ * asked about once before anything is sent: "Increase quantity" (`mergeInto`, remembering the
+ * alias) or "Add as a new item" (`forceNew`). Online only (offline the add is queued and the
+ * server's automatic merge decides when it is sent). New text drops the question.
+ */
+function KitchenQuickAdd({ list, items, aliases }: { list: KitchenList; items: readonly KitchenItem[] | null; aliases: readonly HouseholdAlias[] }) {
   const { runAction } = useTablet();
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
-  // One opId per text: a retry of the same words after a lost answer replays on the server
-  // (never adding twice); new words are a new add.
-  const attempt = useRef<{ text: string; listId: string; opId: string } | null>(null);
+  const [round, setRound] = useState<KitchenChoiceRound | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  // One opId per text and answers: a retry of the same words after a lost answer replays on
+  // the server (never adding twice); new words or other answers are a new add.
+  const attempt = useRef<{ text: string; listId: string; answers: string; opId: string } | null>(null);
   useUnsavedInput(text.trim().length > 0);
   const entries = parseQuickAdd(text);
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (busy || entries.length === 0) return;
+  const candidates = useMemo(() => (items ? shoppingCandidates(items, list.id) : []), [items, list.id]);
+  // A question applies only to the text it was asked about.
+  const asking = round && round.text === text ? round : null;
+  const typing = useMemo(() => {
+    const first = firstSuggestion(parseQuickAdd(text), candidates, { aliases });
+    return first ? typingLine(first.suggestion.match, first.entry.quantity) : null;
+  }, [text, candidates, aliases]);
+
+  const send = async (answers: Record<number, string | null>) => {
     const submitted = text;
-    if (!attempt.current || attempt.current.text !== text || attempt.current.listId !== list.id) {
-      attempt.current = { text, listId: list.id, opId: crypto.randomUUID() };
+    const answerKey = JSON.stringify(answers);
+    if (!attempt.current || attempt.current.text !== text || attempt.current.listId !== list.id || attempt.current.answers !== answerKey) {
+      attempt.current = { text, listId: list.id, answers: answerKey, opId: crypto.randomUUID() };
     }
+    // "Increase quantity" raises the chosen item and remembers the name for it; "Add as a new item" never merges.
+    const sent = entries.map((entry, at) => (!(at in answers) ? entry
+      : answers[at] === null ? { ...entry, forceNew: true as const }
+        : { ...entry, mergeInto: answers[at] as string, rememberAlias: true as const }));
     setBusy(true);
     try {
-      const outcome = await runAction({ capability: 'shopping.add', label: `Add to ${list.name}`, opId: attempt.current.opId, intent: { listId: list.id, entries } });
+      const outcome = await runAction({ capability: 'shopping.add', label: `Add to ${list.name}`, opId: attempt.current.opId, intent: { listId: list.id, entries: sent } });
+      const status = ((outcome.data ?? {}) as { result?: { status?: string } }).result?.status;
+      if (status === 'target_changed') {
+        // The chosen item was bought or removed meanwhile: nothing was added; Add asks again.
+        attempt.current = null;
+        setNote('That item was bought or removed meanwhile. Press Add again.');
+        return;
+      }
       if (outcome.ok || outcome.queued) {
         attempt.current = null;
         // Only the words that were sent: anything typed while it ran stays.
@@ -179,7 +213,30 @@ function KitchenQuickAdd({ list }: { list: KitchenList }) {
       setBusy(false);
     }
   };
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy || entries.length === 0 || asking) return;
+    setNote(null);
+    // Ask once, before anything is sent, about entries that only resemble a needed item.
+    const pending = items && navigator.onLine !== false ? choicesToAsk(entries, candidates, { aliases }) : [];
+    if (pending.length > 0) {
+      setRound({ text, pending, answers: {} });
+      return;
+    }
+    await send({});
+  };
+  const answer = (index: number, mergeTargetId: string | null) => {
+    if (!asking || busy) return;
+    const answers = { ...asking.answers, [index]: mergeTargetId };
+    if (asking.pending.some((choice) => !(choice.index in answers))) {
+      setRound({ ...asking, answers });
+      return;
+    }
+    setRound(null);
+    void send(answers);
+  };
   return (
+    <div className="space-y-2">
     <form onSubmit={(event) => void submit(event)} className="flex gap-2" data-testid="tablet-shopping-add-form">
       <Input
         value={text}
@@ -199,6 +256,45 @@ function KitchenQuickAdd({ list }: { list: KitchenList }) {
         <Plus aria-hidden className="h-6 w-6" /> Add
       </button>
     </form>
+    {asking && (
+      <div className="space-y-2" role="group" aria-label="Already on the list" data-testid="tablet-quick-add-choices">
+        {asking.pending.filter((choice) => !(choice.index in asking.answers)).map((choice) => {
+          const { match } = choice.suggestion;
+          return (
+            <div key={choice.index} className="rounded-xl border bg-card p-4" data-testid="tablet-quick-add-choice">
+              <p className="text-lg font-medium">{choiceQuestion(choice.entry.name, match)}</p>
+              <p className="text-base text-muted-foreground">{requestedLine(match.candidate)}</p>
+              <div className="mt-3 flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => answer(choice.index, match.candidate.id)}
+                  aria-label={`Increase quantity: ${mergePreview(match.candidate, choice.entry.quantity)}`}
+                  className="inline-flex min-h-14 items-center rounded-xl bg-primary px-5 text-lg font-medium text-primary-foreground disabled:opacity-60"
+                  data-testid="tablet-quick-add-increase"
+                >
+                  Increase quantity
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => answer(choice.index, null)}
+                  aria-label={`Add ${choice.entry.name} as a new item`}
+                  className="inline-flex min-h-14 items-center rounded-xl border bg-card px-5 text-lg font-medium disabled:opacity-60"
+                  data-testid="tablet-quick-add-new"
+                >
+                  Add as a new item
+                </button>
+              </div>
+              <p className="mt-2 text-base text-muted-foreground">Increase quantity: {mergePreview(match.candidate, choice.entry.quantity)}</p>
+            </div>
+          );
+        })}
+      </div>
+    )}
+    {typing && !asking && <p role="status" aria-live="polite" className="px-1 text-base text-muted-foreground" data-testid="tablet-quick-add-suggestion">{typing}</p>}
+    {note && !asking && <p role="status" className="px-1 text-base text-muted-foreground" data-testid="tablet-quick-add-note">{note}</p>}
+    </div>
   );
 }
 
@@ -255,10 +351,12 @@ type TabletCard = { draft: ScanCardDraft; note: string | null };
 type TabletWaiting = WaitingScan & { mode: StationMode; asCard: boolean };
 type Carried = Pick<TabletWaiting, 'more' | 'mode' | 'asCard'>;
 
-function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
+function KitchenScanPanel({ list, library, items, aliases, aisles, timeZone, onClose }: {
   list: KitchenList;
   library: ReadonlyMap<string, LocalLibraryEntry> | null;
   items: readonly KitchenItem[];
+  /** The household's product aliases (SH3-4), for the card's "already on the list" match. */
+  aliases: readonly HouseholdAlias[];
   aisles: readonly string[];
   timeZone: string;
   onClose: () => void;
@@ -312,7 +410,7 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
   const modeRef = useRef(mode);
   useEffect(() => { modeRef.current = mode; }, [mode]);
   const candidates = useMemo(() => shoppingCandidates(items, list.id), [items, list.id]);
-  const match = useMemo(() => (card ? listMatch(card.draft, candidates) : ({ kind: 'none' } as const)), [card, candidates]);
+  const match = useMemo(() => (card ? listMatch(card.draft, candidates, aliases) : ({ kind: 'none' } as const)), [card, candidates, aliases]);
 
   const loadedLibrary = async () => {
     for (let waited = 0; !libraryRef.current && waited < 10_000; waited += 250) {
@@ -603,7 +701,7 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
     setCardBusy(true);
     cardSending.current = true;
     const scope = cardPhoto.current();
-    const built = listInput(draft, list.id, listMatch(draft, candidates), choice);
+    const built = listInput(draft, list.id, listMatch(draft, candidates, aliases), choice);
     // A saved product's photo from an older source would be refused: the item goes without it (EH-23).
     const { imageUrl: _refused, ...withoutPhoto } = built;
     void _refused;
@@ -757,6 +855,9 @@ export function TabletShoppingView({ listId }: { listId?: string }) {
   const store = useTabletLive(list?.storeId ? `store:${householdId}:${list.storeId}` : null, (fs, db) => fs.doc(db, 'households', householdId, 'stores', list!.storeId!),
     (snapshot) => ((snapshot as DocumentSnapshot).exists() ? { aisleOrder: Array.isArray((snapshot as DocumentSnapshot).get('aisleOrder')) ? (snapshot as DocumentSnapshot).get('aisleOrder') as unknown[] : [] } : null));
   const pantry = useTabletLive(`pantry:${householdId}`, (fs, db) => fs.collection(db, 'households', householdId, 'pantry-inventory'), docsOf);
+  // The household's product aliases (SH3-4): the quick add and the scan card suggest a name confirmed before as that product.
+  const aliasState = useTabletLive(`aliases:${householdId}`, (fs, db) => fs.collection(db, 'households', householdId, 'product-aliases'), (snapshot) => aliasesFromDocs((snapshot as QuerySnapshot).docs));
+  const aliases = aliasState?.value ?? NO_ALIASES;
 
   const names = useMemo(() => rosterFirstNames(roster), [roster]);
   const liveItems = items?.value ?? null;
@@ -829,7 +930,7 @@ export function TabletShoppingView({ listId }: { listId?: string }) {
           {/* Always on screen while the rows scroll under it. */}
           <div className="sticky top-0 z-10 space-y-2 bg-background pb-2">
             <div className="flex gap-2">
-              <div className="min-w-0 flex-1"><KitchenQuickAdd key={list.id} list={list} /></div>
+              <div className="min-w-0 flex-1"><KitchenQuickAdd key={list.id} list={list} items={liveItems} aliases={aliases} /></div>
               {!scanning && (
                 <button
                   type="button"
@@ -847,6 +948,7 @@ export function TabletShoppingView({ listId }: { listId?: string }) {
                 list={list}
                 library={library?.value ?? null}
                 items={liveItems ?? []}
+                aliases={aliases}
                 aisles={config?.value?.list ?? []}
                 timeZone={timeZone}
                 onClose={() => setScanning(false)}

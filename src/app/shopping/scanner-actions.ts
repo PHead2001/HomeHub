@@ -44,7 +44,7 @@ const run = <T>(action: string, label: string, work: () => Promise<T>): Promise<
     }
   });
 
-type AddEntry = { name: string; quantity: number; size?: number; sizeUnit?: string; mergeInto?: string; forceNew?: true };
+type AddEntry = { name: string; quantity: number; size?: number; sizeUnit?: string; mergeInto?: string; forceNew?: true; rememberAlias?: true };
 
 export async function addScannedItemsAction(input: Request & { listId: string; entries: AddEntry[]; barcode?: string; imageUrl?: string; selectedCategory?: string; categorize?: 'later'; remember?: CardRemember | null }) {
   return run('addScannedItems', 'Scanner shopping add', () => addShoppingItemsForMember(input));

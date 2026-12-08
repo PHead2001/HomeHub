@@ -2367,6 +2367,15 @@ service cloud.firestore {
           validShoppingUsualUpdate(request.resource.data, writtenKeys());
       }
 
+      // Household product aliases (SH3-4, one per typed name's product key): written only by
+      // the server, in the add operation that performs a member's confirmed "Increase
+      // quantity", and deleted only by its "Forget" action. Read by members and wall tablets
+      // for product matching.
+      match /product-aliases/{aliasKey} {
+        allow read: if hasHouseholdPermission(householdId, 'shopping.view') || sectionEnabled(householdId, 'shopping');
+        allow write: if false;
+      }
+
       match /pets/{petId} {
         allow read: if hasHouseholdPermission(householdId, 'pets.view') || sectionEnabled(householdId, 'pets');
         // Meal plans are validated (P2); the name, vet contact and weight unit (P5);
