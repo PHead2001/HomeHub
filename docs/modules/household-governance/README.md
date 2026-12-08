@@ -174,6 +174,7 @@ Household files (pet photos, Barcode Library images, kid profile photos, mainten
   1. A new token is added beside the old one.
   2. The stored URLs that name these files are pointed at the file's current token. Only an allowlist of fields is rewritten (`URL_FIELDS`), each limited to the folder its record's readers may already read:
      - a pet's `photoUrl` (pet photos);
+     - a wall tablet photo upload ticket's `imageUrl` (`library-photo-uploads`, server-only, only `barcode-library/tablet-` files; walked before the library, so a product that takes a waiting tablet photo during the run gets the new token; SH3-23, see [Barcode Library](../barcode-library/README.md), "Tablet photos");
      - a Barcode Library product's and a shopping item's `imageUrl` (product images);
      - a maintenance attachment's `downloadUrl`, `displayUrl` and `thumbnailUrl`, and a log's `receiptUrl` (maintenance files);
      - a kid profile's `avatarUrl` (that kid's own photo folder; server-written).

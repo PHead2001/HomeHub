@@ -18,7 +18,8 @@ import {
   type PantryBatchInput,
 } from '@/lib/shopping/pantry-batches';
 import { pantryItemUnitCategories, type PantryItemLocation, type PantryItemUnit } from '@/lib/types';
-import { rememberOf, rememberRead, rememberUndo, rememberWrite, rememberedRefOf, type RememberOutcome } from '@/lib/server/library-operations';
+import { rememberOf, rememberRead, rememberUndo, rememberWrite, rememberedPhotoOf, rememberedRefOf, type RememberOutcome } from '@/lib/server/library-operations';
+import { removeUndonePhoto, type RememberPhotoClaim, type UndonePhoto } from '@/lib/server/library-photo-uploads';
 import { isLedgerEntry, undoPlan, type OperationContext, type OperationUndoContext } from '@/lib/server/operation-context';
 import { OperationError } from '@/lib/server/operation-errors';
 import { createdByOperation, type OpLedgerEntry } from '@/lib/server/op-ledger';
@@ -211,6 +212,11 @@ export type PantryPutInput = PantryScanInput & {
   packageSize?: unknown;
   unit?: unknown;
   remember?: unknown;
+  /**
+   * SH3-23, set only by the wall tablet's device layer (never from a client field): the tablet
+   * upload `remember`'s product takes as its photo (`rememberOf`).
+   */
+  rememberPhoto?: RememberPhotoClaim | null;
 };
 
 const LOCATIONS: readonly PantryItemLocation[] = ['Pantry', 'Fridge', 'Freezer'];
@@ -267,7 +273,7 @@ const putOf = (input: PantryPutInput | null | undefined): { scanned: { barcode: 
  */
 export async function putInPantryAs(db: Firestore, householdId: string, input: PantryPutInput, ctx: OperationContext): Promise<PantryRestockResult> {
   const { scanned, batch } = putOf(input);
-  const remembered = rememberOf(householdId, input?.remember, input?.barcode, scanned.name);
+  const remembered = rememberOf(householdId, input?.remember, input?.barcode, scanned.name, input?.rememberPhoto);
   const pantry = pantryOf(db, householdId);
   return db.runTransaction(async (tx): Promise<PantryRestockResult> => {
     await ctx.authorize?.(tx);
@@ -328,8 +334,11 @@ const untouchedSince = (snapshot: DocumentSnapshot, ledger: DocumentSnapshot, pa
   Boolean(snapshot.exists && ledger.exists && ledger.createTime && snapshot.updateTime?.isEqual(ledger.createTime))
   && snapshot.get('packages') === packages;
 
-const undoCount = async (db: Firestore, householdId: string, ctx: PantryUndoContext, kind: 'used' | 'restocked'): Promise<PantryUndoResult> =>
-  db.runTransaction(async (tx): Promise<PantryUndoResult> => {
+const undoCount = async (db: Firestore, householdId: string, ctx: PantryUndoContext, kind: 'used' | 'restocked'): Promise<PantryUndoResult> => {
+  // The photo of a product this Undo removed, deleted after the commit (SH3-23, `removeUndonePhoto`).
+  let undonePhoto = null as UndonePhoto | null;
+  const outcome = await db.runTransaction(async (tx): Promise<PantryUndoResult> => {
+    undonePhoto = null;
     const planned = await undoPlan(tx, ctx);
     if (!isLedgerEntry(planned)) return planned;
     const ref = batchOfEntry(db, householdId, planned);
@@ -355,10 +364,14 @@ const undoCount = async (db: Firestore, householdId: string, ctx: PantryUndoCont
     }
     // A product the card saved with this action: removed while still untouched, else kept.
     const library = rememberUndo(tx, product, ledger, ctx.actor.uid);
+    if (library === 'removed') undonePhoto = rememberedPhotoOf(householdId, product, stored);
     const result: PantryUndoResult = library ? { status: 'undone', library } : { status: 'undone' };
     ctx.hooks!.finalize(tx, { targetPath: ref.path, summary: { result }, undo: 'reversed', targetName: typeof stored.name === 'string' ? stored.name : null });
     return result;
   });
+  if (undonePhoto) await removeUndonePhoto(db, householdId, undonePhoto, ctx.actor.uid);
+  return outcome;
+};
 
 /** The Undo of a Used up (`pantry.useUp.undo`, a tablet's or a person's): the package back while the batch is untouched since. */
 export const undoPantryTakeAs = (db: Firestore, householdId: string, ctx: PantryUndoContext) => undoCount(db, householdId, ctx, 'used');

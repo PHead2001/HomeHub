@@ -7,6 +7,7 @@ import { authorizeDeviceAction, DEVICE_REQUEST_MAX_BYTES, type DeviceAuthority }
 import { DeviceActionError, asDeviceError } from '@/lib/server/device-errors';
 import { deviceOperationContext, deviceUndoContext } from '@/lib/server/operation-context';
 import type { DeviceCapability } from '@/lib/devices/action-policy';
+import { deviceRememberOf, withPhotoClaim } from '@/lib/server/device-library-photo';
 import {
   putInPantryAs,
   restockPantryItemAs,
@@ -89,14 +90,17 @@ export async function restockPantryItemFromTablet(input: DevicePantryRequest & S
  * (face once proven, with its Undo `undoPantryRestockFromTablet`): the batch the card
  * describes, and with "Remember this barcode" on the product saved to the library in the same
  * transaction (create-only; correcting a saved product stays PIN level, `library.update`).
+ * SH3-23: `remember.photoUpload` names the tablet's own photo upload (`library.photo`), which the
+ * product takes in that transaction; an upload it does not take is removed (`withPhotoClaim`).
  */
-export async function putInPantryFromTablet(input: DevicePantryRequest & PantryPutInput, options: DevicePantryOptions = {}): Promise<{ result: PantryRestockResult; level: 'face' | 'pin' }> {
+export async function putInPantryFromTablet(input: DevicePantryRequest & Omit<PantryPutInput, 'rememberPhoto'>, options: DevicePantryOptions = {}): Promise<{ result: PantryRestockResult; level: 'face' | 'pin' }> {
   sized(input);
   const authority = await authorize('pantry.restock', input, options);
-  const result = await putInPantryAs(adminDb, authority.householdId, {
+  const { remember, claim } = deviceRememberOf(input.remember, authority.deviceId);
+  const result = await withPhotoClaim(authority.householdId, claim, () => putInPantryAs(adminDb, authority.householdId, {
     barcode: input.barcode, name: input.name, location: input.location, expiryDate: input.expiryDate, packages: input.packages,
-    packageSize: input.packageSize, unit: input.unit, remember: input.remember,
-  }, deviceOperationContext(authority)).catch(asDeviceError);
+    packageSize: input.packageSize, unit: input.unit, remember, rememberPhoto: claim,
+  }, deviceOperationContext(authority))).catch(asDeviceError);
   return { result: answer(result), level: levelOf(authority) };
 }
 

@@ -71,6 +71,16 @@ export type DeviceCapabilityPolicy = {
    * nothing to undo. Never queueable.
    */
   readOnly?: true;
+  /**
+   * SH3-23: a staged upload (`library.photo`, a product photo from the kitchen tablet's scan card)
+   * and its discard. It changes no household record anyone sees: the server writes the photo
+   * and an upload ticket, and only a `face*` card action that takes the ticket in its own
+   * transaction (with its own Undo) makes a product point at the photo; Skip, an action that does
+   * not take it, or upkeep after 15 minutes removes both. So, like `readOnly`: plain face level,
+   * no opId (an upload id the tablet makes is its retry key), no op ledger entry, no Undo or Undo
+   * proof, never queueable. Spends its own durable upload budgets.
+   */
+  staged?: true;
 };
 
 // R5: the same permission names as the personal paths (rules and UI), from one place.
@@ -198,6 +208,11 @@ export const DEVICE_ACTION_POLICY = {
   // level on a tablet (the scan card's own actions, and the product their "Remember" saves, are
   // face level through pantry.restock and shopping.add). No Undo; the scan card sends it after its action.
   'library.update': pin('shopping', SHOP_EDIT),
+  // The scan card's optional product photo on the kitchen tablet (SH3-23): uploaded through the
+  // server (devices have no Storage access), staged until the card's Put in pantry or Add to list
+  // takes it; discarded on Skip. The permission the library's Storage rules ask of a phone's upload.
+  'library.photo': { section: 'shopping', levelClass: 'face', permissions: SHOP_EDIT, staged: true },
+  'library.photo.discard': { section: 'shopping', levelClass: 'face', permissions: SHOP_EDIT, staged: true },
 
   // --- Maintenance (M8a; supersedes D-T8, which kept maintenance off tablets) -----
   // Done, Log service and Snooze are face* for the selected member with their own
@@ -358,8 +373,9 @@ export const undoAccepts = (undo: string, forward: string): boolean => {
 /** Mutating face/PIN capabilities carry a client opId (section 10); read-only ones do not. */
 export const requiresOpId = (capability: DeviceCapability): boolean => {
   const policy = policyOf(capability);
-  // A read-only capability writes no ledger entry, so it takes no opId.
-  if (policy.readOnly) return false;
+  // A read-only capability writes no ledger entry, so it takes no opId; nor does a staged upload
+  // (SH3-23: its upload id is its retry key, and the card action that takes it has the opId).
+  if (policy.readOnly || policy.staged) return false;
   return policy.levelClass === 'face' || policy.levelClass === 'pin';
 };
 

@@ -51,7 +51,12 @@ import { storedNutrition } from '@/lib/barcode/nutrition';
 import { cardListIntent, cardPantryIntent, libraryCorrectionIntent } from '@/lib/scanner/card-intents';
 import { shoppingCandidates } from '@/lib/products/matching';
 import { browserStorage } from '@/lib/shopping/overview';
-import { lookupBarcodeFromTabletAction } from '@/app/shopping/device-actions';
+import { discardLibraryPhotoFromTabletAction, lookupBarcodeFromTabletAction, uploadLibraryPhotoFromTabletAction } from '@/app/shopping/device-actions';
+import { createCardPhoto, NO_CARD_PHOTO, type CardPhotoState } from '@/lib/barcode/card-photo';
+import { downscaleImage } from '@/lib/images/downscale';
+import { TABLET_PHOTO_MAX_BYTES, TABLET_PHOTO_MAX_EDGE, tabletPhotoSendable } from '@/lib/barcode/tablet-photo';
+import type { DeviceRefusal } from '@/lib/devices/action-policy';
+import type { TabletActor } from './tablet-context';
 
 /** How long the kitchen view waits for the lists' use before treating unheard lists as unused. */
 const KITCHEN_ACTIVITY_GRACE_MS = 3_000;
@@ -209,8 +214,26 @@ function KitchenQuickAdd({ list }: { list: KitchenList }) {
  * `pantry.restock` with `card: true` and its Add to list `shopping.add` (with the SH3-4
  * matcher's answer), both face level with their Undo toast and "Remember this barcode" in the same
  * operation; an edit to a saved product is `library.update` afterwards, at PIN level (a cancelled
- * PIN leaves the action done). No photo on the tablet yet: a product is remembered by name.
+ * PIN leaves the action done). SH3-23: a product nobody knows can get an optional photo ("Take
+ * photo", the tablet's own camera through the browser's capture input): shrunk here, sent through
+ * the server (`library.photo`; the tablet has no Storage access) when the action is tapped, and
+ * named by the action's "Remember" (`photoUpload`), so the product takes it in the action's own
+ * transaction; Skip discards it (`library.photo.discard`). A photo that cannot be sent never
+ * stops the action: it goes without it and the line says so.
  */
+/** Refusals of a photo upload that only leave the photo out (the action still goes). */
+const PHOTO_SOFT_REFUSALS: ReadonlySet<DeviceRefusal> = new Set<DeviceRefusal>(['rate_limited', 'unavailable', 'failed', 'invalid_input', 'busy', 'conflict']);
+
+/** A photo's bytes as base64 (the upload action's `data`). */
+const base64Of = (file: Blob) => new Promise<string>((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => {
+    const url = String(reader.result);
+    resolve(url.slice(url.indexOf(',') + 1));
+  };
+  reader.onerror = () => reject(reader.error);
+  reader.readAsDataURL(file);
+});
 const TABLET_SCAN_MODES: readonly { id: StationMode; label: string }[] = [
   { id: 'used', label: 'Used up' },
   { id: 'restock', label: 'Restock' },
@@ -252,6 +275,11 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
   const [askAdd, setAskAdd] = useState<{ name: string; scan: number } | null>(null);
   const [card, setCard] = useState<TabletCard | null>(null);
   const [cardBusy, setCardBusy] = useState(false);
+  // SH3-23: the card's optional photo, scoped to the card it was taken on (`createCardPhoto`), and
+  // its upload once sent (reused by a retry of the card's action; discarded on Skip).
+  const [photoState, setPhotoState] = useState<CardPhotoState>(NO_CARD_PHOTO);
+  const [cardPhoto] = useState(() => createCardPhoto(setPhotoState));
+  const cardUpload = useRef<{ scope: number; uploadId: string; actor: TabletActor } | null>(null);
   const queue = useRef<Promise<void>>(Promise.resolve());
   const scans = useRef(0);
   const repeat = useRef<RepeatState>(NO_CARD);
@@ -304,7 +332,29 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
     const next = waitingCodes.current.shift();
     if (next) setTimeout(() => handleScanRef.current(next.code, 'typed', { more: next.more, mode: next.mode, asCard: next.asCard }), 0);
   };
-  const closeCard = () => {
+  /** Removes the card's uploaded photo on the server (Skip, a retake, a refused action). Best effort: upkeep removes what is left. */
+  const discardCardUpload = () => {
+    const upload = cardUpload.current;
+    cardUpload.current = null;
+    if (!upload) return;
+    void (async () => {
+      try {
+        await discardLibraryPhotoFromTabletAction({ idToken: await idToken(), householdId, actorUid: upload.actor.actorUid, ...(upload.actor.pinSessionId ? { pinSessionId: upload.actor.pinSessionId } : {}), uploadId: upload.uploadId });
+      } catch {
+        // Upkeep removes an upload nobody took.
+      }
+    })();
+  };
+  const discardRef = useRef(discardCardUpload);
+  useEffect(() => { discardRef.current = discardCardUpload; });
+  // Leaving the scanner with a card open: its photo is not used.
+  useEffect(() => () => discardRef.current(), []);
+  // `skipped`: the card closed without its action (Skip), so its uploaded photo is discarded; after
+  // an action the server has taken it or removed it already.
+  const closeCard = (skipped = false) => {
+    if (skipped) discardCardUpload();
+    else cardUpload.current = null;
+    cardPhoto.next();
     cardShown.current = false;
     cardSending.current = false;
     cardOps.current = {};
@@ -401,6 +451,8 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
     let draft = cardDraft(prefill, { lastShelf: readLastShelf(browserStorage()) });
     for (let more = extra + takeMore(scanKey(code)); more > 0; more -= 1) draft = oneMore(draft);
     cardShown.current = true;
+    cardPhoto.next();
+    cardUpload.current = null;
     const note = failed
       ? 'The product lookup could not answer: name it yourself.'
       : library || openFoodFacts ? null : 'Nobody knows this barcode yet: give it a name.';
@@ -459,27 +511,89 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
     await runAction({ capability: 'library.update', label: `Update ${correction.name ?? draft.name.trim()} in the library`, intent: libraryCorrectionIntent(correction) });
   };
 
+  // SH3-23: "Take photo" on a card of a product the library does not hold. Shrunk here to what
+  // the upload takes (JPEG, PNG or WebP, at most 1024 px and 640 KB); a retake or Remove replaces
+  // an upload already made for this card.
+  const pickPhoto = (picked: File | null) => {
+    discardCardUpload();
+    void cardPhoto.pick(picked, async (chosen) => {
+      const result = await downscaleImage(chosen, { maxBytes: TABLET_PHOTO_MAX_BYTES, maxEdge: TABLET_PHOTO_MAX_EDGE, force: true });
+      if (!result.ok) return { ok: false as const, error: result.reason === 'too-large' ? 'This photo is still too large after shrinking it. Take it again.' : 'That photo could not be read. Take it again.' };
+      return tabletPhotoSendable(result.file) ? { ok: true as const, file: result.file } : { ok: false as const, error: 'That photo could not be read. Take it again.' };
+    });
+  };
+
+  /**
+   * The card's photo for its action (SH3-23): uploaded once per card (`library.photo`, face level,
+   * never queued), reused by a retry. `note` says why it goes without one (offline, refused).
+   */
+  const photoUploadFor = async (draft: ScanCardDraft, scope: number): Promise<{ uploadId?: string; note?: string }> => {
+    if (!draft.remember || draft.source === 'library' || draft.photo) return {};
+    const picked = await cardPhoto.forCard(scope);
+    if (!picked) return {};
+    if (cardUpload.current?.scope === scope) return { uploadId: cardUpload.current.uploadId };
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return { note: ' Saved without its photo (offline).' };
+    if (!tabletPhotoSendable(picked)) return { note: ' Saved without its photo.' };
+    let data: string;
+    try {
+      data = await base64Of(picked);
+    } catch {
+      return { note: ' Saved without its photo.' };
+    }
+    const uploadId = crypto.randomUUID();
+    let uploader = null as TabletActor | null;
+    await runAction({
+      capability: 'library.photo',
+      label: `Photo of ${draft.name.trim()}`,
+      execute: async (actor) => {
+        const reply = await uploadLibraryPhotoFromTabletAction({ idToken: await idToken(), householdId, actorUid: actor.actorUid, ...(actor.pinSessionId ? { pinSessionId: actor.pinSessionId } : {}), uploadId, contentType: picked.type, data })
+          .catch(() => ({ ok: false as const, code: 'failed' as const }));
+        if (reply.ok) {
+          uploader = actor;
+          return { ok: true };
+        }
+        // A photo the server will not take only leaves the photo out: the action still goes.
+        if (PHOTO_SOFT_REFUSALS.has(reply.code)) return { ok: true };
+        return reply;
+      },
+    });
+    if (!uploader) return { note: ' Saved without its photo.' };
+    cardUpload.current = { scope, uploadId, actor: uploader };
+    return { uploadId };
+  };
+  /** The line's photo part: the server's answer about the photo, or why none was sent. */
+  const photoLine = (library: { status?: string; photo?: string } | undefined, note: string | undefined) => {
+    if (library?.photo === 'saved') return ' Remembered in the library with its photo.';
+    const remembered = library?.status === 'saved' ? ' Remembered in the library.' : '';
+    return remembered + (library?.photo === 'dropped' ? ' Saved without its photo.' : note ?? '');
+  };
+
   const putFromCard = async () => {
     if (!card) return;
     const { draft } = card;
     setCardBusy(true);
     cardSending.current = true;
     rememberLastShelf(browserStorage(), draft.shelf);
-    const input = putInput(draft, localDay(new Date(), timeZone));
+    const scope = cardPhoto.current();
+    const built = putInput(draft, localDay(new Date(), timeZone));
+    const photo = await photoUploadFor(draft, scope);
+    const input = photo.uploadId && built.remember ? { ...built, remember: { ...built.remember, photoUpload: photo.uploadId } } : built;
     const outcome = await runAction({ capability: 'pantry.restock', label: input.name, opId: cardOp('pantry.restock'), intent: { card: true, ...cardPantryIntent(input) } });
     if (formOpAfter(outcome) === 'renew') delete cardOps.current['pantry.restock'];
     if (!outcome.ok && !outcome.queued) {
-      // Not done (no one chosen, or refused): the card stays for another try or Skip.
+      // Not done (no one chosen, or refused): the card stays for another try or Skip; its photo
+      // is sent again with the next try (the server removed or keeps nothing of this one).
+      discardCardUpload();
       cardSending.current = false;
       setCardBusy(false);
       return;
     }
     closeCard();
-    const result = ((outcome.data ?? {}) as { result?: { status?: string; created?: boolean; before?: number; after?: number; library?: { status?: string } } }).result;
+    const result = ((outcome.data ?? {}) as { result?: { status?: string; created?: boolean; before?: number; after?: number; library?: { status?: string; photo?: string } } }).result;
     const where = (input.location ?? 'Pantry').toLowerCase();
     if (outcome.queued) setLine(`Saved on this tablet: ${input.name} syncs when the connection is back.`);
     else if (result?.status !== 'restocked') setLine(`${input.name} was not changed.`);
-    else setLine((result.created ? `${input.name} is in the ${where} (${input.packages ?? 1}).` : `${input.name}: ${result.before} → ${result.after} in the ${where}.`) + (result.library?.status === 'saved' ? ' Remembered in the library.' : ''));
+    else setLine((result.created ? `${input.name} is in the ${where} (${input.packages ?? 1}).` : `${input.name}: ${result.before} → ${result.after} in the ${where}.`) + photoLine(result.library, photo.note));
     await correct(draft);
   };
 
@@ -488,24 +602,28 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
     const { draft } = card;
     setCardBusy(true);
     cardSending.current = true;
+    const scope = cardPhoto.current();
     const built = listInput(draft, list.id, listMatch(draft, candidates), choice);
     // A saved product's photo from an older source would be refused: the item goes without it (EH-23).
     const { imageUrl: _refused, ...withoutPhoto } = built;
     void _refused;
-    const input = built.imageUrl && !photoUrlAcceptedOnCreate(householdId, built.imageUrl) ? withoutPhoto : built;
+    const shown = built.imageUrl && !photoUrlAcceptedOnCreate(householdId, built.imageUrl) ? withoutPhoto : built;
+    const photo = await photoUploadFor(draft, scope);
+    const input = photo.uploadId && shown.remember ? { ...shown, remember: { ...shown.remember, photoUpload: photo.uploadId } } : shown;
     const outcome = await runAction({ capability: 'shopping.add', label: `Add ${input.name}`, opId: cardOp('shopping.add'), intent: cardListIntent(input) });
     if (formOpAfter(outcome) === 'renew') delete cardOps.current['shopping.add'];
     if (!outcome.ok && !outcome.queued) {
+      discardCardUpload();
       cardSending.current = false;
       setCardBusy(false);
       return;
     }
     closeCard();
-    const result = ((outcome.data ?? {}) as { result?: { status?: string; items?: Array<{ created?: boolean }>; library?: { status?: string } } }).result;
+    const result = ((outcome.data ?? {}) as { result?: { status?: string; items?: Array<{ created?: boolean }>; library?: { status?: string; photo?: string } } }).result;
     if (outcome.queued) setLine(`Saved on this tablet: ${input.name} syncs when the connection is back.`);
     else if (result?.status === 'added') {
       const merged = result.items?.[0]?.created === false;
-      setLine((merged ? `${input.name} was already on ${list.name}; it now needs more.` : `${input.name} is on ${list.name}.`) + (result.library?.status === 'saved' ? ' Remembered in the library.' : ''));
+      setLine((merged ? `${input.name} was already on ${list.name}; it now needs more.` : `${input.name} is on ${list.name}.`) + photoLine(result.library, photo.note));
     } else setLine(`${input.name} was not added.`);
     await correct(draft);
   };
@@ -543,8 +661,8 @@ function KitchenScanPanel({ list, library, items, aisles, timeZone, onClose }: {
               busy={cardBusy}
               onPantry={() => void putFromCard()}
               onList={(choice) => void listFromCard(choice)}
-              onSkip={() => { setLine(`Skipped ${card.draft.name.trim() || card.draft.barcode}.`); closeCard(); }}
-              rememberNote="Saved by name; add a photo on a phone in the Library."
+              onSkip={() => { setLine(`Skipped ${card.draft.name.trim() || card.draft.barcode}.`); closeCard(true); }}
+              photo={{ file: photoState.file, onFile: pickPhoto, error: photoState.error, label: 'Take photo', capture: settings.camera === 'rear' ? 'environment' : 'user' }}
             />
           </div>
         )}

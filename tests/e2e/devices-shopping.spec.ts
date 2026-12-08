@@ -1,5 +1,6 @@
 import { expect, test, type BrowserContext, type Page, type TestInfo } from '@playwright/test';
 import { Timestamp } from 'firebase-admin/firestore';
+import sharp from 'sharp';
 import {
   KID,
   OWNER_PIN,
@@ -306,11 +307,12 @@ test('scan card: an Open Food Facts find, put in the Fridge with Remember on; Un
     await expect(panel.getByTestId('scan-card-name')).toHaveValue('E2E Tablet Card Yogurt');
     await expect(panel.getByRole('radio', { name: 'Fridge' })).toHaveAttribute('aria-checked', 'true');
     await expect(panel.getByTestId('scan-card-remember')).toHaveAttribute('aria-checked', 'true');
-    // Name only on the tablet for now: no photo button.
-    await expect(panel.getByRole('button', { name: /Add photo/ })).toHaveCount(0);
+    // The find has no photo: the tablet offers its own (SH3-23).
+    await expect(panel.getByTestId('scan-card-photo-take')).toHaveText('Take photo');
     await expect(panel.getByTestId('scan-card-expiry')).toBeVisible();
-    // Every control on the card is a 48 px touch target at least.
-    for (const control of await panel.getByTestId('scan-card').locator('button:not([role="switch"]), input, select').all()) {
+    // Every control on the card is a 48 px touch target at least (the photo's file input is
+    // hidden: "Take photo" is its target).
+    for (const control of await panel.getByTestId('scan-card').locator('button:not([role="switch"]), input:not([type="file"]), select').all()) {
       if (!(await control.isVisible())) continue;
       const box = (await control.boundingBox())!;
       expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(47.5);
@@ -348,7 +350,7 @@ test('scan card: a product nobody knows is named on the spot, added to the list 
     await cameraRead(TIN);
     await cameraRead(NOBODY);
     await expect(panel.getByTestId('scan-card')).toHaveCount(1);
-    await expect(panel.getByText('Saved by name; add a photo on a phone in the Library.')).toBeVisible();
+    await expect(panel.getByTestId('scan-card-photo-take')).toBeVisible();
     await panel.getByTestId('scan-card-name').fill('E2E Tablet Tortillas');
     await panel.getByTestId('scan-card-list').click();
     await expect.poll(async () => (await itemsNamed('e2e tablet tortillas')).length, { timeout: 15_000 }).toBe(1);
@@ -360,6 +362,82 @@ test('scan card: a product nobody knows is named on the spot, added to the list 
   } finally {
     await libraryDoc(NOBODY_ID).delete();
     for (const doc of await itemsNamed('e2e tablet tortillas')) await doc.ref.delete();
+  }
+});
+
+// SH3-23: the tablet's own product photo. The camera itself cannot be driven here (no camera in
+// the test browser; the capture input opens the tablet's camera app on real hardware): the photo
+// is given to the card's file input, as the camera app hands it back.
+const PHOTO_CODE = '008500002098';
+const PHOTO_ID = '0008500002098';
+const storageObjectOf = (url: string) => fetch(url).then((response) => response.status);
+
+test('scan card: a product nobody knows gets a photo from the tablet, put in the pantry and remembered with it; Undo removes the photo too (SH3-23)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  test.setTimeout(90_000);
+  const page = tabletPage();
+  try {
+    await forget(page);
+    await openKitchen(page);
+    const panel = await openScan(page, 'restock');
+    await typeCode(page, PHOTO_CODE);
+    await pick(page, OWNER_UID);
+    await expect(panel.getByTestId('scan-card-source')).toContainText('New product');
+    await panel.getByTestId('scan-card-name').fill('E2E Tablet Photo Crackers');
+    const take = panel.getByTestId('scan-card-photo-take');
+    await expect(take).toHaveText('Take photo');
+    const box = (await take.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(47.5);
+    // The tablet's camera is the front one by default: the capture input asks for that side.
+    await expect(panel.getByTestId('scan-card-photo-input')).toHaveAttribute('capture', 'user');
+    const photo = await sharp({ create: { width: 64, height: 48, channels: 3, background: '#d08a2c' } }).png().toBuffer();
+    await panel.getByTestId('scan-card-photo-input').setInputFiles({ name: 'crackers.png', mimeType: 'image/png', buffer: photo });
+    // The preview shows at once, and the photo can be removed again.
+    await expect(panel.getByTestId('scan-card-photo-remove')).toBeVisible();
+    await expect(panel.getByTestId('scan-card').locator('img')).toHaveAttribute('src', /^blob:/);
+    await panel.getByTestId('scan-card-pantry').click();
+    await expect.poll(async () => (await libraryDoc(PHOTO_ID).get()).get('imagePath') ?? null, { timeout: 20_000 })
+      .toMatch(/^households\/[^/]+\/barcode-library\/tablet-[0-9a-f-]{36}\.png$/);
+    const saved = (await libraryDoc(PHOTO_ID).get()).data()!;
+    expect(saved.name).toBe('E2E Tablet Photo Crackers');
+    expect(saved.createdByUid).toBe(OWNER_UID);
+    expect(saved.imageUrl).toContain(encodeURIComponent(saved.imagePath));
+    expect(await storageObjectOf(saved.imageUrl)).toBe(200);
+    await expect(panel.getByTestId('tablet-scan-line')).toContainText('Remembered in the library with its photo.');
+    expect((await householdRef.collection('library-photo-uploads').get()).size).toBe(0);
+    // Undo takes back the stock, the product and its photo.
+    await page.getByTestId('tablet-undo').first().click();
+    await expect.poll(async () => (await libraryDoc(PHOTO_ID).get()).exists, { timeout: 15_000 }).toBe(false);
+    await expect.poll(() => storageObjectOf(saved.imageUrl), { timeout: 15_000 }).not.toBe(200);
+    await closeScan(page);
+  } finally {
+    for (const doc of await batchesOf(PHOTO_CODE, PHOTO_ID)) await doc.ref.delete();
+    await libraryDoc(PHOTO_ID).delete();
+  }
+});
+
+test('scan card: Skip after a photo was taken leaves nothing behind (SH3-23)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  try {
+    await forget(page);
+    await openKitchen(page);
+    const panel = await openScan(page, 'restock');
+    await typeCode(page, PHOTO_CODE);
+    await pick(page, OWNER_UID);
+    await expect(panel.getByTestId('scan-card-source')).toContainText('New product');
+    await panel.getByTestId('scan-card-name').fill('E2E Tablet Photo Crackers');
+    const photo = await sharp({ create: { width: 40, height: 40, channels: 3, background: '#2c8ad0' } }).png().toBuffer();
+    await panel.getByTestId('scan-card-photo-input').setInputFiles({ name: 'crackers.png', mimeType: 'image/png', buffer: photo });
+    await expect(panel.getByTestId('scan-card-photo-remove')).toBeVisible();
+    await panel.getByTestId('scan-card-skip').click();
+    await expect(panel.getByTestId('scan-card')).toHaveCount(0);
+    // Nothing was uploaded (photos go with the action), and nothing was saved.
+    expect((await householdRef.collection('library-photo-uploads').get()).size).toBe(0);
+    expect((await libraryDoc(PHOTO_ID).get()).exists).toBe(false);
+    await closeScan(page);
+  } finally {
+    await libraryDoc(PHOTO_ID).delete();
   }
 });
 

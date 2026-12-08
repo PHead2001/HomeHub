@@ -11,7 +11,8 @@ import { photoUrlAcceptedOnCreate } from '@/lib/barcode/library-writes';
 import { isLedgerEntry, undoPlan, type OperationContext, type OperationUndoContext } from '@/lib/server/operation-context';
 import { OperationError } from '@/lib/server/operation-errors';
 import { createdByOperation, type OpLedgerEntry } from '@/lib/server/op-ledger';
-import { rememberOf, rememberRead, rememberUndo, rememberWrite, rememberedRefOf, type RememberOutcome } from '@/lib/server/library-operations';
+import { rememberOf, rememberRead, rememberUndo, rememberWrite, rememberedPhotoOf, rememberedRefOf, type RememberOutcome } from '@/lib/server/library-operations';
+import { removeUndonePhoto, type RememberPhotoClaim, type UndonePhoto } from '@/lib/server/library-photo-uploads';
 
 // Shopping item writes as an actor, on the server (docs/modules/shopping/README.md, "Wall
 // tablets" and "Server operations"; docs/modules/devices/README.md, "Device actions: shopping";
@@ -99,6 +100,11 @@ export type AddExtras = {
    * the single entry, create-only. Off: absent, null or false.
    */
   remember?: unknown;
+  /**
+   * SH3-23, set only by the wall tablet's device layer (never from a client field): the tablet
+   * upload `remember`'s product takes as its photo (`rememberOf`).
+   */
+  rememberPhoto?: RememberPhotoClaim | null;
 };
 
 const extrasOf = (householdId: string, input: AddExtras) => {
@@ -140,7 +146,7 @@ export async function addShoppingItemsAs(
   // The card adds one product: remembering needs exactly one entry and the scanned barcode.
   const remembering = input?.remember !== undefined && input.remember !== null && input.remember !== false;
   if (remembering && (entries.length !== 1 || extras.barcode === undefined)) throw new ShoppingOperationError();
-  const rememberProduct = remembering ? rememberOf(householdId, input.remember, extras.barcode, entries[0].name) : null;
+  const rememberProduct = remembering ? rememberOf(householdId, input.remember, extras.barcode, entries[0].name, input.rememberPhoto) : null;
   return db.runTransaction(async (tx): Promise<AddResult> => {
     await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
@@ -343,7 +349,10 @@ const createdByThisAdd = (snapshot: DocumentSnapshot, ledger: DocumentSnapshot, 
  * overwrites a later change (WT-20b).
  */
 export async function undoShoppingAddAs(db: Firestore, householdId: string, ctx: ShoppingUndoContext): Promise<ShoppingUndoResult> {
-  return db.runTransaction(async (tx): Promise<ShoppingUndoResult> => {
+  // The photo of a product this Undo removed, deleted after the commit (SH3-23, `removeUndonePhoto`).
+  let undonePhoto = null as UndonePhoto | null;
+  const outcome = await db.runTransaction(async (tx): Promise<ShoppingUndoResult> => {
+    undonePhoto = null;
     const planned = await undoPlan(tx, ctx);
     if (!isLedgerEntry(planned)) return planned;
     const listRef = listOfEntry(db, householdId, planned);
@@ -374,10 +383,13 @@ export async function undoShoppingAddAs(db: Firestore, householdId: string, ctx:
     });
     // A product the card saved with this add: removed while still untouched, else kept.
     const library = rememberUndo(tx, product, ledger, ctx.actor.uid);
+    if (library === 'removed') undonePhoto = rememberedPhotoOf(householdId, product, stored as Record<string, unknown>);
     const result: ShoppingUndoResult = library ? { status: 'undone', library } : { status: 'undone' };
     ctx.hooks!.finalize(tx, { targetPath: listRef.path, summary: { result }, undo: 'reversed' });
     return result;
   });
+  if (undonePhoto) await removeUndonePhoto(db, householdId, undonePhoto, ctx.actor.uid);
+  return outcome;
 }
 
 /**

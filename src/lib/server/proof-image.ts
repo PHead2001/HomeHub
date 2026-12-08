@@ -31,7 +31,15 @@ export type ProofImageCheck =
   | { ok: false; reason: 'size' | 'format' | 'dimensions' | 'animated' | 'undecodable' };
 
 export async function validateProofImage(bytes: Uint8Array, declared: ProofImageType): Promise<ProofImageCheck> {
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_PROOF_BYTES) return { ok: false, reason: 'size' };
+  return validateImageBytes(bytes, declared, MAX_PROOF_BYTES);
+}
+
+/**
+ * The same check with another size limit (SH3-23: a wall tablet's product photo, which the
+ * server receives as bytes). Throws when the image library is unavailable (fail closed).
+ */
+export async function validateImageBytes(bytes: Uint8Array, declared: ProofImageType, maxBytes: number): Promise<ProofImageCheck> {
+  if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) return { ok: false, reason: 'size' };
   let sharp: Awaited<ReturnType<typeof loadSharp>>['default'];
   try {
     sharp = (await loadSharp()).default;
@@ -53,4 +61,20 @@ export async function validateProofImage(bytes: Uint8Array, declared: ProofImage
   } catch {
     return { ok: false, reason: 'undecodable' };
   }
+}
+
+/**
+ * Re-encodes a photo `validateImageBytes` accepted, in its own format: turned upright from its
+ * EXIF orientation first, then shrunk to at most `maxEdge` px on the longer side (never
+ * enlarged), with every metadata block (EXIF, GPS, XMP, ICC beyond sRGB) dropped, so nothing the
+ * camera recorded besides the pixels is stored. Throws when the image library is unavailable or
+ * the photo cannot be encoded.
+ */
+export async function reencodeImage(bytes: Uint8Array, declared: ProofImageType, maxEdge: number): Promise<Uint8Array> {
+  const sharp = (await loadSharp()).default;
+  const image = sharp(bytes, { limitInputPixels: MAX_PROOF_PIXELS, failOn: 'error' })
+    .rotate()
+    .resize({ width: maxEdge, height: maxEdge, fit: 'inside', withoutEnlargement: true });
+  const output = declared === 'image/png' ? image.png() : declared === 'image/webp' ? image.webp({ quality: 82 }) : image.jpeg({ quality: 82, mozjpeg: true });
+  return new Uint8Array(await output.toBuffer());
 }
