@@ -24,8 +24,18 @@ import {
 
 const NO_IDS: ReadonlySet<string> = new Set();
 
+/** What the dialog needs of an item (the phone's list items and the tablet's cart rows both have it). */
+export type PutAwayItem = Pick<ShoppingListItem, 'id' | 'name' | 'quantity' | 'category' | 'purchaseOpId'>;
+
+/**
+ * Non-food bought with the groceries (the Household aisle: toilet paper, cleaning products)
+ * starts unticked: cleared from the list without becoming pantry stock (SH3-7). A tick puts it
+ * on a shelf anyway.
+ */
+export const startsOnShelf = (item: Pick<PutAwayItem, 'category'>): boolean => (item.category ?? '').trim().toLowerCase() !== 'household';
+
 type Row = {
-  item: ShoppingListItem;
+  item: PutAwayItem;
   /** Put on a shelf (credited); unticked items are only cleared (or, without clear, left alone). */
   shelve: boolean;
   location: PantryItemLocation;
@@ -39,8 +49,9 @@ type Row = {
 /**
  * Put away (S5: SH-2a, SH-30, SH-23b): the purchases of a finished trip go on
  * the pantry shelves, and with "Put away & clear" leave the list, as one trip
- * applied by the server (`putAwayAndClear` action). Every item starts ticked
- * with a shelf guessed from its category and that shelf's default expiry
+ * applied by the server (`putAwayAndClear` action, or a wall tablet's
+ * `shopping.putAway` device action). Every item starts ticked (except the
+ * Household aisle's non-food, `startsOnShelf`) with a shelf guessed from its category and that shelf's default expiry
  * (Fridge +1 w, Freezer +3 mo, Pantry no date); +3 d, +1 w, +3 mo and No date
  * chips change it. Dates stay editable afterwards on the pantry.
  *
@@ -64,7 +75,7 @@ export function PutAwayDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  items: ShoppingListItem[];
+  items: PutAwayItem[];
   /** Items whose purchase is already on the shelves. */
   shelvedIds?: ReadonlySet<string>;
   /** Purchases not in this trip; they stay on the list for another. */
@@ -83,7 +94,7 @@ export function PutAwayDialog({
     .map((item) => {
       const location = pantryLocationForCategory(item.category, item.name);
       const onShelves = shelvedIds.has(item.id);
-      return { item, shelve: !onShelves, location, pick: shelfDefaultPick(location), picked: false, onShelves };
+      return { item, shelve: !onShelves && startsOnShelf(item), location, pick: shelfDefaultPick(location), picked: false, onShelves };
     }));
   const [saving, setSaving] = useState(false);
   const shelved = rows.filter((row) => row.shelve).length;

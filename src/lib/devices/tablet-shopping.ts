@@ -65,7 +65,7 @@ export function kitchenListChoice({ lists, pickedId, defaultListId, defaultKnown
 }
 
 /** One item as the kitchen view reads it (the fields its rows, groups and the activity line use). */
-export type KitchenItem = Pick<ShoppingListItem, 'id' | 'name' | 'quantity' | 'category' | 'status' | 'addedByUid' | 'purchasedByUid' | 'purchasedAt' | 'purchaseOpId'> & {
+export type KitchenItem = Pick<ShoppingListItem, 'id' | 'name' | 'quantity' | 'category' | 'status' | 'addedByUid' | 'purchasedByUid' | 'purchasedAt' | 'purchaseOpId' | 'pantryCreditedAt'> & {
   createdAt: unknown;
   /** For the scan card's SH3-4 matcher: the item's barcode and package size, when it has them. */
   barcode?: string;
@@ -94,6 +94,8 @@ export const kitchenItems = (docs: ReadonlyArray<{ id: string } & Record<string,
     purchasedByUid: typeof doc.purchasedByUid === 'string' ? doc.purchasedByUid : null,
     purchasedAt: doc.purchasedAt,
     purchaseOpId,
+    // The server's put-away stamp (a Put away that kept the item on the list): the cart says "In the pantry".
+    pantryCreditedAt: doc.pantryCreditedAt,
     tickedOnTablet: Boolean(purchaseOpId && deviceTick && deviceTick.purchaseOpId === purchaseOpId),
     ...(typeof doc.barcode === 'string' && doc.barcode ? { barcode: doc.barcode } : {}),
     ...(packageText ? { packageText } : {}),
