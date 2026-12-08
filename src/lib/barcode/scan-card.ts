@@ -23,6 +23,7 @@ import type { CardListInput, CardPutInput, CardRemember, CardShelf, LibraryCorre
 import { matchProducts, type ProductCandidate } from '@/lib/products/matching';
 import { typingLine } from '@/lib/products/suggestion';
 import { MAX_PACKAGE_SIZE, packCountOf } from '@/lib/shopping/scan';
+import { photoUrlAcceptedOnCreate } from './library-writes';
 import { pantryAmount, parsePackageText, type PackageInfo, type ProductCardPrefill, type ProductCardSource } from './product-card';
 
 export const CARD_SHELVES: readonly CardShelf[] = ['Pantry', 'Fridge', 'Freezer'];
@@ -128,6 +129,17 @@ export type ScanCardDraft = {
 export const MAX_CARD_QUANTITY = 99;
 const MAX_NAME = 120;
 
+/**
+ * The package as editable text: the source's own words, else (a parsed size with no words, such as
+ * Open Food Facts' `quantity: 2, unit: 'lbs'`) one container of that size, "2 lbs", which reads back
+ * as the same package. Empty when nothing is known.
+ */
+export function packageTextOf(prefill: Pick<ProductCardPrefill, 'package' | 'packageText'>): string {
+  if (prefill.packageText) return prefill.packageText;
+  const pkg = prefill.package;
+  return pkg && pkg.count === 1 && pkg.size ? `${pkg.size.amount} ${pkg.size.unit}` : '';
+}
+
 const asShelf = (value: unknown): CardShelf | null => (CARD_SHELVES as readonly unknown[]).includes(value) ? value as CardShelf : null;
 
 /**
@@ -145,7 +157,7 @@ export function cardDraft(prefill: ProductCardPrefill, options: { lastShelf?: Ca
     name: prefill.name,
     shelf,
     quantity: 1,
-    packageText: prefill.packageText ?? '',
+    packageText: packageTextOf(prefill),
     aisle: prefill.aisle,
     expiry: { kind: 'none' },
     remember: prefill.source !== 'library',
@@ -301,8 +313,8 @@ export function listInput(
   choice?: 'merge' | 'new',
   photo?: { imageUrl: string; imagePath?: string } | null,
 ): CardListInput {
-  const info = cardPackage(draft);
   const input: CardListInput = { listId, name: cleanName(draft.name), quantity: draft.quantity, barcode: draft.barcode };
+  const info = cardPackage(draft);
   if (info && info.size && (info.count === 1 || packCountOf(info.count))) {
     input.size = info.size.amount;
     input.sizeUnit = info.size.unit;
@@ -338,6 +350,17 @@ export function pendingSortItems(data: unknown): Array<{ itemId: string; name: s
 }
 
 /**
+ * The list addition without a photo the server would refuse (a saved product's photo from an
+ * older source, EH-23): the item is added without it rather than not at all.
+ */
+export function withAcceptedPhoto(input: CardListInput, householdId: string): CardListInput {
+  if (!input.imageUrl || photoUrlAcceptedOnCreate(householdId, input.imageUrl)) return input;
+  const { imageUrl: _dropped, ...rest } = input;
+  void _dropped;
+  return rest;
+}
+
+/**
  * An edit to a product the library already holds (its name, shelf, aisle or package text), as a
  * correction (`library.update`), or null when nothing changed. The scan card sends it beside
  * the action; on a wall tablet a correction is PIN level, and the action goes through without it.
@@ -345,8 +368,11 @@ export function pendingSortItems(data: unknown): Array<{ itemId: string; name: s
 export function cardCorrection(draft: ScanCardDraft): LibraryCorrection | null {
   if (draft.source !== 'library' || !draft.saved) return null;
   const correction: LibraryCorrection = { barcode: draft.barcode };
+  // Only a name the person changed: a saved name longer than the card sends (a legacy one, up to
+  // the library's own limit) is not corrected by a tap that left it alone.
   const name = cleanName(draft.name);
-  if (name && name !== draft.saved.name) correction.name = name;
+  const edited = draft.name.replace(/\s+/g, ' ').trim() !== draft.saved.name.replace(/\s+/g, ' ').trim();
+  if (edited && name && name !== draft.saved.name) correction.name = name;
   if (draft.shelf !== draft.saved.shelf) correction.location = draft.shelf;
   if ((draft.aisle ?? null) !== (draft.saved.aisle ?? null)) correction.category = draft.aisle ?? null;
   const packageText = cleanText(draft.packageText);

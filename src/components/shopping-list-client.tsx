@@ -7,8 +7,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { AnimatePresence } from 'motion/react';
 import { collection, doc, getDocFromCache, updateDoc, deleteDoc, setDoc, type DocumentReference } from 'firebase/firestore';
 import { ArchiveX, ArrowLeft, History as HistoryIcon, Loader2, Minus, Plus, PlusCircle, ScanBarcode, ScanLine, Settings } from 'lucide-react';
-import { getAiActionContext, unwrapAiActionResult } from '@/ai/client';
-import { lookupBarcode } from '@/ai/flows/lookup-barcode-flow';
+import { getAiActionContext } from '@/ai/client';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
@@ -35,16 +34,11 @@ import { db, getLocalPersistence } from '@/lib/firebase';
 import { slugify } from '@/lib/utils';
 import { playFeedback } from '@/lib/feedback';
 import { awaitWriteUnlessOffline, isBrowserOffline } from '@/lib/firestore-offline';
-import { addItemsToList, categorizeSavedItems, type AddEntry, type CategorizationReport, type EntryOutcome } from '@/lib/shopping/add-items';
+import { addItemsToList, type AddEntry, type CategorizationReport, type EntryOutcome } from '@/lib/shopping/add-items';
 import { categorizationNotice, createSubmissionGuard, dialogAfterSave, isPendingState, isSettledForInput, newSubmissionId, offlineTickNote, once, pendingSaveStatus, saveStateLabel, settledTickFollowUp, summarizeStates, tickFollowUp, trackWrite, type DialogDraft } from '@/lib/shopping/save-status';
-import { scanToShoppingEntry, type ScanEntry } from '@/lib/shopping/scan';
 import { currentItemForToggle } from '@/lib/shopping/scan-tick';
-import { addScannedProduct, createScanAddGuard, dialogAfterScan, scanAddKey, scannedAddOutcomes, scannerAddIntent, withScanGuard, type ScannerAddAnswer } from '@/lib/shopping/scan-add';
-import { runScannerIntent } from '@/lib/scanner/scanner-client';
 import { WaitingScans } from './shopping/waiting-scans';
-import { lookupMiss } from '@/lib/barcode/lookup-outcome';
-import { useLookupFeedback } from './barcode/use-lookup-feedback';
-import { LookupMissNotice, useScanMiss } from './barcode/lookup-miss-notice';
+import { useListScanCard } from './barcode/use-list-scan-card';
 import { ScanToTick } from './shopping/scan-to-tick';
 import { TripHeader } from './shopping/trip-header';
 import { TripNeededGroups } from './shopping/trip-needed-groups';
@@ -52,9 +46,6 @@ import { useTripMode } from './shopping/use-trip-mode';
 import { neededFocusOrder, scopeToList, withSectionOpen, type ListScoped } from '@/lib/shopping/trip-mode';
 import tripStyles from './shopping/trip-mode.module.css';
 import { useLibraryPhotos } from '@/lib/barcode/use-library-photos';
-import { libraryOfferFor, localLibraryLookup, scannedLibraryId } from '@/lib/barcode/library-fill';
-import { LibrarySaveOffer, useLibrarySaveOffer } from './barcode/library-save-offer';
-import { countLibraryScan } from '@/lib/barcode/library-save';
 import { rowPhoto } from '@/lib/shopping/row-photo';
 import { getManagedBarcodeImagePath } from '@/lib/barcode-storage';
 import { addedRaisedCopy, normalizeItemName, pluralize, restoreItemData } from '@/lib/shopping/items';
@@ -181,14 +172,8 @@ export function ShoppingListClient({
   /** Opens the Pantry Inventory tab on one item (an expiring chip). */
   onOpenPantryItem?: (itemId: string) => void;
 }) {
-  const { currentUser, permissions } = useAuth();
+  const { currentUser, household, permissions } = useAuth();
   const { toast, toastError } = useToast();
-  const lookupFeedback = useLookupFeedback();
-  // A miss from the scanner inside Add Item is shown in that dialog (a toast's
-  // action would be unreachable behind the modal).
-  const addScanMiss = useScanMiss();
-  // BL-19: an Open Food Facts find offers "Save to library".
-  const librarySave = useLibrarySaveOffer(currentUser?.householdId ?? null, currentUser?.uid ?? null);
   const canEdit = Boolean(permissions['shopping.edit']);
   const canDelete = Boolean(permissions['shopping.delete']);
   const online = useOnline();
@@ -284,9 +269,6 @@ export function ShoppingListClient({
 
   const [isAddItemDialogOpen, setIsAddItemDialogOpen] = useState(false);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
-  // A scan from inside Add Item that is not confirmed yet (or refused as a repeat
-  // of one still being added), shown under the form like the typed add's status.
-  const [scanStatus, setScanStatus] = useState<{ key: string; text: string } | null>(null);
   const [isListDialogOpen, setIsListDialogOpen] = useState(false);
   const [listToEdit, setListToEdit] = useState<ShoppingList | null>(null);
   // A list form whose save was rejected, shown again (`rejectedDraftRestore`).
@@ -391,9 +373,6 @@ export function ShoppingListClient({
   // The Add Item scanner is nested in the Add Item dialog: it never outlives it
   // (otherwise reopening Add Item would bring the camera back).
   if (!isAddItemDialogOpen && isScannerOpen) setIsScannerOpen(false);
-  if (!isAddItemDialogOpen && addScanMiss.scanMiss) addScanMiss.clear();
-  if (!isAddItemDialogOpen && librarySave.offer) librarySave.clear();
-  if (!isAddItemDialogOpen && scanStatus) setScanStatus(null);
 
   const offlineNoticeShownRef = useRef(false);
   const selectedListIdRef = useRef<string | null>(null);
@@ -869,125 +848,23 @@ export function ShoppingListClient({
     }
   };
 
-  // A scan adds ONE package (BL-1): the package size is a note on the row, never the count.
-  // It is its own submission: it uses the category chosen when the scan started,
-  // never consumes or resets the typed draft, and closes only that same opening
-  // of Add Item (`dialogAfterScan`). A save not confirmed in time shows the typed
-  // add's "Still sending…" / "Checking…" line, and the scan stays outstanding until
-  // it settles: scanning the same product on the same list again meanwhile (here
-  // or through Scan to tick) is refused instead of queuing a second addition.
-  const scanGuardRef = useRef(createScanAddGuard());
-  const handleBarcodeScan = async (barcode: string) => {
-    if (!currentUser?.householdId) return;
-    const householdForLookup = currentUser.householdId;
-    const started = currentDialogDraft();
-    const category = getValues('category');
-    const key = scanAddKey(started.listId, barcode);
-    addScanMiss.clear();
-    librarySave.clear();
-    setIsScannerOpen(false);
-    const inSameDialog = () => addDialogOpenRef.current && addDialogSessionRef.current === started.session;
-    // Inline in the same opening of Add Item when it is still open, else a toast.
-    const showMiss = (show: () => void, toastInstead: () => void) => {
-      if (inSameDialog()) show();
-      else toastInstead();
-    };
-    const showStatus = (text: string) => {
-      if (inSameDialog()) setScanStatus({ key, text });
-      else toast({ description: text });
-    };
-    const clearStatus = () => setScanStatus((current) => (current?.key === key ? null : current));
-    await withScanGuard(scanGuardRef.current, key, async (notePending) => {
-      toast({ title: 'Barcode scanned', description: 'Looking up the product…' });
-      try {
-        // A product saved in the household library answers from this device (BL-19: instant, offline).
-        const result = localLibraryLookup(libraryPhotos, barcode) ?? unwrapAiActionResult(await lookupBarcode(
-          { barcode },
-          await getAiActionContext(householdForLookup)
-        ));
-        const entry = scanToShoppingEntry(result);
-        const miss = result.libraryItem ? null : lookupMiss(result);
-        if (entry && !miss) {
-          // BL-23: counted before the add is awaited, so the increment is queued offline too
-          // (an offline add waits for the server; a reload meanwhile would lose a later count).
-          const savedId = canEdit ? scannedLibraryId(libraryPhotos, barcode, result) : null;
-          if (savedId) countLibraryScan(householdForLookup, savedId);
-          const final = await addScannedProduct(entry, { libraryItem: result.libraryItem, barcode, selectedCategory: category }, {
-            ...scanAddDeps,
-            pending: (status) => {
-              notePending(status);
-              showStatus(status);
-            },
-          });
-          const closing = final === 'saved' && dialogAfterScan(started, { ...currentDialogDraft(), open: addDialogOpenRef.current }).close;
-          if (closing) setIsAddItemDialogOpen(false);
-          const offer = canEdit ? libraryOfferFor(result, barcode, householdForLookup) : null;
-          if (offer) {
-            if (!closing && inSameDialog()) librarySave.setOffer(offer);
-            else librarySave.offerToast(offer);
-          }
-        } else {
-          // BL-9: "not found" keeps the code for "Save to library"; an outage says so.
-          const found = miss ?? { kind: 'not-found' as const };
-          showMiss(() => addScanMiss.reportMiss(found, barcode),
-            () => lookupFeedback.reportMiss(found, barcode, { fallback: 'type the name instead', canSave: canEdit }));
-        }
-      } catch (error) {
-        showMiss(() => addScanMiss.reportError(error, barcode),
-          () => lookupFeedback.reportError(error, barcode, { fallback: 'type the name instead', canSave: canEdit }));
-      } finally {
-        clearStatus();
-      }
-    }, showStatus);
-  };
-  // A scan's addition is the server's scanner add (audit 3 EH-23, `scanner-client.ts`):
-  // stored on this device first and sent at once when online (else when the connection is
-  // back, with the same opId, so it is never added twice); the server merges into a needed
-  // item of the same name. A name nothing knows is saved under Other and sorted afterwards
-  // by the same batched AI call as a typed add. A scan waiting on this device shows in the
-  // "Waiting to sync" line above the items until it is sent.
-  const addScannedViaServer = async (
-    entries: AddEntry[],
-    { selectedCategory, libraryItem, barcode }: { selectedCategory?: string; libraryItem?: BarcodeLibraryItem | null; barcode?: string } = {},
-  ): Promise<EntryOutcome[] | null> => {
-    const list = selectedList;
-    const uid = currentUser?.uid;
-    if (!householdId || !list || !uid) return null;
-    const answer = await runScannerIntent<ScannerAddAnswer>({
-      session: { uid, householdId },
-      capability: 'shopping.add',
-      intent: scannerAddIntent({ householdId, listId: list.id, entries, barcode, imageUrl: libraryItem?.imageUrl, selectedCategory }),
-    });
-    return scannedAddOutcomes(entries, answer, {
-      onSaved: (items) => {
-        playFeedback('add');
-        const pending = items.filter((item) => item.created && item.pendingCategory).map(({ itemId, name }) => ({ itemId, name }));
-        if (pending.length === 0) return;
-        void categorizeSavedItems({
-          householdId, listId: list.id, categories, items: pending,
-          active: () => ({ householdId: householdIdRef.current, listId: itemsListIdRef.current }),
-        }).then(reportCategorization);
-      },
-    });
-  };
-  const scanAddDeps = {
-    add: addScannedViaServer,
-    report: reportAddResults,
-    fail: (error: unknown) => toastError(error, 'Could not add the item'),
-  };
-  // Scan to tick's "Add": outside the Add Item form entirely (no draft, no category
-  // from it); its pending status and a refused repeat are toasts.
-  const addScannedEntry = (entry: ScanEntry, extras: { libraryItem?: BarcodeLibraryItem | null; barcode: string }) =>
-    withScanGuard(scanGuardRef.current, scanAddKey(selectedListIdRef.current, extras.barcode), (notePending) =>
-      addScannedProduct(entry, extras, {
-        ...scanAddDeps,
-        pending: (status) => {
-          notePending(status);
-          toast({ description: status });
-        },
-      }),
-    (copy) => toast({ description: copy }),
-    ).then(() => undefined, (error: unknown) => { toastError(error, 'Could not add the item'); });
+  // The scan card on Add Item's scanner (SH3-22, SH3-23, BL3-3): a scan opens the card under the
+  // camera with Add to list highlighted, the open list is where it goes, and the scanner keeps
+  // scanning after the tap. Its writes are the personal offline queue's card operations.
+  const addItemScan = useListScanCard({
+    householdId: householdId ?? null,
+    uid: currentUser?.uid ?? null,
+    timeZone: household?.timeZone ?? null,
+    list: selectedList ? { id: selectedList.id, name: selectedList.name } : null,
+    items: listItems,
+    itemsReady: itemsState.status === 'ready',
+    aisles: categories,
+    library: libraryPhotos,
+  });
+  const resetAddItemScan = addItemScan.reset;
+  useEffect(() => {
+    if (!isScannerOpen) resetAddItemScan();
+  }, [isScannerOpen, resetAddItemScan]);
 
   // --- Undo (S3: SH-15a/b, UNDO-10s) ---
   // One 10 s Undo per group (the latest tick, the latest delete), shown in the
@@ -1774,9 +1651,10 @@ export function ShoppingListClient({
                                         <DialogContent phoneSheet>
                                             <DialogHeader>
                                                 <DialogTitle>Scan Barcode</DialogTitle>
-                                                <DialogDescription>Scan a product barcode to add it to this shopping list.</DialogDescription>
+                                                <DialogDescription>Scan a product, check its card, then add it to this shopping list.</DialogDescription>
                                             </DialogHeader>
-                                            <BarcodeScanner onScan={handleBarcodeScan} />
+                                            <BarcodeScanner onScan={addItemScan.onScan} continuous feedbackOnRead={false} />
+                                            {addItemScan.panel}
                                         </DialogContent>
                                       </Dialog>
                                     <Button type="submit" disabled={form.formState.isSubmitting || dialogStatus !== null}>
@@ -1784,9 +1662,6 @@ export function ShoppingListClient({
                                     </Button>
                                 </DialogFooter>
                                 {dialogStatus && <p role="status" className="text-sm text-muted-foreground">{dialogStatus}</p>}
-                                {scanStatus && <p role="status" className="text-sm text-muted-foreground">{scanStatus.text}</p>}
-                                <LookupMissNotice scanMiss={addScanMiss.scanMiss} fallback="type the name instead" canSave={canEdit} />
-                                <LibrarySaveOffer offer={librarySave.offer} saving={librarySave.saving} onSave={(offer) => void librarySave.save(offer)} />
                                 </form>
                             </Form>
                         </DialogContent>
@@ -1818,9 +1693,11 @@ export function ShoppingListClient({
                     key={`scan:${householdId}/${selectedList.id}`}
                     householdId={householdId}
                     listId={selectedList.id}
+                    listName={selectedList.name}
                     items={listItems}
+                    itemsReady={itemsState.status === 'ready'}
+                    aisles={categories}
                     onTick={toggleItemStatus}
-                    onAdd={addScannedEntry}
                     library={libraryPhotos}
                     showTrigger={false}
                     open={listDialogOpen === 'scan'}

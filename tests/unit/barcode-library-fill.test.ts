@@ -55,13 +55,14 @@ describe('which saved product a scan counts toward (BL-23)', () => {
     assert.equal(scannedLibraryId(null, '012345678905'), null);
   });
 
-  test('Scan to tick counts on its barcode fast path; Add Item counts before awaiting the add (queued offline)', () => {
+  test('Scan to tick counts on its barcode fast path; the shopping scan card counts when it opens, before any add (queued offline)', () => {
     const tick = readFileSync('src/components/shopping/scan-to-tick.tsx', 'utf8');
-    const fast = tick.slice(tick.indexOf('const local = matchByBarcode'), tick.indexOf('act(local, barcode);'));
+    const fast = tick.slice(tick.indexOf('const local = matchByBarcode'), tick.indexOf('return act(local);'));
     assert.match(fast, /countLibraryScan\(householdId, savedId\)/);
-    const list = readFileSync('src/components/shopping-list-client.tsx', 'utf8');
-    const count = list.indexOf('if (savedId) countLibraryScan(householdForLookup, savedId);');
-    const add = list.indexOf('const final = await addScannedProduct(');
-    assert.ok(count > 0 && add > count, 'the count is queued before the add is awaited');
+    const card = readFileSync('src/components/barcode/use-list-scan-card.tsx', 'utf8');
+    const count = card.indexOf('if (fromLibrary) countLibraryScan(host.householdId, fromLibrary.id);');
+    const open = card.indexOf('setCard({ draft, note });');
+    const add = card.indexOf('await addToListFromCard(');
+    assert.ok(count > 0 && open > count && add > count, 'the count is queued before the card opens and before any add');
   });
 });

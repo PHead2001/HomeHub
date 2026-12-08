@@ -211,44 +211,56 @@ test.describe('AI isolation, overview, and barcode hardening', () => {
     await context.close();
   });
 
-  test('pantry barcode fallback prefills supported quantity and leaves unsupported values editable', async ({ page }) => {
-    await openAuthenticated(page, '/shopping');
-    await page.getByRole('tab', { name: 'Inventory' }).click();
-    await page.getByRole('button', { name: 'Add Item' }).click();
-    let itemDialog = page.getByRole('dialog', { name: 'Add New Item' });
-    await itemDialog.getByRole('button', { name: 'Scan Barcode' }).click();
-    let scanner = page.getByRole('dialog', { name: 'Scan Barcode' });
-    await scanner.getByLabel('Barcode number').fill('008500001280');
-    await scanner.getByRole('button', { name: 'Use barcode' }).click();
-    await expect(itemDialog.getByLabel('Item Name')).toHaveValue('E2E Family Juice');
-    // Pantry v2 (BL-1): a scanned volume is ONE package of that size, never 128 packages.
-    await expect(itemDialog.getByRole('combobox', { name: 'Unit' })).toHaveText(/fl oz/i);
-    await expect(itemDialog.getByRole('spinbutton', { name: 'Packages' })).toHaveValue('1');
-    const packageSize = itemDialog.getByRole('spinbutton', { name: /^Size of one package/ });
-    await expect(packageSize).toHaveValue('128');
-    await packageSize.fill('64');
-    await expect(packageSize).toHaveValue('64');
-    // A phone run once kept the sheet open after this click (the scan's toasts were still
-    // arriving at the top of the screen, over the sheet's close button). Closing is not
-    // what this test checks, so a swallowed tap is tried again.
-    await expect(async () => {
-      if (await itemDialog.isVisible()) await itemDialog.getByRole('button', { name: 'Close' }).click({ timeout: 2_000 });
-      await expect(itemDialog).toBeHidden({ timeout: 2_000 });
-    }).toPass({ timeout: 15_000 });
+  test('the pantry form scanner shows the scan card with Put in pantry, keeping one package of the scanned size (SH3-22, BL-1)', async ({ page }) => {
+    const pantry = adminDb.collection('households').doc(householdA).collection('pantry-inventory');
+    const codes = ['008500001280', '0008500001280', '007700000006', '0007700000006'];
+    const batchesOf = async () => (await pantry.where('barcode', 'in', codes).get()).docs.map((entry) => entry.data());
+    const library = adminDb.collection('households').doc(householdA).collection('barcode-library');
+    const cleanUp = async () => {
+      for (const entry of (await pantry.where('barcode', 'in', codes).get()).docs) await entry.ref.delete();
+      for (const name of ['E2E Family Juice', 'E2E Odd Measure']) for (const entry of (await library.where('name', '==', name).get()).docs) await entry.ref.delete();
+    };
+    await cleanUp();
+    try {
+      await openAuthenticated(page, '/shopping');
+      await page.getByRole('tab', { name: 'Inventory' }).click();
+      await page.getByRole('button', { name: 'Add Item' }).click();
+      const itemDialog = page.getByRole('dialog', { name: 'Add New Item' });
+      await itemDialog.getByRole('button', { name: 'Scan Barcode' }).click();
+      const scanner = page.getByRole('dialog', { name: 'Scan Barcode' });
+      await scanner.getByLabel('Barcode number').fill('008500001280');
+      await scanner.getByRole('button', { name: 'Use barcode' }).click();
+      // The card, not a prefilled form: Put in pantry is the primary button, and "Remember this
+      // barcode" replaces the old separate Save to library step (BL3-3).
+      await expect(scanner.getByTestId('scan-card-name')).toHaveValue('E2E Family Juice');
+      await expect(scanner.getByTestId('scan-card-pantry')).toHaveClass(/bg-primary/);
+      await expect(page.getByText(/Save to (your )?library/)).toHaveCount(0);
+      const remember = scanner.getByTestId('scan-card-remember');
+      if ((await remember.count()) > 0 && (await remember.getAttribute('aria-checked')) === 'true') await remember.click();
+      await scanner.getByTestId('scan-card-pantry').click();
+      await expect(scanner.getByTestId('scan-card')).toHaveCount(0);
+      // Pantry v2 (BL-1): a scanned volume is ONE package of that size, never 128 packages.
+      await expect.poll(async () => (await batchesOf()).map((batch) => [batch.name, batch.packages, batch.packageSize, batch.unit]), { timeout: 15_000 })
+        .toEqual([['E2E Family Juice', 1, 128, 'fl oz']]);
+      await expect(scanner.getByTestId('scan-card-line')).toContainText('E2E Family Juice');
 
-    await page.getByRole('button', { name: 'Add Item' }).click();
-    itemDialog = page.getByRole('dialog', { name: 'Add New Item' });
-    await itemDialog.getByRole('button', { name: 'Scan Barcode' }).click();
-    scanner = page.getByRole('dialog', { name: 'Scan Barcode' });
-    await scanner.getByLabel('Barcode number').fill('007700000006');
-    await scanner.getByRole('button', { name: 'Use barcode' }).click();
-    await expect(itemDialog.getByLabel('Item Name')).toHaveValue('E2E Odd Measure');
-    // No supported amount: the counted default (1 item) stays, editable, with no package size.
-    await expect(itemDialog.getByRole('combobox', { name: 'Unit' })).toHaveText(/items/i);
-    const howMany = itemDialog.getByRole('spinbutton', { name: 'How many' });
-    await expect(howMany).toHaveValue('1');
-    await expect(itemDialog.getByRole('spinbutton', { name: /^Size of one package/ })).toHaveCount(0);
-    await howMany.fill('3');
-    await expect(howMany).toHaveValue('3');
+      // The scanner keeps scanning: no supported amount is one item, the counted default. With
+      // "Remember this barcode" on, the product is saved with the Put in pantry itself.
+      await scanner.getByLabel('Barcode number').fill('007700000006');
+      await scanner.getByRole('button', { name: 'Use barcode' }).click();
+      await expect(scanner.getByTestId('scan-card-name')).toHaveValue('E2E Odd Measure');
+      await expect(remember).toHaveAttribute('aria-checked', 'true');
+      await scanner.getByTestId('scan-card-pantry').click();
+      await expect.poll(async () => (await batchesOf()).filter((batch) => batch.name === 'E2E Odd Measure').map((batch) => [batch.packages, batch.unit]), { timeout: 15_000 })
+        .toEqual([[1, 'items']]);
+      // 007700000006 has no valid check digit, so the product is saved under the code as scanned.
+      await expect.poll(async () => (await library.where('name', '==', 'E2E Odd Measure').get()).docs.map((entry) => entry.id), { timeout: 15_000 }).toEqual(['007700000006']);
+      await expect(scanner.getByTestId('scan-card-line')).toContainText('Remembered in the library');
+      // No separate step offered after the action, in the scanner or the form behind it.
+      await expect(page.getByText(/Save to (your )?library/)).toHaveCount(0);
+      expect((await library.where('name', '==', 'E2E Family Juice').get()).size).toBe(0);
+    } finally {
+      await cleanUp();
+    }
   });
 });

@@ -6,7 +6,7 @@ import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { format } from 'date-fns';
-import type { PantryItem, PantryItemUnit, PantryItemLocation, ShoppingList } from '@/lib/types';
+import type { PantryItem, PantryItemUnit, PantryItemLocation, ShoppingList, ShoppingListItem } from '@/lib/types';
 import { pantryItemUnitCategories } from '@/lib/types';
 import { useAuth } from '@/hooks/use-auth';
 import { auth } from '@/lib/firebase';
@@ -71,8 +71,10 @@ import { BarcodeScanner } from './barcode-scanner';
 import { useLookupFeedback } from './barcode/use-lookup-feedback';
 import { LookupMissNotice, useScanMiss } from './barcode/lookup-miss-notice';
 import { useLibraryPhotos } from '@/lib/barcode/use-library-photos';
-import { libraryOfferFor, localLibraryLookup, type LocalLibraryEntry } from '@/lib/barcode/library-fill';
-import { LibrarySaveOffer, useLibrarySaveOffer } from './barcode/library-save-offer';
+import { localLibraryLookup, type LocalLibraryEntry } from '@/lib/barcode/library-fill';
+import { useListScanCard } from './barcode/use-list-scan-card';
+import { readGroceryDestination } from '@/lib/shopping/destination-reads';
+import { useLiveCategoryConfig, useLiveListItems } from '@/lib/shopping/live';
 import { countLibraryScan } from '@/lib/barcode/library-save';
 import { lookupMiss } from '@/lib/barcode/lookup-outcome';
 import { RadioGroup, RadioGroupItem } from './ui/radio-group';
@@ -139,6 +141,9 @@ const getCategoryFromUnit = (unit: PantryItemUnit): UnitCategory => {
   return 'Count'; // Default category
 };
 
+const NO_SCAN_ITEMS: ShoppingListItem[] = [];
+const NO_SCAN_AISLES: string[] = [];
+
 function PantryItemDialog({
   isOpen,
   onOpenChange,
@@ -168,9 +173,49 @@ function PantryItemDialog({
   const lookupFeedback = useLookupFeedback();
   // A miss is shown inside this modal dialog (a toast's action would be unreachable).
   const scanMiss = useScanMiss();
-  const librarySave = useLibrarySaveOffer(currentUser?.householdId ?? null, currentUser?.uid ?? null);
   const scanOptions = { fallback: 'type the name instead', canSave: Boolean(permissions['shopping.edit']) };
   const scanSessionRef = useRef(0);
+
+  // SH3-22 / BL3-3: adding a new item, a member who may use the scanner operations gets the scan
+  // card in the scanner (Put in pantry highlighted; "Remember this barcode" saves the product with
+  // it, so there is no separate Save to library step). Editing an item, or without
+  // `shopping.edit`, a scan still fills in this form.
+  const householdId = currentUser?.householdId ?? null;
+  const cardScan = !itemToEdit && scanOptions.canSave && Boolean(householdId && currentUser?.uid);
+  const scanningWithCard = cardScan && isScannerOpen;
+  // The card's Add to list goes to the household's Grocery destination, resolved when the scanner opens.
+  const [scanList, setScanList] = useState<{ id: string; name: string } | null>(null);
+  useEffect(() => {
+    if (!scanningWithCard || !householdId) return;
+    let cancelled = false;
+    readShoppingLists(householdId)
+      .then((lists) => readGroceryDestination(householdId, lists))
+      .then((choice) => {
+        if (!cancelled) setScanList(choice.list ? { id: choice.list.id, name: choice.list.name } : null);
+      }, () => {
+        if (!cancelled) setScanList(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scanningWithCard, householdId]);
+  const scanListItems = useLiveListItems(scanningWithCard && scanList ? householdId : null, scanList?.id ?? null);
+  const scanListConfig = useLiveCategoryConfig(scanningWithCard && scanList ? householdId : null, scanList?.id ?? null);
+  const pantryScan = useListScanCard({
+    householdId,
+    uid: currentUser?.uid ?? null,
+    timeZone: timeZone ?? null,
+    list: scanList,
+    items: scanListItems.status === 'ready' ? scanListItems.value : NO_SCAN_ITEMS,
+    itemsReady: scanListItems.status === 'ready',
+    aisles: scanListConfig.status === 'ready' ? scanListConfig.value.list : NO_SCAN_AISLES,
+    library,
+    highlighted: 'pantry',
+  });
+  const resetPantryScan = pantryScan.reset;
+  useEffect(() => {
+    if (!isScannerOpen) resetPantryScan();
+  }, [isScannerOpen, resetPantryScan]);
 
   const packagesLimit = editPackagesLimit(itemToEdit);
   const resolver = useMemo(() => zodResolver(pantryItemSchemaFor(packagesLimit)), [packagesLimit]);
@@ -190,7 +235,6 @@ function PantryItemDialog({
     // A lookup still running belongs to the previous opening: its answer is dropped.
     scanSessionRef.current += 1;
     scanMiss.clear();
-    librarySave.clear();
     if (itemToEdit) {
       // A batch that needs repair starts at 1 package with a suggested size, never 0 (stock kept).
       const start = itemToEdit.needsRepair ? repairEditPrefill(itemToEdit) : itemToEdit;
@@ -241,7 +285,6 @@ function PantryItemDialog({
   const handleBarcodeScan = async (barcode: string) => {
     const session = scanSessionRef.current;
     scanMiss.clear();
-    librarySave.clear();
     setIsScannerOpen(false);
     toast({ title: "Barcode Scanned!", description: "Looking up product..." });
     try {
@@ -273,9 +316,6 @@ function PantryItemDialog({
             }
             // BL-23: a scan that found a saved product counts toward its favourites.
             if (scanOptions.canSave && result.libraryItem) countLibraryScan(currentUser.householdId, result.libraryItem.id);
-            // BL-19: offered inside this dialog, which stays open.
-            const offer = scanOptions.canSave ? libraryOfferFor(result, barcode, currentUser.householdId) : null;
-            if (offer) librarySave.setOffer(offer);
             toast({
               title: "Product Found!",
               description: amount
@@ -306,12 +346,21 @@ function PantryItemDialog({
   return (
     <>
     <Dialog open={isScannerOpen} onOpenChange={setIsScannerOpen}>
-        <DialogContent>
+        <DialogContent phoneSheet={cardScan}>
             <DialogHeader>
                 <DialogTitle>Scan Barcode</DialogTitle>
-                <DialogDescription>Scan a product barcode to prefill this inventory item.</DialogDescription>
+                <DialogDescription>
+                  {cardScan ? 'Scan a product, check its card, then put it in the pantry.' : 'Scan a product barcode to prefill this inventory item.'}
+                </DialogDescription>
             </DialogHeader>
-            <BarcodeScanner onScan={handleBarcodeScan} />
+            {cardScan ? (
+              <>
+                <BarcodeScanner onScan={pantryScan.onScan} continuous feedbackOnRead={false} />
+                {pantryScan.panel}
+              </>
+            ) : (
+              <BarcodeScanner onScan={handleBarcodeScan} />
+            )}
         </DialogContent>
     </Dialog>
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
@@ -498,7 +547,6 @@ function PantryItemDialog({
               </Button>
             </DialogFooter>
             <LookupMissNotice scanMiss={scanMiss.scanMiss} fallback="type the name instead" canSave={scanOptions.canSave} />
-            <LibrarySaveOffer offer={librarySave.offer} saving={librarySave.saving} onSave={(offer) => void librarySave.save(offer)} />
           </form>
         </Form>
       </DialogContent>
