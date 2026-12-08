@@ -2,11 +2,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onScannerQueueChange, waitingScannerIntents } from '@/lib/scanner/scanner-client';
-import { ANSWERED_GRACE_MS, opFromQueued, reconcileOps, undoOpFromQueued, type PendingItemOp, type TrackedOp } from '@/lib/shopping/pending-ops';
+import { ANSWERED_GRACE_MS, addBaselineOf, opFromQueued, reconcileOps, undoOpFromQueued, type PendingItemOp, type TrackedOp } from '@/lib/shopping/pending-ops';
 import type { ShoppingListItem } from '@/lib/types';
 
 type Live = { listId: string | null; items: readonly ShoppingListItem[] };
 type Held = { key: string | null; ops: TrackedOp[] };
+
+/** An add without a baseline gets its list's needed items now (when the listener shows that list). */
+const withBaseline = (op: PendingItemOp, live: Live): PendingItemOp =>
+  (op.kind === 'add' && !op.baseline && live.listId === op.listId ? { ...op, baseline: addBaselineOf(live.items) } : op);
 
 /**
  * This page's pending Shopping writes (audit 3 EH-23; src/lib/shopping/pending-ops.ts): the ops
@@ -55,8 +59,9 @@ export function usePendingItemOps(session: { uid: string | null; householdId: st
       if (op) queued.push(op);
     }
     const { listId, items } = liveRef.current;
-    // An op this page tracks keeps its own copy (an add's answer, an undone remove's item).
-    update((current) => reconcileOps(current, queued.map((op) => current.find((t) => t.op.key === op.key)?.op ?? op), Date.now(), listId ? { listId, items } : undefined));
+    // An op this page tracks keeps its own copy (an add's answer, an undone remove's item); an
+    // add first seen in the queue (a reload) takes the list as it is now as its baseline.
+    update((current) => reconcileOps(current, queued.map((op) => current.find((t) => t.op.key === op.key)?.op ?? withBaseline(op, liveRef.current)), Date.now(), listId ? { listId, items } : undefined));
   }, [uid, householdId, update]);
 
   useEffect(() => {
@@ -87,7 +92,8 @@ export function usePendingItemOps(session: { uid: string | null; householdId: st
 
   /** Shows `op` at once (before it is stored). */
   const track = useCallback((op: PendingItemOp) => {
-    update((current) => [...current.filter((tracked) => tracked.op.key !== op.key), { op, phase: 'storing' }]);
+    const shown = withBaseline(op, liveRef.current);
+    update((current) => [...current.filter((tracked) => tracked.op.key !== op.key), { op: shown, phase: 'storing' }]);
   }, [update]);
   /**
    * Its answer: `saved` (applied: shown until the listener has it, at most the grace) or

@@ -749,14 +749,40 @@ describe('personal path only', () => {
     await assert.rejects(addShoppingItemsForMember({ ...personalRequest(sam, opId()), uid: max.uid, listId: LIST, entries: [{ name: 'Milk', quantity: 1 }] }, personalOptions()),
       (error: unknown) => error instanceof PersonalScanError && error.code === 'wrong_account');
     assert.equal((await itemsNamed('Milk')).length, 0);
+    await seedItem('milk');
+    for (const write of [tickShoppingItemForMember, removeShoppingItemForMember]) {
+      await assert.rejects(write({ ...personalRequest(sam, opId()), uid: max.uid, listId: LIST, itemId: 'milk' }, personalOptions()),
+        (error: unknown) => error instanceof PersonalScanError && error.code === 'wrong_account');
+    }
+    assert.equal((await item('milk').get()).get('status'), 'needed');
+  });
+
+  test('an edit made in the cart saves on the purchased item; an edit made on the list is not applied once it was bought', async () => {
+    await seedItem('milk', { status: 'purchased', purchasedByUid: sam.uid });
+    const cart = await editShoppingItemForMember({ ...personalRequest(sam, opId()), listId: LIST, itemId: 'milk', quantity: 3, status: 'purchased' }, personalOptions());
+    assert.equal(cart.status, 'saved');
+    assert.equal((await item('milk').get()).get('quantity'), 3);
+    const listEdit = await editShoppingItemForMember({ ...personalRequest(sam, opId()), listId: LIST, itemId: 'milk', quantity: 5 }, personalOptions());
+    assert.equal(listEdit.status, 'gone');
+    assert.equal((await item('milk').get()).get('quantity'), 3);
+    await assert.rejects(editShoppingItemForMember({ ...personalRequest(sam, opId()), listId: LIST, itemId: 'milk', quantity: 5, status: 'bought' }, personalOptions()),
+      (error: unknown) => error instanceof OperationError && error.code === 'invalid');
   });
 
   test('a member without shopping.edit is refused; a revoked sign-in is refused', async () => {
+    await seedItem('milk');
     await assert.rejects(restockPantryItemForMember({ ...personalRequest(noEdit, opId()), barcode: EAN, name: 'Beans' }, personalOptions()),
+      (error: unknown) => error instanceof AuthorizationError && error.code === 'forbidden');
+    // The Shopping page's own writes (EH-23) pass the same gate: a tick needs shopping.edit.
+    await assert.rejects(tickShoppingItemForMember({ ...personalRequest(noEdit, opId()), listId: LIST, itemId: 'milk' }, personalOptions()),
       (error: unknown) => error instanceof AuthorizationError && error.code === 'forbidden');
     await adminAuth.revokeRefreshTokens(noEdit.uid);
     await assert.rejects(restockPantryItemForMember({ ...personalRequest(noEdit, opId()), barcode: EAN, name: 'Beans' }, personalOptions()),
       (error: unknown) => error instanceof AuthorizationError && error.code === 'unauthenticated');
+    await assert.rejects(removeShoppingItemForMember({ ...personalRequest(noEdit, opId()), listId: LIST, itemId: 'milk' }, personalOptions()),
+      (error: unknown) => error instanceof AuthorizationError && error.code === 'unauthenticated');
+    const milk = (await item('milk').get()).data()!;
+    assert.deepEqual([milk.status, milk.purchaseOpId], ['needed', undefined]);
   });
 
   test('a scan add keeps the barcode, photo, package size and chosen category; bad extras are invalid', async () => {

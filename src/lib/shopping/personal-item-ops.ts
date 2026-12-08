@@ -56,7 +56,8 @@ export function untickItem(session: ScannerSession, target: ItemRef, opId: strin
   return runScannerIntent<UntickResult>({ session, capability: 'shopping.untick', intent: { ...target }, opId });
 }
 
-export function editItem(session: ScannerSession, target: ItemRef, changes: { name?: string; quantity?: number; category?: string }, opId: string): Promise<ScannerAnswer<ItemEditResult>> {
+/** `status`: the state the sheet saw the item in (the server saves only while it still is). */
+export function editItem(session: ScannerSession, target: ItemRef & { status: 'needed' | 'purchased' }, changes: { name?: string; quantity?: number; category?: string }, opId: string): Promise<ScannerAnswer<ItemEditResult>> {
   return runScannerIntent<ItemEditResult>({ session, capability: 'shopping.editItem', intent: { ...target, ...changes }, opId });
 }
 

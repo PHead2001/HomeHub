@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type Route, type TestInfo } from '@playwright/test';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { FieldValue, getFirestore, type CollectionReference } from 'firebase-admin/firestore';
 import { fixedNow } from './test-helpers';
@@ -187,37 +187,41 @@ test.describe('shopping trip', () => {
     }
   });
 
-  test('a quick-add where one entry fails keeps only that entry for retry', async ({ page }, testInfo) => {
+  test('a quick-add the server cannot answer is kept on this device, shown pending, and saved once when it can', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
     const mergeName = 'E2E fail merge';
     const freshName = 'E2E fresh item';
     await Promise.all([deleteWhere(groceryItems, mergeName), deleteWhere(groceryItems, freshName)]);
     const target = groceryItems.doc('e2e-fail-merge');
     await target.set({ name: mergeName, quantity: 1, category: 'Other', status: 'needed', createdAt: fixedNow });
-    // Merges run as Firestore transactions (REST commit), plain creates use the write
-    // stream: failing only transaction RPCs makes exactly the merge entry fail.
-    const transactionRpc = /:(beginTransaction|commit|batchGet)\b/;
+    // Typed adds are one server operation per submission (EH-23): failing the server action
+    // keeps the whole submission in this device's queue, never a half-saved one.
+    const serverAction = (url: URL) => url.pathname.startsWith('/shopping');
+    const failActions = (route: Route) => (route.request().method() === 'POST' && route.request().headers()['next-action'] ? route.abort('failed') : route.fallback());
     try {
       await open(page, '/shopping?list=weekly-groceries');
       await expect(page.locator('#item-needed-e2e-fail-merge')).toBeVisible();
-      await page.route(transactionRpc, (route) => route.abort('failed'));
+      await page.route(serverAction, failActions);
       const field = page.getByLabel('Items to add to Weekly Groceries');
       await field.fill(`${mergeName}, ${freshName}`);
       await field.press('Enter');
 
-      await expect(field).toHaveValue(mergeName, { timeout: 30_000 });
-      await expect(page.getByRole('alert').filter({ hasText: `Couldn't add ${mergeName}` })).toBeVisible();
+      // Kept on this device: the field is free again and both show at once, marked not synced.
+      await expect(field).toHaveValue('', { timeout: 30_000 });
       await expect(page.getByRole('checkbox', { name: new RegExp(freshName) })).toBeVisible();
+      await expect(page.getByTestId('shopping-item-e2e-fail-merge').getByTestId('item-pending-sync')).toBeVisible();
       expect((await target.get()).data()?.quantity).toBe(1);
 
-      // Retry adds only the failed entry: the saved one is not duplicated.
-      await page.unroute(transactionRpc);
-      await field.press('Enter');
-      await expect(field).toHaveValue('');
-      await expect.poll(async () => (await target.get()).data()?.quantity).toBe(2);
-      expect((await groceryItems.where('name', '==', freshName).get()).size).toBe(1);
+      // Back online: sent once, nothing added twice.
+      await page.unroute(serverAction, failActions);
+      await page.context().setOffline(true);
+      await page.context().setOffline(false);
+      await expect.poll(async () => (await target.get()).data()?.quantity, { timeout: 30_000 }).toBe(2);
+      await expect.poll(async () => (await groceryItems.where('name', '==', freshName).get()).size).toBe(1);
+      await expect(page.getByTestId('item-pending-sync')).toHaveCount(0, { timeout: 15_000 });
+      expect((await target.get()).data()?.quantity).toBe(2);
     } finally {
-      await page.unroute(transactionRpc).catch(() => undefined);
+      await page.unroute(serverAction, failActions).catch(() => undefined);
       await Promise.all([deleteWhere(groceryItems, mergeName), deleteWhere(groceryItems, freshName)]);
     }
   });
@@ -262,15 +266,16 @@ test.describe('shopping trip', () => {
     await Promise.all([deleteWhere(groceryItems, slow), deleteWhere(groceryItems, later)]);
     const target = groceryItems.doc('e2e-slow-merge');
     await target.set({ name: slow, quantity: 1, category: 'Other', status: 'needed', createdAt: fixedNow });
-    // The merge is a transaction (REST RPCs): hold those for a moment so the save stays pending.
-    const transactionRpc = /:(beginTransaction|commit|batchGet)\b/;
+    // The add is a server action (EH-23): hold it for a moment so the save stays pending.
+    const serverAction = (url: URL) => url.pathname.startsWith('/shopping');
+    const holdActions = async (route: Route) => {
+      if (route.request().method() === 'POST' && route.request().headers()['next-action']) await new Promise((resolve) => setTimeout(resolve, 1500));
+      await route.fallback();
+    };
     try {
       await open(page, '/shopping?list=weekly-groceries');
       await expect(page.locator('#item-needed-e2e-slow-merge')).toBeVisible();
-      await page.route(transactionRpc, async (route) => {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-        await route.continue();
-      });
+      await page.route(serverAction, holdActions);
       const field = page.getByLabel('Items to add to Weekly Groceries');
       await field.fill(slow);
       await field.press('Enter');
@@ -286,13 +291,13 @@ test.describe('shopping trip', () => {
       await expect(field).toBeFocused();
       await expect.poll(async () => (await target.get()).data()?.quantity).toBe(2);
 
-      await page.unroute(transactionRpc);
+      await page.unroute(serverAction, holdActions);
       await field.press('Enter');
       await expect(field).toHaveValue('');
       await expect.poll(async () => (await groceryItems.where('name', '==', later).get()).size).toBe(1);
       expect((await target.get()).data()?.quantity).toBe(2);
     } finally {
-      await page.unroute(transactionRpc).catch(() => undefined);
+      await page.unroute(serverAction, holdActions).catch(() => undefined);
       await Promise.all([deleteWhere(groceryItems, slow), deleteWhere(groceryItems, later)]);
     }
   });

@@ -25,14 +25,25 @@ export type PendingAddEntry = { name: string; quantity: number; category: string
 export type PendingItemOp =
   | { kind: 'tick'; key: string; listId: string; itemId: string; uid: string }
   | { kind: 'untick'; key: string; listId: string; itemId: string }
-  | { kind: 'edit'; key: string; listId: string; itemId: string; changes: PendingEdit }
+  /** `status`: the state the edit was made in (it applies only while the item is still in it). */
+  | { kind: 'edit'; key: string; listId: string; itemId: string; status: 'needed' | 'purchased'; changes: PendingEdit }
   | { kind: 'remove'; key: string; listId: string; itemId: string }
   /** `opId`: the tick it reverses. */
   | { kind: 'undoTick'; key: string; listId: string; itemId: string; opId: string }
   /** `opId`: the removal it reverses; `item`: the item as it was removed, when this page still knows it. */
   | { kind: 'undoRemove'; key: string; listId: string; itemId: string; opId: string; item?: ShoppingListItem }
-  /** `created` / `raised`: the items the server answered it created and raised (once known). */
-  | { kind: 'add'; key: string; listId: string; uid: string; entries: PendingAddEntry[]; created?: string[]; raised?: Array<{ itemId: string; after: number }> };
+  /**
+   * `created` / `raised`: the items the server answered it created and raised (once known);
+   * `baseline`: the list's needed items (id and quantity) when it was made, so the listener can
+   * show it before (or without) the answer: a queued add synced later, a snapshot first.
+   */
+  | { kind: 'add'; key: string; listId: string; uid: string; entries: PendingAddEntry[]; created?: string[]; raised?: Array<{ itemId: string; after: number }>; baseline?: AddBaseline };
+
+export type AddBaseline = Array<{ id: string; quantity: number }>;
+
+/** The baseline of an add made now (`items`: the live items of its list). */
+export const addBaselineOf = (items: readonly ShoppingListItem[]): AddBaseline =>
+  items.filter((item) => item.status === 'needed' && !isPendingRow(item)).map((item) => ({ id: item.id, quantity: item.quantity }));
 
 /**
  * `storing`: made on this page, not in the queue yet; `queued`: in the queue (sending or
@@ -68,7 +79,7 @@ export function opFromQueued(entry: QueuedLike, guessCategory: (name: string) =>
       if (typeof entry.intent.name === 'string') changes.name = entry.intent.name;
       if (typeof entry.intent.quantity === 'number') changes.quantity = entry.intent.quantity;
       if (typeof entry.intent.category === 'string') changes.category = entry.intent.category;
-      return { kind: 'edit', key: entry.opId, listId, itemId, changes };
+      return { kind: 'edit', key: entry.opId, listId, itemId, status: entry.intent.status === 'purchased' ? 'purchased' : 'needed', changes };
     }
     case 'list.add': {
       if (!listId || !Array.isArray(entry.intent.entries)) return null;
@@ -115,7 +126,7 @@ export function opShown(op: PendingItemOp, items: readonly ShoppingListItem[]): 
     case 'untick':
       return !item || item.status === 'needed';
     case 'edit':
-      return !item || item.status !== 'needed' || (
+      return !item || item.status !== op.status || (
         (op.changes.name === undefined || item.name === normalizeItemName(op.changes.name))
         && (op.changes.quantity === undefined || item.quantity === op.changes.quantity)
         && (op.changes.category === undefined || sameCategory(item.category, op.changes.category))
@@ -128,6 +139,7 @@ export function opShown(op: PendingItemOp, items: readonly ShoppingListItem[]): 
     case 'undoRemove':
       return Boolean(item);
     case 'add':
+      if (!op.created) return op.baseline ? addShownSince(op, op.baseline, items) : false;
       return Boolean(op.created
         && op.created.every((id) => items.some((entry) => entry.id === id))
         && (op.raised ?? []).every(({ itemId, after }) => {
@@ -135,6 +147,40 @@ export function opShown(op: PendingItemOp, items: readonly ShoppingListItem[]): 
           return !raised || raised.status !== 'needed' || raised.quantity >= after;
         }));
   }
+}
+
+const keyOf = (name: string) => itemNameKey(normalizeItemName(name) || name);
+
+/**
+ * Whether the live items show the add `op` against its baseline, without the server's answer:
+ * each entry is a new needed item of its name, or its merge target's quantity has risen by what
+ * the entries merged into it (or that target is no longer needed: the server made a new item).
+ */
+function addShownSince(op: Extract<PendingItemOp, { kind: 'add' }>, baseline: AddBaseline, items: readonly ShoppingListItem[]): boolean {
+  const before = new Map(baseline.map((entry) => [entry.id, entry.quantity]));
+  const needed = items.filter((item) => item.status === 'needed');
+  const known = needed.filter((item) => before.has(item.id));
+  const fresh = needed.filter((item) => !before.has(item.id));
+  const used = new Set<string>();
+  const owed = new Map<string, number>();
+  for (const entry of op.entries) {
+    const key = keyOf(entry.name);
+    const created = fresh.find((item) => !used.has(item.id) && keyOf(item.name) === key);
+    if (created) {
+      used.add(created.id);
+      continue;
+    }
+    const target = entry.forceNew ? undefined
+      : entry.mergeInto !== undefined ? entry.mergeInto
+        : findMergeTarget(known, entry.name)?.id;
+    if (!target) return false;
+    owed.set(target, (owed.get(target) ?? 0) + entry.quantity);
+  }
+  return [...owed].every(([id, extra]) => {
+    const item = needed.find((entry) => entry.id === id);
+    const was = before.get(id);
+    return !item || was === undefined || item.quantity >= was + extra;
+  });
 }
 
 const mark = (item: ShoppingListItem, patch: Partial<ShoppingListItem>): ShoppingListItem => ({ ...item, ...patch, pendingSync: true });
@@ -156,7 +202,7 @@ function applyOp(items: ShoppingListItem[], op: PendingItemOp, now: Date): Shopp
         : item));
     case 'edit':
       return items.map((item) => {
-        if (item.id !== op.itemId || item.status !== 'needed') return item;
+        if (item.id !== op.itemId || item.status !== op.status) return item;
         const name = op.changes.name !== undefined ? normalizeItemName(op.changes.name) : undefined;
         return mark(item, {
           ...(name ? { name, nameKey: itemNameKey(name) } : {}),

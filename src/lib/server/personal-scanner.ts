@@ -335,6 +335,7 @@ export async function editShoppingItemForMember(input: PersonalScanRequest & Ite
     ...(input.name !== undefined ? { name: input.name } : {}),
     ...(input.quantity !== undefined ? { quantity: input.quantity } : {}),
     ...(input.category !== undefined ? { category: input.category } : {}),
+    ...(input.status !== undefined ? { status: input.status } : {}),
   }, ctx));
 }
 

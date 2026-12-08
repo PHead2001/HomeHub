@@ -19,9 +19,9 @@ import { removeUndonePhoto, type RememberPhotoClaim, type UndonePhoto } from '@/
 // tablets" and "Server operations"; docs/modules/devices/README.md, "Device actions: shopping";
 // audit 3 EH-23). One implementation per operation, shared by every surface: a wall tablet's
 // device actions (src/lib/server/device-shopping.ts) and a person's scans
-// (src/lib/server/personal-scanner.ts). The personal Shopping page writes most typed items
-// with the client SDK under the rules (add-items.ts, tick.ts); a confirmed merge into an item
-// the automatic match would not pick comes here (confirmed-merge.ts) so its alias is server-only. Each operation runs with the
+// (src/lib/server/personal-scanner.ts), whose wrappers also carry the personal Shopping page's
+// ticks, typed adds, edits, removes and their Undo through the offline queue
+// (src/lib/shopping/personal-item-ops.ts). Each operation runs with the
 // Admin SDK in one transaction, in the order every `…As` operation follows
 // (operation-context.ts): the authority re-check and the context's precheck first, then the
 // reads, then the writes, the finalize last. It knows nothing of the surface: refusals are
@@ -566,7 +566,12 @@ export async function undoShoppingUntickAs(db: Firestore, householdId: string, c
 }
 
 /** What the item sheet may change (SH3-8): any of them, at least one. */
-export type ItemEditInput = { listId: unknown; itemId: unknown; name?: unknown; quantity?: unknown; category?: unknown };
+/**
+ * `status`: the state the editor saw the item in (`needed` when absent, as a wall tablet's sheet
+ * edits only needed items); an item no longer in that state is `gone`, so a queued edit never
+ * lands on an item bought or put back meanwhile.
+ */
+export type ItemEditInput = { listId: unknown; itemId: unknown; name?: unknown; quantity?: unknown; category?: unknown; status?: unknown };
 
 export type ItemEditResult =
   | { status: 'saved'; listId: string; itemId: string; name: string }
@@ -600,14 +605,17 @@ export async function editShoppingItemAs(db: Firestore, householdId: string, inp
   }
   if (input.category !== undefined && (typeof input.category !== 'string' || !input.category || input.category.length > 100)) throw new ShoppingOperationError();
   if (Object.keys(changes).length === 0 && input.category === undefined) throw new ShoppingOperationError();
+  if (input.status !== undefined && input.status !== 'needed' && input.status !== 'purchased') throw new ShoppingOperationError();
+  const seen = input.status === 'purchased' ? 'purchased' : 'needed';
   return db.runTransaction(async (tx): Promise<ItemEditResult> => {
     await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
     if (replay) return replayOf<ItemEditResult>(replay, itemRef.path);
     const [list, item, config] = await Promise.all([tx.get(listRef), tx.get(itemRef), tx.get(listRef.collection('config').doc('categories'))]);
-    // The sheet edits a needed item: one bought meanwhile (a queued edit, or a tick while the
-    // tablet waited for a face) is left exactly as it is, as one removed is.
-    if (!list.exists || !item.exists || item.get('status') !== 'needed') {
+    // The sheet edits the item as it saw it (a tablet: needed): one bought or put back meanwhile
+    // (a queued edit, or a tick while the tablet waited for a face) is left exactly as it is, as
+    // one removed is.
+    if (!list.exists || !item.exists || item.get('status') !== seen) {
       const result: ItemEditResult = { status: 'gone', listId, itemId };
       ctx.hooks?.finalize(tx, { targetPath: itemRef.path, summary: { result, noop: true } });
       return result;

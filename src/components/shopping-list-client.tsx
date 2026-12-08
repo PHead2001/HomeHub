@@ -698,10 +698,11 @@ export function ShoppingListClient({
   }, [toastError]);
 
   /**
-   * Adds entries to the open list through the shared save path (`addItemsToList`):
-   * each saves at once with a remembered or local category, merges into a
-   * still-needed item of the same name online, and is classified honestly
-   * (save-status.ts). One batched AI call then sorts the `pending` ones; its late
+   * Adds entries to the open list through the server's add operation (EH-23,
+   * `addEntriesThroughServer`): one queued intent per submission, shown at once by the
+   * pending overlay; the server saves each with a remembered or local category, merges into a
+   * still-needed item of the same name (or the chosen one), and the answer is classified
+   * honestly (save-status.ts). One batched AI call then sorts the `pending` ones; its late
    * answers only touch items that are unchanged and still on the active list.
    */
   const addEntries = async (
@@ -738,12 +739,13 @@ export function ShoppingListClient({
       opId: crypto.randomUUID(),
       active: () => ({ householdId: householdIdRef.current, listId: itemsListIdRef.current }),
       onSend: (opId, sent) => pendingOps.track({ kind: 'add', key: opId, listId: list.id, uid: adder, entries: pendingEntries(sent) }),
-      onAnswer: (opId, answer) => settlePending(opId, answer, (data) => (data && typeof data === 'object' && 'items' in data && Array.isArray(data.items)
+      // Not added (the chosen item changed, or the list is gone): nothing to show for it.
+      onAnswer: (opId, answer) => (answer?.state === 'saved' && answer.data.status !== 'added' ? pendingOps.drop(opId) : settlePending(opId, answer, (data) => (data && typeof data === 'object' && 'items' in data && Array.isArray(data.items)
         ? {
           created: (data.items as AddedItem[]).filter((item) => item.created).map((item) => item.itemId),
           raised: (data.items as AddedItem[]).flatMap((item) => (item.created ? [] : [{ itemId: item.itemId, after: item.after }])),
         }
-        : undefined)),
+        : undefined))),
       onLateError: reportLateFailure,
     });
     if (outcomes.some((outcome) => outcome.state !== 'failed')) playFeedback('add');
@@ -1265,15 +1267,16 @@ export function ShoppingListClient({
       ...(changes.category !== undefined ? { category: changes.category } : {}),
     };
     const opId = crypto.randomUUID();
-    pendingOps.track({ kind: 'edit', key: opId, listId: list.id, itemId: item.id, changes: edit });
-    const answer = await editItemOnServer({ uid, householdId }, { listId: list.id, itemId: item.id }, edit, opId).catch(() => null);
-    settlePending(opId, answer);
+    pendingOps.track({ kind: 'edit', key: opId, listId: list.id, itemId: item.id, status: item.status, changes: edit });
+    const answer = await editItemOnServer({ uid, householdId }, { listId: list.id, itemId: item.id, name: item.name, status: item.status }, edit, opId).catch(() => null);
+    if (answer?.state === 'saved' && answer.data.status === 'gone') pendingOps.drop(opId);
+    else settlePending(opId, answer);
     if (!answer || answer.state === 'refused') {
       toast({ variant: 'destructive', title: label, description: scannerRefusalCopy(answer?.state === 'refused' ? answer.code : 'failed') });
       return { state: 'failed', settled: Promise.resolve('failed') };
     }
     if (answer.state === 'saved' && answer.data.status === 'gone') {
-      toast({ title: 'Not saved', description: `${item.name} was bought or removed meanwhile, so the edit was not saved.` });
+      toast({ title: 'Not saved', description: `${item.name} was ${item.status === 'needed' ? 'bought' : 'put back on the list'} or removed meanwhile, so the edit was not saved.` });
     }
     const settled = settledOf(answer).then((final) => {
       if (final === 'failed') toast({ variant: 'destructive', title: label, description: scannerRefusalCopy('failed') });
