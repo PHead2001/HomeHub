@@ -4,9 +4,11 @@ import { timeServerAction } from '@/lib/server/action-timing';
 import { DeviceActionError } from '@/lib/server/device-errors';
 import {
   completeChoreFromTablet,
+  createChoreFromTablet,
   takeChoreFromTablet,
   tickChoreStepFromTablet,
   undoChoreCompletionFromTablet,
+  undoCreateChoreFromTablet,
   undoTickChoreStepFromTablet,
   undoTakeChoreFromTablet,
   type DeviceChoreRequest,
@@ -63,6 +65,14 @@ export async function tickChoreStepFromTabletAction(input: Request & { choreId: 
 
 export async function undoTickChoreStepFromTabletAction(input: Request) {
   return run('undoTickChoreStepFromTabletAction', 'Tablet chore step Undo', clientAddressValue => undoTickChoreStepFromTablet(input, { clientAddress: clientAddressValue }));
+}
+
+export async function createChoreFromTabletAction(input: Request & { chore: { task: string; roomId: string; day: string; assignee: { kind: 'none' } | { kind: 'actor' } | { kind: 'member'; uid: string } } }) {
+  return run('createChoreFromTabletAction', 'Tablet chore add', clientAddressValue => createChoreFromTablet(input as DeviceChoreRequest & { chore: unknown }, { clientAddress: clientAddressValue }));
+}
+
+export async function undoCreateChoreFromTabletAction(input: Request) {
+  return run('undoCreateChoreFromTabletAction', 'Tablet chore add Undo', clientAddressValue => undoCreateChoreFromTablet(input, { clientAddress: clientAddressValue }));
 }
 
 export async function undoTakeChoreFromTabletAction(input: Request) {

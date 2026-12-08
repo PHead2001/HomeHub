@@ -36,7 +36,7 @@ import { completerLabel, isDueAfterHouseholdDay } from '@/lib/chores/completion'
 import { tickCompletesChore } from '@/lib/chores/steps';
 import { mayReopen } from '@/lib/chores/completion';
 import { assignmentNoticeSources } from '@/lib/chores/notice-outbox';
-import { CHORE_UNDO_MS, completeChoresOnServer, completedChoreFields, completionFailureMessage, reopenChoreOnServer, requestAssignmentNotice, reopenedChoreFields, undoCompletionOnServer, undoTicket, type UndoTicket } from '@/lib/chores/complete-client';
+import { CHORE_UNDO_MS, completeChoresOnServer, completedChoreFields, completionFailureMessage, giveChorePointsOnServer, reopenChoreOnServer, requestAssignmentNotice, reopenedChoreFields, undoCompletionOnServer, undoTicket, type UndoTicket } from '@/lib/chores/complete-client';
 import { computeChoreStats, statsMemberFrom } from '@/lib/chores/stats';
 import { readWeekStartsOn } from '@/lib/chores/week-start';
 import { AddChoreDialog, AssignChoresDialog, ChoreTemplateEditDialog, ChoreLibraryDialog, ManageRoomsDialog, RecurringChoresDialog, type AddChoreInput, type AssignSchedule } from '@/components/chores/chore-dialogs';
@@ -999,6 +999,21 @@ export function ChoreChartClient() {
     }
   }, [currentUser?.householdId, patchChores, toast, hold]);
 
+  // CH3-7: an adult gives a chore added on a wall tablet its points (the server removes `noReward`).
+  const giveChorePoints = useCallback(async (chore: ChoreRecord) => {
+    const householdId = currentUser?.householdId;
+    if (!householdId) return;
+    const result = await giveChorePointsOnServer(householdId, chore.id);
+    if (!result.ok) {
+      toast({ variant: 'destructive', title: "Couldn't give it points", description: result.reason === 'offline' ? "You're offline." : result.reason === 'forbidden' ? 'Only an adult who may edit chores can.' : 'Try again.' });
+    } else if (result.data.status === 'given' || result.data.status === 'already') {
+      patchChores([chore.id], c => ({ ...c, noReward: undefined }));
+      toast({ title: `${chore.task} earns points now` });
+    } else {
+      toast({ variant: 'destructive', title: "Couldn't give it points", description: result.data.status === 'completed' ? 'It is already done.' : 'It was deleted.' });
+    }
+  }, [currentUser?.householdId, patchChores, toast]);
+
   // CH-30: whether the reader must send a photo for this chore (a kid, a library chore that asks for one).
   const needsPhoto = useCallback((chore: ChoreRecord) => needsPhotoProof(currentMember?.role, chore.templateId ? templatesById.get(chore.templateId) : null), [currentMember?.role, templatesById]);
 
@@ -1403,6 +1418,8 @@ export function ChoreChartClient() {
         canRemove={detailChore ? mayRemoveChore(detailChore, detailTemplate, currentUser.uid, capabilities) : false}
         canEditSeries={detailTemplate ? templateRights(detailTemplate, currentUser.uid, capabilities).edit : false}
         onDelete={chore => { setDetailId(null); setChoreToDelete(chore); }}
+        canGivePoints={capabilities.canEdit && (currentMember?.role === 'owner' || currentMember?.role === 'admin' || currentMember?.role === 'member')}
+        onGivePoints={giveChorePoints}
       />
       <ChoreTemplateEditDialog
         chore={seriesToEdit}

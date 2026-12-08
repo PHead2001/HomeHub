@@ -6,6 +6,9 @@ import { authorizeDeviceAction } from '@/lib/server/device-gate';
 import { DeviceActionError, asDeviceError as asOperationDeviceError } from '@/lib/server/device-errors';
 import { deviceOperationContext, deviceUndoContext } from '@/lib/server/operation-context';
 import { tickChoreStepAs, undoTickChoreStepAs, type StepTickResult, type StepUndoResult } from '@/lib/server/chore-steps';
+import { allowedChoreDays, createOneTimeChoreAs, undoCreateOneTimeChoreAs, type ChoreCreateResult, type ChoreCreateUndoResult } from '@/lib/server/chore-create';
+import { notifyChoreAssignmentAs } from '@/lib/server/chore-assignment-notice';
+import { householdToday } from '@/lib/household-zone';
 import {
   ChoreCompletionError,
   completeChoresAs,
@@ -99,6 +102,35 @@ export async function tickChoreStepFromTablet(input: DeviceChoreRequest & { chor
 export async function undoTickChoreStepFromTablet(input: DeviceChoreRequest, options: DeviceChoreOptions = {}): Promise<StepUndoResult> {
   const authority = await authorize('chores.steps.tick.undo', input, options);
   return withoutEmails(await undoTickChoreStepAs(adminDb, authority.householdId, deviceUndoContext(authority)).catch(asOperationDeviceError));
+}
+
+/**
+ * `chores.create` (CH3-7, OD-9 c): one one-time chore (a name, one room, today or tomorrow, and
+ * nobody, the person adding it, or, with `chores.assign`, someone else), the chore a phone's
+ * Add Chore (one time) writes. Never points, steps or a repeat; a chore its creator completes
+ * earns them nothing (CH-20). For someone else, their "New chore assigned" notice is created by
+ * the server as on a phone (HH-06; deduplicated by id, so a replay never sends a second).
+ */
+export async function createChoreFromTablet(input: DeviceChoreRequest & { chore: unknown }, options: DeviceChoreOptions = {}): Promise<{ result: ChoreCreateResult; level: 'face' | 'pin' }> {
+  const authority = await authorize('chores.create', input, options);
+  const today = householdToday(authority.timeZone, authority.now);
+  const result = await createOneTimeChoreAs(adminDb, authority.householdId, input.chore as never, deviceOperationContext(authority), {
+    days: allowedChoreDays(today, authority.queued),
+    timeZone: authority.timeZone,
+  }).catch(asOperationDeviceError);
+  const actor = authority.actor!;
+  if (result.status === 'created' && result.assigneeUid && result.assigneeUid !== actor.uid) {
+    // Best effort, after the chore is saved (a failure never undoes the chore).
+    await notifyChoreAssignmentAs(adminDb, authority.householdId, { uid: actor.uid, permissions: actor.permissions }, { kind: 'chore', choreId: result.choreId })
+      .catch((error: unknown) => console.error('Tablet chore assignment notice failed', error instanceof Error ? error.message : String(error)));
+  }
+  return { result: withoutEmails(result), level: authority.level === 'pin' ? 'pin' : 'face' };
+}
+
+/** `chores.create.undo`: by the original's opId only; removes the chore while nobody has touched it. */
+export async function undoCreateChoreFromTablet(input: DeviceChoreRequest, options: DeviceChoreOptions = {}): Promise<ChoreCreateUndoResult> {
+  const authority = await authorize('chores.create.undo', input, options);
+  return withoutEmails(await undoCreateOneTimeChoreAs(adminDb, authority.householdId, deviceUndoContext(authority)).catch(asOperationDeviceError));
 }
 
 /** `chores.take.undo`: by the original's opId only; puts the previous assignment back. */
