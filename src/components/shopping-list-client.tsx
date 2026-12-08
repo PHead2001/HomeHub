@@ -5,7 +5,7 @@ import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { AnimatePresence } from 'motion/react';
-import { collection, doc, getDocFromCache, updateDoc, deleteDoc, setDoc, type DocumentReference } from 'firebase/firestore';
+import { collection, doc, updateDoc, setDoc } from 'firebase/firestore';
 import { ArchiveX, ArrowLeft, History as HistoryIcon, Loader2, Minus, Plus, PlusCircle, ScanBarcode, ScanLine, Settings } from 'lucide-react';
 import { getAiActionContext } from '@/ai/client';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -33,9 +33,9 @@ import { useAuth } from '@/hooks/use-auth';
 import { db, getLocalPersistence } from '@/lib/firebase';
 import { slugify } from '@/lib/utils';
 import { playFeedback } from '@/lib/feedback';
-import { awaitWriteUnlessOffline, isBrowserOffline } from '@/lib/firestore-offline';
-import { addItemsToList, type AddEntry, type CategorizationReport, type EntryOutcome } from '@/lib/shopping/add-items';
-import { categorizationNotice, createSubmissionGuard, dialogAfterSave, isPendingState, isSettledForInput, newSubmissionId, offlineTickNote, once, pendingSaveStatus, saveStateLabel, settledTickFollowUp, summarizeStates, tickFollowUp, trackWrite, type DialogDraft } from '@/lib/shopping/save-status';
+import { isBrowserOffline } from '@/lib/firestore-offline';
+import { type AddEntry, type CategorizationReport, type EntryOutcome } from '@/lib/shopping/add-items';
+import { categorizationNotice, createSubmissionGuard, dialogAfterSave, isPendingState, isSettledForInput, newSubmissionId, offlineTickNote, pendingSaveStatus, saveStateLabel, summarizeStates, trackWrite, type DialogDraft } from '@/lib/shopping/save-status';
 import { currentItemForToggle } from '@/lib/shopping/scan-tick';
 import { WaitingScans } from './shopping/waiting-scans';
 import { useListScanCard } from './barcode/use-list-scan-card';
@@ -48,18 +48,17 @@ import tripStyles from './shopping/trip-mode.module.css';
 import { useLibraryPhotos } from '@/lib/barcode/use-library-photos';
 import { rowPhoto } from '@/lib/shopping/row-photo';
 import { getManagedBarcodeImagePath } from '@/lib/barcode-storage';
-import { addedRaisedCopy, normalizeItemName, pluralize, restoreItemData } from '@/lib/shopping/items';
-import { editUpdate, restoreDocument, restoreIfAbsent, untickUpdate } from '@/lib/shopping/item-writes';
-import { notUndoneNotice, planTick, tickShoppingItem, undoShoppingTick, type TickCurrent } from '@/lib/shopping/tick';
+import { addedRaisedCopy, normalizeItemName, pluralize } from '@/lib/shopping/items';
+import { notUndoneNotice, planTick, type TickCurrent } from '@/lib/shopping/tick';
 import { localTicksWriteFailed, shoppingTickIO } from '@/lib/shopping/tick-firestore';
 import {
   browserJournalStorage,
   dropJournal,
   fromJournalData,
   journalFor,
-  newOpId,
   nextFocusId,
   planRemoveUndo,
+  planTickUndo,
   pushJournal,
   readJournal,
   remainingMs,
@@ -68,6 +67,14 @@ import {
   type UndoEntry,
 } from '@/lib/shopping/undo';
 import { attributionLabel } from '@/lib/shopping/attribution';
+import { usePendingItemOps } from './shopping/use-pending-item-ops';
+import { isPendingRow, overlayItems, type PendingAddEntry } from '@/lib/shopping/pending-ops';
+import { addEntriesThroughServer, editItem as editItemOnServer, removeItem as removeItemOnServer, saveStateOf, settledOf, tickItem, undoRemoveItem, undoTickItem, untickItem } from '@/lib/shopping/personal-item-ops';
+import { scannerRefusalCopy, scannerUndoCopy } from '@/lib/scanner/copy';
+import { undoKey } from '@/lib/scanner/personal-queue';
+import type { ScannerAnswer } from '@/lib/scanner/scanner-client';
+import type { AddedItem } from '@/lib/server/shopping-item-operations';
+import { initialCategory, rememberedCategories } from '@/lib/shopping/local-categories';
 import { useMemberNames } from '@/lib/shopping/member-names';
 import type { ItemEditChanges, ItemSaveResult } from '@/lib/shopping/edit';
 import { countAllOnServer, countNeededOnServer, useLiveCategoryConfig, useLiveListCounts, useLiveListItems, useLiveShoppingLists, useLiveShoppingPreferences, useLiveStores } from '@/lib/shopping/live';
@@ -254,7 +261,17 @@ export function ShoppingListClient({
   const itemsState = useLiveListItems(householdId, itemsListId);
   const categoriesState = useLiveCategoryConfig(householdId, itemsListId);
   const storesState = useLiveStores(householdId);
-  const listItems = itemsState.value;
+  // This person's Shopping writes go to the server (EH-23); until the listener shows them, the
+  // pending overlay does (`pendingSync` rows), so a tap still shows at once.
+  const liveItems = itemsState.value;
+  const pendingCategories = categoriesState.value.list;
+  // A pending new row's aisle until the server's item arrives (the server decides the stored one).
+  const guessCategory = useCallback(
+    (name: string) => initialCategory({ name, categories: pendingCategories, remembered: rememberedCategories(liveItems), aiAvailable: false }).category,
+    [pendingCategories, liveItems],
+  );
+  const pendingOps = usePendingItemOps({ uid: currentUser?.uid ?? null, householdId }, { listId: itemsListId, items: liveItems }, guessCategory);
+  const listItems = useMemo(() => overlayItems(liveItems, pendingOps.ops, itemsListId), [liveItems, pendingOps.ops, itemsListId]);
   // What an addition is matched against (SH3-4): the shown list's items and the pantry.
   const products = useMemo<ProductCandidate[]>(
     // Pantry documents are read as Pantry v2 batches, so a legacy measured amount is never counted as packages.
@@ -697,17 +714,36 @@ export function ShoppingListClient({
     if (!householdId || !list) return null;
     // Merges look only at the known items: never add against an unloaded or another list's items.
     if (!writeReadyFor(list.id)) return null;
-    const { outcomes, categorization } = await addItemsToList({
-      householdId,
+    const adder = currentUser?.uid;
+    if (!adder) return null;
+    // Through the server (EH-23): one queued intent per submission, shown at once as pending
+    // rows (or a raised quantity) by the overlay until the listener has the server's items.
+    const pendingEntries = (sent: readonly AddEntry[]): PendingAddEntry[] => sent.map((entry) => ({
+      name: entry.name,
+      quantity: entry.quantity,
+      category: selectedCategory || guessCategory(entry.name),
+      ...(typeof entry.mergeTargetId === 'string' ? { mergeInto: entry.mergeTargetId } : {}),
+      ...(entry.mergeTargetId === null ? { forceNew: true as const } : {}),
+      ...(entry.size ? { size: entry.size } : {}),
+      ...(entry.sizeUnit ? { sizeUnit: entry.sizeUnit } : {}),
+    }));
+    const { outcomes, categorization } = await addEntriesThroughServer({
+      session: { uid: adder, householdId },
       listId: list.id,
-      uid: currentUser?.uid,
       entries,
       categories,
-      knownItems: listItemsRef.current,
       selectedCategory,
       imageUrl: libraryItem?.imageUrl,
       barcode,
+      opId: crypto.randomUUID(),
       active: () => ({ householdId: householdIdRef.current, listId: itemsListIdRef.current }),
+      onSend: (opId, sent) => pendingOps.track({ kind: 'add', key: opId, listId: list.id, uid: adder, entries: pendingEntries(sent) }),
+      onAnswer: (opId, answer) => settlePending(opId, answer, (data) => (data && typeof data === 'object' && 'items' in data && Array.isArray(data.items)
+        ? {
+          created: (data.items as AddedItem[]).filter((item) => item.created).map((item) => item.itemId),
+          raised: (data.items as AddedItem[]).flatMap((item) => (item.created ? [] : [{ itemId: item.itemId, after: item.after }])),
+        }
+        : undefined)),
       onLateError: reportLateFailure,
     });
     if (outcomes.some((outcome) => outcome.state !== 'failed')) playFeedback('add');
@@ -902,20 +938,25 @@ export function ShoppingListClient({
     return listItemsRef.current.find((listItem) => listItem.id === entry.itemId) ?? null;
   };
 
-  // Sends a write without waiting on a weak connection (at most ~4 s, not at all
-  // offline); a rejection now or later goes to `onFail`.
-  const sendWrite = async (write: Promise<unknown>, onFail: (error: unknown) => void) => {
-    const tracked = await trackWrite(write, { kind: 'write', persistence: getLocalPersistence, offline: isBrowserOffline });
-    if (tracked.state === 'failed') {
-      onFail(tracked.error);
-      return false;
+  /**
+   * A queued write's answer for the pending overlay: refused (or no answer at all) is dropped
+   * at once, applied is shown until the listener has it, waiting stays while it is queued; a
+   * change held only by this page that is refused later is dropped then. `patchOf`: what the
+   * answer adds to the op (an add's created items).
+   */
+  const settlePending = (key: string, answer: ScannerAnswer<unknown> | null, patchOf?: (data: unknown) => Record<string, unknown> | undefined) => {
+    if (!answer || answer.state === 'refused') {
+      pendingOps.drop(key);
+      return;
     }
-    if (isPendingState(tracked.state)) {
-      void tracked.settled.then((final) => {
-        if (final.state === 'failed') onFail(final.error);
-      });
+    if (answer.state === 'saved') {
+      pendingOps.settle(key, 'saved', patchOf?.(answer.data));
+      return;
     }
-    return true;
+    pendingOps.settle(key, 'queued');
+    void answer.final?.then((late) => {
+      if (late.state === 'refused') pendingOps.drop(key);
+    });
   };
 
   const notUndone = (name: string, error?: unknown) => {
@@ -924,46 +965,65 @@ export function ShoppingListClient({
     else toastError(error, `Could not undo ${name}`);
   };
 
+  /** What an Undo's answer says (nothing when it was undone or removed before it was sent). */
+  const reportUndo = (name: string, answer: Awaited<ReturnType<typeof undoTickItem>> | null) => {
+    if (!answer) {
+      toast({ variant: 'destructive', title: `Could not undo ${name}`, description: scannerRefusalCopy('failed') });
+      return;
+    }
+    if (answer.state === 'saved' && answer.data.status === 'not_applied') return;
+    if (answer.state === 'refused' && (answer.code === 'changed_since' || answer.code === 'not_undoable')) {
+      notUndone(name);
+      return;
+    }
+    const copy = scannerUndoCopy(answer);
+    if (copy) toast(answer.state === 'refused' ? { variant: 'destructive', ...copy } : copy);
+  };
+
+  /**
+   * An Undo through the server (EH-23): the tick's or the removal's Undo intent, queued as its
+   * operation was; an operation never sent from this device is only taken out of the queue.
+   */
+  const runUndo = async (entry: UndoEntry, send: (session: { uid: string; householdId: string }, opId: string) => ReturnType<typeof undoTickItem>, undoOp: Parameters<typeof pendingOps.track>[0] | null) => {
+    if (!uid) return null;
+    if (undoOp) pendingOps.track(undoOp);
+    const answer = await send({ uid, householdId: entry.householdId }, entry.opId).catch(() => null);
+    if (answer?.state === 'removed') {
+      // Never sent: the operation and its Undo are gone from this device, nothing reached the server.
+      pendingOps.drop(entry.opId);
+      if (undoOp) pendingOps.drop(undoOp.key);
+      return answer;
+    }
+    if (undoOp) {
+      if (answer?.state === 'saved' && answer.data.status !== 'undone') pendingOps.drop(undoOp.key);
+      else settlePending(undoOp.key, answer);
+    }
+    reportUndo(entry.name, answer);
+    return answer;
+  };
+
   const undoTick = async (entry: UndoEntry) => {
     dropUndo(entry.opId);
-    // The shared Undo (tick.ts, also the dashboard's): only the status and the purchase
-    // stamps, never a copy of the item, accepted only while this tick's purchaseOpId stands.
-    const started = undoShoppingTick(shoppingTickIO, {
-      path: { householdId: entry.householdId, listId: entry.listId, itemId: entry.itemId },
-      opId: entry.opId,
-      known: knownItem(entry),
-    });
-    if (started.status === 'already') return;
-    if (started.status === 'refused') {
+    // Only while the item is still this tick's purchase (the server checks it again).
+    const plan = planTickUndo(knownItem(entry), entry.opId);
+    if (plan === 'already') return;
+    if (plan === 'refused') {
       notUndone(entry.name);
       return;
     }
     if (entry.listId === selectedListIdRef.current) setIsReceiptOpen(false);
-    await sendWrite(started.write, (error) => notUndone(entry.name, error));
+    const answer = await runUndo(entry, undoTickItem, { kind: 'undoTick', key: undoKey(entry.opId), listId: entry.listId, itemId: entry.itemId, opId: entry.opId });
+    if (answer?.state === 'removed') shoppingTickIO.settleLocal?.({ householdId: entry.householdId, listId: entry.listId, itemId: entry.itemId }, entry.opId, 'refused');
     focusRowWhenShown(`item-needed-${entry.itemId}`);
   };
 
   const undoRemove = async (entry: UndoEntry) => {
     if (entry.group !== 'shopping-remove') return;
     dropUndo(entry.opId);
-    // Re-created only if absent: an item that is back already is left alone (and
-    // the rules refuse a restore over an existing item).
+    // Put back only if absent: an item that is back already is left alone (the server checks it too).
     if (planRemoveUndo(knownItem(entry)) === 'already') return;
-    const itemRef = doc(db, 'households', entry.householdId, 'shopping-lists', entry.listId, 'items', entry.itemId);
-    const data = fromJournalData(entry.data);
-    if (isBrowserOffline()) {
-      // Queued; the rules accept it only as a create (restoredAt makes a replay a refused update).
-      await sendWrite(setDoc(itemRef, restoreDocument(data)), (error) => notUndone(entry.name, error));
-    } else {
-      // Online, a transaction: re-created only if the item is still absent.
-      try {
-        const result = await restoreIfAbsent(db, itemRef, data);
-        if (result === 'exists') return;
-      } catch (error) {
-        notUndone(entry.name, error);
-        return;
-      }
-    }
+    const item = { ...fromJournalData(entry.data), id: entry.itemId } as ShoppingListItem;
+    await runUndo(entry, undoRemoveItem, { kind: 'undoRemove', key: undoKey(entry.opId), listId: entry.listId, itemId: entry.itemId, opId: entry.opId, item });
     focusRowWhenShown(`item-${entry.data.status === 'purchased' ? 'purchased' : 'needed'}-${entry.itemId}`);
   };
 
@@ -1009,15 +1069,19 @@ export function ShoppingListClient({
 
   // `target`: the open list, or the overview's Grocery list (S8a: the same tick and Undo).
   const toggleItemStatus = async (staleItem: ShoppingListItem, target: ShoppingList | null = selectedList) => {
-      if (!householdId || !target) return;
-      // Decide from the listener's latest copy, never a stale one (a scan's lookup,
-      // an old render): ticking an item someone else already bought would overwrite
-      // their purchasedByUid, time and purchaseOpId (and void their Undo).
+      if (!householdId || !target || !uid) return;
+      // Decide from the listener's latest copy (with this page's pending changes), never a stale
+      // one (a scan's lookup, an old render): ticking an item someone else already bought would
+      // overwrite their purchase.
       const item = currentItemForToggle(staleItem, listItemsRef.current);
       if (!item) return;
+      // A new row not on the server yet has no id to tick.
+      if (isPendingRow(item)) {
+        toast({ title: 'Still saving', description: `${item.name} is not on the list yet. Tick it once it is.` });
+        return;
+      }
 
       const isCheckingOff = item.status === 'needed';
-      const newStatus = isCheckingOff ? 'purchased' : 'needed';
       const list = target;
       // The write always targets the item's own list; the screen is only touched while
       // that list is still the open one.
@@ -1029,110 +1093,105 @@ export function ShoppingListClient({
         ? listItemsRef.current.find((listItem) => listItem.id === item.id) ?? null
         : item;
       if (isCheckingOff && planTick(current) !== 'tick') return;
-      const lastNeeded = isCheckingOff && isListOpen()
-        && listItemsRef.current.filter(listItem => listItem.status === 'needed' && listItem.id !== item.id).length === 0;
-      // A rejected write is rolled back by Firestore in the listener, so the screen
-      // settles on the confirmed state (also when several ticks queued offline are
-      // rejected together); only the toast is left to do here.
-      const failToggle = () => {
-        toast({ variant: 'destructive', title: 'Error', description: 'Could not update item status.' });
-        // The receipt was opened optimistically on the last tick; a rejected tick
+      const path = { householdId, listId: list.id, itemId: item.id };
+      const session = { uid, householdId };
+      const failToggle = (code?: string | null) => {
+        toast({ variant: 'destructive', title: 'Error', description: code ? scannerRefusalCopy(code as Parameters<typeof scannerRefusalCopy>[0]) : 'Could not update item status.' });
+        // The receipt was opened optimistically on the last tick; a refused tick
         // means the trip is not complete after all.
         if (isListOpen()) setIsReceiptOpen(false);
       };
 
+      if (!isCheckingOff) {
+        // Out of the cart. This person's own tick that is still on its way is undone instead
+        // (removed from this device if it was never sent).
+        const ownPending = item.pendingSync && item.purchaseOpId
+          ? pendingOps.ops.find((tracked) => tracked.op.kind === 'tick' && tracked.op.key === item.purchaseOpId)
+          : undefined;
+        moveFocusAfter(item);
+        if (ownPending && item.purchaseOpId) {
+          const entry: UndoEntry = { group: 'shopping-tick', uid, householdId, listId: list.id, itemId: item.id, name: item.name, opId: item.purchaseOpId, expiresAt: Date.now() + UNDO_WINDOW_MS };
+          await undoTick(entry);
+          return;
+        }
+        // Not bought (`shopping.untick`), through the server.
+        const opId = crypto.randomUUID();
+        pendingOps.track({ kind: 'untick', key: opId, listId: list.id, itemId: item.id });
+        const answer = await untickItem(session, path, opId).catch(() => null);
+        settlePending(opId, answer);
+        if (!answer || answer.state === 'refused') failToggle(answer?.state === 'refused' ? answer.code : null);
+        else if (answer.state === 'queued' && !offlineNoticeShownRef.current) {
+          offlineNoticeShownRef.current = true;
+          toast({ title: 'You are offline', description: offlineTickNote(answer.durable) });
+        }
+        return;
+      }
+
+      const lastNeeded = isListOpen()
+        && listItemsRef.current.filter(listItem => listItem.status === 'needed' && listItem.id !== item.id).length === 0;
+
       // Into the cart (H07): a copy of the name flies from the row (measured before
       // the row leaves) into the cart icon; skipped under reduced motion.
-      if (isCheckingOff && isListOpen()) {
+      if (isListOpen()) {
         const row = document.querySelector(`[data-testid="shopping-item-${CSS.escape(item.id)}"]`);
         cartFlight.launch(row?.querySelector('[data-item-name]') ?? row ?? null, item.name);
       }
       moveFocusAfter(item);
 
-      // A tick is the shared operation (tick.ts, also used by the dashboard): its buyer,
-      // the server's time and a fresh purchaseOpId (the one its Undo must match);
-      // un-ticking from Purchased clears the purchase. The listener shows the write at
-      // once; offline it waits in Firestore's queue and syncs when the connection returns.
-      // `shoppingTickIO` also records the tick in this device's local-ticks store (SH-28c).
-      const itemRef = doc(db, 'households', householdId, 'shopping-lists', list.id, 'items', item.id);
-      const ticked = isCheckingOff
-        ? tickShoppingItem(shoppingTickIO, { path: { householdId, listId: list.id, itemId: item.id }, uid, current })
-        : null;
-      if (ticked && ticked.status !== 'ticked') return;
-      const purchaseOpId = ticked ? ticked.opId : null;
-      if (purchaseOpId) {
-        localPurchaseOpsRef.current.add(purchaseOpId);
-        setLocalTicksVersion((version) => version + 1);
-      }
-      const write = ticked ? ticked.write : updateDoc(itemRef, untickUpdate());
-
+      // A tick is the server's `shopping.tick` (EH-23): the person as buyer, the server's time
+      // and this tap's opId as `purchaseOpId` (the one its Undo names). It is queued on this
+      // device first (sent again with the same opId until answered), and the overlay shows it
+      // in the cart at once. This device's local-ticks store remembers it (SH-28c).
+      const opId = crypto.randomUUID();
+      shoppingTickIO.recordLocal?.(path, opId);
+      localPurchaseOpsRef.current.add(opId);
+      setLocalTicksVersion((version) => version + 1);
+      pendingOps.track({ kind: 'tick', key: opId, listId: list.id, itemId: item.id, uid });
       // Ticking never leaves the list: the pantry is offered at the end of the trip
       // (receipt) or when clearing purchased items, never per tick.
-      if (isCheckingOff) playFeedback('complete');
+      playFeedback('complete');
+      const offline = isBrowserOffline();
+      if (offline && lastNeeded) {
+        // Offline the screen is all there is, so "list done" is judged from it.
+        playFeedback('celebrate');
+        setIsReceiptOpen(true);
+      }
+      showTickUndo(item, list.id, opId);
 
-      if (isBrowserOffline()) {
-        // Offline the cache is all there is, so "list done" is judged from it.
-        if (lastNeeded) {
-          playFeedback('celebrate');
-          setIsReceiptOpen(true);
+      const answer = await tickItem(session, path, opId).catch(() => null);
+      settlePending(opId, answer);
+      if (!answer || answer.state === 'refused') {
+        shoppingTickIO.settleLocal?.(path, opId, 'refused');
+        dropUndo(opId);
+        failToggle(answer?.state === 'refused' ? answer.code : null);
+        return;
+      }
+      if (answer.state === 'queued') {
+        // Waiting on this device: the first offline tick says so in its Undo (SH-7c), "saved on
+        // this device" only when the queue is durable.
+        if (!offlineNoticeShownRef.current) {
+          offlineNoticeShownRef.current = true;
+          showTickUndo(item, list.id, opId, offlineTickNote(answer.durable));
         }
-        write.catch(failToggle);
-        // The first offline tick carries the offline note in its Undo (SH-7c); the
-        // note says "saved on this device" only when the durable cache shows it.
-        const firstOffline = !offlineNoticeShownRef.current;
-        offlineNoticeShownRef.current = true;
-        const stored = firstOffline && await (ticked ? ticked.storedLocally() : tickStoredLocally(itemRef, newStatus));
-        const note = firstOffline ? offlineTickNote(stored) : undefined;
-        if (purchaseOpId) showTickUndo(item, list.id, purchaseOpId, note);
-        else if (note) toast({ title: 'You are offline', description: note });
         return;
       }
-
-      if (purchaseOpId) showTickUndo(item, list.id, purchaseOpId);
-
-      // Online, a weak signal can leave the write unanswered; the listener already
-      // shows it, so only a rejection (now or later) is reported.
-      const tracked = ticked ? await ticked.track() : await trackWrite(write, {
-        kind: 'write',
-        persistence: getLocalPersistence,
-        offline: isBrowserOffline,
-      });
-      // Online, "trip complete" is decided by the server (another member may have
-      // added an item a moment ago): one count query, not a re-read of the list.
-      // It runs once the tick is acknowledged, also when that happens after the
-      // timeout on a weak connection (never twice: `once`).
-      const checkTripComplete = once(async () => {
-        if (!isCheckingOff || !isListOpen()) return;
-        const stillNeeded = await countNeededOnServer(householdId, list.id).catch(() => null);
-        if (stillNeeded === 0 && isListOpen()) {
-          playFeedback('celebrate');
-          setIsReceiptOpen(true);
+      shoppingTickIO.settleLocal?.(path, opId, 'acknowledged');
+      if (answer.data.status !== 'ticked') {
+        // Someone bought it first, or it was removed: nothing of this tick to undo.
+        dropUndo(opId);
+        if (answer.data.status === 'already') {
+          toast({ title: 'Already in the cart', description: answer.data.byName ? `${answer.data.name} was already bought by ${answer.data.byName}.` : `${answer.data.name} was already bought.` });
         }
-      });
-      const plan = tickFollowUp(tracked.state);
-      if (plan === 'fail') {
-        failToggle();
         return;
       }
-      if (plan === 'check-after-settle') {
-        void tracked.settled.then((final) => {
-          if (settledTickFollowUp(final.state) === 'fail') failToggle();
-          else void checkTripComplete();
-        });
-        return;
+      // Online, "trip complete" is decided by the server (another member may have added an
+      // item a moment ago): one count query once the tick is applied, not a re-read of the list.
+      if (!isListOpen()) return;
+      const stillNeeded = await countNeededOnServer(householdId, list.id).catch(() => null);
+      if (stillNeeded === 0 && isListOpen()) {
+        playFeedback('celebrate');
+        setIsReceiptOpen(true);
       }
-      await checkTripComplete();
-  };
-
-  // Whether the durable cache already shows a tick queued offline.
-  const tickStoredLocally = async (itemRef: DocumentReference, status: ShoppingListItem['status']) => {
-    if (getLocalPersistence() !== 'durable') return false;
-    try {
-      const cached = await getDocFromCache(itemRef);
-      return cached.exists() && cached.get('status') === status;
-    } catch {
-      return false;
-    }
   };
 
   // "Milk is in the cart · Undo" for 10 seconds after a tick (replacing the
@@ -1152,68 +1211,74 @@ export function ShoppingListClient({
     });
   };
 
-  // Deletes at once (from the edit sheet), with 10 seconds to undo: the Undo
-  // re-creates the item only if it is absent, as it was read (keeping who added
-  // it), with restoredByUid = the restorer and a fresh restoreOpId. The listener
-  // removes and restores the row; a rejected write is rolled back there.
+  // Removes at once (from the edit sheet) through the server's `shopping.remove` (EH-23), with
+  // 10 seconds to undo: the server keeps the item as it was and its Undo puts it back only while
+  // it is still absent. The overlay hides the row at once; a refusal brings it back.
   const deleteItem = async (item: ShoppingListItem) => {
     const list = selectedList;
-    if (!householdId || !list) return;
+    if (!householdId || !list || !uid) return;
     focusAfterSheetRef.current = nextRowFocusId(item) ?? '';
     setEditingItemId(null);
-    const itemRef = doc(db, 'households', householdId, 'shopping-lists', list.id, 'items', item.id);
-    try {
-      await awaitWriteUnlessOffline(deleteDoc(itemRef), (error) => {
-        toastError(error, `Could not delete ${item.name}`);
+    if (isPendingRow(item)) return;
+    const opId = crypto.randomUUID();
+    pendingOps.track({ kind: 'remove', key: opId, listId: list.id, itemId: item.id });
+    const undoable = canEdit;
+    if (undoable) {
+      const { id: _id, pendingSync: _pending, ...snapshot } = item;
+      void _id;
+      void _pending;
+      addUndo({
+        group: 'shopping-remove',
+        uid,
+        householdId,
+        listId: list.id,
+        itemId: item.id,
+        name: item.name,
+        opId,
+        expiresAt: Date.now() + UNDO_WINDOW_MS,
+        data: toJournalData(snapshot),
       });
-    } catch (error) {
-      toastError(error, `Could not delete ${item.name}`);
+    }
+    const answer = await removeItemOnServer({ uid, householdId }, { listId: list.id, itemId: item.id }, opId).catch(() => null);
+    settlePending(opId, answer);
+    if (!answer || answer.state === 'refused') {
+      dropUndo(opId);
+      toast({ variant: 'destructive', title: `Could not delete ${item.name}`, description: scannerRefusalCopy(answer?.state === 'refused' ? answer.code : 'failed') });
       return;
     }
-    if (!canEdit || !uid) {
-      toast({ title: `${item.name} removed` });
-      return;
-    }
-    const { id: _id, ...snapshot } = item;
-    void _id;
-    const restoreOpId = newOpId();
-    addUndo({
-      group: 'shopping-remove',
-      uid,
-      householdId,
-      listId: list.id,
-      itemId: item.id,
-      name: item.name,
-      opId: restoreOpId,
-      expiresAt: Date.now() + UNDO_WINDOW_MS,
-      data: toJournalData(restoreItemData(snapshot, uid, restoreOpId)),
-    });
+    if (answer.state === 'saved' && answer.data.status === 'gone') dropUndo(opId);
+    if (!undoable) toast({ title: `${item.name} removed` });
   };
 
-  // An edit from the sheet (SH-8a): only the changed fields, signed with
-  // editedByUid and the server's editedAt. The sheet closes only once the edit is
-  // acknowledged or verified in the durable cache (`stored-locally`); otherwise it
-  // keeps the draft until the final answer. A rejection, now or later, is a toast.
+  // An edit from the sheet (SH-8a) through the server's `shopping.editItem` (EH-23): only the
+  // changed fields, signed with editedByUid and the server's time. The overlay shows them at
+  // once; the sheet closes once the server applied the edit or it is stored in the queue on this
+  // device (`stored-locally`); held by this page only, it waits for the answer. A refusal is a toast.
   const saveItemEdit = async (item: ShoppingListItem, changes: ItemEditChanges): Promise<ItemSaveResult> => {
     const list = selectedList;
-    if (!householdId || !list || !uid) return { state: 'failed', settled: Promise.resolve('failed') };
-    const itemRef = doc(db, 'households', householdId, 'shopping-lists', list.id, 'items', item.id);
+    if (!householdId || !list || !uid || isPendingRow(item)) return { state: 'failed', settled: Promise.resolve('failed') };
     const label = `Could not save ${changes.name ?? item.name}`;
-    const tracked = await trackWrite(updateDoc(itemRef, editUpdate(uid, changes)), {
-      kind: 'write',
-      persistence: getLocalPersistence,
-      offline: isBrowserOffline,
-      cacheReflectsWrite: async () => {
-        const cached = await getDocFromCache(itemRef);
-        return cached.exists() && Object.entries(changes).every(([key, value]) => cached.get(key) === value);
-      },
+    const edit = {
+      ...(changes.name !== undefined ? { name: changes.name } : {}),
+      ...(changes.quantity !== undefined ? { quantity: changes.quantity } : {}),
+      ...(changes.category !== undefined ? { category: changes.category } : {}),
+    };
+    const opId = crypto.randomUUID();
+    pendingOps.track({ kind: 'edit', key: opId, listId: list.id, itemId: item.id, changes: edit });
+    const answer = await editItemOnServer({ uid, householdId }, { listId: list.id, itemId: item.id }, edit, opId).catch(() => null);
+    settlePending(opId, answer);
+    if (!answer || answer.state === 'refused') {
+      toast({ variant: 'destructive', title: label, description: scannerRefusalCopy(answer?.state === 'refused' ? answer.code : 'failed') });
+      return { state: 'failed', settled: Promise.resolve('failed') };
+    }
+    if (answer.state === 'saved' && answer.data.status === 'gone') {
+      toast({ title: 'Not saved', description: `${item.name} was bought or removed meanwhile, so the edit was not saved.` });
+    }
+    const settled = settledOf(answer).then((final) => {
+      if (final === 'failed') toast({ variant: 'destructive', title: label, description: scannerRefusalCopy('failed') });
+      return final;
     });
-    if (tracked.state === 'failed') toastError(tracked.error, label);
-    const settled = tracked.settled.then((final) => {
-      if (final.state === 'failed' && tracked.state !== 'failed') toastError(final.error, label);
-      return final.state;
-    });
-    return { state: tracked.state, settled };
+    return { state: saveStateOf(answer), settled };
   };
 
   const openEditor = (item: ShoppingListItem) => {

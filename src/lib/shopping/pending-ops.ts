@@ -1,0 +1,248 @@
+/**
+ * The Shopping page's own writes still on their way to the server (audit 3 EH-23), laid over
+ * the live list so a tap shows at once. A phone's ticks, Not bought, item edits, removes, typed
+ * adds and their Undo go through the personal offline queue to the server operations a wall
+ * tablet runs (src/lib/shopping/personal-item-ops.ts); Firestore's own latency compensation no
+ * longer shows them early, so this overlay does, and marks each touched row `pendingSync`
+ * (honest: "not on the server yet") until the live listener shows the server's write.
+ *
+ * - An op is shown until the listener shows its effect (`opShown`: a tick's `purchaseOpId`, an
+ *   item gone after a remove, an edit's values, an add's created items), so a row never flickers
+ *   back between the server's answer and the listener's update.
+ * - An op leaves the overlay when it was refused (at once), when the listener shows it, or a
+ *   short while (`ANSWERED_GRACE_MS`) after it left the queue without either (a refusal told
+ *   by the outbox's notice, or an operation that did nothing).
+ * - After a reload the ops are rebuilt from the queue (`opFromQueued`), so a change made offline
+ *   still shows as pending.
+ * Pure; unit tested in tests/unit/shopping-pending-ops.test.ts.
+ */
+import { findMergeTarget, itemNameKey, normalizeItemName } from './items';
+import type { ShoppingListItem } from '@/lib/types';
+
+export type PendingEdit = { name?: string; quantity?: number; category?: string };
+export type PendingAddEntry = { name: string; quantity: number; category: string; mergeInto?: string; forceNew?: true; size?: number; sizeUnit?: string };
+
+export type PendingItemOp =
+  | { kind: 'tick'; key: string; listId: string; itemId: string; uid: string }
+  | { kind: 'untick'; key: string; listId: string; itemId: string }
+  | { kind: 'edit'; key: string; listId: string; itemId: string; changes: PendingEdit }
+  | { kind: 'remove'; key: string; listId: string; itemId: string }
+  /** `opId`: the tick it reverses. */
+  | { kind: 'undoTick'; key: string; listId: string; itemId: string; opId: string }
+  /** `opId`: the removal it reverses; `item`: the item as it was removed, when this page still knows it. */
+  | { kind: 'undoRemove'; key: string; listId: string; itemId: string; opId: string; item?: ShoppingListItem }
+  /** `created` / `raised`: the items the server answered it created and raised (once known). */
+  | { kind: 'add'; key: string; listId: string; uid: string; entries: PendingAddEntry[]; created?: string[]; raised?: Array<{ itemId: string; after: number }> };
+
+/**
+ * `storing`: made on this page, not in the queue yet; `queued`: in the queue (sending or
+ * waiting); `answered`: no longer in the queue (or answered here), kept until the listener shows it.
+ */
+export type TrackedOp = { op: PendingItemOp; phase: 'storing' | 'queued' | 'answered'; answeredAt?: number };
+
+/** How long an answered op is still shown while the listener has not caught up. */
+export const ANSWERED_GRACE_MS = 5_000;
+
+/** The id of a pending new row (never a Firestore id: such rows cannot be ticked or edited yet). */
+export const pendingRowId = (key: string, index: number): string => `pending-${key}-${index}`;
+export const isPendingRow = (item: Pick<ShoppingListItem, 'id'>): boolean => item.id.startsWith('pending-');
+
+type QueuedLike = { opId: string; serverOpId: string; kind: 'action' | 'undo'; uid: string; capability: string; intent: Readonly<Record<string, unknown>> };
+
+const str = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
+
+/** The overlay op of a queued entry (another kind: null). */
+export function opFromQueued(entry: QueuedLike, guessCategory: (name: string) => string = () => 'Other'): PendingItemOp | null {
+  const listId = str(entry.intent.listId);
+  const itemId = str(entry.intent.itemId);
+  switch (entry.capability) {
+    case 'shopping.tick':
+      return listId && itemId ? { kind: 'tick', key: entry.opId, listId, itemId, uid: entry.uid } : null;
+    case 'shopping.untick':
+      return listId && itemId ? { kind: 'untick', key: entry.opId, listId, itemId } : null;
+    case 'shopping.remove':
+      return listId && itemId ? { kind: 'remove', key: entry.opId, listId, itemId } : null;
+    case 'shopping.editItem': {
+      if (!listId || !itemId) return null;
+      const changes: PendingEdit = {};
+      if (typeof entry.intent.name === 'string') changes.name = entry.intent.name;
+      if (typeof entry.intent.quantity === 'number') changes.quantity = entry.intent.quantity;
+      if (typeof entry.intent.category === 'string') changes.category = entry.intent.category;
+      return { kind: 'edit', key: entry.opId, listId, itemId, changes };
+    }
+    case 'list.add': {
+      if (!listId || !Array.isArray(entry.intent.entries)) return null;
+      const entries = (entry.intent.entries as Array<Record<string, unknown>>).flatMap((added): PendingAddEntry[] => {
+        if (typeof added?.name !== 'string' || typeof added.quantity !== 'number') return [];
+        const category = typeof entry.intent.selectedCategory === 'string' && entry.intent.selectedCategory ? entry.intent.selectedCategory : guessCategory(added.name);
+        return [{
+          name: added.name, quantity: added.quantity, category,
+          ...(typeof added.mergeInto === 'string' ? { mergeInto: added.mergeInto } : {}),
+          ...(added.forceNew === true ? { forceNew: true as const } : {}),
+        }];
+      });
+      return entries.length > 0 ? { kind: 'add', key: entry.opId, listId, uid: entry.uid, entries } : null;
+    }
+    default:
+      return null;
+  }
+}
+
+/** The undo kinds whose target the overlay needs from the op they reverse (the queue entry names only its opId). */
+export function undoOpFromQueued(entry: QueuedLike, reversed: PendingItemOp | undefined): PendingItemOp | null {
+  if (entry.kind !== 'undo' || !reversed) return null;
+  if (entry.capability === 'shopping.tick.undo' && reversed.kind === 'tick') {
+    return { kind: 'undoTick', key: entry.opId, listId: reversed.listId, itemId: reversed.itemId, opId: entry.serverOpId };
+  }
+  if (entry.capability === 'shopping.remove.undo' && reversed.kind === 'remove') {
+    return { kind: 'undoRemove', key: entry.opId, listId: reversed.listId, itemId: reversed.itemId, opId: entry.serverOpId };
+  }
+  return null;
+}
+
+const sameCategory = (a: string | undefined, b: string | undefined) => (a ?? '').toLowerCase() === (b ?? '').toLowerCase();
+
+/**
+ * Whether the live list already shows `op`'s effect (or can never show it: the item is gone),
+ * so the overlay no longer applies it. `items`: the live listener's items of the op's list.
+ */
+export function opShown(op: PendingItemOp, items: readonly ShoppingListItem[]): boolean {
+  const item = 'itemId' in op ? items.find((entry) => entry.id === op.itemId) : undefined;
+  switch (op.kind) {
+    case 'tick':
+      // Ticked by this op, or bought by someone first (the server answers `already`), or gone.
+      return !item || item.status === 'purchased';
+    case 'untick':
+      return !item || item.status === 'needed';
+    case 'edit':
+      return !item || item.status !== 'needed' || (
+        (op.changes.name === undefined || item.name === normalizeItemName(op.changes.name))
+        && (op.changes.quantity === undefined || item.quantity === op.changes.quantity)
+        && (op.changes.category === undefined || sameCategory(item.category, op.changes.category))
+      );
+    case 'remove':
+      return !item;
+    case 'undoTick':
+      // Undone (the server's `undoOpId`), or someone else's purchase since.
+      return !item || item.undoOpId === op.opId || (item.status === 'purchased' && item.purchaseOpId !== op.opId);
+    case 'undoRemove':
+      return Boolean(item);
+    case 'add':
+      return Boolean(op.created
+        && op.created.every((id) => items.some((entry) => entry.id === id))
+        && (op.raised ?? []).every(({ itemId, after }) => {
+          const raised = items.find((entry) => entry.id === itemId);
+          return !raised || raised.status !== 'needed' || raised.quantity >= after;
+        }));
+  }
+}
+
+const mark = (item: ShoppingListItem, patch: Partial<ShoppingListItem>): ShoppingListItem => ({ ...item, ...patch, pendingSync: true });
+
+/** `items` with `op` applied (no check whether it is shown). */
+function applyOp(items: ShoppingListItem[], op: PendingItemOp, now: Date): ShoppingListItem[] {
+  switch (op.kind) {
+    case 'tick':
+      return items.map((item) => (item.id === op.itemId && item.status === 'needed'
+        ? mark(item, { status: 'purchased', purchasedByUid: op.uid, purchasedAt: now, purchaseOpId: op.key })
+        : item));
+    case 'untick':
+      return items.map((item) => (item.id === op.itemId && item.status === 'purchased'
+        ? mark(item, { status: 'needed', purchasedByUid: null, purchasedAt: null })
+        : item));
+    case 'undoTick':
+      return items.map((item) => (item.id === op.itemId && item.purchaseOpId === op.opId
+        ? mark(item, { status: 'needed', purchasedByUid: null, purchasedAt: null, undoOpId: op.opId })
+        : item));
+    case 'edit':
+      return items.map((item) => {
+        if (item.id !== op.itemId || item.status !== 'needed') return item;
+        const name = op.changes.name !== undefined ? normalizeItemName(op.changes.name) : undefined;
+        return mark(item, {
+          ...(name ? { name, nameKey: itemNameKey(name) } : {}),
+          ...(op.changes.quantity !== undefined ? { quantity: op.changes.quantity } : {}),
+          ...(op.changes.category !== undefined ? { category: op.changes.category, categorySource: 'manual' as const } : {}),
+        });
+      });
+    case 'remove':
+      return items.filter((item) => item.id !== op.itemId);
+    case 'undoRemove':
+      return op.item && !items.some((item) => item.id === op.itemId) ? [...items, mark(op.item, {})] : items;
+    case 'add': {
+      let next = items;
+      op.entries.forEach((entry, index) => {
+        const needed = next.filter((item) => item.status === 'needed');
+        const target = entry.forceNew ? undefined
+          : entry.mergeInto !== undefined ? needed.find((item) => item.id === entry.mergeInto)
+            : findMergeTarget(needed, entry.name);
+        if (target) {
+          next = next.map((item) => (item.id === target.id ? mark(item, { quantity: item.quantity + entry.quantity }) : item));
+          return;
+        }
+        const name = normalizeItemName(entry.name) || entry.name;
+        next = [...next, {
+          id: pendingRowId(op.key, index), name, nameKey: itemNameKey(name), quantity: entry.quantity, category: entry.category,
+          createdAt: now, status: 'needed', addedByUid: op.uid, pendingSync: true,
+          ...(entry.size !== undefined ? { size: entry.size } : {}), ...(entry.sizeUnit ? { sizeUnit: entry.sizeUnit } : {}),
+        }];
+      });
+      return next;
+    }
+  }
+}
+
+/**
+ * The live items of `listId` with this page's pending ops laid over them, oldest op first.
+ * An op the listener already shows is skipped (never applied twice). An operation and its
+ * Undo both still pending cancel out (the item shows as the listener has it).
+ */
+export function overlayItems(items: readonly ShoppingListItem[], ops: readonly TrackedOp[], listId: string | null, now: Date = new Date()): ShoppingListItem[] {
+  if (!listId) return [...items];
+  const ofList = ops.map(({ op }) => op).filter((op) => op.listId === listId);
+  // The operations an Undo here reverses (pending or done): never laid over again.
+  const reversed = new Set(ofList.flatMap((op) => (op.kind === 'undoTick' || op.kind === 'undoRemove' ? [op.opId] : [])));
+  const pending = ofList.filter((op) => !opShown(op, items));
+  const unapplied = new Set(pending.map((op) => op.key));
+  let next = [...items];
+  for (const op of pending) {
+    if (reversed.has(op.key)) continue;
+    // The Undo of an operation the server has not applied yet: nothing to take back on screen.
+    if ((op.kind === 'undoTick' || op.kind === 'undoRemove') && unapplied.has(op.opId)) continue;
+    next = applyOp(next, op, now);
+  }
+  return next;
+}
+
+/**
+ * The ops still to show after a queue read: an op in the queue is `queued`; one that left it
+ * (or never reached it after it was stored) is `answered` from now; an answered op leaves once
+ * the listener shows it (when its list is the one read) or after `ANSWERED_GRACE_MS`. Ops of
+ * the queue this page has not seen yet are added (a reload, another tab).
+ */
+export function reconcileOps(
+  ops: readonly TrackedOp[],
+  queued: readonly PendingItemOp[],
+  nowMs: number,
+  live?: { listId: string; items: readonly ShoppingListItem[] },
+): TrackedOp[] {
+  const inQueue = new Map(queued.map((op) => [op.key, op]));
+  const next: TrackedOp[] = [];
+  const seen = new Set<string>();
+  for (const tracked of ops) {
+    seen.add(tracked.op.key);
+    if (inQueue.has(tracked.op.key)) {
+      next.push({ op: tracked.op, phase: 'queued' });
+      continue;
+    }
+    if (tracked.phase === 'storing') {
+      next.push(tracked);
+      continue;
+    }
+    const answeredAt = tracked.phase === 'answered' && tracked.answeredAt !== undefined ? tracked.answeredAt : nowMs;
+    if (nowMs - answeredAt >= ANSWERED_GRACE_MS) continue;
+    if (live && tracked.op.listId === live.listId && opShown(tracked.op, live.items)) continue;
+    next.push({ op: tracked.op, phase: 'answered', answeredAt });
+  }
+  for (const op of queued) if (!seen.has(op.key)) next.push({ op, phase: 'queued' });
+  return next;
+}

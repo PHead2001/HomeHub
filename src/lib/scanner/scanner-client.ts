@@ -17,7 +17,13 @@ import { isBrowserOffline } from '@/lib/firestore-offline';
 import { emitScannerQueueChange, onScannerQueueChange, queueLock, queueStore, scannerSends, syncLock } from './personal-store';
 import {
   addScannedItemsAction,
+  editShoppingItemAction,
   putScannedInPantryAction,
+  removeShoppingItemAction,
+  tickShoppingItemAction,
+  undoShoppingRemoveAction,
+  undoShoppingTickAction,
+  untickShoppingItemAction,
   restockPantryItemAction,
   saveProductToLibraryAction,
   undoPantryRestockAction,
@@ -105,6 +111,14 @@ const ACTIONS: Record<ScannerCapability, (input: never) => Promise<ActionResult>
   'card.pantry': putScannedInPantryAction as (input: never) => Promise<ActionResult>,
   'card.list': addScannedItemsAction as (input: never) => Promise<ActionResult>,
   'library.update': updateLibraryProductAction as (input: never) => Promise<ActionResult>,
+  // The Shopping page (EH-23): a typed add is the same server add as a scan's.
+  'list.add': addScannedItemsAction as (input: never) => Promise<ActionResult>,
+  'shopping.tick': tickShoppingItemAction as (input: never) => Promise<ActionResult>,
+  'shopping.tick.undo': undoShoppingTickAction as (input: never) => Promise<ActionResult>,
+  'shopping.untick': untickShoppingItemAction as (input: never) => Promise<ActionResult>,
+  'shopping.editItem': editShoppingItemAction as (input: never) => Promise<ActionResult>,
+  'shopping.remove': removeShoppingItemAction as (input: never) => Promise<ActionResult>,
+  'shopping.remove.undo': undoShoppingRemoveAction as (input: never) => Promise<ActionResult>,
 };
 
 /**

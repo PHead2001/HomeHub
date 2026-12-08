@@ -160,6 +160,11 @@ export type ShoppingListItem = {
   /** Server-only (S5): when a "Put away" trip credited this purchase to the pantry, and that trip's id. */
   pantryCreditedAt?: unknown;
   creditTripId?: string;
+  /**
+   * Client only, never stored: the Shopping page shows a change of this person's that is not on
+   * the server yet (a tick, edit or add waiting in the personal queue; src/lib/shopping/pending-ops.ts).
+   */
+  pendingSync?: true;
 };
 
 export type ShoppingListCategory = string;

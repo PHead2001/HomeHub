@@ -7,7 +7,7 @@ import { DeviceActionError, authorizeDeviceAction } from '../../src/lib/server/d
 import { OperationError, type OperationErrorCode } from '../../src/lib/server/operation-errors';
 import { deviceOperationContext, personalOperationContext } from '../../src/lib/server/operation-context';
 import { personalLedger, personalOpRef } from '../../src/lib/server/personal-ops';
-import { addShoppingItemsAs, type AddResult, type ItemEditResult, type RemoveResult, type ShoppingUndoResult, type UntickResult } from '../../src/lib/server/shopping-item-operations';
+import { addShoppingItemsAs, type AddResult, type ItemEditResult, type RemoveResult, type ShoppingUndoResult, type TickResult, type UntickResult } from '../../src/lib/server/shopping-item-operations';
 import {
   emptyPantryBatchesAs,
   restockPantryItemAs,
@@ -38,6 +38,8 @@ import {
   undoPantryRestockForMember,
   undoPantryTakeForMember,
   undoShoppingAddForMember,
+  tickShoppingItemForMember,
+  undoShoppingTickForMember,
   untickShoppingItemForMember,
   undoShoppingUntickForMember,
   editShoppingItemForMember,
@@ -50,6 +52,8 @@ import {
   addShoppingItemsFromTablet,
   saveProductToLibraryFromTablet,
   undoShoppingAddFromTablet,
+  tickShoppingItemFromTablet,
+  undoShoppingTickFromTablet,
   untickShoppingItemFromTablet,
   undoShoppingUntickFromTablet,
   editShoppingItemFromTablet,
@@ -153,6 +157,9 @@ type Surface = {
   editBatch(who: Person, op: string, input: { itemId: string; name?: string; packages?: number; expiryDate?: string | null }, options?: Options): Promise<PantryEditResult>;
   moveBatches(who: Person, op: string, itemIds: string[], location: string, options?: Options): Promise<PantryBatchesResult>;
   deleteBatches(who: Person, op: string, itemIds: string[], options?: Options): Promise<PantryBatchesResult>;
+  // A tick (the phone's Shopping page, EH-23; a tablet's rows and dashboard tile).
+  tick(who: Person, op: string, itemId: string, options?: Options): Promise<TickResult>;
+  undoTick(who: Person, op: string, options?: Options): Promise<ShoppingUndoResult>;
   // The cart and the item sheet (SH3-7, SH3-8).
   untick(who: Person, op: string, itemId: string, options?: Options): Promise<UntickResult>;
   undoUntick(who: Person, op: string, options?: Options): Promise<ShoppingUndoResult>;
@@ -193,6 +200,8 @@ const personal: Surface = {
   editBatch: (who, op, input, options) => editPantryBatchForMember({ ...personalRequest(who, op, options), ...input }, personalOptions(options)),
   moveBatches: (who, op, itemIds, location, options) => movePantryBatchesForMember({ ...personalRequest(who, op, options), itemIds, location }, personalOptions(options)),
   deleteBatches: (who, op, itemIds, options) => deletePantryBatchesForMember({ ...personalRequest(who, op, options), itemIds }, personalOptions(options)),
+  tick: (who, op, itemId, options) => tickShoppingItemForMember({ ...personalRequest(who, op, options), listId: LIST, itemId }, personalOptions(options)),
+  undoTick: (who, op, options = { when: later(2000) }) => undoShoppingTickForMember(personalRequest(who, op, options), personalOptions(options)),
   untick: (who, op, itemId, options) => untickShoppingItemForMember({ ...personalRequest(who, op, options), listId: LIST, itemId }, personalOptions(options)),
   undoUntick: (who, op, options = { when: later(2000) }) => undoShoppingUntickForMember(personalRequest(who, op, options), personalOptions(options)),
   editItem: (who, op, input, options) => editShoppingItemForMember({ ...personalRequest(who, op, options), listId: LIST, ...input }, personalOptions(options)),
@@ -263,6 +272,8 @@ const device: Surface = {
     const pinSessionId = await pinSession(who);
     return (await deletePantryBatchesFromTablet({ ...deviceRequest(who, op, options), pinSessionId, itemIds }, deviceOptions(options))).result;
   },
+  tick: async (who, op, itemId, options) => (await tickShoppingItemFromTablet({ ...deviceRequest(who, op, options), listId: LIST, itemId }, deviceOptions(options))).result,
+  undoTick: (who, op, options = { when: later(2000) }) => undoShoppingTickFromTablet(deviceRequest(who, op, options), deviceOptions(options)),
   untick: async (who, op, itemId, options) => (await untickShoppingItemFromTablet({ ...deviceRequest(who, op, options), listId: LIST, itemId }, deviceOptions(options))).result,
   undoUntick: (who, op, options = { when: later(2000) }) => undoShoppingUntickFromTablet(deviceRequest(who, op, options), deviceOptions(options)),
   editItem: async (who, op, input, options) => (await editShoppingItemFromTablet({ ...deviceRequest(who, op, options), listId: LIST, ...input }, deviceOptions(options))).result,
@@ -591,6 +602,33 @@ for (const surface of [personal, device]) {
       assert.equal((await batch('beans-a').get()).exists, true);
       assert.deepEqual(await surface.deleteBatches(owner, opId(), ['beans-a', 'beans-b'], { when: later(4000) }), { status: 'deleted', name: 'Black beans', count: 2 });
       assert.equal((await pantry().get()).size, 0);
+    });
+
+    test('a tick: the person is the buyer and the opId the purchaseOpId; someone else\'s purchase stays; Undo only by the same person while unchanged', async () => {
+      await seedItem('milk');
+      const op = opId();
+      assert.deepEqual(await surface.tick(sam, op, 'milk'), { status: 'ticked', listId: LIST, itemId: 'milk', name: 'Milk' });
+      const ticked = (await item('milk').get()).data()!;
+      assert.deepEqual([ticked.status, ticked.purchasedByUid, ticked.purchaseOpId], ['purchased', sam.uid, op]);
+      assert.equal(Boolean(ticked.purchaseDeviceAttribution), surface.device);
+      assert.equal((await surface.ledger(op).get()).get('capability'), 'shopping.tick');
+      // A resend of the same tick answers the stored result and writes nothing more.
+      assert.deepEqual(await surface.tick(sam, op, 'milk', { when: later(500) }), { status: 'ticked', listId: LIST, itemId: 'milk', name: 'Milk' });
+      // Someone else ticking the same item meanwhile keeps the first purchase.
+      const second = await surface.tick(max, opId(), 'milk', { when: later(800) });
+      assert.equal(second.status, 'already');
+      assert.equal((await item('milk').get()).get('purchasedByUid'), sam.uid);
+      await surface.refused(surface.undoTick(max, op), 'forbidden');
+      assert.deepEqual(await surface.undoTick(sam, op), { status: 'undone' });
+      const undone = (await item('milk').get()).data()!;
+      assert.deepEqual([undone.status, undone.purchasedByUid, undone.undoOpId, 'purchaseDeviceAttribution' in undone], ['needed', null, op, false]);
+      // Ticked again by Max: Sam's old Undo never takes Max's purchase back.
+      const again = opId();
+      await surface.tick(sam, again, 'milk', { when: later(3000) });
+      await item('milk').update({ purchasedByUid: max.uid, purchaseOpId: 'max-tick' });
+      await surface.refused(surface.undoTick(sam, again, { when: later(4000) }), 'changed_since');
+      assert.equal((await item('milk').get()).get('purchaseOpId'), 'max-tick');
+      assert.equal((await surface.tick(sam, opId(), 'gone', { when: later(5000) })).status, 'gone');
     });
 
     test('the cart: Not bought puts a purchase back on the list and its Undo puts the same purchase back; only the same person, only while unchanged', async () => {

@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import {
+  ANSWERED_GRACE_MS,
+  isPendingRow,
+  opFromQueued,
+  opShown,
+  overlayItems,
+  pendingRowId,
+  reconcileOps,
+  undoOpFromQueued,
+  type PendingItemOp,
+  type TrackedOp,
+} from '../../src/lib/shopping/pending-ops';
+import { entryResults, typedEntriesOf } from '../../src/lib/shopping/typed-add';
+import { createScannerIntent, SCANNER_UNDO_OF, isShoppingAddKind } from '../../src/lib/scanner/personal-queue';
+import { waitingScanNames } from '../../src/lib/scanner/waiting';
+import { lateAnswerNotice, lateAddsToCategorize } from '../../src/lib/scanner/late-notices';
+import type { ShoppingListItem } from '../../src/lib/types';
+
+// EH-23: the Shopping page's own writes on a phone go through the personal queue to the
+// server; the pending overlay shows them at once and honestly (`pendingSync`) until the live
+// listener has the server's write.
+
+const LIST = 'groceries';
+const NOW = new Date('2026-12-01T12:00:00Z');
+const item = (id: string, fields: Partial<ShoppingListItem> = {}): ShoppingListItem => ({
+  id, name: id[0].toUpperCase() + id.slice(1), nameKey: id, quantity: 1, category: 'Dairy', createdAt: NOW, status: 'needed', ...fields,
+});
+const tracked = (op: PendingItemOp, phase: TrackedOp['phase'] = 'queued', answeredAt?: number): TrackedOp => ({ op, phase, ...(answeredAt !== undefined ? { answeredAt } : {}) });
+const OP = '6f9619ff-8b86-4d01-b42d-00cf4fc964ff';
+const OP2 = '7a9619ff-8b86-4d01-b42d-00cf4fc964ff';
+
+describe('the pending overlay', () => {
+  test('a tick shows in the cart at once, marked pending, with its opId as the purchase; once the listener has it, the live item shows', () => {
+    const live = [item('milk'), item('eggs')];
+    const ops = [tracked({ kind: 'tick', key: OP, listId: LIST, itemId: 'milk', uid: 'sam' }, 'storing')];
+    const shown = overlayItems(live, ops, LIST, NOW);
+    const milk = shown.find((entry) => entry.id === 'milk')!;
+    assert.deepEqual([milk.status, milk.purchaseOpId, milk.purchasedByUid, milk.pendingSync], ['purchased', OP, 'sam', true]);
+    assert.equal(shown.find((entry) => entry.id === 'eggs')!.pendingSync, undefined);
+    const applied = [item('milk', { status: 'purchased', purchaseOpId: OP, purchasedByUid: 'sam' }), item('eggs')];
+    assert.equal(opShown(ops[0].op, applied), true);
+    assert.equal(overlayItems(applied, ops, LIST, NOW).find((entry) => entry.id === 'milk')!.pendingSync, undefined, 'never applied twice');
+  });
+
+  test('ops of another list are left out, and an item gone meanwhile is never brought back', () => {
+    const ops = [tracked({ kind: 'tick', key: OP, listId: 'other', itemId: 'milk', uid: 'sam' })];
+    assert.equal(overlayItems([item('milk')], ops, LIST, NOW)[0].status, 'needed');
+    const gone = [tracked({ kind: 'edit', key: OP, listId: LIST, itemId: 'milk', changes: { quantity: 3 } })];
+    assert.deepEqual(overlayItems([item('eggs')], gone, LIST, NOW).map((entry) => entry.id), ['eggs']);
+  });
+
+  test('Not bought, an edit and a remove show at once; each is done once the listener shows it', () => {
+    const bought = item('milk', { status: 'purchased', purchaseOpId: 'p1', purchasedByUid: 'sam' });
+    const untick: PendingItemOp = { kind: 'untick', key: OP, listId: LIST, itemId: 'milk' };
+    assert.equal(overlayItems([bought], [tracked(untick)], LIST, NOW)[0].status, 'needed');
+    assert.equal(opShown(untick, [item('milk')]), true);
+
+    const edit: PendingItemOp = { kind: 'edit', key: OP, listId: LIST, itemId: 'milk', changes: { name: '  oat milk ', quantity: 3, category: 'Drinks' } };
+    const edited = overlayItems([item('milk')], [tracked(edit)], LIST, NOW)[0];
+    assert.deepEqual([edited.name, edited.quantity, edited.category, edited.categorySource, edited.pendingSync], ['Oat milk', 3, 'Drinks', 'manual', true]);
+    assert.equal(opShown(edit, [item('milk', { name: 'Oat milk', quantity: 3, category: 'drinks' })]), true);
+    assert.equal(opShown(edit, [item('milk', { name: 'Oat milk', quantity: 2, category: 'Drinks' })]), false);
+    assert.equal(opShown(edit, [item('milk', { status: 'purchased' })]), true, 'bought meanwhile: the server does not apply it');
+
+    const remove: PendingItemOp = { kind: 'remove', key: OP, listId: LIST, itemId: 'milk' };
+    assert.deepEqual(overlayItems([item('milk'), item('eggs')], [tracked(remove)], LIST, NOW).map((entry) => entry.id), ['eggs']);
+    assert.equal(opShown(remove, [item('eggs')]), true);
+  });
+
+  test('an Undo of a tick puts the item back only while it is still that tick\'s purchase; an undone remove brings the item back pending', () => {
+    const undo: PendingItemOp = { kind: 'undoTick', key: `undo:${OP}`, listId: LIST, itemId: 'milk', opId: OP };
+    const mine = item('milk', { status: 'purchased', purchaseOpId: OP });
+    assert.deepEqual([overlayItems([mine], [tracked(undo)], LIST, NOW)[0].status, overlayItems([mine], [tracked(undo)], LIST, NOW)[0].undoOpId], ['needed', OP]);
+    const theirs = item('milk', { status: 'purchased', purchaseOpId: 'theirs' });
+    assert.equal(opShown(undo, [theirs]), true);
+    assert.equal(overlayItems([theirs], [tracked(undo)], LIST, NOW)[0].status, 'purchased', 'someone else\'s purchase stays');
+
+    const restore: PendingItemOp = { kind: 'undoRemove', key: `undo:${OP}`, listId: LIST, itemId: 'milk', opId: OP, item: item('milk') };
+    const back = overlayItems([], [tracked(restore)], LIST, NOW);
+    assert.deepEqual([back.length, back[0].pendingSync], [1, true]);
+    assert.equal(opShown(restore, [item('milk')]), true);
+  });
+
+  test('an operation and its Undo both pending cancel out; an Undo of an applied operation shows on its own', () => {
+    const tick: PendingItemOp = { kind: 'tick', key: OP, listId: LIST, itemId: 'milk', uid: 'sam' };
+    const undoTick: PendingItemOp = { kind: 'undoTick', key: `undo:${OP}`, listId: LIST, itemId: 'milk', opId: OP };
+    const both = overlayItems([item('milk')], [tracked(tick), tracked(undoTick)], LIST, NOW)[0];
+    assert.deepEqual([both.status, both.pendingSync], ['needed', undefined]);
+    const ticked = item('milk', { status: 'purchased', purchaseOpId: OP });
+    assert.equal(overlayItems([ticked], [tracked(tick), tracked(undoTick)], LIST, NOW)[0].status, 'needed');
+    assert.equal(opShown(undoTick, [item('milk', { undoOpId: OP })]), true);
+
+    const remove: PendingItemOp = { kind: 'remove', key: OP2, listId: LIST, itemId: 'eggs' };
+    const undoRemove: PendingItemOp = { kind: 'undoRemove', key: `undo:${OP2}`, listId: LIST, itemId: 'eggs', opId: OP2, item: item('eggs') };
+    assert.deepEqual(overlayItems([item('eggs')], [tracked(remove), tracked(undoRemove)], LIST, NOW).map((entry) => [entry.id, entry.pendingSync]), [['eggs', undefined]]);
+    assert.deepEqual(overlayItems([], [tracked(remove), tracked(undoRemove)], LIST, NOW).map((entry) => [entry.id, entry.pendingSync]), [['eggs', true]]);
+  });
+
+  test('a typed add: a new pending row that cannot be ticked yet, or a raised quantity on the needed item of that name; never added twice', () => {
+    const add: PendingItemOp = { kind: 'add', key: OP, listId: LIST, uid: 'sam', entries: [{ name: 'bread', quantity: 2, category: 'Bakery' }, { name: 'Milk', quantity: 1, category: 'Dairy' }] };
+    const live = [item('milk', { quantity: 2 })];
+    const shown = overlayItems(live, [tracked(add, 'storing')], LIST, NOW);
+    const bread = shown.find((entry) => entry.id === pendingRowId(OP, 0))!;
+    assert.deepEqual([bread.name, bread.quantity, bread.category, bread.status, bread.pendingSync, bread.addedByUid, isPendingRow(bread)], ['Bread', 2, 'Bakery', 'needed', true, 'sam', true]);
+    assert.equal(shown.find((entry) => entry.id === 'milk')!.quantity, 3);
+    assert.equal(shown.length, 2);
+    // Answered: once the listener shows the created item and the raised quantity, the overlay stops.
+    const answered: PendingItemOp = { ...add, created: ['bread-1'], raised: [{ itemId: 'milk', after: 3 }] };
+    const after = [item('milk', { quantity: 3 }), item('bread-1', { name: 'Bread', quantity: 2 })];
+    assert.equal(opShown(answered, after), true);
+    assert.deepEqual(overlayItems(after, [tracked(answered, 'answered', 0)], LIST, NOW).map((entry) => [entry.id, entry.quantity]), [['milk', 3], ['bread-1', 2]]);
+    assert.equal(opShown(answered, [item('milk', { quantity: 2 }), item('bread-1')]), false, 'the raise has not arrived yet');
+  });
+
+  test('an add\'s choices: "Add as a new item" never merges; a chosen item is raised even under another name', () => {
+    const live = [item('milk'), item('oat', { name: 'Oat drink' })];
+    const forced: PendingItemOp = { kind: 'add', key: OP, listId: LIST, uid: 'sam', entries: [{ name: 'Milk', quantity: 1, category: 'Dairy', forceNew: true }] };
+    assert.equal(overlayItems(live, [tracked(forced)], LIST, NOW).length, 3);
+    const chosen: PendingItemOp = { kind: 'add', key: OP, listId: LIST, uid: 'sam', entries: [{ name: 'oat milk', quantity: 2, category: 'Dairy', mergeInto: 'oat' }] };
+    assert.equal(overlayItems(live, [tracked(chosen)], LIST, NOW).find((entry) => entry.id === 'oat')!.quantity, 3);
+  });
+});
+
+describe('the pending ops after a queue read', () => {
+  const tick: PendingItemOp = { kind: 'tick', key: OP, listId: LIST, itemId: 'milk', uid: 'sam' };
+
+  test('an op made here is kept while it is stored; one in the queue is waiting; one that left the queue is answered and leaves after the grace', () => {
+    assert.deepEqual(reconcileOps([tracked(tick, 'storing')], [], 1_000), [tracked(tick, 'storing')]);
+    assert.deepEqual(reconcileOps([tracked(tick, 'storing')], [tick], 1_000), [tracked(tick, 'queued')]);
+    const left = reconcileOps([tracked(tick, 'queued')], [], 1_000);
+    assert.deepEqual(left, [tracked(tick, 'answered', 1_000)]);
+    assert.deepEqual(reconcileOps(left, [], 1_000 + ANSWERED_GRACE_MS - 1), left);
+    assert.deepEqual(reconcileOps(left, [], 1_000 + ANSWERED_GRACE_MS), [], 'a refusal told by the outbox: the row comes back');
+  });
+
+  test('an answered op leaves as soon as the listener shows it', () => {
+    const live = { listId: LIST, items: [item('milk', { status: 'purchased', purchaseOpId: OP })] };
+    assert.deepEqual(reconcileOps([tracked(tick, 'answered', 1_000)], [], 1_500, live), []);
+    assert.deepEqual(reconcileOps([tracked(tick, 'answered', 1_000)], [], 1_500, { listId: LIST, items: [item('milk')] }), [tracked(tick, 'answered', 1_000)]);
+  });
+
+  test('after a reload the queue alone rebuilds them (another tab\'s too)', () => {
+    assert.deepEqual(reconcileOps([], [tick], 0), [tracked(tick, 'queued')]);
+  });
+});
+
+describe('queued entries as overlay ops', () => {
+  const at = new Date('2026-12-01T12:00:00Z');
+  const entry = (capability: Parameters<typeof createScannerIntent>[0]['capability'], intent: Record<string, unknown>, kind: 'action' | 'undo' = 'action', opId = OP) =>
+    createScannerIntent({ opId, kind, uid: 'sam', householdId: 'h', capability, intent }, at);
+
+  test('each Shopping kind has its op; a scan or a pantry change has none', () => {
+    assert.deepEqual(opFromQueued(entry('shopping.tick', { listId: LIST, itemId: 'milk' })), { kind: 'tick', key: OP, listId: LIST, itemId: 'milk', uid: 'sam' });
+    assert.deepEqual(opFromQueued(entry('shopping.untick', { listId: LIST, itemId: 'milk' })), { kind: 'untick', key: OP, listId: LIST, itemId: 'milk' });
+    assert.deepEqual(opFromQueued(entry('shopping.remove', { listId: LIST, itemId: 'milk' })), { kind: 'remove', key: OP, listId: LIST, itemId: 'milk' });
+    assert.deepEqual(opFromQueued(entry('shopping.editItem', { listId: LIST, itemId: 'milk', quantity: 4 })), { kind: 'edit', key: OP, listId: LIST, itemId: 'milk', changes: { quantity: 4 } });
+    assert.deepEqual(opFromQueued(entry('list.add', { listId: LIST, entries: [{ name: 'Bread', quantity: 1, forceNew: true }], categorize: 'later' }), () => 'Bakery'),
+      { kind: 'add', key: OP, listId: LIST, uid: 'sam', entries: [{ name: 'Bread', quantity: 1, category: 'Bakery', forceNew: true }] });
+    assert.equal(opFromQueued(entry('shopping.add', { listId: LIST, entries: [{ name: 'Bread', quantity: 1 }] })), null, 'a scan add shows on the waiting line instead');
+    assert.equal(opFromQueued(entry('pantry.useUp', { barcode: '1', name: 'Beans' })), null);
+  });
+
+  test('a queued Undo of a tick takes its item from the tick', () => {
+    const tickEntry = entry('shopping.tick', { listId: LIST, itemId: 'milk' });
+    const undo = entry('shopping.tick.undo', {}, 'undo');
+    assert.deepEqual(undoOpFromQueued(undo, opFromQueued(tickEntry)!), { kind: 'undoTick', key: `undo:${OP}`, listId: LIST, itemId: 'milk', opId: OP });
+    assert.equal(undoOpFromQueued(undo, undefined), null);
+    const removeEntry = entry('shopping.remove', { listId: LIST, itemId: 'eggs' }, 'action', OP2);
+    assert.deepEqual(undoOpFromQueued(entry('shopping.remove.undo', {}, 'undo', OP2), opFromQueued(removeEntry)!), { kind: 'undoRemove', key: `undo:${OP2}`, listId: LIST, itemId: 'eggs', opId: OP2 });
+  });
+
+  test('the queue knows the new kinds: a typed add is a shopping add with its Undo, and is not on the scans\' waiting line', () => {
+    assert.equal(SCANNER_UNDO_OF['list.add'], 'shopping.add.undo');
+    assert.equal(SCANNER_UNDO_OF['shopping.tick'], 'shopping.tick.undo');
+    assert.equal(SCANNER_UNDO_OF['shopping.remove'], 'shopping.remove.undo');
+    assert.equal(SCANNER_UNDO_OF['shopping.untick'], undefined, 'Not bought has no Undo on a phone');
+    assert.equal(isShoppingAddKind('list.add'), true);
+    const typed = entry('list.add', { listId: LIST, entries: [{ name: 'Bread', quantity: 1 }] });
+    const scanned = entry('shopping.add', { listId: LIST, entries: [{ name: 'Beans', quantity: 2 }] }, 'action', OP2);
+    assert.deepEqual(waitingScanNames([typed, scanned], LIST), ['Beans ×2']);
+  });
+
+  test('late answers: a tick someone else made first, a tick of a removed item, an edit of an item bought meanwhile; a late typed add is categorised', () => {
+    assert.equal(lateAnswerNotice({ capability: 'shopping.tick', intent: {} }, { status: 'already', name: 'Milk', byName: 'Max' }), 'Milk was already bought by Max.');
+    assert.match(lateAnswerNotice({ capability: 'shopping.tick', intent: {} }, { status: 'gone' })!, /was not applied/);
+    assert.equal(lateAnswerNotice({ capability: 'shopping.tick', intent: {} }, { status: 'ticked', name: 'Milk' }), null);
+    assert.match(lateAnswerNotice({ capability: 'shopping.editItem', intent: {} }, { status: 'gone' })!, /bought or removed/);
+    assert.match(lateAnswerNotice({ capability: 'list.add', intent: { entries: [{ name: 'Bread' }] } }, { status: 'gone' })!, /^Bread was not added/);
+    const typed = entry('list.add', { listId: LIST, entries: [{ name: 'Quinoa', quantity: 1 }] });
+    const late = lateAddsToCategorize(new Map([[OP, { entry: typed, outcome: 'delete', result: { ok: true, data: { status: 'added', listId: LIST, items: [{ itemId: 'q1', name: 'Quinoa', created: true, pendingCategory: true }] } } }]]), new Set());
+    assert.deepEqual(late, [{ uid: 'sam', householdId: 'h', listId: LIST, items: [{ itemId: 'q1', name: 'Quinoa' }] }]);
+  });
+});
+
+describe('a typed add as the server takes and answers it', () => {
+  test('a confirmed item is mergeInto with its alias, "Add as a new item" is forceNew, the automatic merge sends neither', () => {
+    assert.deepEqual(typedEntriesOf([
+      { name: 'Oat milk', quantity: 2, mergeTargetId: 'oat' },
+      { name: 'Milk', quantity: 1, mergeTargetId: null },
+      { name: 'Eggs', quantity: 12, size: 1, sizeUnit: 'dozen' },
+    ]), [
+      { name: 'Oat milk', quantity: 2, mergeInto: 'oat', rememberAlias: true },
+      { name: 'Milk', quantity: 1, forceNew: true },
+      { name: 'Eggs', quantity: 12, size: 1, sizeUnit: 'dozen' },
+    ]);
+  });
+
+  test('each entry finds where it went: its created item, the chosen item, or the raised item of its name', () => {
+    const results = entryResults(
+      [{ name: 'Bread', quantity: 1 }, { name: 'milk', quantity: 1 }, { name: 'Oat milk', quantity: 1, mergeTargetId: 'oat' }],
+      [
+        { itemId: 'b1', name: 'Bread', quantity: 1, created: true, category: 'Bakery' },
+        { itemId: 'oat', name: 'Oat drink', quantity: 1, created: false, before: 1, after: 2 },
+        { itemId: 'm1', name: 'Milk', quantity: 1, created: false, before: 1, after: 2 },
+      ],
+    );
+    assert.deepEqual(results.map((result) => result?.itemId), ['b1', 'm1', 'oat']);
+  });
+});

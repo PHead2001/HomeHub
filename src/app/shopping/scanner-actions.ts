@@ -16,6 +16,12 @@ import {
   undoPantryOutOfForMember,
   takeOneFromBatchForMember,
   putInPantryForMember,
+  editShoppingItemForMember,
+  removeShoppingItemForMember,
+  tickShoppingItemForMember,
+  undoShoppingRemoveForMember,
+  undoShoppingTickForMember,
+  untickShoppingItemForMember,
   restockPantryItemForMember,
   saveProductToLibraryForMember,
   takePantryItemForMember,
@@ -137,4 +143,35 @@ export async function movePantryBatchesAction(input: Request & Batches & { locat
 
 export async function deletePantryBatchesAction(input: Request & Batches) {
   return run('deletePantryBatches', 'Pantry delete', () => deletePantryBatchesForMember(input));
+}
+
+// The Shopping page's item writes on a phone (EH-23): a tick and its Undo, Not bought, an
+// edit from the item sheet, and Remove (shopping.delete) and its Undo. Each is the operation a
+// wall tablet runs (src/app/shopping/device-actions.ts), queued on the phone like a scan
+// (src/lib/shopping/personal-item-ops.ts). A typed or quick add is addScannedItemsAction.
+
+type Item = { listId: string; itemId: string };
+
+export async function tickShoppingItemAction(input: Request & Item) {
+  return run('tickShoppingItem', 'Shopping tick', () => tickShoppingItemForMember(input));
+}
+
+export async function undoShoppingTickAction(input: Request) {
+  return run('undoShoppingTick', 'Shopping tick Undo', () => undoShoppingTickForMember(input));
+}
+
+export async function untickShoppingItemAction(input: Request & Item) {
+  return run('untickShoppingItem', 'Shopping not bought', () => untickShoppingItemForMember(input));
+}
+
+export async function editShoppingItemAction(input: Request & Item & { name?: string; quantity?: number; category?: string }) {
+  return run('editShoppingItem', 'Shopping item edit', () => editShoppingItemForMember(input));
+}
+
+export async function removeShoppingItemAction(input: Request & Item) {
+  return run('removeShoppingItem', 'Shopping item remove', () => removeShoppingItemForMember(input));
+}
+
+export async function undoShoppingRemoveAction(input: Request) {
+  return run('undoShoppingRemove', 'Shopping item remove Undo', () => undoShoppingRemoveForMember(input));
 }
