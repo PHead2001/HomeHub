@@ -1,7 +1,8 @@
 'use client';
 
 import * as React from 'react';
-import { Clock, Loader2, Utensils } from 'lucide-react';
+import { Clock, CloudOff, Loader2, Utensils } from 'lucide-react';
+import { isPendingEntry } from './pending-sync';
 import { Button, type ButtonProps } from '@/components/ui/button';
 import { useReducedMotion } from '@/hooks/use-reduced-motion';
 import { playFeedback } from '@/lib/feedback';
@@ -335,6 +336,8 @@ export function QuickFeedButton({ controller, describedBy, className, size, vari
   // Desktop (fine pointer): a split button, Feed plus a clock that chooses the time; on touch the
   // clock stays where there is room (cards, the pet page) and the compact phone rows rely on the hold.
   const clock = Boolean(earlier) && (fine || !compact);
+  // Feeds this device sent or holds that the server has not confirmed (the pending entries, EH-23).
+  const pendingFeeds = (options.logs ?? []).filter(isPendingEntry).length;
   const timeZone = household?.timeZone ?? null;
 
   const button = (
@@ -389,6 +392,18 @@ export function QuickFeedButton({ controller, describedBy, className, size, vari
           {fine
             ? `To log an earlier feeding, use the clock button, right-click Feed, or press Shift+Enter.`
             : `Press and hold Feed to log an earlier feeding.`}
+        </span>
+      )}
+      {pendingFeeds > 0 && (
+        // A feed this device has not had confirmed yet (on its way, or held offline; EH-23): an
+        // honest pending mark over the button, outside the layout so no card or row reflows.
+        <span
+          role="status"
+          className="pointer-events-none absolute -top-2 right-1 z-10 inline-flex items-center gap-1 rounded-full border bg-background px-1.5 text-[11px] font-medium leading-4 text-muted-foreground shadow-sm"
+          data-testid="pet-pending-sync"
+        >
+          <CloudOff aria-hidden className="h-3 w-3" />
+          {pendingFeeds === 1 ? 'Not synced yet' : `${pendingFeeds} not synced yet`}
         </span>
       )}
       {quick.burst?.source === 'tap' ? <PawBurst key={quick.burst.key} /> : null}

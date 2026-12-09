@@ -1,19 +1,27 @@
 'use client';
 
 /**
- * Medication course actions bound to the app's Firestore (P3). The Firestore
- * work is in `medication-transaction.ts` (each takes the instance, so tests run
- * the same code on the emulator); the pure planning is in `medication-course.ts`.
- * Every Give dose entry point (card chip, Medication tab, reminder deep link)
- * goes through `giveDose`; every dose removal (Undo, history delete) through
- * `undoDose`.
+ * Medication course actions for a person (P3). Give dose and its Undo are server operations
+ * since audit 3 EH-23 (`giveDoseAction` → `giveDoseAs`, the operation a wall tablet runs),
+ * sent through this device's personal offline queue (src/lib/scanner/) under the press's
+ * operation id: saved (with "Already given?" asked by the server when it applies), refused
+ * (thrown as `MedicationActionError` with the reason, or `PetsWriteRefused`), or saved on
+ * this device (sent later with the same opId; the server records an offline dose at this
+ * device's time with the occurrence, medication and dosage shown). Every Give dose entry point
+ * (card chip, Medication tab, reminder deep link) goes through `giveDose`.
+ *
+ * The rest still writes through the client SDK under the rules (`medication-transaction.ts`,
+ * each taking the instance, so tests run the same code on the emulator): the history's dose
+ * delete (`undoDose` by log id), one-off doses, course edits, finish and resume, and the
+ * legacy confirmation; they move to server operations in the next step.
  */
 import { db } from '@/lib/firebase';
+import { runScannerIntent, undoScannerIntent } from '@/lib/scanner/scanner-client';
 import {
+  MedicationActionError,
   runConfirmLegacy,
   runFinishCourse,
   runFinishLegacy,
-  runGiveDose,
   runMergeLegacy,
   runOneOffDose,
   runResumeCourse,
@@ -22,13 +30,52 @@ import {
   type GiveDoseInput,
   type GiveDoseResult,
 } from './medication-transaction';
+import { doseAnswerOf, doseIntent, petsRefusalMessage, PetsWriteRefused } from './personal-writes';
 
 export type { GiveDoseInput, GiveDoseResult } from './medication-transaction';
 export { MedicationActionError } from './medication-transaction';
 
 type Rest<T extends (...args: never[]) => unknown> = Parameters<T>[1];
 
-export const giveDose = (input: GiveDoseInput): Promise<GiveDoseResult> => runGiveDose(db, input);
+/** What Give dose showed: the occurrence's instant, and the medication and dosage (a queued dose records them). */
+export type ShownDose = { occurrenceAt: number; medication: string; dosage: string; petName?: string };
+
+/** Records a dose through the server operation, or returns `needsConfirm` ("Already given?"). */
+export async function giveDose(input: GiveDoseInput & ShownDose): Promise<GiveDoseResult> {
+  const answer = await runScannerIntent<Parameters<typeof doseAnswerOf>[0]>({
+    session: { uid: input.user.uid, householdId: input.householdId },
+    capability: 'pets.dose.give',
+    opId: input.opId,
+    intent: doseIntent({
+      petId: input.petId, courseId: input.courseId, occurrenceKey: input.occurrenceKey, occurrenceAt: input.occurrenceAt,
+      givenAt: input.givenAt, notes: input.notes, confirm: input.confirm ?? null, medication: input.medication, dosage: input.dosage,
+      display: { byName: input.user.name, ...(input.petName ? { petName: input.petName } : {}) },
+    }),
+  });
+  if (answer.state === 'refused') throw new PetsWriteRefused(answer.code, petsRefusalMessage(answer.code));
+  if (answer.state === 'queued') return { status: 'queued', logId: answer.opId, occurrence: null, nextAfter: null };
+  const result = doseAnswerOf(answer.data);
+  // A refusal of the dose itself (a future or too old time, a finished course, an occurrence the schedule lacks).
+  if (result.status === 'refused') throw new MedicationActionError(result.reason as MedicationActionError['reason']);
+  return result as GiveDoseResult;
+}
+
+/**
+ * The Undo of a dose this person just recorded, by its operation id (the log id): removed from
+ * this device when never sent, else reversed by the server (`pets.dose.undo`: the same person,
+ * inside the window, the record unchanged since; the course's pointer moves off it).
+ */
+export async function undoDosePress(input: { householdId: string; uid: string; opId: string }): Promise<'saved' | 'queued'> {
+  const answer = await undoScannerIntent({ session: { uid: input.uid, householdId: input.householdId }, capability: 'pets.dose.give', opId: input.opId });
+  if (answer.state === 'removed' || answer.state === 'saved') return 'saved';
+  if (answer.state === 'refused') {
+    if (answer.code === 'already_undone') return 'saved';
+    throw new PetsWriteRefused(answer.code, petsRefusalMessage(answer.code, true));
+  }
+  return 'queued';
+}
+
+/** The history's dose delete by log id (still a client write under the rules). */
 export const undoDose = (input: Rest<typeof runUndoDose>) => runUndoDose(db, input);
 export const logOneOffDose = (input: Rest<typeof runOneOffDose>) => runOneOffDose(db, input);
 export const saveCourse = (input: Rest<typeof runSaveCourse>) => runSaveCourse(db, input);

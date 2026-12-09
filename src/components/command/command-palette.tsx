@@ -64,7 +64,7 @@ import { friendlyError } from '@/lib/friendly-error';
 import { notifyDataChanged, type DataChangedModule } from '@/lib/data-changed';
 import { FEED_UNDO_MS, feedAgainPrompt, petFeedToastGroup } from '@/lib/pets/feed-decision';
 import { feedConfirmOf, newFeedOpId, type FeedConfirm } from '@/lib/pets/feed-plan';
-import { undoFeed } from '@/lib/pets/feed-operation';
+import { undoFeedPress } from '@/lib/pets/feed-operation';
 import { GO_TARGETS, isComposingKey } from '@/lib/dashboard/shortcuts';
 import { householdWallClock } from '@/lib/household-zone';
 import { useCommandIndex } from './use-command-index';
@@ -809,7 +809,7 @@ export function CommandPalette({
               onClick={async () => {
                 dismiss();
                 try {
-                  await undoFeed({ householdId, petId: pet.id, logId: result.logId, timeZone, onLateError: lateError });
+                  await undoFeedPress({ householdId, uid: currentUser.uid, opId: result.logId });
                   notifyDataChanged({ module: 'pets', householdId, petId: pet.id });
                 } catch (error) {
                   toastError(error, "Couldn't undo the feeding");
@@ -983,7 +983,7 @@ export function CommandPalette({
             undos.push({
               name: title, expiresAtMs: Date.now() + FEED_UNDO_MS, modules: ['pets'],
               run: async () => {
-                await undoFeed({ householdId, petId: pet.id, logId: result.logId, timeZone, onLateError: lateError });
+                await undoFeedPress({ householdId, uid: currentUser.uid, opId: result.logId });
                 return { name: title, outcome: 'undone' };
               },
             });

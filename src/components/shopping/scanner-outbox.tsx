@@ -9,8 +9,8 @@ import { onScannerLateNotice, onScannerQueueChange, setScannerSession, syncScann
 const POLL_MS = 15_000;
 
 /**
- * Sends the scanner writes waiting on this device for the person signed in now (audit 3
- * EH-23; `scanner-client.ts`): on start, when the device comes back online or the page is
+ * Sends the scanner writes, and a person's Pets writes, waiting on this device for the person
+ * signed in now (audit 3 EH-23; `scanner-client.ts`): on start, when the device comes back online or the page is
  * shown again, and every 15 s while anything waits. Only this account's entries for the
  * household shown are sent. A queued change refused at sync, or one that turned out to do
  * nothing (the product was no longer in the pantry), is told in one toast. Renders nothing.
@@ -20,7 +20,7 @@ export function ScannerOutbox() {
   const { toast } = useToast();
   const uid = currentUser?.uid ?? null;
   const householdId = currentUser?.householdId ?? null;
-  useEffect(() => onScannerLateNotice((description) => toast({ title: 'A scan did not sync', description })), [toast]);
+  useEffect(() => onScannerLateNotice((description, about) => toast({ title: about === 'pets' ? 'A pet change did not sync' : 'A scan did not sync', description })), [toast]);
   useEffect(() => {
     if (!uid || !householdId) {
       setScannerSession(null);

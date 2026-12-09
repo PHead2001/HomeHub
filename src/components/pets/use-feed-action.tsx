@@ -18,7 +18,7 @@ import { loggerName } from '@/lib/pets/care';
 import { FEED_UNDO_MS, feedAgainPrompt, feedAgainReason, petFeedToastGroup } from '@/lib/pets/feed-decision';
 import { feedConfirmOf, newFeedOpId, type FeedConfirm } from '@/lib/pets/feed-plan';
 import { formatClock } from '@/lib/pets/meal-plan';
-import { feedPet, undoFeed, type FeedPetInput, type FeedPetResult } from '@/lib/pets/feed-operation';
+import { feedPet, undoFeedPress, type FeedPetInput, type FeedPetResult } from '@/lib/pets/feed-operation';
 import { TabletContext } from '@/components/devices/tablet-context';
 import { backdatedCapability } from '@/lib/devices/action-policy';
 import { PET_PERMISSIONS } from '@/lib/permissions';
@@ -108,6 +108,7 @@ export function useFeedAction(petId: string, petName: string, callbacks: Callbac
         ...request,
         householdId,
         petId,
+        petName,
         opId,
         confirm,
         timeZone,
@@ -141,7 +142,9 @@ export function useFeedAction(petId: string, petName: string, callbacks: Callbac
               dismiss();
               callbacksRef.current.returnFocus?.();
               try {
-                await undoFeed({ householdId, petId, logId: result.logId, timeZone, onLateError: lateError });
+                // By the press's operation id (the log id): the same person, inside the window.
+                const undone = await undoFeedPress({ householdId, uid: currentUser.uid, opId: result.logId });
+                if (undone === 'queued') toast({ group: petFeedToastGroup(petId), title: 'Undo saved on this device', description: `${petName}'s feeding is removed when this device is back online.` });
               } catch (error) {
                 toastError(error, "Couldn't undo the feeding");
               }

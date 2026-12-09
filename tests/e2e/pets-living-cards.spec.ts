@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page, type TestInfo } from '@playwright/test';
 import { getApps, initializeApp } from 'firebase-admin/app';
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import { fixedNow } from './test-helpers';
 
 const projectId = 'demo-homehub-e2e';
@@ -335,10 +335,14 @@ test.describe('pets: living cards (H09, D17, section 3)', () => {
 
   test('detail page puts history first, shows who logged and defaults to the planned portion', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
-    await page.clock.setFixedTime(fixedNow);
+    // The server decides "Feed again?" on its own (real) clock (audit 3 EH-23), so the page runs at
+    // the real time with a feeding from just now: the tap asks first.
+    await household.collection('pets').doc('maple').collection('feeding-logs').doc('e2e-just-fed').set({
+      date: Timestamp.now(), cups: 1.5, foodType: 'Dry', foodAmountType: 'Cups', comments: '', ampm: 'AM',
+    });
+    await useLiveClock(page);
     await page.goto('/pets/maple');
     await expect(page.getByRole('heading', { name: 'Maple', exact: true })).toBeVisible();
-    // Maple's seeded feeding is "just now" at fixedNow: the tap asks first.
     await feed(page, 'Feed Maple, 1.5 cups');
     await feedAgain(page, 'Maple was fed just now.');
     await expect(page.getByText('by Alex').first()).toBeVisible();
