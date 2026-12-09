@@ -251,7 +251,7 @@ export async function undoWeightFromTablet(input: DevicePetsRequest & { petId?: 
 
 const pinAction = async (capability: DeviceCapability, input: DevicePetsRequest, options: DevicePetsOptions, run: (ctx: Parameters<typeof setNotePinnedAs>[3], householdId: string) => Promise<PetPinResult>): Promise<PetPinResult> => {
   const authority = await authorize(capability, input, options);
-  return withoutEmails(await run({ ...deviceOperationContext(authority), authority }, authority.householdId).catch(asDeviceError));
+  return withoutEmails(await run(deviceOperationContext(authority), authority.householdId).catch(asDeviceError));
 };
 
 /** `pets.note.pin` / `pets.note.unpin`. */

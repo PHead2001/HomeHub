@@ -54,8 +54,6 @@ import { PET_SPECIES, PORTION_UNITS, type PetProfile, type PortionUnit } from '@
 import { isLedgerEntry, undoPlan, type OperationContext, type OperationUndoContext } from '@/lib/server/operation-context';
 import { OperationError } from '@/lib/server/operation-errors';
 import type { OpLedgerEntry } from '@/lib/server/op-ledger';
-import { DeviceActionError } from '@/lib/server/device-errors';
-import { type DeviceAuthority } from '@/lib/server/device-gate';
 import { createdRecordUnchanged } from '@/lib/server/device-ops';
 import {
   ADMIN_TIMES,
@@ -65,7 +63,6 @@ import {
   petIdOf,
   readHousehold,
   stateFeedings,
-  undoContext,
   undoOpIdOf,
   writtenByThisSurface,
   type FeedAsOptions,
@@ -85,7 +82,8 @@ import {
 // writes bypass the rules, so `tests/server/device-pets-records.test.ts` replays them through
 // the rules as that person), plus the server-only `deviceAttribution` on created records.
 
-type DeviceCtx = OperationContext & { authority?: DeviceAuthority };
+/** A recorded operation's context (opId and hooks: the device or personal op ledger). */
+type DeviceCtx = OperationContext;
 type ActorFacts = { uid: string; permissions: ActorPermissions };
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -105,10 +103,15 @@ const docIdOf = (value: unknown): string => {
   return value;
 };
 /** The device actor with its effective permissions (re-checked by precheck). */
+/** The actor and the permissions re-checked in this transaction (the device gate's precheck, or a person's `authorize`). */
 const actorFacts = (ctx: DeviceCtx): ActorFacts => {
-  const actor = undoContext(ctx).actor;
-  if (!actor) throw new DeviceActionError('actor_required');
-  return { uid: actor.uid, permissions: actor.permissions };
+  const actor = ctx.actor;
+  if (!actor?.uid || !actor.permissions) throw new OperationError('forbidden');
+  return { uid: actor.uid, permissions: actor.permissions as ActorPermissions };
+};
+/** A recorded operation needs its opId and ledger hooks. */
+const recorded = (ctx: DeviceCtx) => {
+  if (!ctx.opId || !ctx.hooks) throw new OperationError('invalid');
 };
 const authorName = (ctx: OperationContext) => publicDisplayName(ctx.actor.name, 'Someone');
 const deviceExtra = (ctx: OperationContext) => (ctx.actor.device ? { deviceAttribution: ctx.actor.device } : {});
@@ -648,12 +651,14 @@ type PinBody = {
  */
 async function pinPetAction(db: Firestore, householdId: string, petIdInput: unknown, ctx: DeviceCtx, targetOf: (pet: DocumentReference) => DocumentReference, body: (tx: Transaction, scope: { pet: DocumentReference; petSnap: DocumentSnapshot; timeZone: string; actor: ActorFacts; now: Date }) => Promise<PinBody>): Promise<PetPinResult> {
   const house = householdRef(db, householdId);
-  undoContext(ctx);
+  recorded(ctx);
   const petId = petIdOf(petIdInput);
   const pet = house.collection('pets').doc(petId);
   // The record this request acts on, known before any read: a replay of the same opId for another record is a conflict (review S3).
   const target = targetOf(pet).path;
   return db.runTransaction(async (tx) => {
+    // A person's in-transaction re-check first (HH-03; it also reads their current permissions).
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks!.precheck(tx)) ?? {};
     if (replay) {
       if (replay.targetPath !== target) throw new PetFeedingError('conflict');
@@ -684,7 +689,7 @@ export function setNotePinnedAs(db: Firestore, householdId: string, input: { pet
     const snap = await tx.get(ref);
     if (!snap.exists) return refused('gone');
     // The author with pets.addLogs, or pets.editProfiles (the rules' petNoteUpdate, D-P11).
-    if (!mayEditNote(authored(snap), actor)) throw new DeviceActionError('forbidden');
+    if (!mayEditNote(authored(snap), actor)) throw new OperationError('forbidden');
     if (!input.pinned && snap.get('pinned') !== true) return { targetPath: ref.path, result: { status: 'already', petId: pet.id } };
     // The shared cap on pinned notes (P5's `pinRefusal`): pinning another note past it is refused, as on a phone.
     if (input.pinned && snap.get('pinned') !== true) {
@@ -712,7 +717,7 @@ export function editNoteAs(db: Firestore, householdId: string, input: { petId: u
     const ref = pet.collection('notes').doc(noteId);
     const snap = await tx.get(ref);
     if (!snap.exists) return refused('gone');
-    if (!mayEditNote(authored(snap), actor)) throw new DeviceActionError('forbidden');
+    if (!mayEditNote(authored(snap), actor)) throw new OperationError('forbidden');
     if (snap.get('text') !== expected.text || (snap.get('tag') ?? null) !== expectedTag) return refused('changed');
     return {
       targetPath: ref.path,
@@ -735,7 +740,7 @@ export function deleteNoteAs(db: Firestore, householdId: string, input: { petId:
     const ref = pet.collection('notes').doc(noteId);
     const snap = await tx.get(ref);
     if (!snap.exists) return { targetPath: ref.path, result: { status: 'already', petId: pet.id } };
-    if (!mayDeleteNote({ ...authored(snap), pinned: snap.get('pinned') === true }, actor, marginNow(now))) throw new DeviceActionError('forbidden');
+    if (!mayDeleteNote({ ...authored(snap), pinned: snap.get('pinned') === true }, actor, marginNow(now))) throw new OperationError('forbidden');
     return { targetPath: ref.path, result: { status: 'deleted', petId: pet.id }, write: (t) => t.delete(ref) };
   });
 }
@@ -775,7 +780,7 @@ export function deleteLogAs(db: Firestore, householdId: string, input: { petId: 
     const deleteLogs = actor.permissions['pets.deleteLogs'] === true;
     // Care entries: pets.deleteLogs or the author within 10 minutes of `loggedAt`, as feedings (rules after the F4b-1 review; review N5).
     const allowed = kind === 'weights' ? mayDeleteWeight(authored(snap), actor, marginNow(now)) : deleteLogs || authorWithin(snap, actor, now);
-    if (!allowed) throw new DeviceActionError('forbidden');
+    if (!allowed) throw new OperationError('forbidden');
     let derived: ((t: Transaction) => void) | null = null;
     let dosePointer: { ref: DocumentReference; data: Record<string, unknown> | undefined; pointer: DocumentData | null } | null = null;
     if (kind === 'feeding-logs') {
@@ -832,10 +837,10 @@ export function correctFeedTimeAs(db: Firestore, householdId: string, input: { p
     const data = snap.data() ?? {};
     const canDeleteLogs = actor.permissions['pets.deleteLogs'] === true;
     // The author's window with the commit margin (review N1); the rest of the check at the server's time.
-    if (!canDeleteLogs && !mayCorrectFeedTime(data, actor.uid, false, marginNow(now))) throw new DeviceActionError('forbidden');
+    if (!canDeleteLogs && !mayCorrectFeedTime(data, actor.uid, false, marginNow(now))) throw new OperationError('forbidden');
     const check = checkFeedCorrection({ log: data, viewerUid: actor.uid, canDeleteLogs, newDate: date, now, futureMarginMs: 60_000 });
     if (!check.ok) {
-      if (check.reason === 'not-allowed') throw new DeviceActionError('forbidden');
+      if (check.reason === 'not-allowed') throw new OperationError('forbidden');
       return refused(check.reason);
     }
     const read = await stateFeedings(tx, pet.collection('feeding-logs'), householdDayStart(householdDay(now, timeZone), timeZone));
@@ -866,7 +871,7 @@ export function correctFeedTimeAs(db: Firestore, householdId: string, input: { p
 export function setCourseFinishedAs(db: Firestore, householdId: string, input: { petId: unknown; courseId: unknown; finished: boolean }, ctx: DeviceCtx) {
   const courseId = docIdOf(input?.courseId);
   return pinPetAction(db, householdId, input?.petId, ctx, (pet) => pet.collection('medication-courses').doc(courseId), async (tx, { pet, actor }) => {
-    if (!mayMedication('pets.course.finish', actor.permissions)) throw new DeviceActionError('forbidden');
+    if (!mayMedication('pets.course.finish', actor.permissions)) throw new OperationError('forbidden');
     const ref = pet.collection('medication-courses').doc(courseId);
     const snap = await tx.get(ref);
     if (!snap.exists) return refused('missing');
@@ -927,7 +932,7 @@ export function saveCourseAs(db: Firestore, householdId: string, input: { petId:
   }
   const create = legacyKey ? true : input.create === true;
   return pinPetAction(db, householdId, input.petId, ctx, (pet) => pet.collection('medication-courses').doc(courseId), async (tx, { pet, timeZone, actor }) => {
-    if (!mayMedication(legacyKey ? 'pets.medication.confirmLegacy' : 'pets.course.edit', actor.permissions)) throw new DeviceActionError('forbidden');
+    if (!mayMedication(legacyKey ? 'pets.medication.confirmLegacy' : 'pets.course.edit', actor.permissions)) throw new OperationError('forbidden');
     const ref = pet.collection('medication-courses').doc(courseId);
     const [snap, active] = await Promise.all([tx.get(ref), tx.get(pet.collection('medication-courses').where('status', '==', 'active'))]);
     const activeNames = active.docs.filter((entry) => entry.id !== courseId).map((entry) => legacyMedicationKey(entry.get('name')));
@@ -1103,9 +1108,10 @@ export async function createPetAs(db: Firestore, householdId: string, input: Cre
   if (hasDraftErrors(errors)) return { status: 'refused', reason: 'invalid', errors: draftErrorMap(errors) };
   const fields = petFieldsFromForm(values);
   const house = householdRef(db, householdId);
-  undoContext(ctx);
+  recorded(ctx);
   const pet = house.collection('pets').doc(input.petId);
   return db.runTransaction(async (tx): Promise<PetPinResult> => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks!.precheck(tx)) ?? {};
     if (replay) {
       if (replay.targetPath !== pet.path) throw new PetFeedingError('conflict');

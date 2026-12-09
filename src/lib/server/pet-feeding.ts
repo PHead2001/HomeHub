@@ -19,8 +19,6 @@ import { feedLogId, planFeed, planFeedDelete, type FeedConfirm, type StateLog } 
 import { feedLogDocument, feedStateDocument, withStampFor, type FeedTimes } from '@/lib/pets/feed-documents';
 import { isLedgerEntry, undoPlan, type OperationContext, type OperationUndoContext } from '@/lib/server/operation-context';
 import { OperationError } from '@/lib/server/operation-errors';
-import { DeviceActionError } from '@/lib/server/device-errors';
-import type { DeviceAuthority } from '@/lib/server/device-gate';
 import { createdRecordUnchanged, type OpLedgerEntry } from '@/lib/server/op-ledger';
 
 // Pets feeding and care as an actor (docs/modules/pets/README.md, "Shared feed operation";
@@ -294,11 +292,6 @@ export async function feedPetAs(db: Firestore, householdId: string, input: FeedA
 export type PetUndoOutcome =
   | { status: 'undone'; petId: string; logId: string }
   | { status: 'not_applied' | 'already'; petId: null; logId: null };
-
-export const undoContext = (ctx: OperationContext & { authority?: DeviceAuthority }) => {
-  if (!ctx.authority || !ctx.opId || !ctx.hooks) throw new DeviceActionError('invalid_input');
-  return ctx.authority;
-};
 
 /** The log a ledger entry points at: `households/h/pets/<pet>/<collection>/<id>`. */
 const logOfEntry = (house: DocumentReference, entry: OpLedgerEntry, collection: 'feeding-logs' | 'care-logs', petId: string | null): { pet: DocumentReference; log: DocumentReference } => {
