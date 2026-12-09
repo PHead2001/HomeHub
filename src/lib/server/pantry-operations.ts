@@ -712,7 +712,8 @@ export type PantryEditInput = PantryBatchTarget & {
 };
 
 export type PantryEditResult =
-  | { status: 'saved'; itemId: string; name: string; itemIds?: string[] }
+  /** `at`: the server's stamp of this write (ms; the batch's `updatedAt`), by which a phone's overlay recognises it. */
+  | { status: 'saved'; itemId: string; name: string; itemIds?: string[]; at: number }
   | { status: 'gone' }
   | { status: 'needs_phone'; name: string };
 
@@ -819,7 +820,7 @@ export async function editPantryBatchAs(db: Firestore, householdId: string, inpu
         tx.create(created, { ...fields, addedByUid: ctx.actor.uid, ...touched });
         return created.id;
       });
-      const result: PantryEditResult = { status: 'saved', itemId, name: plan.fields.name, ...(extra.length > 0 ? { itemIds: [itemId, ...extra] } : {}) };
+      const result: PantryEditResult = { status: 'saved', itemId, name: plan.fields.name, ...(extra.length > 0 ? { itemIds: [itemId, ...extra] } : {}), at: ctx.now.getTime() };
       ctx.hooks?.finalize(tx, { targetPath: ref.path, summary: { result, itemId }, targetName: plan.fields.name });
       return result;
     }
@@ -831,7 +832,7 @@ export async function editPantryBatchAs(db: Firestore, householdId: string, inpu
     tx.update(ref, {
       name: fields.name, nameKey: fields.nameKey, packages: fields.packages, quantity: fields.quantity, expiryDate: fields.expiryDate, ...touched,
     });
-    const result: PantryEditResult = { status: 'saved', itemId, name: fields.name };
+    const result: PantryEditResult = { status: 'saved', itemId, name: fields.name, at: ctx.now.getTime() };
     ctx.hooks?.finalize(tx, { targetPath: ref.path, summary: { result, itemId }, targetName: fields.name });
     return result;
   });

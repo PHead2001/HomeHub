@@ -18,9 +18,12 @@
  * recognised in the listener by what it did, since pantry documents carry no opId:
  * - a count change applies only while the batch, as laid over so far, still holds its `base`;
  *   once the listener shows the server's write the count differs (never counted twice);
- * - a move applies while the batch is elsewhere; a delete hides the batches; an edit while the
- *   batch does not hold the edit's fields (`planBatchEdit`: an older count above 10,000 keeps
- *   the remainder there and shows the rest as pending batches);
+ * - a move applies while the batch is elsewhere; a delete hides the batches; an answered edit
+ *   until the batch has a write at or after the edit's own (`at`), an unanswered one while the
+ *   batch does not hold its fields (or, for an edit that changed more than the count, its other
+ *   fields: someone's later Used one does not undo it) (`planBatchEdit`: an older count above
+ *   10,000 keeps the remainder there and shows the rest as pending batches);
+ * - Out of this (`empty`) sets the batch to 0 whatever its count, as the server does;
  * - an answered add once every batch it wrote has a write at or after the add's own (`at`, the
  *   server's stamp); without the answer, once the product grew since its `baseline` by its
  *   packages on top of this page's earlier adds of the product still pending then (`ahead`).
@@ -46,12 +49,19 @@ export const inParts = <T,>(ids: readonly T[], size: number): T[][] => {
 
 export type CountChange = { itemId: string; delta: number; base: number };
 
+/** The fields an edit changes besides the count, as the batch held them when the edit was made. */
+export type EditBefore = Pick<PantryBatch, 'name' | 'location' | 'unit' | 'packageSize' | 'expiryDate'>;
+
 export type PantryPendingOp =
-  /** `reverses`: the key of the count change this Undo takes back. */
-  | { kind: 'count'; key: string; changes: CountChange[]; reverses?: string }
+  /**
+   * `reverses`: the key of the count change this Undo takes back. `empty`: Out of this, which the
+   * server runs as "set to 0" whatever the count then (its delta is only what it took when made).
+   */
+  | { kind: 'count'; key: string; changes: CountChange[]; reverses?: string; empty?: true }
   | { kind: 'move'; key: string; itemIds: string[]; location: PantryBatch['location'] }
   | { kind: 'delete'; key: string; itemIds: string[] }
-  | { kind: 'edit'; key: string; itemId: string; input: PantryBatchInput; baseUpdatedAtMs: number | null }
+  /** `before`: the batch's other fields when it was made; `at`: the server's stamp of the write, once answered. */
+  | { kind: 'edit'; key: string; itemId: string; input: PantryBatchInput; baseUpdatedAtMs: number | null; before?: EditBefore; at?: number }
   /**
    * `baseline`: the product's batches (id and count) when it was made; `ahead`: the packages of
    * this page's earlier adds of the product not yet in the listener then (they grow the same
@@ -99,9 +109,17 @@ export function pantryOpShown(op: PantryPendingOp, batches: readonly PantryBatch
     case 'delete':
       return op.itemIds.every((id) => !byId.has(id));
     case 'edit': {
-      // By the edit's own fields, never by "something wrote the batch" (another edit may have).
       const batch = byId.get(op.itemId);
-      return !batch || holdsEdit(batch, planBatchEdit(op.input).fields);
+      if (!batch) return true;
+      // Answered: written at `at` (the server's stamp), so a batch written at or after it has it,
+      // whatever was used or added since (Codex review, PR 364).
+      if (op.at !== undefined) return (batch.updatedAtMs ?? -Infinity) >= op.at;
+      // Not answered yet: by the edit's own fields, never by "something wrote the batch" (another
+      // edit may have). A count changed since by someone else does not hide an edit that changed
+      // another field: those fields alone show it.
+      const fields = planBatchEdit(op.input).fields;
+      if (holdsEdit(batch, fields)) return true;
+      return !!op.before && !holdsOtherFields(op.before, fields) && holdsOtherFields(batch, fields);
     }
     case 'add': {
       // The server's answer names the batches it wrote: all of them must be in the listener.
@@ -119,9 +137,15 @@ export function pantryOpShown(op: PantryPendingOp, batches: readonly PantryBatch
   }
 }
 
-const holdsEdit = (batch: PantryBatch, fields: ReturnType<typeof pantryBatchFields>): boolean =>
-  batch.name === fields.name && batch.location === fields.location && batch.unit === fields.unit && batch.packages === fields.packages
+const holdsOtherFields = (batch: EditBefore, fields: ReturnType<typeof pantryBatchFields>): boolean =>
+  batch.name === fields.name && batch.location === fields.location && batch.unit === fields.unit
   && batch.packageSize === fields.packageSize && batch.expiryDate === fields.expiryDate;
+const holdsEdit = (batch: PantryBatch, fields: ReturnType<typeof pantryBatchFields>): boolean =>
+  holdsOtherFields(batch, fields) && batch.packages === fields.packages;
+
+/** What an edit made now changes besides the count: the batch's fields as shown. */
+export const editBeforeOf = (batch: PantryBatch): EditBefore =>
+  ({ name: batch.name, location: batch.location, unit: batch.unit, packageSize: batch.packageSize, expiryDate: batch.expiryDate });
 
 /** How many packages the add's product gained in `batches` since the add's baseline (new batches count in full). */
 function productGrowth(op: Extract<PantryPendingOp, { kind: 'add' }>, batches: readonly PantryBatch[]): number {
@@ -154,7 +178,8 @@ function applyPantryOp(batches: PantryBatch[], op: PantryPendingOp, now: Date, u
         const change = changes.get(batch.id);
         // Never sent: its delta, on whatever the count is now. Maybe sent: only on its base.
         if (!change || (!unsent && batch.packages !== change.base)) return batch;
-        return mark(batch, { packages: Math.max(0, batch.packages + change.delta) });
+        // Out of this empties the batch whatever its count (Codex review, PR 364).
+        return mark(batch, { packages: op.empty ? 0 : Math.max(0, batch.packages + change.delta) });
       });
     }
     case 'move':
@@ -237,7 +262,11 @@ export function rebaseUnsent(ops: readonly TrackedPantryOp[], live: readonly Pan
     const shown = new Map(overlayBatches(live, next, now).map((batch) => [batch.id, batch.packages]));
     const { op } = tracked;
     if (op.kind === 'count') {
-      next.push({ ...tracked, op: { ...op, changes: op.changes.map((change) => ({ ...change, base: shown.get(change.itemId) ?? change.base })) } });
+      next.push({ ...tracked, op: { ...op, changes: op.changes.map((change) => {
+        const base = shown.get(change.itemId) ?? change.base;
+        // Out of this takes whatever is there when it runs: its delta follows the count.
+        return { ...change, base, ...(op.empty ? { delta: -base } : {}) };
+      }) } });
     } else if (op.kind === 'add') {
       next.push({ ...tracked, op: { ...op, baseline: addBaselineOf(live, op.input), ahead: addAheadOf(next, live, op.input) } });
     }
@@ -313,7 +342,7 @@ export function pantryOpFromQueued(entry: QueuedLike): PantryPendingOp | null {
     case 'pantry.outOf.undo': {
       const changes = changesOf(meta.changes);
       if (!changes) return null;
-      return { kind: 'count', key, changes, ...(entry.kind === 'undo' ? { reverses: entry.serverOpId } : {}) };
+      return { kind: 'count', key, changes, ...(entry.kind === 'undo' ? { reverses: entry.serverOpId } : {}), ...(entry.capability === 'pantry.outOf' ? { empty: true as const } : {}) };
     }
     case 'pantry.move': {
       const itemIds = ids(entry.intent.itemIds);
@@ -327,7 +356,8 @@ export function pantryOpFromQueued(entry: QueuedLike): PantryPendingOp | null {
     case 'pantry.edit': {
       const input = inputOf(entry.intent);
       if (!input || typeof entry.intent.itemId !== 'string' || !('baseUpdatedAtMs' in meta)) return null;
-      return { kind: 'edit', key, itemId: entry.intent.itemId, input, baseUpdatedAtMs: typeof meta.baseUpdatedAtMs === 'number' ? meta.baseUpdatedAtMs : null };
+      const before = meta.before && typeof meta.before === 'object' ? meta.before as EditBefore : undefined;
+      return { kind: 'edit', key, itemId: entry.intent.itemId, input, baseUpdatedAtMs: typeof meta.baseUpdatedAtMs === 'number' ? meta.baseUpdatedAtMs : null, ...(before ? { before } : {}) };
     }
     case 'pantry.add': {
       const input = inputOf(entry.intent);

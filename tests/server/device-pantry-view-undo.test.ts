@@ -351,8 +351,8 @@ describe('correcting, moving and deleting are PIN level (WT-6)', () => {
     assert.equal(await packagesOf('yogurt'), 3);
     const pinSessionId = await pinFor(member);
     const { result } = await editPantryBatchFromTablet({ ...request(tablet, member.uid, opId(), { pinSessionId }), itemId: 'yogurt', name: 'Greek yogurt', packages: 5, expiryDate: null }, opts(later(1000)));
-    assert.deepEqual(result, { status: 'saved', itemId: 'yogurt', name: 'Greek yogurt' });
     const data = (await batch('yogurt').get()).data()!;
+    assert.deepEqual(result, { status: 'saved', itemId: 'yogurt', name: 'Greek yogurt', at: data.updatedAt.toMillis() });
     assert.deepEqual([data.name, data.nameKey, data.packages, data.quantity, data.expiryDate, data.updatedByUid, data.addedByUid], ['Greek yogurt', 'greek yogurt', 5, 5, null, member.uid, owner.uid]);
     await refused(editPantryBatchFromTablet({ ...request(tablet, member.uid, opId(), { pinSessionId }), itemId: 'yogurt', packages: 0 }, opts(later(2000))), 'invalid_input');
     await refused(editPantryBatchFromTablet({ ...request(tablet, member.uid, opId(), { pinSessionId }), itemId: 'yogurt', expiryDate: '2026-02-30' }, opts(later(3000))), 'invalid_input');

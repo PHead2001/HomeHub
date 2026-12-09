@@ -133,8 +133,8 @@ describe('pantry.edit (the edit form\'s full edit)', () => {
     const result = await editPantryBatchForMember({
       ...request(sam, opId()), itemId: 'beans', name: 'Black beans', location: 'Fridge', unit: 'g', packages: 0, packageSize: 400, expiryDate: '2026-12-20',
     }, options());
-    assert.deepEqual(result, { status: 'saved', itemId: 'beans', name: 'Black beans' });
     const stored = (await pantry().doc('beans').get()).data()!;
+    assert.deepEqual(result, { status: 'saved', itemId: 'beans', name: 'Black beans', at: stored.updatedAt.toMillis() }, 'the answer carries the write\'s own stamp (the overlay recognises the edit by it)');
     assert.equal(stored.location, 'Fridge');
     assert.equal(stored.unit, 'g');
     assert.equal(stored.packages, 0);

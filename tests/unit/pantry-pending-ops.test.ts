@@ -124,6 +124,10 @@ describe('reconciling with the queue', () => {
     assert.equal(packagesOf(overlayBatches([batch('b', 5)], ops), 'b'), 4);
     const undo = pantryOpFromQueued({ ...entry, opId: 'undo:k1', kind: 'undo', capability: 'pantry.useUp.undo', meta: { name: 'Beans', changes: [{ itemId: 'b', delta: 1, base: 4 }] } });
     assert.equal(undo?.kind === 'count' && undo.reverses, 'k1');
+    // Out of this keeps "empty all" when read back from the queue (4862778210).
+    const out = pantryOpFromQueued({ ...entry, capability: 'pantry.outOf' });
+    assert.equal(out?.kind === 'count' && out.empty, true);
+    assert.equal(op?.kind === 'count' && op.empty, undefined);
     // A scan station's Undo (no bases kept) shows nothing.
     assert.equal(pantryOpFromQueued({ ...entry, kind: 'undo', capability: 'pantry.useUp.undo', meta: undefined }), null);
     assert.deepEqual(pantryOpFromQueued({ ...entry, capability: 'pantry.move', intent: { itemIds: ['b'], location: 'Freezer' } }), { kind: 'move', key: 'k1', itemIds: ['b'], location: 'Freezer' });
@@ -361,6 +365,57 @@ describe('Codex review of PR 364, fourth round: what the queue knows was never s
     assert.equal(withSendsSince(ops, (key) => key === 'u1')[0].unsent, false);
     assert.equal(totalOf(overlayBatches([batch('b', 4)], withSendsSince(ops, (key) => key === 'u1'))), 4, 'the listener has it: not taken twice');
   });
+  test('an answered edit followed by another member\'s Used one shows their Used one (4862778197)', () => {
+    const before = { name: 'Beans', location: 'Pantry' as const, unit: 'cans' as const, packageSize: null, expiryDate: null };
+    const rename: PantryPendingOp = { kind: 'edit', key: 'e1', itemId: 'b', baseUpdatedAtMs: 1_000, before, input: { ...beans, name: 'Black beans', packages: 5 } };
+    const renameAt = (server: Map<string, PantryBatch>, at: number) => server.set('b', { ...server.get('b')!, name: 'Black beans', nameKey: 'black beans', updatedAtMs: at });
+    // Answered: recognised by the server's own stamp of the edit.
+    const s = sim({ b: 5 });
+    s.queue(rename);
+    s.markSent('e1');
+    s.apply('e1', renameAt);
+    const at = 3_000;
+    s.foreign(setCount('b', -1));
+    s.answer('e1', { at });
+    s.deliver();
+    assert.equal(s.total(), 4, 'never back to 5');
+    assert.equal(s.shown()[0].name, 'Black beans');
+    assert.equal(s.shown()[0].pendingSync, undefined);
+    // Sent, not answered yet: its other fields show it, whatever the count since.
+    const u = sim({ b: 5 });
+    u.queue(rename);
+    u.markSent('e1');
+    u.apply('e1', renameAt);
+    u.foreign(setCount('b', -1));
+    u.deliver();
+    assert.equal(u.total(), 4, 'never back to 5');
+    // Not on the server yet: still shown, with the edit's count.
+    const w = sim({ b: 5 });
+    w.queue(rename);
+    w.markSent('e1');
+    w.foreign(setCount('b', -1));
+    w.deliver();
+    assert.equal(w.shown()[0].name, 'Black beans');
+    assert.ok(w.shown()[0].pendingSync);
+  });
+
+  test('a queued Out of this empties the batch whatever was restocked before it syncs (4862778210)', () => {
+    const s = sim({ b: 5 });
+    s.queue({ kind: 'count', key: 'o1', changes: [{ itemId: 'b', delta: -5, base: 5 }], empty: true });
+    assert.equal(s.total(), 0);
+    s.foreign(setCount('b', +5));
+    s.deliver();
+    assert.equal(s.total(), 0, 'the server sets 0: never 5 left');
+    assert.ok(s.shown()[0].pendingSync);
+    const op = s.ops.find((entry) => entry.op.key === 'o1')!.op;
+    assert.deepEqual(op.kind === 'count' && op.changes, [{ itemId: 'b', delta: -10, base: 10 }], 'rebased: what it takes now');
+    s.markSent('o1');
+    assert.equal(s.total(), 0);
+    s.apply('o1', (server, at) => server.set('b', { ...server.get('b')!, packages: 0, updatedAtMs: at }));
+    s.deliver();
+    assert.equal(s.total(), 0);
+    assert.equal(s.shown()[0].pendingSync, undefined);
+  });
 });
 
 describe('late notices for the Pantry page\'s queued changes', () => {
@@ -382,7 +437,9 @@ describe('the Pantry page writes through the server operations (EH-23)', () => {
   test('no direct writes for v2 stock: the form, moves and deletes go through the queue', () => {
     assert.doesNotMatch(client, /saveBatch|moveBatches\(|deleteBatches\(/);
     assert.match(client, /addPantryStock\(session, input, baseline, opId, ahead\)/);
-    assert.match(client, /editPantryBatch\(session, \{ itemId: id, batch: input, baseUpdatedAtMs \}, opId\)/);
+    assert.match(client, /editPantryBatch\(session, \{ itemId: id, batch: input, baseUpdatedAtMs, before \}, opId\)/);
+    assert.match(client, /pendingOps\.settle\(opId, 'saved', \{ at: answer\.data\.at \}\)/);
+    assert.match(client, /kind === 'pantry\.outOf' \? \{ empty: true as const \}/);
     assert.match(client, /moveBatchesTo\(session,/);
     assert.match(client, /deleteBatchesFor\(session,/);
     assert.match(client, /const batches = useMemo\(\(\) => overlayBatches\(liveBatches, withSendsSince\(pendingOps\.ops, wasSentHere\)\)/);

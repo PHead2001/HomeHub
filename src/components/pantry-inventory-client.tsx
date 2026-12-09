@@ -17,7 +17,7 @@ import {
   PANTRY_BATCHES_PER_OP, addOneToBatch, addPantryStock, deleteBatchesFor, editPantryBatch, inParts, moveBatchesTo, outOfBatches, takeOneFromBatch, undoCountChange,
   type CountCapability,
 } from '@/lib/shopping/personal-pantry-ops';
-import { addAheadOf, addBaselineOf, overlayBatches, stillSavingAmong, withSendsSince, type CountChange } from '@/lib/shopping/pantry-pending-ops';
+import { addAheadOf, addBaselineOf, editBeforeOf, overlayBatches, stillSavingAmong, withSendsSince, type CountChange } from '@/lib/shopping/pantry-pending-ops';
 import { wasSentHere } from '@/lib/scanner/scanner-client';
 import { usePendingPantryOps } from './shopping/use-pending-pantry-ops';
 import { undoKey } from '@/lib/scanner/personal-queue';
@@ -1150,8 +1150,9 @@ export function PantryInventoryClient({
         return false;
       }
       const baseUpdatedAtMs = live.updatedAtMs;
-      pendingOps.track({ kind: 'edit', key: opId, itemId: id, input, baseUpdatedAtMs });
-      void editPantryBatch(session, { itemId: id, batch: input, baseUpdatedAtMs }, opId).then((answer) => {
+      const before = editBeforeOf(live);
+      pendingOps.track({ kind: 'edit', key: opId, itemId: id, input, baseUpdatedAtMs, before });
+      void editPantryBatch(session, { itemId: id, batch: input, baseUpdatedAtMs, before }, opId).then((answer) => {
         if (answer.state === 'refused') {
           pendingOps.drop(opId);
           refusedToast(answer.code, 'Not saved');
@@ -1162,7 +1163,7 @@ export function PantryInventoryClient({
           pendingOps.drop(opId);
           toast({ variant: 'destructive', title: 'Not saved', description: BATCH_GONE_MESSAGE });
         } else {
-          pendingOps.settle(opId, 'saved');
+          pendingOps.settle(opId, 'saved', { at: answer.data.at });
           toast({ title: 'Item Saved', description: `${answer.data.name} has been saved to your inventory.` });
         }
       }, onFailure);
@@ -1365,7 +1366,7 @@ export function PantryInventoryClient({
     let queued: { state: 'queued'; durable: boolean } | null = null;
     for (const part of parts) {
       const opId = crypto.randomUUID();
-      pendingOps.track({ kind: 'count', key: opId, changes: part });
+      pendingOps.track({ kind: 'count', key: opId, changes: part, ...(kind === 'pantry.outOf' ? { empty: true as const } : {}) });
       const answer = await (kind === 'pantry.useOne' ? takeOneFromBatch(session, { name, change: part[0] }, opId)
         : kind === 'pantry.addOne' ? addOneToBatch(session, { name, change: part[0] }, opId)
           : outOfBatches(session, { name, changes: part }, opId)).catch(() => null);

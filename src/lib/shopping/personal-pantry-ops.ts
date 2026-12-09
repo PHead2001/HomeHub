@@ -22,7 +22,7 @@ import type {
   PantryUseResult,
 } from '@/lib/server/pantry-operations';
 import type { ClearResult } from '@/lib/server/shopping-item-operations';
-import { inParts, type AddBaseline, type CountChange } from './pantry-pending-ops';
+import { inParts, type AddBaseline, type CountChange, type EditBefore } from './pantry-pending-ops';
 import type { PantryBatchInput } from './pantry-batches';
 
 /** At most this many batches in one move, delete or Out of this (the server's `MAX_BATCHES_PER_ACTION`). */
@@ -80,7 +80,7 @@ export function addPantryStock(session: ScannerSession, input: PantryBatchInput,
 }
 
 /** The edit form's full edit (`pantry.edit`): every field of the batch as the form saved it. */
-export function editPantryBatch(session: ScannerSession, input: { itemId: string; batch: PantryBatchInput; baseUpdatedAtMs: number | null }, opId: string): Promise<ScannerAnswer<PantryEditResult>> {
+export function editPantryBatch(session: ScannerSession, input: { itemId: string; batch: PantryBatchInput; baseUpdatedAtMs: number | null; before?: EditBefore }, opId: string): Promise<ScannerAnswer<PantryEditResult>> {
   const { batch } = input;
   return runScannerIntent<PantryEditResult>({
     session,
@@ -89,7 +89,7 @@ export function editPantryBatch(session: ScannerSession, input: { itemId: string
       itemId: input.itemId, name: batch.name, location: batch.location, unit: batch.unit, packages: batch.packages,
       packageSize: batch.packageSize, expiryDate: batch.expiryDate, barcode: batch.barcode ?? null,
     },
-    meta: { name: batch.name, baseUpdatedAtMs: input.baseUpdatedAtMs },
+    meta: { name: batch.name, baseUpdatedAtMs: input.baseUpdatedAtMs, ...(input.before ? { before: { ...input.before } } : {}) },
     opId,
   });
 }
