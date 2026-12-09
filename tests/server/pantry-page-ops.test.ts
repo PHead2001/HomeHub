@@ -156,17 +156,18 @@ describe('shopping.clear (Clear purchased)', () => {
     await seedItem('milk', 'purchased');
     await seedItem('bread', 'needed');
     await seedItem('eggs', 'purchased');
-    const result = await clearPurchasedItemsForMember({ ...request(sam, opId()), listId: 'groceries', itemIds: ['milk', 'bread', 'gone'] }, options());
+    const result = await clearPurchasedItemsForMember({ ...request(owner, opId()), listId: 'groceries', itemIds: ['milk', 'bread', 'gone'] }, options());
     assert.deepEqual(result, { status: 'cleared', listId: 'groceries', deleted: ['milk'] });
     const left = (await list().collection('items').get()).docs.map((doc) => doc.id).sort();
     assert.deepEqual(left, ['bread', 'eggs'], 'un-ticked meanwhile and not confirmed: kept');
   });
 
-  test('needs shopping.delete; a removed list is gone', async () => {
+  test('needs shopping.delete (a member has it only when granted); a removed list is gone', async () => {
     await seedItem('milk', 'purchased');
     await refusedWith(clearPurchasedItemsForMember({ ...request(noDelete, opId()), listId: 'groceries', itemIds: ['milk'] }, options()), 'forbidden');
+    await refusedWith(clearPurchasedItemsForMember({ ...request(sam, opId()), listId: 'groceries', itemIds: ['milk'] }, options()), 'forbidden');
     assert.ok((await list().collection('items').doc('milk').get()).exists);
-    assert.deepEqual(await clearPurchasedItemsForMember({ ...request(sam, opId()), listId: 'nope', itemIds: ['milk'] }, options()), { status: 'gone', listId: 'nope', deleted: [] });
-    await refusedWith(clearPurchasedItemsForMember({ ...request(sam, opId()), listId: 'groceries', itemIds: ['milk', 'milk'] }, options()), 'invalid');
+    assert.deepEqual(await clearPurchasedItemsForMember({ ...request(owner, opId()), listId: 'nope', itemIds: ['milk'] }, options()), { status: 'gone', listId: 'nope', deleted: [] });
+    await refusedWith(clearPurchasedItemsForMember({ ...request(owner, opId()), listId: 'groceries', itemIds: ['milk', 'milk'] }, options()), 'invalid');
   });
 });
