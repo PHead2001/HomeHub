@@ -1,4 +1,5 @@
 import { normalizeSourceUrl } from '@/lib/shopping-items';
+import { MAX_ITEM_QUANTITY } from '@/lib/shopping/items';
 
 export type SharedContent = {
   /** Suggested item name; the member can edit it before saving. */
@@ -12,6 +13,20 @@ export type SharedContent = {
 
 const MAX_FIELD_LENGTH = 2000;
 export const MAX_ITEM_NAME_LENGTH = 120;
+
+/** The most one add may ask for: the server's add accepts a whole quantity from 1 to 999 (`parseAddEntries`). */
+export const MAX_SHARE_QUANTITY = MAX_ITEM_QUANTITY;
+
+/**
+ * The form's quantity as the server's add accepts it (pure): a whole number from 1 to
+ * `MAX_SHARE_QUANTITY`; anything typed outside that range is brought into it, so Add to list
+ * never sends a quantity the server refuses.
+ */
+export function shareQuantity(value: unknown): number {
+  const number = Math.floor(Number(value));
+  if (!Number.isFinite(number) || number < 1) return 1;
+  return Math.min(MAX_SHARE_QUANTITY, number);
+}
 const URL_PATTERN = /https?:\/\/[^\s<>"']+/i;
 
 const clean = (value: string | undefined) => {

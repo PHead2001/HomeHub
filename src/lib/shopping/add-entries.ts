@@ -46,9 +46,20 @@ const itemId = (value: unknown): value is string =>
   typeof value === 'string' && /^[^/]{1,200}$/.test(value) && value !== '.' && value !== '..' && !/^__.*__$/.test(value);
 
 export function parseAddEntries(value: unknown): AddEntryInput[] | null {
+  return parseAddEntriesIndexed(value)?.entries ?? null;
+}
+
+/**
+ * `parseAddEntries` with where each submitted entry went: `entryOf[i]` is the index, in
+ * `entries`, of the entry the i-th submitted one became (several submitted entries of one name
+ * without a choice become one). The server's add answers per submitted entry with it
+ * (`entryItemIds`), so a caller never has to guess which item an entry raised.
+ */
+export function parseAddEntriesIndexed(value: unknown): { entries: AddEntryInput[]; entryOf: number[] } | null {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_QUICK_ADD_ITEMS) return null;
-  const plain = new Map<string, AddEntryInput>();
+  const plain = new Map<string, number>();
   const ordered: AddEntryInput[] = [];
+  const entryOf: number[] = [];
   for (const raw of value) {
     if (!raw || typeof raw !== 'object') return null;
     const { name, quantity, size, sizeUnit, packCount, packageText, packageUnresolved, mergeInto, forceNew, rememberAlias } = raw as Record<string, unknown>;
@@ -81,17 +92,20 @@ export function parseAddEntries(value: unknown): AddEntryInput[] | null {
       ...(rememberAlias ? { rememberAlias: true as const } : {}),
     };
     if (mergeInto !== undefined || forceNew) {
+      entryOf.push(ordered.length);
       ordered.push(entry);
       continue;
     }
     const key = itemNameKey(clean);
     const existing = plain.get(key);
-    if (existing) {
-      existing.quantity = Math.min(MAX_ITEM_QUANTITY, existing.quantity + quantity);
+    if (existing !== undefined) {
+      ordered[existing].quantity = Math.min(MAX_ITEM_QUANTITY, ordered[existing].quantity + quantity);
+      entryOf.push(existing);
       continue;
     }
-    plain.set(key, entry);
+    plain.set(key, ordered.length);
+    entryOf.push(ordered.length);
     ordered.push(entry);
   }
-  return ordered;
+  return { entries: ordered, entryOf };
 }

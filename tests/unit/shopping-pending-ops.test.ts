@@ -15,9 +15,11 @@ import {
   type PendingItemOp,
   type TrackedOp,
 } from '../../src/lib/shopping/pending-ops';
-import { entryResults, typedEntriesOf } from '../../src/lib/shopping/typed-add';
+import { addBatches, entryResults, foldAddEntries, saveTargetOf, typedEntriesOf, undoRequestsOf } from '../../src/lib/shopping/typed-add';
+import { parseAddEntries, parseAddEntriesIndexed } from '../../src/lib/shopping/add-entries';
 import { itemIntentOf, retryAfterTargetChanged, settledOf } from '../../src/lib/shopping/item-intents';
 import { readFileSync } from 'node:fs';
+import { parseItemUndos } from '../../src/lib/dashboard/quick-add-undo';
 import { createScannerIntent, SCANNER_UNDO_OF, isShoppingAddKind } from '../../src/lib/scanner/personal-queue';
 import { waitingScanNames } from '../../src/lib/scanner/waiting';
 import { lateAnswerNotice, lateAddsToCategorize } from '../../src/lib/scanner/late-notices';
@@ -417,5 +419,167 @@ describe('Codex review of #358 (second round)', () => {
   test('a queued last tick refused later closes the receipt it opened, as an immediate refusal does', () => {
     const page = readFileSync(new URL('../../src/components/shopping-list-client.tsx', import.meta.url), 'utf8');
     assert.match(page, /answer\.later\?\.then\(\(late\) => \{\s*if \(late\.state === 'refused'\) \{[\s\S]*?failToggle\(late\.code\)/);
+  });
+});
+
+// EH-23: the command palette's quick add and the share target add through the same server add
+// as the Shopping page, and the palette keeps its own Undo (QA-9) from the server's answer.
+describe('the command palette and the share target add through the server', () => {
+  test('where an entry went, as the palette\'s Undo takes it: a created item, or a merge with the version the add read', () => {
+    assert.deepEqual(saveTargetOf({ itemId: 'oat-milk-x1', name: 'Oat milk', quantity: 1, created: true, category: 'Dairy' }), { itemId: 'oat-milk-x1', merged: false, quantity: 1 });
+    assert.deepEqual(saveTargetOf({ itemId: 'milk', name: 'Milk', quantity: 2, created: false, before: 1, after: 3, mergeStamp: '1763542800.123000000||t1' }),
+      { itemId: 'milk', merged: true, editStamp: '1763542800.123000000||t1', quantity: 2 });
+    // An item that was never edited, restored or ticked has no stamp: the Undo compares null.
+    assert.deepEqual(saveTargetOf({ itemId: 'milk', name: 'Milk', quantity: 1, created: false, before: 1, after: 2 }), { itemId: 'milk', merged: true, editStamp: null, quantity: 1 });
+    assert.equal(saveTargetOf(null), null);
+  });
+
+  test('neither writes items with the client SDK any more: both send one list.add through the personal queue', () => {
+    const root = new URL('../../', import.meta.url);
+    const palette = readFileSync(new URL('src/components/command/quick-add-actions.ts', root), 'utf8');
+    const share = readFileSync(new URL('src/components/share-target-client.tsx', root), 'utf8');
+    for (const [name, source] of [['palette', palette], ['share target', share]] as const) {
+      assert.doesNotMatch(source, /addItemsToList|mergeIntoNeededItem|buildShoppingListItem/, `${name} still writes items itself`);
+      assert.match(source, /await addEntriesThroughServer\(\{[\s\S]*?session: \{ uid, householdId \}[\s\S]*?opId: crypto\.randomUUID\(\)/, `${name} does not add through the server`);
+    }
+    // The share target always creates, with its saved link.
+    assert.match(share, /entries: \[\{ name: trimmedName, quantity: shareQuantity\(quantity\), mergeTargetId: null \}\]/);
+    assert.match(share, /sourceUrl: saveLink \? shared\.url : undefined/);
+    // The palette's own Undo (QA-9) is fed by the server's answer, a merge with its version.
+    assert.match(palette, /editStamp: entry\.editStamp \?\? null/);
+    const ops = readFileSync(new URL('src/lib/shopping/personal-item-ops.ts', root), 'utf8');
+    assert.match(ops, /editStamp: result\.mergeStamp \?\? null/);
+    assert.match(ops, /saveTarget: late\.then\(\(results\) => saveTargetOf\(results\?\.\[index\] \?\? null\)\)/);
+  });
+});
+
+// Codex review of #363: the palette's preview can hold the same name twice (Split "Mac and
+// cheese" beside "Cheese") and more than the server's 20 entries (Split has no limit).
+describe('Codex review of #363: the palette submission as the server takes it', () => {
+  test('entries of one name are folded as the server folds them, so the Undo takes back the whole quantity', () => {
+    const entries = [{ name: 'Mac', quantity: 1 }, { name: 'Cheese', quantity: 1 }, { name: 'cheese', quantity: 1 }, { name: 'Milk', quantity: 1, mergeTargetId: 'whole-milk' }, { name: 'Milk', quantity: 2, mergeTargetId: null }];
+    const { folded, groupOf } = foldAddEntries(entries);
+    assert.deepEqual(folded.map((entry) => [entry.name, entry.quantity]), [['Mac', 1], ['Cheese', 2], ['Milk', 1], ['Milk', 2]]);
+    assert.deepEqual(groupOf, [0, 1, 1, 2, 3]);
+    // The server folds nothing further: one entry per folded entry, same quantities.
+    const parsed = parseAddEntries(typedEntriesOf(folded));
+    assert.deepEqual(parsed?.map((entry) => entry.quantity), [1, 2, 1, 2]);
+    // The server's one Cheese item (quantity 2) goes to the folded entry, whose quantity the Undo sends.
+    const answer = [
+      { itemId: 'mac-1', name: 'Mac', quantity: 1, created: true as const, category: 'Pantry' },
+      { itemId: 'cheese-1', name: 'Cheese', quantity: 2, created: true as const, category: 'Dairy' },
+      { itemId: 'whole-milk', name: 'Whole milk', quantity: 1, created: false as const, before: 1, after: 2 },
+      { itemId: 'milk-1', name: 'Milk', quantity: 2, created: true as const, category: 'Dairy' },
+    ];
+    const results = entryResults(folded, answer);
+    assert.deepEqual(results.map((result) => result?.itemId), ['mac-1', 'cheese-1', 'whole-milk', 'milk-1']);
+    assert.equal(folded[1].quantity, results[1]?.quantity);
+    // Repeats add up to the server's cap.
+    assert.equal(foldAddEntries([{ name: 'Eggs', quantity: 998 }, { name: 'eggs', quantity: 5 }]).folded[0].quantity, 999);
+  });
+
+  test('a preview longer than the server\'s 20 entries is sent in batches of 20, in order, none lost', () => {
+    const entries = Array.from({ length: 21 }, (_, index) => ({ name: `Item ${index}`, quantity: 1 }));
+    const batches = addBatches(entries);
+    assert.deepEqual(batches.map((batch) => batch.length), [20, 1]);
+    assert.deepEqual(batches.flat(), entries);
+    for (const batch of batches) assert.ok(parseAddEntries(typedEntriesOf(batch)), 'each batch is accepted by the server');
+    assert.equal(parseAddEntries(typedEntriesOf(entries)), null, 'the whole preview would be refused');
+    assert.deepEqual(addBatches([]), []);
+  });
+
+  test('the palette folds before it sends, sends one add per batch, and builds its Undo from the folded entries', () => {
+    const palette = readFileSync(new URL('../../src/components/command/quick-add-actions.ts', import.meta.url), 'utf8');
+    assert.match(palette, /const \{ folded, groupOf \} = foldAddEntries\(items\);[\s\S]*?for \(const \[batchIndex, batch\] of addBatches\(folded\)\.entries\(\)\) \{[\s\S]*?entries: batch,[\s\S]*?opId: crypto\.randomUUID\(\)/);
+    assert.match(palette, /const confirmed = foldedOutcomes\.filter/);
+    assert.match(palette, /const outcomes = items\.map\(\(_, index\) => foldedOutcomes\[groupOf\[index\]\]\)/);
+  });
+});
+
+describe('Codex review of #363 (second round): each entry\'s item comes from the server', () => {
+  test('the server parses each submitted entry to the entry it became', () => {
+    const parsed = parseAddEntriesIndexed([{ name: 'Eggs', quantity: 1 }, { name: 'Milk', quantity: 1, forceNew: true }, { name: 'eggs', quantity: 2 }, { name: 'Bananas', quantity: 1 }]);
+    assert.deepEqual(parsed?.entries.map((entry) => [entry.name, entry.quantity]), [['Eggs', 3], ['Milk', 1], ['Bananas', 1]]);
+    assert.deepEqual(parsed?.entryOf, [0, 1, 0, 2]);
+    assert.equal(parseAddEntriesIndexed([]), null);
+  });
+
+  test('an automatic match under another name ("Eggs" raising "Egg") gets its own item, not the first merge', () => {
+    const entries = [{ name: 'Eggs', quantity: 1 }, { name: 'Bananas', quantity: 1 }];
+    const items = [
+      { itemId: 'egg', name: 'Egg', quantity: 1, created: false as const, before: 5, after: 6 },
+      { itemId: 'banana', name: 'Banana', quantity: 1, created: false as const, before: 5, after: 6 },
+    ];
+    assert.deepEqual(entryResults(entries, items, ['egg', 'banana']).map((result) => result?.itemId), ['egg', 'banana']);
+    assert.deepEqual(entryResults(entries, items, ['egg', 'banana']).map((result) => saveTargetOf(result)), [
+      { itemId: 'egg', merged: true, editStamp: null, quantity: 1 }, { itemId: 'banana', merged: true, editStamp: null, quantity: 1 },
+    ]);
+    // An older stored answer without them is still matched by name (and a count that does not match is not trusted).
+    assert.deepEqual(entryResults(entries, items, ['egg']).map((result) => result?.itemId), ['egg', 'egg']);
+    const ops = readFileSync(new URL('../../src/lib/shopping/personal-item-ops.ts', import.meta.url), 'utf8');
+    assert.match(ops, /entryResults\(entries, answer\.data\.items, answer\.data\.entryItemIds\)/);
+    assert.match(ops, /entryResults\(entries, final\.data\.items, final\.data\.entryItemIds\)/);
+  });
+});
+
+describe('Codex review of #363 (fourth round): the palette Undo takes back what the add put on', () => {
+  test('a merge capped at the quantity ceiling takes back only the increase applied; one that raised nothing offers no Undo', () => {
+    const capped = saveTargetOf({ itemId: 'rice', name: 'Rice', quantity: 2, created: false, before: 99_999, after: 100_000 });
+    assert.deepEqual(capped, { itemId: 'rice', merged: true, editStamp: null, quantity: 1 });
+    const full = saveTargetOf({ itemId: 'salt', name: 'Salt', quantity: 3, created: false, before: 100_000, after: 100_000 });
+    assert.equal(full?.quantity, 0);
+    assert.deepEqual(undoRequestsOf([{ target: capped, fallback: 2 }, { target: full, fallback: 3 }]), [{ itemId: 'rice', merged: true, quantity: 1, editStamp: null }]);
+  });
+
+  test('one request per item, however many entries went into it, for the item\'s whole increase', () => {
+    const merged = saveTargetOf({ itemId: 'milk', name: 'Milk', quantity: 3, created: false, before: 1, after: 4, mergeStamp: 's1' });
+    const created = saveTargetOf({ itemId: 'tea-1', name: 'Tea', quantity: 2, created: true, category: 'Drinks' });
+    assert.deepEqual(undoRequestsOf([{ target: merged, fallback: 1 }, { target: merged, fallback: 2 }, { target: created, fallback: 2 }, { target: null, fallback: 1 }]), [
+      { itemId: 'milk', merged: true, quantity: 3, editStamp: 's1' },
+      { itemId: 'tea-1', merged: false, quantity: 2 },
+    ]);
+    // A target without the server's amount falls back to the entry's.
+    assert.deepEqual(undoRequestsOf([{ target: { itemId: 'egg', merged: false }, fallback: 4 }]), [{ itemId: 'egg', merged: false, quantity: 4 }]);
+  });
+
+  test('the palette builds its immediate and late Undo with undoRequestsOf, never from the asked quantity', () => {
+    const palette = readFileSync(new URL('../../src/components/command/quick-add-actions.ts', import.meta.url), 'utf8');
+    assert.match(palette, /const undo = undoRequestsOf\(/);
+    assert.match(palette, /undo: undoRequestsOf\(late\.flatMap/);
+    assert.doesNotMatch(palette, /quantity: entry\.entry\.quantity/);
+    assert.doesNotMatch(palette, /quantity: entryOutcome\.entry\.quantity/);
+  });
+});
+
+describe('Codex review of #363 (fifth round): Undo across batches and above 999', () => {
+  test('what separate adds put on one item adds up; within one add an item counts once', () => {
+    const first = saveTargetOf({ itemId: 'egg', name: 'Egg', quantity: 1, created: false, before: 5, after: 6 });
+    const second = saveTargetOf({ itemId: 'egg', name: 'Egg', quantity: 1, created: false, before: 6, after: 7 });
+    assert.deepEqual(undoRequestsOf([{ target: first, fallback: 1, op: 0 }, { target: second, fallback: 1, op: 1 }]), [{ itemId: 'egg', merged: true, quantity: 2, editStamp: null }]);
+    assert.deepEqual(undoRequestsOf([{ target: first, fallback: 1, op: 0 }, { target: first, fallback: 1, op: 0 }]), [{ itemId: 'egg', merged: true, quantity: 1, editStamp: null }]);
+  });
+
+  test('an item created by one add and raised by a later one: the raise is taken back first, then the creation (which may delete it)', () => {
+    const created = saveTargetOf({ itemId: 'tea-1', name: 'Tea', quantity: 1, created: true, category: 'Drinks' });
+    const raised = saveTargetOf({ itemId: 'tea-1', name: 'Tea', quantity: 2, created: false, before: 1, after: 3 });
+    assert.deepEqual(undoRequestsOf([{ target: created, fallback: 1, op: 0 }, { target: raised, fallback: 2, op: 1 }]), [
+      { itemId: 'tea-1', merged: true, quantity: 2, editStamp: null },
+      { itemId: 'tea-1', merged: false, quantity: 1 },
+    ]);
+  });
+
+  test('an increase above 999 is split into requests the Undo action accepts', () => {
+    const big = saveTargetOf({ itemId: 'egg', name: 'Egg', quantity: 1998, created: false, before: 5, after: 2003 });
+    const requests = undoRequestsOf([{ target: big, fallback: 1998, op: 0 }, { target: saveTargetOf({ itemId: 'rice', name: 'Rice', quantity: 1, created: false, before: 1, after: 2 }), fallback: 1, op: 0 }]);
+    assert.deepEqual(requests.map((request) => [request.itemId, request.quantity]), [['egg', 999], ['egg', 999], ['rice', 1]]);
+    assert.deepEqual(parseItemUndos(requests)?.length, 3, 'the whole batch is accepted');
+    assert.equal(parseItemUndos([{ itemId: 'egg', merged: true, quantity: 1998, editStamp: null }]), null, 'one request of 1998 would be refused');
+  });
+
+  test('the palette names the add (batch) each target came from', () => {
+    const palette = readFileSync(new URL('../../src/components/command/quick-add-actions.ts', import.meta.url), 'utf8');
+    assert.match(palette, /batchOf\.push\(\.\.\.outcomes\.map\(\(\) => batchIndex\)\)/);
+    assert.match(palette, /op: batchOf\[foldedOutcomes\.indexOf\(entry\)\]/);
+    assert.match(palette, /op: batchOf\[group\]/);
   });
 });

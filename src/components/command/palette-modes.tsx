@@ -8,8 +8,8 @@
  *   "Feed again?", Undo for 10 s), exactly like the dashboard's one-tap Fed. There
  *   is no text field, so a touch screen never raises its keyboard.
  * - Item: the items to add and, with several Grocery lists, a list picker. Enter
- *   saves through the palette's shopping save (Shopping's `addItemsToList` and its
- *   save status).
+ *   saves through the palette's shopping save (Shopping's server add,
+ *   `addEntriesThroughServer`, and its save status).
  * - Chore: what needs doing, read like a typed chore, then the usual preview.
  * - Message: "Message the house" (HO3-5): a preset or a short text, sent at once to
  *   everyone (pushed to phones, held during quiet hours). Owners and admins only; the
