@@ -30,9 +30,14 @@ export function usePendingPantryOps(session: { uid: string | null; householdId: 
     liveRef.current = { batches: live, ready };
   });
 
+  // Only the latest read started is applied: an older one can hold an entry answered since, or
+  // one sent since still as never sent (see use-pending-item-ops.ts).
+  const readSeqRef = useRef(0);
   const readQueue = useCallback(async () => {
     if (!uid || !householdId) return;
+    const seq = ++readSeqRef.current;
     const entries = await waitingScannerIntents({ uid, householdId });
+    if (seq !== readSeqRef.current) return;
     const queued = entries.flatMap((entry) => {
       const op = pantryOpFromQueued(entry);
       return op ? [op] : [];
