@@ -41,8 +41,8 @@ export async function deletePetAction(input: { idToken: string; householdId: str
     const user = await authorizeHouseholdAction({ idToken: input?.idToken, householdId: input?.householdId }, PET_ACTION_PERMISSIONS['pets.profile.delete']);
     if (!isPetId(input?.petId)) return failure('invalid_input');
     householdId = user.householdId;
-    const member = await adminDb.collection('households').doc(user.householdId).collection('members').doc(user.uid).get();
-    const name = typeof member.get('displayName') === 'string' ? (member.get('displayName') as string) : null;
+    // The member record's name, from authorization's read (EH-16: no second member read).
+    const name = user.displayName;
     const outcome = await deletePetCascade(adminDb, adminStorageBucket() as unknown as PetPhotoBucket | null, {
       householdId: user.householdId,
       petId: input.petId,

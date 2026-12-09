@@ -157,9 +157,9 @@ const authorize = async (capability: PersonalPetsCapability, input: PersonalPets
     assertQueuedFresh(input.queued.createdAt, now);
     queuedCreatedAt = input.queued.createdAt;
   }
-  // The author's name as a tablet records it: the member record's display name (never an email).
-  const record = await adminDb.collection('households').doc(member.householdId).collection('members').doc(member.uid).get();
-  const name = typeof record.get('displayName') === 'string' ? (record.get('displayName') as string) : '';
+  // The author's name as a tablet records it: the member record's display name (never an email),
+  // from authorization's read (EH-16: no second member read).
+  const name = member.displayName ?? '';
   // The ledger keys by name only: a personal-only name is recorded as itself.
   const ledger = personalLedger({ db: adminDb, householdId: member.householdId, uid: member.uid, capability: capability as DeviceCapability, opId, now, queuedCreatedAt });
   return {

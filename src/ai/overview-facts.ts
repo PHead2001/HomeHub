@@ -1,6 +1,6 @@
 import 'server-only';
 
-import type { QueryDocumentSnapshot } from 'firebase-admin/firestore';
+import { Timestamp, type DocumentReference, type Query, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import type { AuthorizedHouseholdUser } from '@/ai/action-auth';
 import { adminDb } from '@/lib/server/firebase-admin';
 import { serverNow } from '@/lib/server/clock';
@@ -21,6 +21,32 @@ const docsData = (snapshot: { docs: QueryDocumentSnapshot[] }): Array<Record<str
   ...document.data(),
 }));
 
+/** The overview's pet care window: entries dated within the last seven days (or later). */
+export const RECENT_CARE_DAYS = 7;
+
+const PET_LOG_KINDS = ['feeding-logs', 'medication-logs', 'care-logs'] as const;
+
+/**
+ * Audit 3 EH-16: the queries for one pet's recent care, never its whole history. A log's
+ * `date` is a Firestore Timestamp (feedings and newer doses) or an ISO string (care entries,
+ * older doses and feedings); a range filter matches only its own type, so each kind is read in
+ * both shapes, as the Pets page does (`dateShapeQueries` in pet-log-api.ts). The Timestamp
+ * shape starts at `since` itself; the string shape at the calendar day before it, so date-only
+ * and offset strings stay in range (the in-memory check below decides). Single-field filters on
+ * `date` only: the automatic index serves them.
+ */
+export const recentPetCareQueries = (pet: DocumentReference, since: Date): Query[] => {
+  const stringFloor = new Date(since.getTime() - DAY_MS).toISOString().slice(0, 10);
+  return PET_LOG_KINDS.flatMap(kind => [
+    pet.collection(kind).where('date', '>=', Timestamp.fromDate(since)),
+    pet.collection(kind).where('date', '>=', stringFloor),
+  ]);
+};
+
+/**
+ * Aggregates the overview's exact facts for `user`. The household's time zone comes from
+ * authorization's read (`user.timeZone`, EH-16), so the household document is not read again.
+ */
 export const aggregateHomeOverviewFacts = async (user: AuthorizedHouseholdUser): Promise<{
   generatedAt: string;
   facts: HomeOverviewFacts;
@@ -30,12 +56,11 @@ export const aggregateHomeOverviewFacts = async (user: AuthorizedHouseholdUser):
   const facts: HomeOverviewFacts = {};
 
   if (user.permissions['chores.view']) {
-    const [choreSnapshot, home] = await Promise.all([household.collection('chores').get(), household.get()]);
-    const chores = docsData(choreSnapshot);
+    const chores = docsData(await household.collection('chores').get());
     // Audit 3 HP3-3: the reader's open work this week in the household's day, the same
     // series rule as Home and the Household page (`openThisWeek`): a repeating chore's
     // pre-generated future days count once, overdue days each count.
-    const zone = householdDayZone(typeof home.get('timeZone') === 'string' ? home.get('timeZone') : null);
+    const zone = householdDayZone(user.timeZone);
     const today = householdToday(zone, now);
     const mine = chores.filter(chore => isAssignedTo(chore as AssigneeRecord, { uid: user.uid, email: user.email }) && chore.isCompleted !== true) as unknown as ChoreRecord[];
     const open = openThisWeek(mine, today).map(chore => ({ chore, due: choreDueKey(chore) }));
@@ -68,8 +93,7 @@ export const aggregateHomeOverviewFacts = async (user: AuthorizedHouseholdUser):
 
     const pantry = docsData(await household.collection('pantry-inventory').get());
     // Expiry days are household calendar days, so compare them in the household's zone.
-    const timeZone = (await household.get()).get('timeZone');
-    facts.pantry = summarizeOverviewPantry(pantry, now, typeof timeZone === 'string' ? timeZone : null);
+    facts.pantry = summarizeOverviewPantry(pantry, now, user.timeZone);
 
     facts.barcode = { savedProducts: (await household.collection('barcode-library').count().get()).data().count };
   }
@@ -80,20 +104,17 @@ export const aggregateHomeOverviewFacts = async (user: AuthorizedHouseholdUser):
       household.collection('vehicles').get(),
     ]);
     // The same computation as the dashboard and Maintenance (household zone, snoozed not due).
-    const timeZone = (await household.get()).get('timeZone');
-    facts.maintenance = summarizeOverviewMaintenance(docsData(assetSnapshot), docsData(vehicleSnapshot), now, typeof timeZone === 'string' ? timeZone : null);
+    facts.maintenance = summarizeOverviewMaintenance(docsData(assetSnapshot), docsData(vehicleSnapshot), now, user.timeZone);
   }
 
   if (user.permissions['pets.view']) {
     const pets = await household.collection('pets').get();
-    const logSnapshots = await Promise.all(pets.docs.flatMap(pet => [
-      pet.ref.collection('feeding-logs').get(),
-      pet.ref.collection('medication-logs').get(),
-      pet.ref.collection('care-logs').get(),
-    ]));
+    // EH-16: only the window's entries are read (both date shapes; see recentPetCareQueries).
+    const since = new Date(now.getTime() - RECENT_CARE_DAYS * DAY_MS);
+    const logSnapshots = await Promise.all(pets.docs.flatMap(pet => recentPetCareQueries(pet.ref, since).map(query => query.get())));
     const recentCareEntries = logSnapshots.flatMap(docsData).filter(entry => {
       const date = toDate(entry.date);
-      return date && now.getTime() - date.getTime() <= 7 * DAY_MS;
+      return date && now.getTime() - date.getTime() <= RECENT_CARE_DAYS * DAY_MS;
     }).length;
     facts.pets = { totalPets: pets.size, recentCareEntries };
   }
