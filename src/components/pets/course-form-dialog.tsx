@@ -134,11 +134,11 @@ export function CourseFormDialog({
     const user = { uid: currentUser.uid, name: loggerName(currentUser) };
     try {
       if (mode.kind === 'legacy') {
-        await confirmLegacy({ householdId, petId, key: mode.group.key, fields: result.fields, user });
+        await confirmLegacy({ householdId, petId, petName, key: mode.group.key, values, user });
         toast({ title: `${result.fields.name} schedule confirmed`, description: `${scheduleSummary(result.fields.schedule)}. Reminders now follow this schedule.` });
       } else {
         await saveCourse({
-          householdId, petId, courseId: editing?.id ?? courseId, create: !editing, fields: result.fields, user, timeZone,
+          householdId, petId, petName, courseId: editing?.id ?? courseId, create: !editing, values, user,
           ...(opened && opened.schedule ? { base: { name: opened.name, dosage: opened.dosage, schedule: opened.schedule, startDay: opened.startDay, endDay: opened.endDay } } : {}),
         });
         toast({ title: editing ? `${result.fields.name} updated` : `${result.fields.name} added`, description: scheduleSummary(result.fields.schedule) });

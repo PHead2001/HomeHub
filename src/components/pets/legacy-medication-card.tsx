@@ -139,7 +139,7 @@ export function LegacyMedicationCard({
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => householdId && user && void run(
-                () => finishLegacy({ householdId, petId, key: group.key, name: group.name, dosage: group.dosage, user, timeZone }),
+                () => finishLegacy({ householdId, petId, key: group.key, name: group.name, dosage: group.dosage, user }),
                 `${group.name || group.key} finished`,
                 "Couldn't finish it",
               )}

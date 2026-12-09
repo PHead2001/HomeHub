@@ -240,11 +240,13 @@ describe('feed operation: every entry point uses it', () => {
   it('addFeedingLog is gone and feedings are never written directly', () => {
     const api = read('src/components/pets/pet-log-api.ts');
     assert.doesNotMatch(api, /addFeedingLog/);
-    assert.match(api, /OtherLogKind = Exclude<PetLogKind, 'feeding-logs'>/);
+    // Reads only (EH-23 part 2): no log of any kind is added or removed here.
+    assert.doesNotMatch(api, /addPetLog|deletePetLog|addDoc\(|deleteDoc\(|setDoc\(/);
     assert.match(read('src/components/pets/quick-feed-button.tsx'), /useFeedAction/);
     assert.match(read('src/components/feeding-log.tsx'), /useFeedAction/);
-    // The history's delete is by log id (a client write under the rules until EH-23 step 2).
+    // The history's delete is by log id, a server operation (`pets.log.delete`, EH-23 part 2).
     assert.match(read('src/components/feeding-log.tsx'), /undoFeed\(/);
+    assert.match(read('src/lib/pets/feed-operation.ts'), /deletePetLogPress\([^;]*kind: 'feeding-logs'/);
     assert.match(read('src/components/command/quick-add-actions.ts'), /feedPet\(/);
     // The palette's Undo is a feed's own Undo, by its operation id, through the server (EH-23).
     const palette = read('src/components/command/command-palette.tsx');

@@ -19,14 +19,16 @@
  * so a stale answer never bypasses a newer feed (PE-23g). The pending entry shows on the
  * pet's card and history until the server's copy arrives (`pendingFeedLogs`).
  *
- * The client transactions (`feed-transaction.ts`: `runFeed`, `runUndoFeed`,
- * `runCorrectFeedTime`) stay for older clients' rules and for the history's delete and
- * time correction, which move to server operations in the next step.
+ * The history's delete (`undoFeed`, `pets.log.delete`) and a feeding's time correction
+ * (`correctFeedTime`, `pets.log.correctTime`, online only) are server operations too since
+ * EH-23 part 2 (src/lib/pets/personal-records.ts). The client transactions in
+ * `feed-transaction.ts` are no longer called by the app; they stay as the record of what older
+ * clients still write under the rules, and the rules tests run them.
  */
-import { db } from '@/lib/firebase';
 import { runScannerIntent, undoScannerIntent } from '@/lib/scanner/scanner-client';
-import { runCorrectFeedTime, runUndoFeed, type FeedPetInput, type FeedPetResult } from './feed-transaction';
+import { FeedCorrectionError, type FeedPetInput, type FeedPetResult } from './feed-transaction';
 import { feedAnswerOf, feedIntent, petsRefusalMessage, PetsWriteRefused, undoQueuedOutcome, type UndoPressOutcome } from './personal-writes';
+import { deletePetLogPress, newPetsOpId, PetsOffline, PetsRecordRefused, runPetsRecord, type PetsRecordOutcome } from './personal-records';
 
 export type { FeedPetInput, FeedPetResult } from './feed-transaction';
 export { FeedCorrectionError } from './feed-transaction';
@@ -69,14 +71,36 @@ export async function undoFeedPress(input: { householdId: string; uid: string; o
 }
 
 /**
- * Deletes a feeding by its log id (the history's delete), keeping the feeding state honest
- * (see `runUndoFeed`). Still a client write under the rules (audit 3 EH-23, step 2 moves it).
+ * Deletes a feeding by its log id (the history's delete, `pets.log.delete`): the server
+ * derives the feeding state again from the surviving feedings in the same commit. Queued when
+ * offline (the history hides it meanwhile, `pendingDeletes`).
  */
-export function undoFeed(input: Parameters<typeof runUndoFeed>[1]): Promise<'saved' | 'queued'> {
-  return runUndoFeed(db, input);
+export function undoFeed(input: { householdId: string; uid: string; petId: string; logId: string; petName?: string }): Promise<PetsRecordOutcome> {
+  return deletePetLogPress({ session: { uid: input.uid, householdId: input.householdId }, petId: input.petId, kind: 'feeding-logs', logId: input.logId, petName: input.petName });
 }
 
-/** Corrects a saved feeding's effective time (PE-5e, see `runCorrectFeedTime`); a client write under the rules for now. */
-export function correctFeedTime(input: Parameters<typeof runCorrectFeedTime>[1]): Promise<'saved'> {
-  return runCorrectFeedTime(db, input);
+/**
+ * Corrects a saved feeding's effective time (PE-5e, `pets.log.correctTime`): online only (it is
+ * judged against the day's feedings as they are), refused with the dialog's reasons.
+ */
+export async function correctFeedTime(input: { householdId: string; uid: string; petId: string; logId: string; date: Date; petName?: string }): Promise<'saved' | 'queued'> {
+  try {
+    const outcome = await runPetsRecord({
+      session: { uid: input.uid, householdId: input.householdId },
+      capability: 'pets.log.correctTime',
+      opId: newPetsOpId(),
+      intent: { petId: input.petId, logId: input.logId, date: input.date.toISOString() },
+      display: { petName: input.petName },
+      onlineOnly: true,
+    });
+    return outcome.status === 'queued' ? 'queued' : 'saved';
+  } catch (error) {
+    if (error instanceof PetsOffline) throw new FeedCorrectionError('offline');
+    if (error instanceof PetsRecordRefused) {
+      const reason = error.reason === 'gone' ? 'missing' : error.reason;
+      throw new FeedCorrectionError((['future', 'unchanged', 'invalid', 'missing'] as const).find((known) => known === reason) ?? 'invalid');
+    }
+    if (error instanceof PetsWriteRefused && error.code === 'forbidden') throw new FeedCorrectionError('not-allowed');
+    throw error;
+  }
 }

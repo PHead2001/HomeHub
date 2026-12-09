@@ -20,11 +20,12 @@ import type { PetCareLog } from '@/lib/pets/types';
 import { Skeleton } from './ui/skeleton';
 import { PetLogDeleteAlert } from './pet-log-delete-alert';
 import { LoggedBy } from './pets/logged-by';
-import { deletePetLog, useHistoryWindow, usePetLogs } from './pets/pet-log-api';
+import { useHistoryWindow, usePetLogs } from './pets/pet-log-api';
+import { deletePetLogPress } from '@/lib/pets/personal-records';
 import { ToastAction } from './ui/toast';
 import { FEED_UNDO_MS } from '@/lib/pets/feed-decision';
 import { addCareEntry, undoCarePress } from '@/lib/pets/care-operation';
-import { pendingCareLogs, withPending, waitingWriteCopy } from '@/lib/pets/personal-writes';
+import { pendingCareLogs, pendingDeletes, withoutDeleted, withPending, waitingWriteCopy } from '@/lib/pets/personal-writes';
 import { usePendingPetWrites } from './pets/use-pending-pet-writes';
 import { isPendingEntry, PendingSync } from './pets/pending-sync';
 import { LoadMoreHistory } from './pets/load-more';
@@ -51,7 +52,11 @@ export function CareLogClient({ petId }: CareLogProps) {
   const { logs: loaded, loading, error, failure, hasMore, loadingMore } = usePetLogs<PetCareLog>(householdId, petId, 'care-logs', history.max);
   // Entries this device is still sending or holding offline show at once, marked pending (EH-23).
   const pendingWrites = usePendingPetWrites(householdId);
-  const logs = React.useMemo(() => withPending(loaded, pendingCareLogs(pendingWrites, petId) as PetCareLog[]), [loaded, pendingWrites, petId]);
+  // A removal waiting on this device hides its entry meanwhile.
+  const logs = React.useMemo(
+    () => withoutDeleted(withPending(loaded, pendingCareLogs(pendingWrites, petId) as PetCareLog[]), pendingDeletes(pendingWrites, petId, 'care-logs')),
+    [loaded, pendingWrites, petId],
+  );
   const [logToDelete, setLogToDelete] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
 
@@ -102,8 +107,11 @@ export function CareLogClient({ petId }: CareLogProps) {
   const deleteLog = async (logId: string) => {
     if (!householdId) return;
     try {
-      await deletePetLog(householdId, petId, 'care-logs', logId);
-      toast({ title: 'Log removed' });
+      if (!currentUser) return;
+      const removed = await deletePetLogPress({ session: { uid: currentUser.uid, householdId }, petId, kind: 'care-logs', logId });
+      toast(removed.status === 'queued'
+        ? waitingWriteCopy(removed.durable, { title: 'Removal saved on this device', description: 'The entry is removed when this device is back online.' }, 'The removal is waiting to send.')
+        : { title: 'Log removed' });
     } catch (deleteError) {
       toastError(deleteError, "Couldn't remove the log");
     }

@@ -19,8 +19,6 @@ import {
   validatePetDraft,
   type PetDraftErrors,
   focusFirstError,
-  petFieldsFromForm,
-  type PetFields,
   type PetFormState,
 } from "./pets/pet-form";
 import { usePetPhotoDraft } from "./pets/pet-photo-draft";
@@ -37,7 +35,7 @@ interface AddPetDialogProps {
    * use; other failures are reported by the caller as outcome toasts. `petId` is
    * the dialog's one id (PE-30b), so a double submit or a retry writes one pet.
    */
-  onAddPet: (petId: string, fields: PetFields, photoFile: File | null) => Promise<boolean | 'name-taken'>;
+  onAddPet: (petId: string, values: PetFormState, photoFile: File | null) => Promise<boolean | 'name-taken'>;
 }
 
 const ID_PREFIX = "add-pet";
@@ -83,7 +81,7 @@ export function AddPetDialog({ open, onOpenChange, existingNames, onAddPet }: Ad
     }
     setSaving(true);
     try {
-      const saved = await onAddPet(petId, petFieldsFromForm(values), photo.choice.kind === 'replace' ? photo.choice.file : null);
+      const saved = await onAddPet(petId, values, photo.choice.kind === 'replace' ? photo.choice.file : null);
       if (saved === 'name-taken') {
         const taken = { ...nextErrors, fields: { ...nextErrors.fields, name: `You already have a pet named ${values.name.trim()}.` } };
         setErrors(taken);

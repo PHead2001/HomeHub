@@ -325,10 +325,16 @@ describe('pet profile: ids, names, vet and photos (PE-30, PE-28a, PE-21e/f)', ()
     const draft = read('src/components/pets/pet-photo-draft.ts');
     assert.match(draft, /downscaleImage\(file, \{ maxBytes: PET_PHOTO_MAX_BYTES \}\)/);
     assert.match(draft, /downscaleErrorCopy\(result\.reason, PET_PHOTO_MAX_BYTES\)/);
-    // Uploads go into the pet's own folder, and a replaced photo is removed only after the save.
+    // Uploads go into the pet's own folder; the save is the server operation, which accepts only
+    // a photo in that folder, and a replaced photo is removed only after its commit (EH-23 part 2).
     const api = read('src/components/pets/pet-profile-api.ts');
     assert.match(api, /petPhotoFolder\(householdId, petId\)/);
-    assert.ok(api.indexOf('runUpdatePet(db') < api.indexOf('deleteReplacedPhoto(householdId, petId, replaced)'));
+    assert.match(api, /capability: 'pets\.profile\.edit'/);
+    assert.doesNotMatch(api, /deleteReplacedPhoto|runUpdatePet/, 'the client never deletes the replaced photo');
+    const server = read('src/lib/server/personal-pets.ts');
+    const edit = server.slice(server.indexOf('export async function editPetForMember'));
+    assert.ok(edit.indexOf('editPetFormAs(') > 0 && edit.indexOf('editPetFormAs(') < edit.indexOf('deleteReplacedPhoto('), 'deleted after the commit');
+    assert.match(server, /path\.startsWith\(petPhotoFolder\(householdId, petId\)\)/);
   });
 });
 
@@ -376,7 +382,7 @@ describe('Codex P2 follow-ups on P5 (#186)', () => {
     assert.match(String(pinRefusal(null)), /still loading/, 'an unknown count never lets a pin past the cap');
     assert.equal(validateNoteDraft({ text: 'Microchip 123', tag: '', pinned: true, day: '' }, '2026-11-10', PINNED_NOTES_MAX).pinned, pinRefusal(PINNED_NOTES_MAX));
     const tab = read('src/components/pets/notes-tab.tsx');
-    const pinChange = tab.slice(tab.indexOf('const pinChange'), tab.indexOf('const remove'));
+    const pinChange = tab.slice(tab.indexOf('const pinChange = '), tab.indexOf('const remove = '));
     assert.match(pinChange, /pinRefusal\(/, 'pinning an existing entry checks the cap');
   });
 

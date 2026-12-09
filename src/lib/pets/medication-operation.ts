@@ -12,34 +12,25 @@
  * doses: `offlineDoseCheck`). Every Give dose entry point
  * (card chip, Medication tab, reminder deep link) goes through `giveDose`.
  *
- * The rest still writes through the client SDK under the rules (`medication-transaction.ts`,
- * each taking the instance, so tests run the same code on the emulator): the history's dose
- * delete (`undoDose` by log id), one-off doses, course edits, finish and resume, and the
- * legacy confirmation; they move to server operations in the next step.
+ * Since EH-23 part 2 the rest are server operations too (src/lib/pets/personal-records.ts):
+ * the history's dose delete (`undoDose` by log id, `pets.log.delete`) and a one-off dose
+ * (`pets.dose.oneOff`) go through the same queue (offline: stored on this device); course
+ * create and edit (`pets.course.edit`), Finish and its Undo (`pets.course.finish`,
+ * `pets.course.resume`) and the legacy card's Confirm, Finish and Merge
+ * (`pets.medication.confirmLegacy`, `.finishLegacy`, `.mergeLegacy`) stay online only, as
+ * before (`offline`). The client transactions in `medication-transaction.ts` are no longer
+ * called by the app; they stay for the rules tests of what older clients write.
  */
 import { db } from '@/lib/firebase';
 import { isBrowserOffline } from '@/lib/firestore-offline';
 import { runScannerIntent, undoScannerIntent, waitingScannerIntents } from '@/lib/scanner/scanner-client';
-import {
-  MedicationActionError,
-  offlineDoseCheck,
-  runConfirmLegacy,
-  runFinishCourse,
-  runFinishLegacy,
-  runMergeLegacy,
-  runOneOffDose,
-  runResumeCourse,
-  runSaveCourse,
-  runUndoDose,
-  type GiveDoseInput,
-  type GiveDoseResult,
-} from './medication-transaction';
+import { MedicationActionError, offlineDoseCheck, type GiveDoseInput, type GiveDoseResult } from './medication-transaction';
+import type { CourseFields, CourseFormValues } from './medication-course';
 import { doseAnswerOf, doseIntent, pendingDoseLogs, petsRefusalMessage, PetsWriteRefused, undoQueuedOutcome, type UndoPressOutcome } from './personal-writes';
+import { deletePetLogPress, newPetsOpId, PetsOffline, PetsRecordRefused, runPetsRecord, type PetsRecordOutcome } from './personal-records';
 
 export type { GiveDoseInput, GiveDoseResult } from './medication-transaction';
 export { MedicationActionError } from './medication-transaction';
-
-type Rest<T extends (...args: never[]) => unknown> = Parameters<T>[1];
 
 /** What Give dose showed: the occurrence's instant, and the medication and dosage (a queued dose records them). */
 export type ShownDose = { occurrenceAt: number; medication: string; dosage: string; petName?: string };
@@ -87,12 +78,58 @@ export async function undoDosePress(input: { householdId: string; uid: string; o
   return undoQueuedOutcome(answer);
 }
 
-/** The history's dose delete by log id (still a client write under the rules). */
-export const undoDose = (input: Rest<typeof runUndoDose>) => runUndoDose(db, input);
-export const logOneOffDose = (input: Rest<typeof runOneOffDose>) => runOneOffDose(db, input);
-export const saveCourse = (input: Rest<typeof runSaveCourse>) => runSaveCourse(db, input);
-export const finishCourse = (input: Rest<typeof runFinishCourse>) => runFinishCourse(db, input);
-export const resumeCourse = (input: Rest<typeof runResumeCourse>) => runResumeCourse(db, input);
-export const confirmLegacy = (input: Rest<typeof runConfirmLegacy>) => runConfirmLegacy(db, input);
-export const finishLegacy = (input: Rest<typeof runFinishLegacy>) => runFinishLegacy(db, input);
-export const mergeLegacy = (input: Rest<typeof runMergeLegacy>) => runMergeLegacy(db, input);
+type Session = { householdId: string; user: { uid: string; name: string } };
+const sessionOf = (input: Session) => ({ uid: input.user.uid, householdId: input.householdId });
+
+const MEDICATION_REASONS = ['missing', 'finished', 'occurrence', 'future', 'too-old', 'conflict', 'offline', 'not-active', 'exists', 'changed'] as const;
+
+/** A refusal in the medication dialogs' own reasons (`medicationRefusal` words them). */
+const asMedicationError = (error: unknown): never => {
+  if (error instanceof PetsOffline) throw new MedicationActionError('offline');
+  if (error instanceof PetsRecordRefused) {
+    const known = MEDICATION_REASONS.find((reason) => reason === error.reason);
+    if (known) throw new MedicationActionError(known);
+  }
+  throw error;
+};
+
+/** A course write, online only: saved (or already so), refused in the dialogs' reasons. */
+const courseWrite = (input: Session & { petId: string; petName?: string }, capability: Parameters<typeof runPetsRecord>[0]['capability'], intent: Record<string, unknown>, opId = newPetsOpId()) =>
+  runPetsRecord({ session: sessionOf(input), capability, opId, intent: { petId: input.petId, ...intent }, display: { petName: input.petName, byName: input.user.name }, onlineOnly: true }).catch(asMedicationError);
+
+/** The history's dose delete by log id (`pets.log.delete`; the course's pointer moves off it on the server). */
+export const undoDose = (input: { householdId: string; uid: string; petId: string; logId: string; petName?: string }): Promise<PetsRecordOutcome> =>
+  deletePetLogPress({ session: { uid: input.uid, householdId: input.householdId }, petId: input.petId, kind: 'medication-logs', logId: input.logId, petName: input.petName }).catch(asMedicationError);
+
+/** A dose outside any course (`pets.dose.oneOff`), under the form's opId: queued when offline. */
+export async function logOneOffDose(input: Session & { petId: string; petName?: string; opId: string; medication: string; dosage: string; notes?: string; givenAt: Date | null }): Promise<PetsRecordOutcome> {
+  return runPetsRecord({
+    session: sessionOf(input),
+    capability: 'pets.dose.oneOff',
+    opId: input.opId,
+    intent: { petId: input.petId, medication: input.medication.trim(), dosage: input.dosage.trim(), notes: (input.notes ?? '').trim(), givenAt: input.givenAt ? input.givenAt.toISOString() : null },
+    display: { petName: input.petName, byName: input.user.name },
+  }).catch(asMedicationError);
+}
+
+/** Creates a course under the form's id, or edits an active one bound to what the form opened with (`base`). */
+export const saveCourse = (input: Session & { petId: string; petName?: string; courseId: string; create: boolean; values: CourseFormValues; base?: Pick<CourseFields, 'name' | 'dosage' | 'schedule' | 'startDay' | 'endDay'> }) =>
+  courseWrite(input, 'pets.course.edit', { courseId: input.courseId, create: input.create, values: input.values, ...(input.base ? { base: input.base } : {}) });
+
+/** Finish a course (its Undo is `resumeCourse`). */
+export const finishCourse = (input: Session & { petId: string; petName?: string; courseId: string }) => courseWrite(input, 'pets.course.finish', { courseId: input.courseId });
+
+/** Resume a finished course. */
+export const resumeCourse = (input: Session & { petId: string; petName?: string; courseId: string }) => courseWrite(input, 'pets.course.resume', { courseId: input.courseId });
+
+/** Confirm a legacy medication's schedule (D-P8): a new course under the legacy name's id. */
+export const confirmLegacy = (input: Session & { petId: string; petName?: string; key: string; values: CourseFormValues }) =>
+  courseWrite(input, 'pets.medication.confirmLegacy', { legacyKey: input.key, values: input.values });
+
+/** "No more doses" for a legacy medication without a schedule. */
+export const finishLegacy = (input: Session & { petId: string; petName?: string; key: string; name: string; dosage: string }) =>
+  courseWrite(input, 'pets.medication.finishLegacy', { key: input.key, name: input.name, dosage: input.dosage });
+
+/** Merge a legacy name into an active course. */
+export const mergeLegacy = (input: Session & { petId: string; petName?: string; key: string; courseId: string }) =>
+  courseWrite(input, 'pets.medication.mergeLegacy', { key: input.key, courseId: input.courseId });

@@ -12,7 +12,7 @@ import type { ResilientHandle } from '@/lib/dashboard/resilient-listener';
 import { petListenerKey, petSnapshotListener, staleNoticeText } from '@/lib/pets/live-listener';
 import { useSettledPetAccess } from './pets/pet-access';
 import type { PetProfile } from '@/lib/pets/types';
-import { FEED_SHORTCUT_PARAM, loggerName, petHref, quickFeedDecision, wantsQuickFeed } from '@/lib/pets/care';
+import { FEED_SHORTCUT_PARAM, petHref, quickFeedDecision, wantsQuickFeed } from '@/lib/pets/care';
 import { Stagger, StaggerItem } from './motion/stagger';
 import { FeedPickerDialog } from './pets/feed-picker-dialog';
 import { AddPetDialog } from './add-pet-dialog';
@@ -26,7 +26,8 @@ import { PETS_GRID, PetsGridSkeleton } from './pets/pets-skeleton';
 import { PetsPageHeader } from './pets/pets-page-header';
 import { createPet, deletePet, updatePet } from './pets/pet-profile-api';
 import { returnFocusToPet } from './pets/focus';
-import type { PetFields } from './pets/pet-form';
+import type { PetFormState } from './pets/pet-form';
+import { waitingWriteCopy } from '@/lib/pets/personal-writes';
 import type { PetPhotoChoice } from './pets/pet-photo-draft';
 import { DuplicatePetNameError, otherPetNames, petDeletedMessage } from '@/lib/pets/profile';
 import { boardRowPlan } from '@/lib/pets/board';
@@ -139,7 +140,7 @@ function AttentionStrip({ pets, attention, compact }: { pets: PetProfile[]; atte
 }
 
 export function PetsClient() {
-  const { currentUser, currentMember, permissions, household, loading: authLoading, householdLoading } = useAuth();
+  const { currentUser, currentMember, permissions, loading: authLoading, householdLoading } = useAuth();
   const { toast, toastError } = useToast();
   const householdId = currentUser?.householdId ?? null;
   const canEdit = Boolean(permissions['pets.editProfiles']);
@@ -244,14 +245,16 @@ export function PetsClient() {
     window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
   }, [handledFeedRequest, feedRequested]);
 
-  // Meal times are confirmed by the signed-in member, on the household's day (PE-22k).
-  const confirmer = currentUser ? { uid: currentUser.uid, name: loggerName(currentUser), timeZone: household?.timeZone ?? null } : undefined;
 
-  const handleAddPet = async (petId: string, fields: PetFields, photoFile: File | null): Promise<boolean | 'name-taken'> => {
-    if (!householdId) return false;
+  const handleAddPet = async (petId: string, values: PetFormState, photoFile: File | null): Promise<boolean | 'name-taken'> => {
+    if (!householdId || !currentUser) return false;
+    const name = values.name.trim();
     try {
-      await createPet(householdId, petId, fields, photoFile, confirmer);
-      toast({ title: 'Pet added', description: `${fields.name} has joined the household.` });
+      // On the server (`pets.pet.create`); the meal times are confirmed by this member there.
+      const outcome = await createPet({ uid: currentUser.uid, householdId }, petId, values, photoFile);
+      toast(outcome.status === 'queued'
+        ? waitingWriteCopy(outcome.durable, { title: 'Saved on this device', description: `${name} appears when this device is back online.` }, `Adding ${name} is waiting to send.`)
+        : { title: 'Pet added', description: `${name} has joined the household.` });
       return true;
     } catch (error) {
       if (error instanceof DuplicatePetNameError) return 'name-taken';
@@ -261,12 +264,15 @@ export function PetsClient() {
     }
   };
 
-  const handleUpdatePet = async (fields: PetFields, photo: PetPhotoChoice): Promise<boolean | 'name-taken'> => {
-    if (!householdId || !petToEdit) return false;
+  const handleUpdatePet = async (values: PetFormState, photo: PetPhotoChoice): Promise<boolean | 'name-taken'> => {
+    if (!householdId || !petToEdit || !currentUser) return false;
+    const name = values.name.trim();
     try {
       // A rename keeps the pet's id and every history under it (PE-30b).
-      await updatePet(householdId, petToEdit.id, fields, photo, petToEdit.name, confirmer);
-      toast({ title: 'Pet updated', description: `${fields.name}'s details are saved.` });
+      const outcome = await updatePet({ uid: currentUser.uid, householdId }, petToEdit.id, values, photo, petToEdit.name);
+      toast(outcome.status === 'queued'
+        ? waitingWriteCopy(outcome.durable, { title: 'Saved on this device', description: `${name}'s changes show when this device is back online.` }, `The changes to ${name} are waiting to send.`)
+        : { title: 'Pet updated', description: `${name}'s details are saved.` });
       setPetToEdit(null);
       return true;
     } catch (error) {

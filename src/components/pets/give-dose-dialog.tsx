@@ -101,7 +101,7 @@ export function useFinishCourse(petId: string) {
             onClick={async () => {
               dismiss();
               try {
-                await resumeCourse({ householdId, petId, courseId: course.id });
+                await resumeCourse({ householdId, petId, courseId: course.id, user: { uid: currentUser.uid, name: loggerName(currentUser) } });
                 toast({ title: `${course.name} is active again`, description: 'Its schedule and reminders are back.' });
               } catch (error) {
                 toastError(error, "Couldn't undo finishing the course");
