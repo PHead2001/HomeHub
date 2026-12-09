@@ -15,7 +15,7 @@ import { scannerRefusalCopy } from '@/lib/scanner/copy';
 import { photoUrlAcceptedOnCreate } from '@/lib/barcode/library-writes';
 import type { AddResult, ItemEditResult, RemoveResult, TickResult, UntickResult } from '@/lib/server/shopping-item-operations';
 import { categorizeSavedItems, type ActiveTarget, type AddEntry, type CategorizationReport, type EntryOutcome } from './add-items';
-import { entryResults, typedEntriesOf, type TypedAddEntry } from './typed-add';
+import { entryResults, saveTargetOf, typedEntriesOf, type TypedAddEntry } from './typed-add';
 import type { SettledState } from './save-status';
 import { itemIntentOf, retryAfterTargetChanged, saveStateOf, settledOf, type ItemRef } from './item-intents';
 
@@ -63,11 +63,12 @@ export function undoRemoveItem(session: ScannerSession, opId: string, target?: U
 
 
 /**
- * A typed or quick add (`list.add`, recorded as `shopping.add`). Live, a name nothing knows is
- * saved under Other as `pending` for this page's batched AI call (`categorize: 'later'`); a
+ * A typed or quick add (`list.add`, recorded as `shopping.add`): the Shopping page's, the command
+ * palette's and the share target's (with its saved link, `sourceUrl`). Live, a name nothing knows
+ * is saved under Other as `pending` for the caller's batched AI call (`categorize: 'later'`); a
  * queued replay saves it as `fallback`.
  */
-export function addTypedItems(session: ScannerSession, input: { listId: string; entries: TypedAddEntry[]; selectedCategory?: string; barcode?: string; imageUrl?: string }, opId: string): Promise<ScannerAnswer<AddResult>> {
+export function addTypedItems(session: ScannerSession, input: { listId: string; entries: TypedAddEntry[]; selectedCategory?: string; barcode?: string; imageUrl?: string; sourceUrl?: string }, opId: string): Promise<ScannerAnswer<AddResult>> {
   return runScannerIntent<AddResult>({
     session,
     capability: 'list.add',
@@ -78,6 +79,7 @@ export function addTypedItems(session: ScannerSession, input: { listId: string; 
       ...(input.selectedCategory ? { selectedCategory: input.selectedCategory } : {}),
       ...(input.barcode ? { barcode: input.barcode } : {}),
       ...(input.imageUrl ? { imageUrl: input.imageUrl } : {}),
+      ...(input.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
     },
     opId,
   });
@@ -93,13 +95,17 @@ export class TypedAddError extends Error {
 
 /**
  * A typed or quick add through the server (EH-23), in the add path's own outcome shape
- * (`EntryOutcome`, add-items.ts), so the dialog and the quick-add bar report it as before: one
+ * (`EntryOutcome`, add-items.ts), so the dialog, the quick-add bar, the command palette and the
+ * share target report it as before: one
  * intent for the whole submission (`addTypedItems`); `saved` once the server answered,
  * `stored-locally` while it waits in the queue on this device, `sending` while it is held by
  * this page only (`settled` gives the answer), `failed` when refused or the list is gone. An
  * entry whose chosen item changed meanwhile (`target_changed`) is sent again once with only
  * that choice dropped (it merges by name, or is a new item; the other choices stand). New items the server saved under Other
- * as `pending` get the page's batched AI call (`categorizeSavedItems`).
+ * as `pending` get the page's batched AI call (`categorizeSavedItems`). Each saved entry names
+ * where it went (`itemId`, `merged`, a merge's `editStamp` from the server's `mergeStamp`), and
+ * one held by this page only gets it once its answer comes (`saveTarget`), for the command
+ * palette's own Undo (QA-9).
  */
 export async function addEntriesThroughServer(input: {
   session: ScannerSession;
@@ -109,6 +115,8 @@ export async function addEntriesThroughServer(input: {
   selectedCategory?: string;
   barcode?: string;
   imageUrl?: string;
+  /** The share target's saved link (new items only). */
+  sourceUrl?: string;
   active: () => ActiveTarget;
   opId: string;
   /** Called with each opId before it is sent (the pending overlay shows it). */
@@ -122,7 +130,7 @@ export async function addEntriesThroughServer(input: {
   const send = async (entries: readonly AddEntry[], opId: string) => {
     input.onSend?.(opId, entries);
     const answer = await addTypedItems(input.session, {
-      listId: input.listId, entries: typedEntriesOf(entries), selectedCategory: input.selectedCategory, barcode: input.barcode, imageUrl,
+      listId: input.listId, entries: typedEntriesOf(entries), selectedCategory: input.selectedCategory, barcode: input.barcode, imageUrl, sourceUrl: input.sourceUrl,
     }, opId).catch(() => null);
     input.onAnswer?.(opId, answer);
     return answer;
@@ -147,8 +155,13 @@ export async function addEntriesThroughServer(input: {
       if (final === 'failed') entries.forEach((entry) => input.onLateError?.(entry.name, new TypedAddError('HomeHub refused that change.')));
       return final;
     });
+    // Held by this page only: where each entry went comes with the answer (`final`), for a late Undo.
+    const late = answer.final?.then((final) => (final.state === 'saved' && final.data.status === 'added' ? entryResults(entries, final.data.items, final.data.entryItemIds) : null), () => null);
     return {
-      outcomes: entries.map((entry) => ({ entry, name: entry.name, merged: false, state, category: input.selectedCategory || 'Other', settled })),
+      outcomes: entries.map((entry, index): EntryOutcome => ({
+        entry, name: entry.name, merged: false, state, category: input.selectedCategory || 'Other', settled,
+        ...(late ? { saveTarget: late.then((results) => saveTargetOf(results?.[index] ?? null)) } : {}),
+      })),
       categorization: noCategorization,
     };
   }
@@ -156,7 +169,7 @@ export async function addEntriesThroughServer(input: {
     const message = answer.data.status === 'gone' ? 'This list was deleted.' : 'The item it was meant for changed. Add it again.';
     return { outcomes: failedAll(new TypedAddError(message)), categorization: noCategorization };
   }
-  const results = entryResults(entries, answer.data.items);
+  const results = entryResults(entries, answer.data.items, answer.data.entryItemIds);
   const outcomes = entries.map((entry, index): EntryOutcome => {
     const result = results[index];
     return {
@@ -164,10 +177,11 @@ export async function addEntriesThroughServer(input: {
       name: result?.name ?? entry.name,
       merged: result ? !result.created : false,
       ...(result ? { itemId: result.itemId } : {}),
+      ...(result && !result.created ? { editStamp: result.mergeStamp ?? null } : {}),
       state: 'saved',
       category: result && result.created ? result.category : input.selectedCategory || 'Other',
       settled: Promise.resolve<SettledState>('saved'),
-      ...(result ? { saveTarget: Promise.resolve({ itemId: result.itemId, merged: !result.created }) } : {}),
+      ...(result ? { saveTarget: Promise.resolve(saveTargetOf(result)) } : {}),
     };
   });
   const toSort = answer.data.items.filter((item) => item.created && item.pendingCategory).map((item) => ({ itemId: item.itemId, name: item.name }));

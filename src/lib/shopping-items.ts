@@ -37,8 +37,9 @@ export function normalizeSourceUrl(value: string | null | undefined): string | u
 
 /**
  * Builds the Firestore document for a new shopping-list item. This is the one
- * item-creation contract shared by the Shopping Lists tab, the command palette,
- * the pantry and the share target (all through `addItemsToList`): the document ID
+ * item-creation contract shared by the server's add (`addShoppingItemsAs`: the
+ * Shopping Lists tab, the command palette, the share target and wall tablets) and the
+ * pantry's client-side `addItemsToList`: the document ID
  * is `slugify(name)` (a slug plus a random suffix, so repeated names create
  * separate items) and optional fields are omitted, never undefined. New items carry
  * `nameKey` and, when known, `addedByUid` (SH-28a) and `categorySource` (QA-6); a

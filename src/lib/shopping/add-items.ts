@@ -2,8 +2,9 @@
 
 /**
  * The one save path for new shopping items (QA-6, SH-4, SH-16, SH-28a, BL-1),
- * shared by the Shopping list (dialog, quick add, scan), the command palette, the
- * pantry's "Put on a list" and the share target:
+ * shared by the Shopping list (dialog, quick add, scan) and the pantry's "Put on a
+ * list" (the command palette and the share target add through the server's add since
+ * EH-23, `addEntriesThroughServer` in personal-item-ops.ts):
  *
  * 1. Every entry saves at once with a category from the member's choice, else the
  *    name's remembered category, else the local keyword map, else `Other` marked
@@ -80,7 +81,15 @@ export type EntryOutcome = {
 };
 
 /** Where a saved entry ended up; a merge carries the item's edit stamp as the merge read it. */
-export type SaveTarget = { itemId: string; merged: boolean; editStamp?: string | null };
+export type SaveTarget = {
+  itemId: string; merged: boolean; editStamp?: string | null;
+  /**
+   * What the add put on the item as a whole, when the server says (its answer): a created item's
+   * quantity, or a merge's `after - before` (less than asked at the quantity ceiling, 0 when the
+   * item was already there). The command palette's Undo takes back exactly this.
+   */
+  quantity?: number;
+};
 
 export type CategorizationReport = {
   /** Names sent to the model (0 when nothing needed it, offline, or no AI). */
@@ -163,7 +172,7 @@ export async function addItemsToList({
   imageUrl?: string;
   barcode?: string;
   sourceUrl?: string;
-  /** The share target always creates (it may carry a link). */
+  /** False: always create, never merge (with `sourceUrl`, a saved link). */
   allowMerge?: boolean;
   /** The household and list a late AI answer may still touch. */
   active: () => ActiveTarget;
