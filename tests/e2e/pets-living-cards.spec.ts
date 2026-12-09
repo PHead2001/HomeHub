@@ -128,6 +128,50 @@ test.describe('pets: living cards (H09, D17, section 3)', () => {
     await expect(pixel).toContainText('All fed today');
   });
 
+  test('offline, a feed is kept on this device and shown as not synced; back online it syncs once (EH-23)', async ({ page, context }, testInfo) => {
+    desktopOnly(testInfo);
+    await useLiveClock(page);
+    await page.goto('/pets');
+    const pixel = page.getByTestId('pet-card-pixel');
+    await expect(pixel).toContainText('No feedings logged yet');
+    // An ordinary online feed is told by its own toast, never marked pending.
+    await context.setOffline(true);
+    await feed(pixel, 'Feed Pixel, 1 can');
+    await expect(page.getByText('Saved on this device', { exact: true })).toBeVisible();
+    // The feeding shows at once, honestly marked as not synced yet.
+    await expect(pixel.getByTestId('pet-pending-sync')).toContainText('Not synced yet');
+    await expect(pixel).toContainText('Fed just now');
+    expect((await household.collection('pets').doc('pixel').collection('feeding-logs').get()).size).toBe(0);
+
+    await context.setOffline(false);
+    await expect.poll(async () => {
+      const logs = await household.collection('pets').doc('pixel').collection('feeding-logs').get();
+      // Sent within 10 s of the press it is a live feed, later a queued replay (an offline entry): one feeding either way.
+      return logs.docs.map((entry) => ({ loggedByUid: entry.data().loggedByUid }));
+    }, { timeout: 30_000 }).toEqual([{ loggedByUid: ownerUid }]);
+    await expect(pixel.getByTestId('pet-pending-sync')).toHaveCount(0);
+    await expect(pixel).toContainText('Fed just now');
+  });
+
+  test('an online feed is never marked as not synced', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await useLiveClock(page);
+    await page.goto('/pets');
+    const pixel = page.getByTestId('pet-card-pixel');
+    await expect(pixel).toContainText('No feedings logged yet');
+    let flashed = false;
+    await page.exposeFunction('pendingSeen', () => { flashed = true; });
+    await page.evaluate(() => {
+      new MutationObserver(() => {
+        if (document.querySelector('[data-testid="pet-pending-sync"]')) (window as unknown as { pendingSeen: () => void }).pendingSeen();
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await feed(pixel, 'Feed Pixel, 1 can');
+    await expect(page.getByText('Pixel fed', { exact: true })).toBeVisible();
+    await expect(pixel).toContainText('Fed just now by Alex');
+    expect(flashed).toBe(false);
+  });
+
   test('new feedings show up even behind many legacy ISO-string feedings', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
     // Legacy entries stored the date as an ISO string; Firestore orders strings

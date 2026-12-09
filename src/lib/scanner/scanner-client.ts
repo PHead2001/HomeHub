@@ -320,16 +320,31 @@ const answerFrom = <T,>(opId: string, sent: SentAnswer | null, durable: boolean)
  */
 const storeAndAnswer = async <T,>(entry: QueuedScannerIntent, session: ScannerSession): Promise<ScannerAnswer<T>> => {
   const store = queueStore();
-  await enqueueIntent(store, entry, lock);
-  await holdPageOnlyScans();
-  emitChange();
-  const final = store.durable ? undefined : new Promise<ScannerAnswer<T>>((resolve) => {
-    observers.set(entry.opId, (sent) => resolve(answerFrom<T>(entry.serverOpId, sent, false)));
-  });
-  const answer = answerFrom<T>(entry.serverOpId, await answerOf(entry.opId, session), store.durable);
-  if (answer.state !== 'queued') observers.delete(entry.opId);
-  return answer.state === 'queued' && final ? { ...answer, final } : answer;
+  liveAnswers.add(entry.opId);
+  try {
+    await enqueueIntent(store, entry, lock);
+    await holdPageOnlyScans();
+    emitChange();
+    const final = store.durable ? undefined : new Promise<ScannerAnswer<T>>((resolve) => {
+      observers.set(entry.opId, (sent) => resolve(answerFrom<T>(entry.serverOpId, sent, false)));
+    });
+    const answer = answerFrom<T>(entry.serverOpId, await answerOf(entry.opId, session), store.durable);
+    if (answer.state !== 'queued') observers.delete(entry.opId);
+    return answer.state === 'queued' && final ? { ...answer, final } : answer;
+  } finally {
+    liveAnswers.delete(entry.opId);
+    emitChange();
+  }
 };
+
+/**
+ * Entries this page is waiting on for a live answer (the first seconds after the press, while
+ * its caller still shows the outcome itself: saved, "Feed again?", a refusal). The Pets screens
+ * show an entry as pending only after that (queued, or held by another tab), so an ordinary
+ * online press never flashes "Not synced yet" or a feed the server may still question.
+ */
+const liveAnswers = new Set<string>();
+export const awaitingLiveAnswer = (opId: string): boolean => liveAnswers.has(opId);
 
 /**
  * Stores one scanner write durably, then sends the queue (when online) and answers for this

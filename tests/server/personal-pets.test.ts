@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { Timestamp } from 'firebase-admin/firestore';
-import { doc, serverTimestamp, Timestamp as ClientTimestamp, writeBatch, type Firestore as ClientFirestore } from 'firebase/firestore';
+import { doc, serverTimestamp, Timestamp as ClientTimestamp, writeBatch, type DocumentData, type Firestore as ClientFirestore } from 'firebase/firestore';
 import { adminAuth, adminDb } from '../../src/lib/server/firebase-admin';
 import { AuthorizationError } from '../../src/lib/server/auth';
 import { OperationError } from '../../src/lib/server/operation-errors';
@@ -15,6 +15,12 @@ import {
   undoFeedForMember,
 } from '../../src/lib/server/personal-pets';
 import { addCareFromTablet, feedPetFromTablet, giveDoseFromTablet, undoFeedFromTablet } from '../../src/lib/server/device-pets';
+import { authorizeMember } from '../../src/lib/server/auth';
+import { authorizeDeviceAction } from '../../src/lib/server/device-gate';
+import { deviceOperationContext, deviceUndoContext, personalOperationContext, type OperationUndoContext } from '../../src/lib/server/operation-context';
+import { personalLedger } from '../../src/lib/server/personal-ops';
+import { feedPetAs, undoFeedAs } from '../../src/lib/server/pet-feeding';
+import type { DeviceCapability } from '../../src/lib/devices/action-policy';
 import { doseChoices, occurrenceId, readCourse } from '../../src/lib/pets/medication-course';
 import { householdDay } from '../../src/lib/pets/feed-decision';
 import { clientSession, deleteDeviceUsers, personToken, seedHousehold, type Person } from './device-test-helpers';
@@ -262,9 +268,51 @@ describe('a person\'s care entry and dose, with their Undo', () => {
   });
 });
 
+
+describe('HH-03: a member removed after authorization, before the write, writes nothing (both boundaries)', () => {
+  /** The operation's context as each boundary builds it, for `person`, authorized now. */
+  const contextFor = async (surface: 'personal' | 'device', capability: DeviceCapability, op: string) => {
+    const now = new Date();
+    if (surface === 'personal') {
+      const authorized = await authorizeMember({ idToken: tokens[other.uid], householdId: H }, 'pets.addLogs');
+      return personalOperationContext({ uid: authorized.uid, name: 'Sam', recheck: authorized.recheck }, now, op,
+        personalLedger({ db: adminDb, householdId: H, uid: authorized.uid, capability, opId: op, now }));
+    }
+    const authority = await authorizeDeviceAction({ idToken: tablet.idToken, householdId: H, capability, actorUid: other.uid, opId: op });
+    return capability.endsWith('.undo') ? deviceUndoContext(authority) : deviceOperationContext(authority);
+  };
+  const withoutMember = async (run: () => Promise<unknown>) => {
+    const membership = (await house(H).collection('members').doc(other.uid).get()).data()!;
+    await house(H).collection('members').doc(other.uid).delete();
+    try {
+      await assert.rejects(run());
+    } finally {
+      await house(H).collection('members').doc(other.uid).set(membership);
+    }
+  };
+
+  for (const surface of ['personal', 'device'] as const) {
+    test(`${surface}: the feed and its Undo re-check the membership in the transaction`, async () => {
+      const id = `removed-${surface}`;
+      await seedPet(id);
+      const op = opId();
+      const ctx = await contextFor(surface, 'pets.feed', op);
+      await withoutMember(() => feedPetAs(adminDb, H, { petId: id, ...feedBody }, ctx));
+      assert.equal((await feeds(id).get()).size, 0, 'no feeding');
+
+      const fed = opId();
+      const saved = await feedPetAs(adminDb, H, { petId: id, ...feedBody }, await contextFor(surface, 'pets.feed', fed));
+      assert.equal(saved.status, 'saved');
+      const undo = await contextFor(surface, 'pets.feed.undo', fed);
+      await withoutMember(() => undoFeedAs(adminDb, H, { petId: id }, undo as OperationUndoContext));
+      assert.equal((await feeds(id).doc(fed).get()).exists, true, 'the feeding stays');
+    });
+  }
+});
+
 describe('the personal writes are what the rules accept from the person (replayed as a client)', () => {
   const asClient = (value: unknown): unknown => {
-    if (value instanceof Timestamp) return ClientTimestamp.fromMillis(value.toMillis());
+    if (value instanceof Timestamp) return new ClientTimestamp(value.seconds, value.nanoseconds);
     if (Array.isArray(value)) return value.map(asClient);
     if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
       return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, asClient(v)]));
@@ -293,5 +341,24 @@ describe('the personal writes are what the rules accept from the person (replaye
     second.set(doc(memberDb, care('rules').doc(careOp).path), { ...(asClient(entry) as Record<string, unknown>), loggedAt: serverTimestamp() });
     await second.commit();
     assert.equal((await care('rules').doc(careOp).get()).exists, true);
+  });
+
+  test('a dose and its course pointer', async () => {
+    await seedPet('rules-dose'); await seedCourse('rules-dose');
+    const pointerBefore = (await course('rules-dose').get()).data()!;
+    const op = opId();
+    assert.equal((await giveDoseForMember({ ...as(member, op), petId: 'rules-dose', courseId: 'course-a', occurrenceKey: await prefill('rules-dose') })).status, 'saved');
+    const logRef = doses('rules-dose').doc(op);
+    const log = (await logRef.get()).data()!;
+    const after = (await course('rules-dose').get()).data()!;
+    assert.equal(log.deviceAttribution, undefined);
+    await logRef.delete();
+    await course('rules-dose').update({ lastDose: pointerBefore.lastDose ?? null, prevDose: pointerBefore.prevDose ?? null, doseRevision: pointerBefore.doseRevision ?? 0 });
+    const batch = writeBatch(memberDb);
+    batch.set(doc(memberDb, logRef.path), { ...(asClient(log) as Record<string, unknown>), date: serverTimestamp(), loggedAt: serverTimestamp() });
+    const lastDose = after.lastDose?.logId === op ? { ...(asClient(after.lastDose) as Record<string, unknown>), givenAt: serverTimestamp() } : asClient(after.lastDose ?? null);
+    batch.update(doc(memberDb, course('rules-dose').path), { lastDose, prevDose: asClient(after.prevDose ?? null), doseRevision: after.doseRevision } as DocumentData);
+    await batch.commit();
+    assert.equal((await logRef.get()).exists, true);
   });
 });
