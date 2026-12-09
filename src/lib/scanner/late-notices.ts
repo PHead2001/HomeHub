@@ -7,15 +7,17 @@
  */
 import { isShoppingAddKind, type QueuedScannerIntent } from './personal-queue';
 
-const nameOf = (entry: Pick<QueuedScannerIntent, 'intent'>, data: Record<string, unknown>): string => {
+const nameOf = (entry: Pick<QueuedScannerIntent, 'intent' | 'meta'>, data: Record<string, unknown>): string => {
   const fromAnswer = typeof data.name === 'string' ? data.name : null;
+  // The Shopping page keeps the item's shown name on this device only (`meta`, EH-23).
+  const fromMeta = typeof entry.meta?.name === 'string' ? entry.meta.name : null;
   const fromIntent = typeof entry.intent.name === 'string' ? entry.intent.name : null;
   const entries = Array.isArray(entry.intent.entries) ? entry.intent.entries as Array<{ name?: unknown }> : [];
   const fromEntries = typeof entries[0]?.name === 'string' ? entries[0].name : null;
-  return fromAnswer ?? fromIntent ?? fromEntries ?? 'That product';
+  return fromAnswer ?? fromMeta ?? fromIntent ?? fromEntries ?? 'That product';
 };
 
-export function lateAnswerNotice(entry: Pick<QueuedScannerIntent, 'capability' | 'intent'>, data: unknown): string | null {
+export function lateAnswerNotice(entry: Pick<QueuedScannerIntent, 'capability' | 'intent' | 'meta'>, data: unknown): string | null {
   if (!data || typeof data !== 'object') return null;
   const answer = data as Record<string, unknown>;
   const name = nameOf(entry, answer);

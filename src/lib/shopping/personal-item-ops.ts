@@ -16,58 +16,49 @@ import { photoUrlAcceptedOnCreate } from '@/lib/barcode/library-writes';
 import type { AddResult, ItemEditResult, RemoveResult, TickResult, UntickResult } from '@/lib/server/shopping-item-operations';
 import { categorizeSavedItems, type ActiveTarget, type AddEntry, type CategorizationReport, type EntryOutcome } from './add-items';
 import { entryResults, typedEntriesOf, type TypedAddEntry } from './typed-add';
-import type { SaveState, SettledState } from './save-status';
+import type { SettledState } from './save-status';
+import { itemIntentOf, retryAfterTargetChanged, saveStateOf, settledOf, type ItemRef } from './item-intents';
 
-/** `name`: the item's name as shown, kept with the queued intent for a late notice (the server ignores it). */
-export type ItemRef = { listId: string; itemId: string; name?: string };
-
-/** An answer as the Shopping page's save states (save-status.ts). */
-export function saveStateOf(answer: ScannerAnswer<unknown>): SaveState {
-  if (answer.state === 'saved') return 'saved';
-  if (answer.state === 'refused') return 'failed';
-  return answer.durable ? 'stored-locally' : 'sending';
-}
-
-/**
- * The final answer of a queued change held only by this page (`final`); a durable one is
- * `saved` for the screen (it is on this device; a late refusal is told by the outbox).
- */
-export function settledOf(answer: ScannerAnswer<unknown>): Promise<SettledState> {
-  if (answer.state === 'saved') return Promise.resolve('saved');
-  if (answer.state === 'refused') return Promise.resolve('failed');
-  if (answer.durable || !answer.final) return Promise.resolve('saved');
-  return answer.final.then((late) => (late.state === 'refused' ? 'failed' : 'saved'));
-}
+export { itemIntentOf, retryAfterTargetChanged, saveStateOf, settledOf, type ItemRef };
 
 /** The refusal code of an answer, if it was refused. */
 export const refusalOf = (answer: { state: string; code?: PersonalScanRefusal }): PersonalScanRefusal | null =>
   answer.state === 'refused' && answer.code ? answer.code : null;
 
 export function tickItem(session: ScannerSession, target: ItemRef, opId: string): Promise<ScannerAnswer<TickResult>> {
-  return runScannerIntent<TickResult>({ session, capability: 'shopping.tick', intent: { ...target }, opId });
+  return runScannerIntent<TickResult>({ session, capability: 'shopping.tick', ...itemIntentOf(target), opId });
 }
 
-/** The Undo of the tick `opId`: removed from this device if it was never sent, else sent. */
-export function undoTickItem(session: ScannerSession, opId: string): Promise<UndoAnswer> {
-  return undoScannerIntent({ session, capability: 'shopping.tick', opId });
+/**
+ * The Undo of the tick `opId`: removed from this device if it was never sent, else sent.
+ * `target`: the ticked item, kept on this device so a reload still shows the Undo pending.
+ */
+export function undoTickItem(session: ScannerSession, opId: string, target?: UndoTarget): Promise<UndoAnswer> {
+  return undoScannerIntent({ session, capability: 'shopping.tick', opId, ...(target ? { meta: { ...target } } : {}) });
 }
+
+/** An Undo's item, kept on this device only (`meta`), for the pending overlay after a reload. */
+export type UndoTarget = { listId: string; itemId: string; item?: unknown };
 
 export function untickItem(session: ScannerSession, target: ItemRef, opId: string): Promise<ScannerAnswer<UntickResult>> {
-  return runScannerIntent<UntickResult>({ session, capability: 'shopping.untick', intent: { ...target }, opId });
+  return runScannerIntent<UntickResult>({ session, capability: 'shopping.untick', ...itemIntentOf(target), opId });
 }
 
 /** `status`: the state the sheet saw the item in (the server saves only while it still is). */
 export function editItem(session: ScannerSession, target: ItemRef & { status: 'needed' | 'purchased' }, changes: { name?: string; quantity?: number; category?: string }, opId: string): Promise<ScannerAnswer<ItemEditResult>> {
-  return runScannerIntent<ItemEditResult>({ session, capability: 'shopping.editItem', intent: { ...target, ...changes }, opId });
+  return runScannerIntent<ItemEditResult>({ session, capability: 'shopping.editItem', ...itemIntentOf(target, changes), opId });
 }
 
 export function removeItem(session: ScannerSession, target: ItemRef, opId: string): Promise<ScannerAnswer<RemoveResult>> {
-  return runScannerIntent<RemoveResult>({ session, capability: 'shopping.remove', intent: { ...target }, opId });
+  return runScannerIntent<RemoveResult>({ session, capability: 'shopping.remove', ...itemIntentOf(target), opId });
 }
 
-/** The Undo of Remove `opId`: the server puts the item back as it was (removed locally if never sent). */
-export function undoRemoveItem(session: ScannerSession, opId: string): Promise<UndoAnswer> {
-  return undoScannerIntent({ session, capability: 'shopping.remove', opId });
+/**
+ * The Undo of Remove `opId`: the server puts the item back as it was (removed locally if never
+ * sent). `target`: the item as removed, kept on this device for the overlay after a reload.
+ */
+export function undoRemoveItem(session: ScannerSession, opId: string, target?: UndoTarget): Promise<UndoAnswer> {
+  return undoScannerIntent({ session, capability: 'shopping.remove', opId, ...(target ? { meta: { ...target } } : {}) });
 }
 
 
@@ -106,8 +97,8 @@ export class TypedAddError extends Error {
  * intent for the whole submission (`addTypedItems`); `saved` once the server answered,
  * `stored-locally` while it waits in the queue on this device, `sending` while it is held by
  * this page only (`settled` gives the answer), `failed` when refused or the list is gone. An
- * entry whose chosen item changed meanwhile (`target_changed`) is sent again once, as an
- * ordinary add (it merges by name, or is a new item). New items the server saved under Other
+ * entry whose chosen item changed meanwhile (`target_changed`) is sent again once with only
+ * that choice dropped (it merges by name, or is a new item; the other choices stand). New items the server saved under Other
  * as `pending` get the page's batched AI call (`categorizeSavedItems`).
  */
 export async function addEntriesThroughServer(input: {
@@ -139,7 +130,9 @@ export async function addEntriesThroughServer(input: {
   let answer = await send(input.entries, input.opId);
   let entries = input.entries;
   if (answer?.state === 'saved' && answer.data.status === 'target_changed') {
-    entries = input.entries.map((entry) => ({ ...entry, mergeTargetId: undefined }));
+    // Only the choices the server named as changed are dropped (that entry merges by name, or
+    // is a new item); every other "Increase quantity" or "Add as a new item" answer is kept.
+    entries = retryAfterTargetChanged(input.entries, answer.data.itemIds);
     answer = await send(entries, crypto.randomUUID());
   }
   const failedAll = (error: unknown): EntryOutcome[] => entries.map((entry) => ({
@@ -150,7 +143,7 @@ export async function addEntriesThroughServer(input: {
   if (answer.state === 'refused') return { outcomes: failedAll(new TypedAddError(scannerRefusalCopy(answer.code))), categorization: noCategorization };
   if (answer.state === 'queued') {
     const state = saveStateOf(answer);
-    const settled = settledOf(answer).then((final) => {
+    const settled = settledOf(answer, (data) => data.status === 'added').then((final) => {
       if (final === 'failed') entries.forEach((entry) => input.onLateError?.(entry.name, new TypedAddError('HomeHub refused that change.')));
       return final;
     });

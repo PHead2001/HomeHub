@@ -153,6 +153,25 @@ export function useShoppingTick(liveKeys?: readonly string[]) {
       });
       // Done until the row leaves.
       settle(key);
+      if (answer.state === 'queued') {
+        // Refused when a sync on this page sends it (the item stays needed, so the row never
+        // leaves): the row's Tick works again, as after an immediate refusal.
+        void answer.later?.then((late) => {
+          if (late.state === 'refused') {
+            shoppingTickIO.settleLocal?.(path, opId, 'refused');
+            handle.dismiss();
+            set(key, 'failed');
+            toast({ variant: 'destructive', title: `Could not tick ${item.name}`, description: `It is still on the list. ${scannerRefusalCopy(late.code)}` });
+            return;
+          }
+          if (late.state !== 'saved') return;
+          shoppingTickIO.settleLocal?.(path, opId, 'acknowledged');
+          if (late.data.status !== 'ticked') {
+            handle.dismiss();
+            set(key, null);
+          }
+        });
+      }
     } finally {
       busy.current.delete(key);
     }

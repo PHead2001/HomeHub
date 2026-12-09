@@ -165,6 +165,8 @@ export type ShoppingListItem = {
    * the server yet (a tick, edit or add waiting in the personal queue; src/lib/shopping/pending-ops.ts).
    */
   pendingSync?: true;
+  /** Client only (EH-23): a row this page shows for an add not on the server yet (`isPendingRow`). */
+  pendingRow?: true;
 };
 
 export type ShoppingListCategory = string;

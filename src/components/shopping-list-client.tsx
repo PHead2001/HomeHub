@@ -69,7 +69,7 @@ import {
 import { attributionLabel } from '@/lib/shopping/attribution';
 import { usePendingItemOps } from './shopping/use-pending-item-ops';
 import { isPendingRow, overlayItems, type PendingAddEntry } from '@/lib/shopping/pending-ops';
-import { addEntriesThroughServer, editItem as editItemOnServer, removeItem as removeItemOnServer, saveStateOf, settledOf, tickItem, undoRemoveItem, undoTickItem, untickItem } from '@/lib/shopping/personal-item-ops';
+import { type UndoTarget, addEntriesThroughServer, editItem as editItemOnServer, removeItem as removeItemOnServer, saveStateOf, settledOf, tickItem, undoRemoveItem, undoTickItem, untickItem } from '@/lib/shopping/personal-item-ops';
 import { scannerRefusalCopy, scannerUndoCopy } from '@/lib/scanner/copy';
 import { undoKey } from '@/lib/scanner/personal-queue';
 import type { ScannerAnswer } from '@/lib/scanner/scanner-client';
@@ -425,11 +425,17 @@ export function ShoppingListClient({
   // Each items snapshot settles this device's own ticks on that list: a pending one
   // whose server purchasedAt has arrived starts ageing (also after a reload, when no
   // write promise is left), and one whose purchase is gone is dropped (`syncLocalTicks`).
-  const itemsForSync = itemsState.status === 'ready' ? itemsState.value : null;
+  // A tick still in the personal queue (EH-23) is not in the snapshot at all, so it is kept until
+  // it settles: the sync waits for the first queue read, and the queued ticks are never dropped.
+  const itemsForSync = itemsState.status === 'ready' && pendingOps.queueRead ? itemsState.value : null;
+  const queuedTickIds = useMemo(
+    () => new Set(pendingOps.ops.flatMap(({ op }) => (op.kind === 'tick' ? [op.key] : []))),
+    [pendingOps.ops],
+  );
   useEffect(() => {
     if (!itemsForSync) return;
-    if (syncLocalTicks(browserStorage(), householdId, itemsListId, itemsForSync, Date.now())) setLocalTicksVersion((version) => version + 1);
-  }, [itemsForSync, householdId, itemsListId]);
+    if (syncLocalTicks(browserStorage(), householdId, itemsListId, itemsForSync, Date.now(), queuedTickIds)) setLocalTicksVersion((version) => version + 1);
+  }, [itemsForSync, householdId, itemsListId, queuedTickIds]);
   // Overview writes wait until the listener follows the target list and has answered (`overviewWriteReady`).
   const itemsStatusRef = useRef(itemsState.status);
   itemsStatusRef.current = itemsState.status;
@@ -986,10 +992,12 @@ export function ShoppingListClient({
    * An Undo through the server (EH-23): the tick's or the removal's Undo intent, queued as its
    * operation was; an operation never sent from this device is only taken out of the queue.
    */
-  const runUndo = async (entry: UndoEntry, send: (session: { uid: string; householdId: string }, opId: string) => ReturnType<typeof undoTickItem>, undoOp: Parameters<typeof pendingOps.track>[0] | null) => {
+  const runUndo = async (entry: UndoEntry, send: (session: { uid: string; householdId: string }, opId: string, target?: UndoTarget) => ReturnType<typeof undoTickItem>, undoOp: Parameters<typeof pendingOps.track>[0] | null) => {
     if (!uid) return null;
     if (undoOp) pendingOps.track(undoOp);
-    const answer = await send({ uid, householdId: entry.householdId }, entry.opId).catch(() => null);
+    // The Undo's item is kept on this device with it, so a reload still shows it pending.
+    const target: UndoTarget = { listId: entry.listId, itemId: entry.itemId, ...(undoOp?.kind === 'undoRemove' && undoOp.item ? { item: undoOp.item } : {}) };
+    const answer = await send({ uid, householdId: entry.householdId }, entry.opId, target).catch(() => null);
     if (answer?.state === 'removed') {
       // Never sent: the operation and its Undo are gone from this device, nothing reached the server.
       pendingOps.drop(entry.opId);
@@ -1176,6 +1184,22 @@ export function ShoppingListClient({
           offlineNoticeShownRef.current = true;
           showTickUndo(item, list.id, opId, offlineTickNote(answer.durable));
         }
+        // Answered later by a sync on this page (a weak connection past the wait, or back
+        // online): settle this device's record, and a last tick still finishes the trip.
+        void answer.later?.then((late) => {
+          if (late.state === 'refused') {
+            shoppingTickIO.settleLocal?.(path, opId, 'refused');
+            dropUndo(opId);
+            return;
+          }
+          if (late.state !== 'saved') return;
+          shoppingTickIO.settleLocal?.(path, opId, 'acknowledged');
+          if (late.data.status !== 'ticked') {
+            dropUndo(opId);
+            return;
+          }
+          void checkTripComplete(householdId, list.id);
+        });
         return;
       }
       shoppingTickIO.settleLocal?.(path, opId, 'acknowledged');
@@ -1187,14 +1211,20 @@ export function ShoppingListClient({
         }
         return;
       }
-      // Online, "trip complete" is decided by the server (another member may have added an
-      // item a moment ago): one count query once the tick is applied, not a re-read of the list.
-      if (!isListOpen()) return;
-      const stillNeeded = await countNeededOnServer(householdId, list.id).catch(() => null);
-      if (stillNeeded === 0 && isListOpen()) {
-        playFeedback('celebrate');
-        setIsReceiptOpen(true);
-      }
+      await checkTripComplete(householdId, list.id);
+  };
+
+  // Online, "trip complete" is decided by the server (another member may have added an item a
+  // moment ago): one count query once a tick is applied, not a re-read of the list; only while
+  // that list is still the open one.
+  const checkTripComplete = async (householdIdNow: string, listId: string) => {
+    const open = () => selectedListIdRef.current === listId && householdIdRef.current === householdIdNow;
+    if (!open()) return;
+    const stillNeeded = await countNeededOnServer(householdIdNow, listId).catch(() => null);
+    if (stillNeeded === 0 && open()) {
+      playFeedback('celebrate');
+      setIsReceiptOpen(true);
+    }
   };
 
   // "Milk is in the cart · Undo" for 10 seconds after a tick (replacing the
@@ -1277,8 +1307,10 @@ export function ShoppingListClient({
     }
     if (answer.state === 'saved' && answer.data.status === 'gone') {
       toast({ title: 'Not saved', description: `${item.name} was ${item.status === 'needed' ? 'bought' : 'put back on the list'} or removed meanwhile, so the edit was not saved.` });
+      return { state: 'failed', settled: Promise.resolve('failed') };
     }
-    const settled = settledOf(answer).then((final) => {
+    // Held by this page only: an eventual `gone` (bought or removed meanwhile) is not saved either.
+    const settled = settledOf(answer, (data) => data.status === 'saved').then((final) => {
       if (final === 'failed') toast({ variant: 'destructive', title: label, description: scannerRefusalCopy('failed') });
       return final;
     });

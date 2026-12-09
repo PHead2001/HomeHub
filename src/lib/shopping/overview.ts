@@ -462,7 +462,8 @@ export function settleLocalTick(
  * window starts now; this also covers a write acknowledged in an earlier session
  * or after a reload, when no write promise is left to report it); a tick whose
  * purchase is no longer on the list (the item is gone, un-ticked, or bought again
- * under another id) is dropped. Returns whether anything changed and was stored.
+ * under another id) is dropped. Returns whether anything changed and was stored. `keep`: ticks
+ * still waiting in the personal queue (EH-23), which no snapshot shows yet: never dropped.
  */
 export function syncLocalTicks(
   storage: KeyValueStorage | null,
@@ -470,6 +471,7 @@ export function syncLocalTicks(
   listId: string | null | undefined,
   items: readonly Pick<ShoppingListItem, 'status' | 'purchaseOpId' | 'purchasedAt'>[],
   now: number,
+  keep: ReadonlySet<string> = new Set(),
 ): boolean {
   if (!storage || !householdId || !listId) return false;
   const map = readLocalTickMap(storage, now);
@@ -486,8 +488,9 @@ export function syncLocalTicks(
   for (const tick of ticks) {
     const item = byOp.get(tick.opId);
     if (!item) {
-      // A tick younger than the grace may not be in the snapshot yet: kept for now.
-      if (now - tick.at <= LOCAL_TICK_SYNC_GRACE_MS) next.push(tick);
+      // A tick younger than the grace may not be in the snapshot yet, and a queued one is not
+      // sent yet: kept for now.
+      if (keep.has(tick.opId) || now - tick.at <= LOCAL_TICK_SYNC_GRACE_MS) next.push(tick);
       else changed = true;
       continue;
     }

@@ -64,9 +64,13 @@ export const ANSWERED_GRACE_MS = 5_000;
 
 /** The id of a pending new row (never a Firestore id: such rows cannot be ticked or edited yet). */
 export const pendingRowId = (key: string, index: number): string => `pending-${key}-${index}`;
-export const isPendingRow = (item: Pick<ShoppingListItem, 'id'>): boolean => item.id.startsWith('pending-');
+/**
+ * A row this page made for an add not on the server yet (its own marker: a real item's id can
+ * begin with `pending-` too, as "Pending order" slugs to it).
+ */
+export const isPendingRow = (item: Pick<ShoppingListItem, 'pendingRow'>): boolean => item.pendingRow === true;
 
-type QueuedLike = { opId: string; serverOpId: string; kind: 'action' | 'undo'; uid: string; capability: string; intent: Readonly<Record<string, unknown>> };
+type QueuedLike = { opId: string; serverOpId: string; kind: 'action' | 'undo'; uid: string; capability: string; intent: Readonly<Record<string, unknown>>; meta?: Readonly<Record<string, unknown>> };
 
 const str = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
 
@@ -107,14 +111,26 @@ export function opFromQueued(entry: QueuedLike, guessCategory: (name: string) =>
   }
 }
 
-/** The undo kinds whose target the overlay needs from the op they reverse (the queue entry names only its opId). */
+/**
+ * The undo kinds' overlay op. The queue entry names only the operation's opId: the target comes
+ * from that operation (still queued or tracked here) or, once it is gone (applied, then a
+ * reload), from what the Undo kept on this device (`meta`: the item, and a removed item's copy).
+ */
 export function undoOpFromQueued(entry: QueuedLike, reversed: PendingItemOp | undefined): PendingItemOp | null {
-  if (entry.kind !== 'undo' || !reversed) return null;
-  if (entry.capability === 'shopping.tick.undo' && reversed.kind === 'tick') {
-    return { kind: 'undoTick', key: entry.opId, listId: reversed.listId, itemId: reversed.itemId, opId: entry.serverOpId };
+  if (entry.kind !== 'undo') return null;
+  const kept = entry.meta ? { listId: str(entry.meta.listId), itemId: str(entry.meta.itemId) } : { listId: null, itemId: null };
+  const keptItem = entry.meta && entry.meta.item && typeof entry.meta.item === 'object' ? entry.meta.item as ShoppingListItem : undefined;
+  if (entry.capability === 'shopping.tick.undo') {
+    if (reversed?.kind === 'tick') return { kind: 'undoTick', key: entry.opId, listId: reversed.listId, itemId: reversed.itemId, opId: entry.serverOpId };
+    if (!reversed && kept.listId && kept.itemId) return { kind: 'undoTick', key: entry.opId, listId: kept.listId, itemId: kept.itemId, opId: entry.serverOpId };
   }
-  if (entry.capability === 'shopping.remove.undo' && reversed.kind === 'remove') {
-    return { kind: 'undoRemove', key: entry.opId, listId: reversed.listId, itemId: reversed.itemId, opId: entry.serverOpId };
+  if (entry.capability === 'shopping.remove.undo') {
+    if (reversed?.kind === 'remove') {
+      return { kind: 'undoRemove', key: entry.opId, listId: reversed.listId, itemId: reversed.itemId, opId: entry.serverOpId, ...(keptItem ? { item: { ...keptItem, id: reversed.itemId } } : {}) };
+    }
+    if (!reversed && kept.listId && kept.itemId) {
+      return { kind: 'undoRemove', key: entry.opId, listId: kept.listId, itemId: kept.itemId, opId: entry.serverOpId, ...(keptItem ? { item: { ...keptItem, id: kept.itemId } } : {}) };
+    }
   }
   return null;
 }
@@ -236,7 +252,7 @@ function applyOp(items: ShoppingListItem[], op: PendingItemOp, now: Date): Shopp
         const name = normalizeItemName(entry.name) || entry.name;
         next = [...next, {
           id: pendingRowId(op.key, index), name, nameKey: itemNameKey(name), quantity: entry.quantity, category: entry.category,
-          createdAt: now, status: 'needed', addedByUid: op.uid, pendingSync: true,
+          createdAt: now, status: 'needed', addedByUid: op.uid, pendingSync: true, pendingRow: true,
           ...(entry.size !== undefined ? { size: entry.size } : {}), ...(entry.sizeUnit ? { sizeUnit: entry.sizeUnit } : {}),
         }];
       });
@@ -255,7 +271,16 @@ export function overlayItems(items: readonly ShoppingListItem[], ops: readonly T
   const ofList = ops.map(({ op }) => op).filter((op) => op.listId === listId);
   // The operations an Undo here reverses (pending or done): never laid over again.
   const reversed = new Set(ofList.flatMap((op) => (op.kind === 'undoTick' || op.kind === 'undoRemove' ? [op.opId] : [])));
-  const pending = ofList.filter((op) => !opShown(op, items));
+  // Oldest first, per item: once an op on an item is still pending, every later op on it is too,
+  // even one whose values the listener happens to show already (an edit back to the old
+  // quantity, a tick after Not bought): the listener's copy is from before both.
+  const waiting = new Set<string>();
+  const pending = ofList.filter((op) => {
+    const itemId = 'itemId' in op ? op.itemId : null;
+    if (opShown(op, items) && !(itemId !== null && waiting.has(itemId))) return false;
+    if (itemId !== null) waiting.add(itemId);
+    return true;
+  });
   const unapplied = new Set(pending.map((op) => op.key));
   let next = [...items];
   for (const op of pending) {
@@ -282,20 +307,27 @@ export function reconcileOps(
   const inQueue = new Map(queued.map((op) => [op.key, op]));
   const next: TrackedOp[] = [];
   const seen = new Set<string>();
+  // Items with an earlier op still kept: a later op on them is not judged by the listener alone.
+  const held = new Set<string>();
+  const hold = (op: PendingItemOp) => { if ('itemId' in op) held.add(op.itemId); };
   for (const tracked of ops) {
     seen.add(tracked.op.key);
     if (inQueue.has(tracked.op.key)) {
       next.push({ op: tracked.op, phase: 'queued' });
+      hold(tracked.op);
       continue;
     }
     if (tracked.phase === 'storing') {
       next.push(tracked);
+      hold(tracked.op);
       continue;
     }
     const answeredAt = tracked.phase === 'answered' && tracked.answeredAt !== undefined ? tracked.answeredAt : nowMs;
     if (nowMs - answeredAt >= ANSWERED_GRACE_MS) continue;
-    if (live && tracked.op.listId === live.listId && opShown(tracked.op, live.items)) continue;
+    const earlierHeld = 'itemId' in tracked.op && held.has(tracked.op.itemId);
+    if (live && tracked.op.listId === live.listId && !earlierHeld && opShown(tracked.op, live.items)) continue;
     next.push({ op: tracked.op, phase: 'answered', answeredAt });
+    hold(tracked.op);
   }
   for (const op of queued) if (!seen.has(op.key)) next.push({ op, phase: 'queued' });
   return next;

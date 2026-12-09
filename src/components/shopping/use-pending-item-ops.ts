@@ -7,7 +7,7 @@ import type { ShoppingListItem } from '@/lib/types';
 
 /** `ready`: the listener has loaded `listId`'s items (not the empty placeholder of a list still loading). */
 type Live = { listId: string | null; items: readonly ShoppingListItem[]; ready: boolean };
-type Held = { key: string | null; ops: TrackedOp[] };
+type Held = { key: string | null; ops: TrackedOp[]; read?: boolean };
 
 
 /**
@@ -24,8 +24,13 @@ export function usePendingItemOps(session: { uid: string | null; householdId: st
   // Held per session: another account or household never sees these.
   const [held, setHeld] = useState<Held>({ key: sessionKey, ops: [] });
   const ops = useMemo(() => (held.key === sessionKey ? held.ops : []), [held, sessionKey]);
-  const update = useCallback((change: (current: TrackedOp[]) => TrackedOp[]) => {
-    setHeld((current) => ({ key: sessionKey, ops: change(current.key === sessionKey ? current.ops : []) }));
+  /** The queue was read at least once for this session (the ops waiting in it are known). */
+  const queueRead = held.key === sessionKey && held.read === true;
+  const update = useCallback((change: (current: TrackedOp[]) => TrackedOp[], read?: true) => {
+    setHeld((current) => {
+      const same = current.key === sessionKey;
+      return { key: sessionKey, ops: change(same ? current.ops : []), read: read ?? (same && current.read) };
+    });
   }, [sessionKey]);
 
   const opsRef = useRef<TrackedOp[]>([]);
@@ -59,7 +64,7 @@ export function usePendingItemOps(session: { uid: string | null; householdId: st
     const { listId, items } = liveRef.current;
     // An op this page tracks keeps its own copy (an add's answer, an undone remove's item); an
     // add seen in the queue without a baseline (a reload) takes the loaded list as it is now.
-    update((current) => reconcileOps(current, queued.map((op) => withAddBaseline(current.find((t) => t.op.key === op.key)?.op ?? op, liveRef.current)), Date.now(), listId ? { listId, items } : undefined));
+    update((current) => reconcileOps(current, queued.map((op) => withAddBaseline(current.find((t) => t.op.key === op.key)?.op ?? op, liveRef.current)), Date.now(), listId ? { listId, items } : undefined), true);
   }, [uid, householdId, update]);
 
   useEffect(() => {
@@ -116,5 +121,5 @@ export function usePendingItemOps(session: { uid: string | null; householdId: st
     update((current) => current.filter((tracked) => tracked.op.key !== key));
   }, [update]);
 
-  return useMemo(() => ({ ops, track, settle, drop }), [ops, track, settle, drop]);
+  return useMemo(() => ({ ops, queueRead, track, settle, drop }), [ops, queueRead, track, settle, drop]);
 }

@@ -15,6 +15,8 @@ import {
   type TrackedOp,
 } from '../../src/lib/shopping/pending-ops';
 import { entryResults, typedEntriesOf } from '../../src/lib/shopping/typed-add';
+import { itemIntentOf, retryAfterTargetChanged, settledOf } from '../../src/lib/shopping/item-intents';
+import { readFileSync } from 'node:fs';
 import { createScannerIntent, SCANNER_UNDO_OF, isShoppingAddKind } from '../../src/lib/scanner/personal-queue';
 import { waitingScanNames } from '../../src/lib/scanner/waiting';
 import { lateAnswerNotice, lateAddsToCategorize } from '../../src/lib/scanner/late-notices';
@@ -283,5 +285,89 @@ describe('an add rebuilt from the queue takes its baseline only from a loaded li
     assert.equal(opShown(ready, [item('milk', { quantity: 3 })]), true);
     // Another list's items are never its baseline.
     assert.equal(withAddBaseline(op, { listId: 'other', items: loaded, ready: true }), op);
+  });
+});
+
+describe('Codex review of #358', () => {
+  test('an edit sends only the fields it changes; the shown name stays on this device for the late notice', () => {
+    const quantityOnly = itemIntentOf({ listId: LIST, itemId: 'milk', name: 'Milk', status: 'needed' }, { quantity: 3 });
+    assert.deepEqual(quantityOnly.intent, { listId: LIST, itemId: 'milk', status: 'needed', quantity: 3 });
+    assert.deepEqual(quantityOnly.meta, { name: 'Milk' });
+    assert.equal(itemIntentOf({ listId: LIST, itemId: 'milk', name: 'Milk' }, { name: 'Oat milk' }).intent.name, 'Oat milk');
+    assert.deepEqual(itemIntentOf({ listId: LIST, itemId: 'milk', name: 'Milk' }).intent, { listId: LIST, itemId: 'milk' });
+    assert.equal(lateAnswerNotice({ capability: 'shopping.editItem', intent: quantityOnly.intent, meta: quantityOnly.meta }, { status: 'gone' }), 'Your edit of Milk was not saved: it was bought or removed before it synced.');
+    // Rebuilt from the queue: a quantity edit is not a rename.
+    const op = opFromQueued({ opId: OP, serverOpId: OP, kind: 'action', uid: 'sam', capability: 'shopping.editItem', intent: quantityOnly.intent, meta: quantityOnly.meta });
+    assert.deepEqual(op?.kind === 'edit' && op.changes, { quantity: 3 });
+  });
+
+  test('later changes to the same item are never skipped because the old snapshot matches them', () => {
+    const live = [item('milk', { quantity: 1 })];
+    const edits = [
+      tracked({ kind: 'edit', key: OP, listId: LIST, itemId: 'milk', status: 'needed', changes: { quantity: 2 } }),
+      tracked({ kind: 'edit', key: OP2, listId: LIST, itemId: 'milk', status: 'needed', changes: { quantity: 1 } }),
+    ];
+    assert.equal(overlayItems(live, edits, LIST, NOW)[0].quantity, 1);
+    const bought = [item('eggs', { status: 'purchased', purchaseOpId: 'old', purchasedByUid: 'max' })];
+    const notBoughtThenTick = [
+      tracked({ kind: 'untick', key: OP, listId: LIST, itemId: 'eggs' }),
+      tracked({ kind: 'tick', key: OP2, listId: LIST, itemId: 'eggs', uid: 'sam' }),
+    ];
+    const eggs = overlayItems(bought, notBoughtThenTick, LIST, NOW)[0];
+    assert.deepEqual([eggs.status, eggs.purchaseOpId], ['purchased', OP2]);
+    // Both answered, the listener still at the first: the later one is kept while the earlier is.
+    const answered = edits.map((t) => ({ ...t, phase: 'answered' as const, answeredAt: NOW.getTime() }));
+    const kept = reconcileOps(answered, [], NOW.getTime() + 100, { listId: LIST, items: live });
+    assert.deepEqual(kept.map((t) => t.op.key), [OP, OP2]);
+    assert.equal(overlayItems(live, kept, LIST, NOW)[0].quantity, 1);
+  });
+
+  test('a pending row has its own marker: a saved item whose id begins with "pending-" is an ordinary row', () => {
+    assert.equal(isPendingRow(item('pending-order-x1y2', { name: 'Pending order' })), false);
+    const shown = overlayItems([], [tracked({ kind: 'add', key: OP, listId: LIST, uid: 'sam', entries: [{ name: 'Tea', quantity: 1, category: 'Drinks' }] })], LIST, NOW);
+    assert.equal(isPendingRow(shown[0]), true);
+  });
+
+  test('after target_changed only the changed choices are cleared; the others and "Add as a new item" stay', () => {
+    const entries = [
+      { name: 'Oat milk', quantity: 1, mergeTargetId: 'oat-drink' },
+      { name: 'Eggs', quantity: 1, mergeTargetId: 'eggs-bought' },
+      { name: 'Milk', quantity: 1, mergeTargetId: null },
+    ];
+    assert.deepEqual(retryAfterTargetChanged(entries, ['eggs-bought']).map((e) => e.mergeTargetId), ['oat-drink', undefined, null]);
+  });
+
+  test('an answer held only by this page that did nothing (list deleted, item bought) settles as failed', async () => {
+    const added = (data: { status: string }) => data.status === 'added';
+    const queued = (late: unknown) => ({ state: 'queued' as const, opId: OP, durable: false, final: Promise.resolve(late as never) });
+    assert.equal(await settledOf(queued({ state: 'saved', opId: OP, data: { status: 'gone' } }), added), 'failed');
+    assert.equal(await settledOf(queued({ state: 'saved', opId: OP, data: { status: 'added' } }), added), 'saved');
+    assert.equal(await settledOf(queued({ state: 'refused', opId: OP, code: 'forbidden' }), added), 'failed');
+    assert.equal(await settledOf({ state: 'saved', opId: OP, data: { status: 'gone' } }, added), 'failed');
+  });
+
+  test('an Undo whose operation is gone from the queue is rebuilt from what it kept on this device', () => {
+    const tickUndo = { opId: `undo:${OP}`, serverOpId: OP, kind: 'undo' as const, uid: 'sam', capability: 'shopping.tick.undo', intent: {}, meta: { listId: LIST, itemId: 'milk' } };
+    assert.deepEqual(undoOpFromQueued(tickUndo, undefined), { kind: 'undoTick', key: `undo:${OP}`, listId: LIST, itemId: 'milk', opId: OP });
+    const removed = item('milk', { quantity: 2 });
+    const removeUndo = { ...tickUndo, capability: 'shopping.remove.undo', meta: { listId: LIST, itemId: 'milk', item: removed } };
+    const op = undoOpFromQueued(removeUndo, undefined);
+    assert.equal(op?.kind === 'undoRemove' && op.item?.quantity, 2);
+    // The cached item shows as needed again (tick Undo), the removed one back (remove Undo).
+    const shown = overlayItems([item('milk', { status: 'purchased', purchaseOpId: OP })], [tracked(undoOpFromQueued(tickUndo, undefined)!)], LIST, NOW);
+    assert.equal(shown[0].status, 'needed');
+    assert.equal(overlayItems([], [tracked(op!)], LIST, NOW)[0].quantity, 2);
+    assert.equal(undoOpFromQueued({ ...tickUndo, meta: undefined }, undefined), null);
+  });
+
+  test('a queued tick settles when a sync on this page answers it: the dashboard row can tick again, the trip can finish', () => {
+    const root = new URL('../../', import.meta.url);
+    const client = readFileSync(new URL('src/lib/scanner/scanner-client.ts', root), 'utf8');
+    assert.match(client, /later\?: Promise<ScannerAnswer<T>>/);
+    assert.match(client, /watchers\.get\(key\)/);
+    const dashboard = readFileSync(new URL('src/components/dashboard/shopping-tick.tsx', root), 'utf8');
+    assert.match(dashboard, /answer\.later\?\.then\(\(late\) => \{\s*if \(late\.state === 'refused'\) \{[\s\S]*?set\(key, 'failed'\)/);
+    const page = readFileSync(new URL('src/components/shopping-list-client.tsx', root), 'utf8');
+    assert.match(page, /answer\.later\?\.then\(\(late\) => \{[\s\S]*?void checkTripComplete\(householdId, list\.id\)/);
   });
 });

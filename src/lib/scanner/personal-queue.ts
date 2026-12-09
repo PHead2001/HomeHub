@@ -90,6 +90,11 @@ export type QueuedScannerIntent = {
   readonly capability: ScannerCapability;
   /** Operation-specific payload, validated by the server. */
   readonly intent: Readonly<Record<string, unknown>>;
+  /**
+   * What only this device needs about the entry, never sent (EH-23): the item's name for a
+   * late notice, an Undo's target for the pending overlay after a reload. Absent on older entries.
+   */
+  readonly meta?: Readonly<Record<string, unknown>>;
   /** Device clock, ISO. */
   readonly createdAt: string;
   attempts: number;
@@ -141,6 +146,8 @@ export type NewScannerIntent = {
   householdId: string;
   capability: ScannerCapability;
   intent?: Record<string, unknown>;
+  /** Kept on this device only (`QueuedScannerIntent.meta`). */
+  meta?: Record<string, unknown>;
 };
 
 /** A new entry with a frozen copy of its intent. Throws on a malformed entry (a programming error). */
@@ -158,6 +165,7 @@ export function createScannerIntent(input: NewScannerIntent, now: Date): QueuedS
     householdId: input.householdId,
     capability: input.capability,
     intent: deepFreeze(structuredClone(input.intent ?? {})),
+    ...(input.meta ? { meta: deepFreeze(structuredClone(input.meta)) } : {}),
     createdAt: now.toISOString(),
     attempts: 0,
     sendState: 'pending',
