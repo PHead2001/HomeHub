@@ -14,6 +14,8 @@ import {
   type TrackedPantryOp,
 } from '../../src/lib/shopping/pantry-pending-ops';
 import { readPantryBatch, type PantryBatch } from '../../src/lib/shopping/pantry-batches';
+import { lateAnswerNotice } from '../../src/lib/scanner/late-notices';
+import type { ScannerCapability } from '../../src/lib/scanner/personal-queue';
 
 // EH-23: the Pantry page's pending overlay (src/lib/shopping/pantry-pending-ops.ts).
 
@@ -124,6 +126,20 @@ describe('reconciling with the queue', () => {
   test('bulk actions are sent in parts the server accepts', () => {
     assert.deepEqual(inParts([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
     assert.deepEqual(inParts([], 50), []);
+  });
+});
+
+describe('late notices for the Pantry page\'s queued changes', () => {
+  const late = (capability: ScannerCapability, status: string) => lateAnswerNotice({ capability, intent: {}, meta: { name: 'Beans' } }, { status });
+  test('a change that found the batch changed or gone is told once; one that applied says nothing', () => {
+    assert.equal(late('pantry.useOne', 'not_stocked'), 'Your Used one of Beans synced, but there was none left.');
+    assert.equal(late('pantry.addOne', 'gone'), 'Your One more of Beans was not applied: it was removed before it synced.');
+    assert.equal(late('pantry.outOf', 'needs_phone'), 'Your Out of this of Beans was not applied: change it again on the Pantry page.');
+    assert.equal(late('pantry.edit', 'gone'), 'Your edit of Beans was not saved: it was removed before it synced.');
+    assert.equal(late('pantry.move', 'gone'), 'Your move of Beans was not applied: it was removed before it synced.');
+    assert.equal(late('shopping.clear', 'gone'), 'Your Clear purchased was not applied: that list was removed before it synced.');
+    assert.equal(late('pantry.useOne', 'used'), null);
+    assert.equal(late('shopping.clear', 'cleared'), null);
   });
 });
 
