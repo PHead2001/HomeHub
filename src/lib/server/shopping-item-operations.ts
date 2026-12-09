@@ -3,7 +3,8 @@ import 'server-only';
 import { FieldValue, Timestamp, type DocumentReference, type DocumentSnapshot, type Firestore } from 'firebase-admin/firestore';
 import { isDocId } from '@functions/shared/push-media';
 import { publicDisplayName } from '@/lib/member-directory';
-import { DEFAULT_SHOPPING_CATEGORIES, buildShoppingListItem, normalizeStoredCategories } from '@/lib/shopping-items';
+import { DEFAULT_SHOPPING_CATEGORIES, buildShoppingListItem, normalizeSourceUrl, normalizeStoredCategories } from '@/lib/shopping-items';
+import { mergeStampOf } from '@/lib/dashboard/quick-add-undo';
 import { MAX_ITEM_QUANTITY, findMergeTarget, itemNameKey, normalizeItemName } from '@/lib/shopping/items';
 import { parseAddEntries, type AddEntryInput } from '@/lib/shopping/add-entries';
 import { aliasToRemember, aliasesToPrune } from '@/lib/products/aliases';
@@ -63,8 +64,13 @@ const entriesOf = (value: unknown): AddEntryInput[] => {
 export type AddedItem =
   /** `pendingCategory`: saved under Other for the caller's AI categorisation (`categorize: 'later'` only). */
   | { itemId: string; name: string; quantity: number; created: true; category: string; pendingCategory?: true }
-  /** A merge: `quantity` is what this add put on it in total (several entries into one item are one record). */
-  | { itemId: string; name: string; quantity: number; created: false; before: number; after: number };
+  /**
+   * A merge: `quantity` is what this add put on it in total (several entries into one item are one record).
+   * `mergeStamp`: the item's version as this add read it (`mergeStampOf`: its edit stamp, restore and
+   * last tick; absent when it has none), so the command palette's own Undo (QA-9, `itemUndoPlan`) can
+   * tell whether anyone changed it since. The merge itself writes none of those fields.
+   */
+  | { itemId: string; name: string; quantity: number; created: false; before: number; after: number; mergeStamp?: string };
 
 export type AddResult =
   /**
@@ -93,6 +99,12 @@ export type AddExtras = {
   /** The product photo (the household library's or Open Food Facts'), on every new item. */
   imageUrl?: unknown;
   /**
+   * The share target's saved link (EH-23), on every new item (never on a merge): an absolute
+   * http(s) URL of at most 2,048 characters as `normalizeSourceUrl` keeps it (the rules' bound on
+   * `sourceUrl`). Anything else is `invalid`. Only a person's add passes it; a tablet never does.
+   */
+  sourceUrl?: unknown;
+  /**
    * `later`: a name nothing knows is saved under Other as `pending`, for the caller's own
    * batched AI categorisation afterwards (as the phone's save path). Absent: `fallback`
    * (no AI, as on a tablet).
@@ -119,9 +131,11 @@ const extrasOf = (householdId: string, input: AddExtras) => {
     : typeof input.imageUrl === 'string' && photoUrlAcceptedOnCreate(householdId, input.imageUrl) ? input.imageUrl : null;
   const selected = input.selectedCategory === undefined || input.selectedCategory === '' ? undefined
     : typeof input.selectedCategory === 'string' && input.selectedCategory.length <= 100 ? input.selectedCategory : null;
-  if (barcode === null || imageUrl === null || selected === null) throw new ShoppingOperationError();
+  const sourceUrl = input.sourceUrl === undefined ? undefined
+    : typeof input.sourceUrl === 'string' && normalizeSourceUrl(input.sourceUrl) === input.sourceUrl ? input.sourceUrl : null;
+  if (barcode === null || imageUrl === null || selected === null || sourceUrl === null) throw new ShoppingOperationError();
   if (input.categorize !== undefined && input.categorize !== 'later') throw new ShoppingOperationError();
-  return { barcode, imageUrl, selected, aiLater: input.categorize === 'later' };
+  return { barcode, imageUrl, selected, sourceUrl, aiLater: input.categorize === 'later' };
 };
 
 /**
@@ -188,6 +202,7 @@ export async function addShoppingItemsAs(
       categorySource: typeof doc.get('categorySource') === 'string' ? doc.get('categorySource') as string : null,
       nameKey: typeof doc.get('nameKey') === 'string' ? doc.get('nameKey') as string : null,
       quantity: typeof doc.get('quantity') === 'number' ? doc.get('quantity') as number : 1,
+      mergeStamp: mergeStampOf(doc.data()),
     }));
     // An explicit target must still be a needed item of this list (re-read here).
     const stale = entries
@@ -221,7 +236,10 @@ export async function addShoppingItemsAs(
           merged.after = after;
           merged.quantity += entry.quantity;
         } else {
-          const record = { itemId: target.id, name: target.name || entry.name, quantity: entry.quantity, created: false as const, before, after };
+          const record = {
+            itemId: target.id, name: target.name || entry.name, quantity: entry.quantity, created: false as const, before, after,
+            ...(target.mergeStamp ? { mergeStamp: target.mergeStamp } : {}),
+          };
           merges.set(target.id, record);
           items.push(record);
         }
@@ -230,7 +248,7 @@ export async function addShoppingItemsAs(
       const { category, categorySource } = initialCategory({ name: entry.name, categories, selectedCategory, remembered, aiAvailable: extras.aiLater });
       const { itemId, data } = buildShoppingListItem({
         name: entry.name, quantity: entry.quantity, category, categorySource, addedByUid: actor.uid,
-        barcode: extras.barcode, imageUrl: extras.imageUrl, size: entry.size, sizeUnit: entry.sizeUnit, packCount: entry.packCount, packageText: entry.packageText,
+        barcode: extras.barcode, imageUrl: extras.imageUrl, sourceUrl: extras.sourceUrl, size: entry.size, sizeUnit: entry.sizeUnit, packCount: entry.packCount, packageText: entry.packageText,
       });
       tx.create(listRef.collection('items').doc(itemId), {
         ...data,

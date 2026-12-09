@@ -2,8 +2,9 @@
 
 /**
  * The one save path for new shopping items (QA-6, SH-4, SH-16, SH-28a, BL-1),
- * shared by the Shopping list (dialog, quick add, scan), the command palette, the
- * pantry's "Put on a list" and the share target:
+ * shared by the Shopping list (dialog, quick add, scan) and the pantry's "Put on a
+ * list" (the command palette and the share target add through the server's add since
+ * EH-23, `addEntriesThroughServer` in personal-item-ops.ts):
  *
  * 1. Every entry saves at once with a category from the member's choice, else the
  *    name's remembered category, else the local keyword map, else `Other` marked
@@ -163,7 +164,7 @@ export async function addItemsToList({
   imageUrl?: string;
   barcode?: string;
   sourceUrl?: string;
-  /** The share target always creates (it may carry a link). */
+  /** False: always create, never merge (with `sourceUrl`, a saved link). */
   allowMerge?: boolean;
   /** The household and list a late AI answer may still touch. */
   active: () => ActiveTarget;

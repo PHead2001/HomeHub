@@ -7,6 +7,8 @@ import { DeviceActionError, authorizeDeviceAction } from '../../src/lib/server/d
 import { OperationError, type OperationErrorCode } from '../../src/lib/server/operation-errors';
 import { deviceOperationContext, personalOperationContext } from '../../src/lib/server/operation-context';
 import { personalLedger, personalOpRef } from '../../src/lib/server/personal-ops';
+import { undoQuickAddItemsOnServer } from '../../src/lib/server/quick-add-undo';
+import { mergeStampOf } from '../../src/lib/dashboard/quick-add-undo';
 import { addShoppingItemsAs, tickShoppingItemAs, type AddResult, type ItemEditResult, type RemoveResult, type ShoppingUndoResult, type TickResult, type UntickResult } from '../../src/lib/server/shopping-item-operations';
 import {
   emptyPantryBatchesAs,
@@ -349,6 +351,25 @@ for (const surface of [personal, device]) {
       assert.equal((await item('milk').get()).get('quantity'), 2);
       assert.deepEqual(await surface.undoAdd(sam, op), { status: 'undone' });
       assert.equal((await item('milk').get()).get('quantity'), 1);
+    });
+
+    test('a merge answers the version of the item it read (mergeStamp), so the command palette\'s own Undo (QA-9) takes its quantity back', async () => {
+      // An item edited, ticked and un-ticked before: the merge itself changes none of that.
+      const editedAt = Timestamp.fromDate(new Date('2026-11-19T09:00:00.123Z'));
+      await seedItem('milk', { editedAt, editedByUid: owner.uid, purchaseOpId: 'earlier-tick' });
+      const stamp = mergeStampOf((await item('milk').get()).data());
+      assert.ok(stamp);
+      const result = await surface.add(sam, opId(), { entries: [{ name: 'Milk', quantity: 2 }] });
+      assert.ok(result.status === 'added');
+      assert.deepEqual(result.items, [{ itemId: 'milk', name: 'Milk', quantity: 2, created: false, before: 1, after: 3, mergeStamp: stamp }]);
+      const merged = await undoQuickAddItemsOnServer(adminDb, { householdId: H, uid: sam.uid, listId: LIST, items: [{ itemId: 'milk', merged: true, quantity: 2, editStamp: stamp }] });
+      assert.deepEqual(merged, { undone: 1, kept: [] });
+      assert.equal((await item('milk').get()).get('quantity'), 1);
+      // A new item the add created: the same Undo deletes it (the person added it a moment ago).
+      const created = await surface.add(sam, opId(), { entries: [{ name: 'Rye bread', quantity: 1 }] });
+      assert.ok(created.status === 'added' && created.items[0].created && !('mergeStamp' in created.items[0]));
+      assert.deepEqual(await undoQuickAddItemsOnServer(adminDb, { householdId: H, uid: sam.uid, listId: LIST, items: [{ itemId: created.items[0].itemId, merged: false, quantity: 1 }] }), { undone: 1, kept: [] });
+      assert.equal((await itemsNamed('Rye bread')).length, 0);
     });
 
     test('explicit merge: into the chosen needed item, several entries into it are one change; Undo restores it', async () => {
@@ -828,6 +849,34 @@ describe('personal path only', () => {
     assert.ok(other.status === 'added');
     assert.equal((await item(other.items[0].itemId).get()).get('categorySource'), 'local');
     assert.equal('pendingCategory' in other.items[0], false);
+  });
+
+  test('the share target\'s saved link (sourceUrl): on a new item only, never on a merge; anything but a normalised http(s) URL is invalid; a tablet never passes it', async () => {
+    const link = 'https://example.com/oat-milk';
+    const op = opId();
+    const shared = await addShoppingItemsForMember({ ...personalRequest(sam, op), listId: LIST, entries: [{ name: 'Oat milk', quantity: 1, forceNew: true }], sourceUrl: link, categorize: 'later' }, personalOptions());
+    assert.ok(shared.status === 'added' && shared.items[0].created);
+    assert.equal((await item(shared.items[0].itemId).get()).get('sourceUrl'), link);
+    // A resend of the same opId is answered from the ledger: still one item.
+    assert.deepEqual(await addShoppingItemsForMember({ ...personalRequest(sam, op), listId: LIST, entries: [{ name: 'Oat milk', quantity: 1, forceNew: true }], sourceUrl: link, categorize: 'later' }, personalOptions()), shared);
+    assert.equal((await itemsNamed('Oat milk')).length, 1);
+    // Its Undo removes the item with its link.
+    assert.deepEqual(await undoShoppingAddForMember(personalRequest(sam, op), personalOptions({ when: later(2000) })), { status: 'undone' });
+    assert.equal((await itemsNamed('Oat milk')).length, 0);
+    // A merge leaves the item it raises as it was (no link written onto it).
+    await seedItem('milk');
+    const merged = await addShoppingItemsForMember({ ...personalRequest(sam, opId()), listId: LIST, entries: [{ name: 'Milk', quantity: 1 }], sourceUrl: link }, personalOptions());
+    assert.ok(merged.status === 'added' && !merged.items[0].created);
+    assert.equal((await item('milk').get()).get('sourceUrl'), undefined);
+    for (const bad of ['javascript:alert(1)', 'ftp://example.com/a', 'example.com/a', 'https://example.com/a b', `https://example.com/${'a'.repeat(2048)}`, 42, '']) {
+      await assert.rejects(addShoppingItemsForMember({ ...personalRequest(sam, opId()), listId: LIST, entries: [{ name: 'Rye', quantity: 1 }], sourceUrl: bad }, personalOptions()),
+        (error: unknown) => error instanceof OperationError && error.code === 'invalid', String(bad).slice(0, 40));
+    }
+    assert.equal((await itemsNamed('Rye')).length, 0);
+    // The tablet's add has no saved link: a field sent anyway is not stored.
+    const fromTablet = (await addShoppingItemsFromTablet({ ...deviceRequest(sam, opId()), listId: LIST, entries: [{ name: 'Rye', quantity: 1 }], sourceUrl: link } as Parameters<typeof addShoppingItemsFromTablet>[0], deviceOptions())).result;
+    assert.ok(fromTablet.status === 'added');
+    assert.equal((await item(fromTablet.items[0].itemId).get()).get('sourceUrl'), undefined);
   });
 
   test('categorize later: an unknown name is pending; once a late category lands, its Undo is refused (changed_since)', async () => {

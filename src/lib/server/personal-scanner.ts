@@ -140,7 +140,7 @@ export type PersonalAddIntent = { listId: unknown; entries: unknown } & AddExtra
  * `shopping.add` for a person: entries onto one list (`addShoppingItemsAs`, with the
  * default same-name merge and the optional `mergeInto` / `forceNew` choices), the person as
  * `addedByUid`, the scan's barcode, photo and package size on a new item, the aisle the person
- * chose (`selectedCategory`), and `categorize: 'later'` for the caller's own AI categorisation
+ * chose (`selectedCategory`), the share target's saved link (`sourceUrl`, new items only), and `categorize: 'later'` for the caller's own AI categorisation
  * of names nothing knows (a live send only: a queued replay saves them as `fallback`). The
  * scan card's Add to list (SH3-22) is this add with one entry and, with "Remember this
  * barcode" on, `remember`: the product saved to the library in the same transaction.
@@ -151,7 +151,7 @@ export async function addShoppingItemsForMember(input: PersonalScanRequest & Per
   // knows is saved under Other as `fallback`, never left `pending`.
   const replay = input.queued !== undefined && input.queued !== null;
   return plain(await addShoppingItemsAs(adminDb, householdId, {
-    listId: input.listId, entries: input.entries, barcode: input.barcode, imageUrl: input.imageUrl,
+    listId: input.listId, entries: input.entries, barcode: input.barcode, imageUrl: input.imageUrl, sourceUrl: input.sourceUrl,
     selectedCategory: input.selectedCategory, categorize: replay && input.categorize === 'later' ? undefined : input.categorize,
     remember: input.remember,
   }, ctx));

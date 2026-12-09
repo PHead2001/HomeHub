@@ -4,10 +4,11 @@
  * Writes for natural-language quick-add (H13). Each one uses the same document
  * contract as the module that owns the data, so Firestore rules and the module's
  * screens treat the result exactly like something added there:
- * - shopping items: the Shopping list's own save path (`addItemsToList`): merged
- *   online into a still-needed item of the same name, otherwise created at once
- *   with a remembered or local category, then one batched, quota-counted AI call
- *   for the rest;
+ * - shopping items: the Shopping page's own server add (`addEntriesThroughServer`, EH-23:
+ *   `list.add` through the personal offline queue with an idempotent opId): merged into a
+ *   still-needed item of the same name, otherwise created with a remembered or local
+ *   category, then one batched, quota-counted AI call for the rest; Undo is QA-9's
+ *   (`undoShoppingAdd`), fed by the items the server answered;
  * - feedings: the Pets module's shared feed operation (`feedPet`), defaulting to
  *   the pet's usual portion (`feedingPlan`) and the latest feeding's food type
  *   (`knownFoodType`), exactly like the one-tap feed button, including its
@@ -40,13 +41,13 @@ import type { RawDoc } from '@/lib/dashboard/facts';
 import { loggerName } from '@/lib/pets/care';
 import type { FoodType, PortionUnit } from '@/lib/pets/types';
 import type { QuickAddEntry } from '@/lib/shopping/items';
-import { addItemsToList } from '@/lib/shopping/add-items';
+import { addEntriesThroughServer } from '@/lib/shopping/personal-item-ops';
 import { shoppingAddOutcome, type ShoppingAddOutcome } from '@/lib/dashboard/quick-add';
 import { requestAssignmentNotice } from '@/lib/chores/complete-client';
 import { DEFAULT_SHOPPING_CATEGORIES, normalizeStoredCategories } from '@/lib/shopping-items';
 import { assigneeFields } from '@functions/shared/assignee';
 import { publicDisplayName } from '@/lib/member-directory';
-import type { Chore, ShoppingListItem, User } from '@/lib/types';
+import type { Chore, User } from '@/lib/types';
 import type { MaintenanceTarget, QuickAddList, QuickAddMember, QuickAddRepeat, QuickAddRoom } from '@/lib/dashboard/quick-add';
 import {
   quickCreateId, quickMaintenanceLog, quickMaintenanceNext, quickMaintenanceValues, recurrenceFromRepeat, repeatingChoreTemplate, type QuickMaintenanceRequest, type QuickMaintenanceValues,
@@ -64,28 +65,27 @@ export async function addShoppingItems(
   items: Array<QuickAddEntry & { mergeTargetId?: string | null }>,
   onLateError: (error: unknown) => void,
 ): Promise<ShoppingAddOutcome & { settled: Promise<LateShoppingSettlement>; undo: ItemUndo[]; undoNames: string[]; mergedNames: string[] }> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Your sign-in could not be verified. Sign in again.');
+  // The list's categories, for the batched AI call on names the server saved under Other.
   const categoriesSnapshot = await getDocOfflineAware(doc(db, 'households', householdId, 'shopping-lists', list.id, 'config', 'categories')).catch(() => null);
   const categories = (categoriesSnapshot?.exists() ? normalizeStoredCategories(categoriesSnapshot.data()) : null) ?? DEFAULT_SHOPPING_CATEGORIES;
-  const itemsRef = collection(db, 'households', householdId, 'shopping-lists', list.id, 'items');
-  // The list's items give merge targets (needed ones, merged online only) and
-  // remembered categories; offline they come from the cache.
-  const knownItems = (await getDocsOfflineAware(itemsRef).catch(() => null))
-    ?.docs.map((entry) => ({ id: entry.id, ...(entry.data() as Omit<ShoppingListItem, 'id'>) })) ?? [];
-  // The Shopping list's own save path: saved at once with a remembered or local
-  // category, one batched AI call afterwards, each write classified honestly.
-  const { outcomes } = await addItemsToList({
-    householdId,
+  // The Shopping page's own add (EH-23): one `list.add` intent in the person's offline queue,
+  // sent with an idempotent opId to the server's add operation, which merges into a still-needed
+  // item of the same name (or the chosen one) and picks a remembered or local category; then one
+  // batched, quota-counted AI call for the names it saved under Other.
+  const { outcomes } = await addEntriesThroughServer({
+    session: { uid, householdId },
     listId: list.id,
-    uid: auth.currentUser?.uid,
     entries: items,
     categories,
-    knownItems,
+    opId: crypto.randomUUID(),
     // Late AI answers only while the same household is signed in (the palette has no open list).
     active: () => ({ householdId: auth.currentUser ? householdId : null, listId: list.id }),
     onLateError: (_name, error) => onLateError(error),
   });
   // Each save state is kept: only `saved` and `stored-locally` are confirmed;
-  // `sending` and `uncertain` stay unconfirmed until `settled` says how they ended.
+  // `sending` stays unconfirmed until `settled` says how it ended.
   const typed = shoppingAddOutcome(items, outcomes);
   // A saved entry that raised an item already on the list is named as that item ("Milk"
   // raised "Whole milk", SH3-4), so the toast and "Add again" say what was raised.

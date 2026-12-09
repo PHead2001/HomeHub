@@ -21,10 +21,10 @@ import { renderListIcon } from '@/components/shopping/list-icons';
 import { db } from '@/lib/firebase';
 import { getDocOfflineAware, getDocsOfflineAware } from '@/lib/firestore-offline';
 import { MAX_ITEM_NAME_LENGTH, type SharedContent } from '@/lib/share-target';
-import { addItemsToList } from '@/lib/shopping/add-items';
+import { addEntriesThroughServer } from '@/lib/shopping/personal-item-ops';
 import { isPendingState, saveStateLabel, type SaveState } from '@/lib/shopping/save-status';
 import { DEFAULT_SHOPPING_CATEGORIES, normalizeStoredCategories } from '@/lib/shopping-items';
-import type { ShoppingList, ShoppingListItem } from '@/lib/types';
+import type { ShoppingList } from '@/lib/types';
 
 type SaveResult = { listId: string; listName: string; itemName: string; state: Exclude<SaveState, 'failed'> };
 
@@ -119,21 +119,20 @@ export function ShareTargetClient({ shared }: { shared: SharedContent }) {
       ).catch(() => null);
       const categories = (categoriesSnapshot?.exists() ? normalizeStoredCategories(categoriesSnapshot.data()) : null)
         ?? DEFAULT_SHOPPING_CATEGORIES;
-      // Remembered categories come from the list's items (cache offline).
-      const knownItems = (await getDocsOfflineAware(collection(db, 'households', householdId, 'shopping-lists', selectedList.id, 'items')).catch(() => null))
-        ?.docs.map((entry) => ({ id: entry.id, ...(entry.data() as Omit<ShoppingListItem, 'id'>) })) ?? [];
       const list = selectedList;
-      // The shared save path: saved at once with a remembered or local category,
-      // then one batched AI call. The share target always creates (it may carry a link).
-      const { outcomes } = await addItemsToList({
-        householdId,
+      const uid = currentUser?.uid;
+      if (!uid) throw new Error('Your sign-in could not be verified. Sign in again.');
+      // The Shopping page's own server add (EH-23): one `list.add` intent in the person's offline
+      // queue, sent with an idempotent opId, saved with a remembered or local category, then one
+      // batched AI call. The share target always creates (`mergeTargetId: null`, `forceNew`) and
+      // may carry the link (`sourceUrl`, new items only).
+      const { outcomes } = await addEntriesThroughServer({
+        session: { uid, householdId },
         listId: list.id,
-        uid: currentUser?.uid,
-        entries: [{ name: trimmedName, quantity }],
+        entries: [{ name: trimmedName, quantity, mergeTargetId: null }],
         categories,
-        knownItems,
         sourceUrl: saveLink ? shared.url : undefined,
-        allowMerge: false,
+        opId: crypto.randomUUID(),
         active: () => ({ householdId: activeHouseholdRef.current, listId: list.id }),
         onLateError: (name, error) => toastError(error, `Could not sync ${name}`),
       });

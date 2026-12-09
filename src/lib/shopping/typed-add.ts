@@ -3,7 +3,7 @@
  * personal-item-ops.ts). Pure; unit tested in tests/unit/shopping-pending-ops.test.ts.
  */
 import { itemNameKey } from './items';
-import type { AddEntry } from './add-items';
+import type { AddEntry, SaveTarget } from './add-items';
 import type { AddedItem } from '@/lib/server/shopping-item-operations';
 
 /** One entry of a typed add, as the server's add takes it (`parseAddEntries`). */
@@ -40,3 +40,12 @@ export function entryResults(entries: readonly AddEntry[], items: readonly Added
   });
 }
 
+/**
+ * Where an entry went, as the command palette's own Undo takes it (QA-9, `ItemUndo`): a created
+ * item, or a merge with the item's version as the server's add read it (`mergeStamp`, null
+ * without one), so the Undo keeps an item someone changed since.
+ */
+export function saveTargetOf(result: AddedItem | null): SaveTarget | null {
+  if (!result) return null;
+  return result.created ? { itemId: result.itemId, merged: false } : { itemId: result.itemId, merged: true, editStamp: result.mergeStamp ?? null };
+}

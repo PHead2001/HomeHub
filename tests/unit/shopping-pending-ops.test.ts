@@ -15,7 +15,7 @@ import {
   type PendingItemOp,
   type TrackedOp,
 } from '../../src/lib/shopping/pending-ops';
-import { entryResults, typedEntriesOf } from '../../src/lib/shopping/typed-add';
+import { entryResults, saveTargetOf, typedEntriesOf } from '../../src/lib/shopping/typed-add';
 import { itemIntentOf, retryAfterTargetChanged, settledOf } from '../../src/lib/shopping/item-intents';
 import { readFileSync } from 'node:fs';
 import { createScannerIntent, SCANNER_UNDO_OF, isShoppingAddKind } from '../../src/lib/scanner/personal-queue';
@@ -417,5 +417,36 @@ describe('Codex review of #358 (second round)', () => {
   test('a queued last tick refused later closes the receipt it opened, as an immediate refusal does', () => {
     const page = readFileSync(new URL('../../src/components/shopping-list-client.tsx', import.meta.url), 'utf8');
     assert.match(page, /answer\.later\?\.then\(\(late\) => \{\s*if \(late\.state === 'refused'\) \{[\s\S]*?failToggle\(late\.code\)/);
+  });
+});
+
+// EH-23: the command palette's quick add and the share target add through the same server add
+// as the Shopping page, and the palette keeps its own Undo (QA-9) from the server's answer.
+describe('the command palette and the share target add through the server', () => {
+  test('where an entry went, as the palette\'s Undo takes it: a created item, or a merge with the version the add read', () => {
+    assert.deepEqual(saveTargetOf({ itemId: 'oat-milk-x1', name: 'Oat milk', quantity: 1, created: true, category: 'Dairy' }), { itemId: 'oat-milk-x1', merged: false });
+    assert.deepEqual(saveTargetOf({ itemId: 'milk', name: 'Milk', quantity: 2, created: false, before: 1, after: 3, mergeStamp: '1763542800.123000000||t1' }),
+      { itemId: 'milk', merged: true, editStamp: '1763542800.123000000||t1' });
+    // An item that was never edited, restored or ticked has no stamp: the Undo compares null.
+    assert.deepEqual(saveTargetOf({ itemId: 'milk', name: 'Milk', quantity: 1, created: false, before: 1, after: 2 }), { itemId: 'milk', merged: true, editStamp: null });
+    assert.equal(saveTargetOf(null), null);
+  });
+
+  test('neither writes items with the client SDK any more: both send one list.add through the personal queue', () => {
+    const root = new URL('../../', import.meta.url);
+    const palette = readFileSync(new URL('src/components/command/quick-add-actions.ts', root), 'utf8');
+    const share = readFileSync(new URL('src/components/share-target-client.tsx', root), 'utf8');
+    for (const [name, source] of [['palette', palette], ['share target', share]] as const) {
+      assert.doesNotMatch(source, /addItemsToList|mergeIntoNeededItem|buildShoppingListItem/, `${name} still writes items itself`);
+      assert.match(source, /await addEntriesThroughServer\(\{[\s\S]*?session: \{ uid, householdId \}[\s\S]*?opId: crypto\.randomUUID\(\)/, `${name} does not add through the server`);
+    }
+    // The share target always creates, with its saved link.
+    assert.match(share, /entries: \[\{ name: trimmedName, quantity, mergeTargetId: null \}\]/);
+    assert.match(share, /sourceUrl: saveLink \? shared\.url : undefined/);
+    // The palette's own Undo (QA-9) is fed by the server's answer, a merge with its version.
+    assert.match(palette, /editStamp: entry\.editStamp \?\? null/);
+    const ops = readFileSync(new URL('src/lib/shopping/personal-item-ops.ts', root), 'utf8');
+    assert.match(ops, /editStamp: result\.mergeStamp \?\? null/);
+    assert.match(ops, /saveTarget: late\.then\(\(results\) => saveTargetOf\(results\?\.\[index\] \?\? null\)\)/);
   });
 });
