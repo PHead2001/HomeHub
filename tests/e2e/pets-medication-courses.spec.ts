@@ -188,6 +188,9 @@ test.describe('pets: medication courses (P3)', () => {
     const give = page.getByTestId('medication-course').filter({ hasText: 'Apoquel' }).getByRole('button', { name: 'Give dose' });
     await expect(give).toBeVisible();
     await expect(entries).toHaveCount(0);
+    // The page has fully loaded before the connection drops: its deferred shell (the toast
+    // viewport and the outbox) loads once the browser is idle after load (CI on PR 362).
+    await expect(toasts(page)).toBeAttached();
     await context.setOffline(true);
     await give.click();
     await giveDoseDialog(page).getByRole('button', { name: 'Record dose' }).click();

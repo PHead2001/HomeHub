@@ -135,6 +135,8 @@ test.describe('pets: living cards (H09, D17, section 3)', () => {
     const pixel = page.getByTestId('pet-card-pixel');
     await expect(pixel).toContainText('No feedings logged yet');
     // An ordinary online feed is told by its own toast, never marked pending.
+    // Fully loaded first: the deferred toast viewport and outbox load once the browser is idle (CI on PR 362).
+    await expect(page.getByRole('region', { name: /^Notifications/ })).toBeAttached();
     await context.setOffline(true);
     await feed(pixel, 'Feed Pixel, 1 can');
     await expect(page.getByText('Saved on this device', { exact: true })).toBeVisible();
@@ -167,6 +169,8 @@ test.describe('pets: living cards (H09, D17, section 3)', () => {
     await expect(page.getByRole('heading', { name: 'Your Pets', exact: true })).toBeVisible();
     const pixel = page.getByTestId('pet-card-pixel');
     await expect(pixel).toContainText('No feedings logged yet');
+    // Fully loaded first: the deferred toast viewport and outbox load once the browser is idle (CI on PR 362).
+    await expect(page.getByRole('region', { name: /^Notifications/ })).toBeAttached();
     await context.setOffline(true);
     await feed(pixel, 'Feed Pixel, 1 can');
     await expect(page.getByText('Waiting to send', { exact: true })).toBeVisible();

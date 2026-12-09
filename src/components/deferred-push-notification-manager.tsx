@@ -18,17 +18,18 @@
 import { useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { useAuth } from '@/hooks/use-auth';
+import { loadWhenOnline } from '@/lib/load-when-online';
 
-const PushNotificationManager = dynamic(() => import('./PushNotificationManager').then((mod) => mod.PushNotificationManager), { ssr: false });
-const UpdateWatcher = dynamic(() => import('./shell/update-watcher').then((mod) => mod.UpdateWatcher), { ssr: false });
+const PushNotificationManager = dynamic(() => loadWhenOnline(() => import('./PushNotificationManager')).then((mod) => mod.PushNotificationManager), { ssr: false });
+const UpdateWatcher = dynamic(() => loadWhenOnline(() => import('./shell/update-watcher')).then((mod) => mod.UpdateWatcher), { ssr: false });
 // SL-24: "HomeHub updated" once after a new build, for signed-in people.
-const UpdatedMoment = dynamic(() => import('./shell/updated-moment').then((mod) => mod.UpdatedMoment), { ssr: false });
-const PushForegroundListener = dynamic(() => import('./push-foreground-listener').then((mod) => mod.PushForegroundListener), { ssr: false });
-const Toaster = dynamic(() => import('./ui/toaster').then((mod) => mod.Toaster), { ssr: false });
+const UpdatedMoment = dynamic(() => loadWhenOnline(() => import('./shell/updated-moment')).then((mod) => mod.UpdatedMoment), { ssr: false });
+const PushForegroundListener = dynamic(() => loadWhenOnline(() => import('./push-foreground-listener')).then((mod) => mod.PushForegroundListener), { ssr: false });
+const Toaster = dynamic(() => loadWhenOnline(() => import('./ui/toaster')).then((mod) => mod.Toaster), { ssr: false });
 // HH-06: "New chore assigned" requests kept across a reload (a chore saved offline).
-const AssignmentNoticeOutbox = dynamic(() => import('./chores/assignment-notice-outbox').then((mod) => mod.AssignmentNoticeOutbox), { ssr: false });
+const AssignmentNoticeOutbox = dynamic(() => loadWhenOnline(() => import('./chores/assignment-notice-outbox')).then((mod) => mod.AssignmentNoticeOutbox), { ssr: false });
 // EH-23: scanner writes waiting on this device (a scan made offline, or one without an answer).
-const ScannerOutbox = dynamic(() => import('./shopping/scanner-outbox').then((mod) => mod.ScannerOutbox), { ssr: false });
+const ScannerOutbox = dynamic(() => loadWhenOnline(() => import('./shopping/scanner-outbox')).then((mod) => mod.ScannerOutbox), { ssr: false });
 
 type IdleWindow = Window & { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number; cancelIdleCallback?: (id: number) => void };
 
