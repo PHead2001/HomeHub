@@ -33,6 +33,63 @@ async function openPalette(page: Page) {
   return { palette, input: palette.getByRole('combobox', { name: 'Search or quick add' }) };
 }
 
+test.describe('QA3-4: everyday sentences without AI', () => {
+  test('"walked Maple" logs a walk after Confirm, through the care operation', async ({ page }) => {
+    const logs = household.collection('pets').doc('maple').collection('care-logs');
+    const before = new Set((await logs.get()).docs.map((entry) => entry.id));
+    const { palette, input } = await openPalette(page);
+    await input.fill('walked Maple');
+    const row = palette.getByRole('option', { name: /Log a walk for Maple/ });
+    await expect(row).toBeVisible();
+    await expect(palette.getByRole('option').first()).toHaveText(/Log a walk for Maple/);
+    // Read without AI: no "Read with AI" row and no grocery guess.
+    await expect(palette.getByRole('option', { name: /with AI/ })).toHaveCount(0);
+    await expect(palette.getByRole('option', { name: /^Add / })).toHaveCount(0);
+    await input.press('Enter');
+    const preview = palette.getByTestId('everyday-preview');
+    await expect(preview).toContainText('Log a walk for Maple');
+    // Nothing is written before Confirm.
+    expect((await logs.get()).docs.filter((entry) => !before.has(entry.id))).toHaveLength(0);
+    await preview.getByTestId('everyday-confirm').click();
+    await expect(palette).toBeHidden();
+    await expect.poll(async () => (await logs.get()).docs.filter((entry) => !before.has(entry.id)).map((entry) => entry.data().activity)).toEqual(['Walk']);
+    for (const entry of (await logs.get()).docs) if (!before.has(entry.id)) await entry.ref.delete();
+  });
+
+  test('a schedule, an earlier feeding, a unit and a pantry question are read without AI', async ({ page }) => {
+    const { palette, input } = await openPalette(page);
+    await input.fill('Replaced the air filter');
+    await expect(palette.getByRole('option').first()).toHaveText(/Log service: Replace air filter.*Main HVAC System/);
+    await expect(palette.getByRole('option', { name: /with AI/ })).toHaveCount(0);
+    await input.press('Enter');
+    await expect(palette.getByTestId('everyday-detail')).toContainText('moves the reminder to its next due date');
+    await palette.getByRole('button', { name: 'Back' }).click();
+
+    // Two schedules fit "filter": the preview asks which.
+    await input.fill('replaced the filter');
+    await input.press('Enter');
+    await expect(palette.getByTestId('everyday-choices').getByRole('radio')).toHaveCount(2);
+    await palette.getByRole('button', { name: 'Back' }).click();
+
+    await input.fill('Fed Pixel 20 minutes ago');
+    await expect(palette.getByTestId('palette-quick-add')).toContainText('20 min ago');
+
+    await input.fill('Add two gallons of milk');
+    await expect(palette.getByTestId('palette-quick-add')).toContainText('Add 2 × Milk (1 gallon)');
+
+    await input.fill("What's expiring this week?");
+    const answer = palette.getByRole('group', { name: 'Answer' }).getByRole('option');
+    await expect(answer).toHaveCount(1);
+    await expect(answer).toContainText('1 item expiring this week');
+    await expect(answer).toContainText('Greek yogurt in 3 days');
+
+    // A dose with no course to match is left to search and the AI reader.
+    await input.fill('gave Pixel his flea dose');
+    await expect(palette.getByRole('option', { name: /with AI/ })).toHaveCount(1);
+    await expect(palette.getByRole('option', { name: /^Give / })).toHaveCount(0);
+  });
+});
+
 test.describe('QA3-1: questions, requests and negations in quick add', () => {
   test('"whats due today" answers from the chores and never offers a chore', async ({ page }) => {
     const { palette, input } = await openPalette(page);

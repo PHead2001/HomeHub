@@ -27,6 +27,11 @@ import { aliasesFromDocs, type StoredAlias } from '@/lib/products/aliases';
 import { readPantryBatch } from '@/lib/shopping/pantry-batches';
 import { forgottenAliases, useForgottenAliasesVersion } from '@/lib/shopping/product-aliases';
 import type { ChoreSource } from '@/lib/dashboard/command-reading';
+import type { PantryBatch } from '@/lib/shopping/pantry-batches';
+import type { EverydayCourse, EverydaySchedule } from '@/lib/dashboard/everyday';
+import { readCourse, type CourseView } from '@/lib/pets/medication-course';
+import { isActionableAssetSchedule, isActionableVehicleSchedule, scheduleKeyFor, type ScheduleCompletionTarget } from '@/lib/maintenance/schedules';
+import type { HomeAsset, HomeAssetSchedule, Vehicle, VehicleServiceSchedule } from '@/lib/types';
 
 export type IndexEntry = {
   id: string;
@@ -83,12 +88,22 @@ export type CommandIndex = {
   products: ProductCandidate[];
   /** The household's product aliases (SH3-4, `product-aliases`), passed to the matcher with `products`. */
   aliases: readonly StoredAlias[];
+  /**
+   * Everyday sentences (QA3-4). `courses`: every pet's active medication courses, read only
+   * with `pets.addLogs` (null: not read, or a read failed, so no dose is offered).
+   * `schedules`: the actionable schedules of active assets and vehicles, only with
+   * `maintenance.edit` and `maintenance.createLogs` (what Log service needs). `pantry`: the
+   * pantry batches (null: not shared, or unreadable).
+   */
+  courses: Array<EverydayCourse & { view: CourseView }> | null;
+  schedules: EverydaySchedule<ScheduleCompletionTarget>[];
+  pantry: PantryBatch[] | null;
   loading: boolean;
   /** Reads the index again (after a failure). */
   retry: () => void;
 };
 
-const EMPTY: Omit<CommandIndex, 'retry'> = { entries: [], members: [], pets: [], lists: [], shoppingDestinationId: null, rooms: [], vehicles: [], assets: [], choreSource: null, unreadItemLists: [], failed: [], products: [], aliases: [], loading: false };
+const EMPTY: Omit<CommandIndex, 'retry'> = { entries: [], members: [], pets: [], lists: [], shoppingDestinationId: null, rooms: [], vehicles: [], assets: [], choreSource: null, unreadItemLists: [], failed: [], products: [], aliases: [], courses: null, schedules: [], pantry: null, loading: false };
 const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 const str = (value: unknown, fallback = '') => (typeof value === 'string' && value.trim() ? value.trim() : fallback);
 const rows = (snapshot: QuerySnapshot<DocumentData>) => snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Record<string, unknown> & { id: string }));
@@ -111,6 +126,33 @@ if (typeof window !== 'undefined') {
   window.addEventListener(HOUSEHOLD_FORGOTTEN_EVENT, () => { cache = null; });
 }
 const cached = (key: string | null) => (key && cache && cache.key === key && Date.now() - cache.at < CACHE_MS ? cache.value : null);
+
+/** At most this many pets' courses are read when the palette opens. */
+const MAX_COURSE_PETS = 20;
+
+/** The actionable schedules of active assets and vehicles, as Log service and mark done takes them (QA3-4). */
+function everydaySchedules(assetRows: Array<Record<string, unknown> & { id: string }>, vehicleRows: Array<Record<string, unknown> & { id: string }>): EverydaySchedule<ScheduleCompletionTarget>[] {
+  const found: EverydaySchedule<ScheduleCompletionTarget>[] = [];
+  for (const row of assetRows) {
+    if (row.status === 'retired' || !Array.isArray(row.schedules)) continue;
+    const asset = row as unknown as HomeAsset;
+    (row.schedules as HomeAssetSchedule[]).forEach((schedule, scheduleIndex) => {
+      if (!schedule || typeof schedule !== 'object' || !isActionableAssetSchedule(schedule)) return;
+      const name = str(schedule.scheduleName, 'Scheduled maintenance');
+      found.push({ key: scheduleKeyFor(asset.id, schedule, scheduleIndex, 'home_asset'), name, ownerName: str(asset.name, 'Home asset'), ownerWords: [str(asset.name), str(row.location), str(row.category)].filter(Boolean), target: { targetType: 'home_asset', asset, scheduleIndex, schedule } });
+    });
+  }
+  for (const row of vehicleRows) {
+    if (row.status === 'retired' || row.status === 'sold' || !Array.isArray(row.serviceSchedules)) continue;
+    const vehicle = row as unknown as Vehicle;
+    (row.serviceSchedules as VehicleServiceSchedule[]).forEach((schedule, scheduleIndex) => {
+      if (!schedule || typeof schedule !== 'object' || !isActionableVehicleSchedule(schedule)) return;
+      const name = str(schedule.serviceName, 'Scheduled service');
+      found.push({ key: scheduleKeyFor(vehicle.id, schedule, scheduleIndex, 'vehicle'), name, ownerName: str(vehicle.nickname, 'Vehicle'), ownerWords: [str(vehicle.nickname), str(row.make), str(row.model), 'car', 'vehicle'].filter(Boolean), target: { targetType: 'vehicle', vehicle, scheduleIndex, schedule } });
+    });
+  }
+  return found;
+}
 
 export function useCommandIndex(open: boolean): CommandIndex {
   const { currentUser, currentMember, permissions } = useAuth();
@@ -168,6 +210,18 @@ export function useCommandIndex(open: boolean): CommandIndex {
       const items = itemReads.flatMap((read) => read.items);
       const unreadItemLists = itemReads.filter((read) => read.unreadable).map((read) => read.list.id);
       const quickLists = listRows.map((list) => ({ id: list.id, name: str(list.name, 'Shopping list'), type: str(list.type) || undefined }));
+      // Medication courses (QA3-4): one read per pet, only for members who may give a dose.
+      const petRows = pets && !sectionUnreadable(pets) ? rows(pets).slice(0, MAX_COURSE_PETS) : [];
+      const courseReads = permissions['pets.addLogs'] && pets
+        ? await Promise.all(petRows.map(async (pet) => {
+            const snapshot = await safe(getDocsOfflineAware(collection(db, 'households', householdId, 'pets', pet.id, 'medication-courses')));
+            if (!snapshot) return null;
+            return snapshot.docs.flatMap((entry) => {
+              const view = readCourse(entry.id, entry.data());
+              return view && view.status === 'active' && view.schedule ? [{ id: view.id, petId: pet.id, name: view.name, dosage: view.dosage, view }] : [];
+            });
+          }))
+        : null;
       const destination = quickLists.length > 1
         ? await readListDestination(householdId, quickLists).catch(() => null)
         : null;
@@ -271,11 +325,14 @@ export function useCommandIndex(open: boolean): CommandIndex {
         ],
         // As read: the forgotten ones are hidden at return, so a Forget that fails brings them back.
         aliases: aliasDocs ? aliasesFromDocs(aliasDocs.docs) : [],
+        courses: courseReads && courseReads.every((read) => read !== null) ? courseReads.flat() as Array<EverydayCourse & { view: CourseView }> : null,
+        schedules: permissions['maintenance.edit'] && permissions['maintenance.createLogs'] ? everydaySchedules(assets ? rows(assets) : [], vehicles ? rows(vehicles) : []) : [],
+        pantry: pantry && !sectionUnreadable(pantry) ? rows(pantry).map((item) => readPantryBatch(item.id, item)) : null,
         loading: false,
       };
       // Pantry is search only and templates and list items only answer questions, but a
       // failed read of any of them still keeps the index out of the cache.
-      if (failed.length === 0 && unreadItemLists.length === 0 && (!permissions['shopping.view'] || pantry) && (!permissions['chores.view'] || allReadable([chores, templates])) && cacheKey) cache = { key: cacheKey, at: Date.now(), value };
+      if (failed.length === 0 && unreadItemLists.length === 0 && (!permissions['shopping.view'] || pantry) && (!permissions['chores.view'] || allReadable([chores, templates])) && (!courseReads || courseReads.every((read) => read !== null)) && cacheKey) cache = { key: cacheKey, at: Date.now(), value };
       setIndex(value);
       setLoaded(true);
     })().catch(() => {

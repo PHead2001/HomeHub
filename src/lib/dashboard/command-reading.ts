@@ -21,8 +21,10 @@ import { computeChoreFacts, recurringTemplateIdsFrom, SECTION_LIMITS, type Chore
 import { cadencesByTemplate } from '../chores/series';
 import { householdDayStart, householdDayZone, householdToday } from '../household-day';
 import { addDaysToKey } from '../chores/dates';
+import { daysUntilDay, groupPantryBatches, type PantryBatch } from '../shopping/pantry-batches';
+import { EXPIRING_HORIZON_DAYS, expiryWhen } from '../shopping/overview';
 
-export type QuestionTopic = 'chores' | 'feeding' | 'shopping' | 'other';
+export type QuestionTopic = 'chores' | 'feeding' | 'shopping' | 'pantry' | 'other';
 export type QuestionDay = 'today' | 'tomorrow' | 'overdue';
 
 export type ChoreQuestion = { day: QuestionDay; who: 'me' | QuickAddMember | null };
@@ -42,6 +44,8 @@ export type CommandReading =
       list: QuickAddList | null;
       /** The content words, for the ordinary search results under the answer. */
       search: string;
+      /** Pantry: how many days ahead "expiring" reaches (QA3-4: "this week" is 7). */
+      withinDays?: number;
     } & ChoreQuestion);
 
 export type ReadingContext = {
@@ -65,6 +69,7 @@ const MODAL_REQUEST = /^(?:can|could|would|will)\s+([\p{L}\p{N}']+)/u;
 const SUBJECT_PRONOUN = new Set(['i', 'we', 'you', 'u', 'anyone', 'anybody', 'someone', 'somebody', 'everyone', 'everybody', 'nobody', 'he', 'she', 'they', 'it', 'there']);
 const SUBJECT_DETERMINER = new Set(['the', 'my', 'our', 'his', 'her', 'their', 'this', 'that', 'these', 'those', 'a', 'an', 'any', 'all']);
 
+const EXPIRY_WORDS = /\b(?:expir\w*|go(?:ing)? (?:bad|off)|goes (?:bad|off)|use[ -]by|best[ -]before|out of date)\b/;
 const FEED_WORDS = /\b(?:fed|feed|feeding|feedings|ate|eaten|eat|eats|meal|meals|breakfast|dinner|supper|food|hungry)\b/;
 const SHOPPING_WORDS = /\b(?:shopping|groceries|grocery|list|lists|buy|store|need to get|do we need|cart)\b/;
 const CHORE_WORDS = /\b(?:due|chores?|tasks?|to ?do|todo|overdue|jobs?|left to do|on my plate|assigned)\b/;
@@ -128,6 +133,8 @@ function question(text: string, context: ReadingContext): CommandReading {
   const base = { kind: 'question' as const, day, who: null, pets: [] as QuickAddPet[], list: null, search };
   // A list named outright, or shopping wording ("list", "buy", "do we need"), decides
   // before the broad feeding words: "what's on the dog food list?" is about a list.
+  // "What's expiring this week?" (QA3-4) asks the pantry, before "food" can make it a feeding question.
+  if (EXPIRY_WORDS.test(text)) return { ...base, topic: 'pantry', withinDays: expiryWindow(text) };
   const list = context.lists.find((candidate) => wholeName(candidate.name, text)) ?? null;
   if (list || SHOPPING_WORDS.test(text)) return { ...base, topic: 'shopping', list };
   if (FEED_WORDS.test(text) && context.pets.length > 0) {
@@ -152,7 +159,44 @@ function whoseChores(text: string, members: readonly QuickAddMember[]): 'me' | Q
   return null;
 }
 
+/** Days ahead an expiry question covers: today 0, tomorrow 1, this or next week 7, otherwise the pantry's own "soon". */
+function expiryWindow(text: string): number {
+  if (/\btoday\b|\btonight\b/.test(text)) return 0;
+  if (/\btomorrow\b/.test(text)) return 1;
+  if (/\bweek\b|\b7 days\b/.test(text)) return 7;
+  if (/\bmonth\b/.test(text)) return 31;
+  return EXPIRING_HORIZON_DAYS;
+}
+
 export type ReadingAnswer = { title: string; detail?: string };
+
+/**
+ * "What's expiring this week?" (QA3-4), answered from the pantry the palette read: each
+ * product whose soonest batch with packages left has expired or expires within the window,
+ * soonest first ("3 expiring this week", "Greek yogurt tomorrow, Milk in 4 days"). Null
+ * batches (the pantry could not be read) say so, never "nothing".
+ */
+export function pantryExpiringAnswer(batches: readonly PantryBatch[] | null, today: string, withinDays: number, timeZone?: string | null): ReadingAnswer {
+  if (!batches) return { title: "Couldn't read the pantry", detail: 'Open the Pantry to see what is expiring' };
+  const soon: Array<{ name: string; days: number }> = [];
+  for (const product of groupPantryBatches(batches)) {
+    let best: number | null = null;
+    for (const batch of product.batches) {
+      if (batch.packages <= 0) continue;
+      const days = daysUntilDay(batch.expiryDate, today, timeZone);
+      if (days === null || days > withinDays) continue;
+      if (best === null || days < best) best = days;
+    }
+    if (best !== null) soon.push({ name: product.name.trim() || 'Pantry item', days: best });
+  }
+  soon.sort((a, b) => a.days - b.days || a.name.localeCompare(b.name));
+  const span = withinDays === 0 ? 'today' : withinDays === 1 ? 'by tomorrow' : withinDays === 7 ? 'this week' : `in the next ${withinDays} days`;
+  if (soon.length === 0) return { title: `Nothing expiring ${span}` };
+  const expired = soon.filter((entry) => entry.days < 0).length;
+  const fresh = soon.length - expired;
+  const title = fresh === 0 ? `${count(expired, 'item', 'items')} expired` : `${count(fresh, 'item', 'items')} expiring ${span}${expired > 0 ? ` · ${expired} expired` : ''}`;
+  return { title, detail: listNames(soon.map((entry) => `${entry.name} ${expiryWhen(entry.days)}`)) };
+}
 
 const listNames = (entries: readonly string[], limit = 5) => {
   const shown = entries.slice(0, limit);
