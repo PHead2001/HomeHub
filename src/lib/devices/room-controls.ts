@@ -191,6 +191,40 @@ export function keepLastGoodRead<V extends { connected: false } | { connected: t
   return next;
 }
 
+/** The confirm reads' schedule after a command is answered (ms to wait before each). */
+export const CONFIRM_DELAYS_MS = [600, 1_500, 3_000, 5_000] as const;
+
+/**
+ * The tablet's confirm loop for one answered command (AU3-6): reads on `CONFIRM_DELAYS_MS` until a
+ * read taken after the command settles it. A disagreeing read refutes only on the last try (a
+ * device can take a moment). `superseded`: a newer command for the same device was made meanwhile
+ * (`isCurrent` false), so this one stops at once and says nothing (its `desired` is obsolete).
+ */
+export async function confirmCommand(
+  command: PendingCommand,
+  io: {
+    read: () => Promise<{ controls: readonly RoomControl[]; fetchedAt: number | null } | null>;
+    wait: (ms: number) => Promise<void>;
+    isCurrent: () => boolean;
+    delays?: readonly number[];
+  },
+): Promise<{ verdict: 'confirmed' | 'refuted' | 'unknown' | 'superseded'; control?: RoomControl }> {
+  const delays = io.delays ?? CONFIRM_DELAYS_MS;
+  for (let index = 0; index < delays.length; index++) {
+    await io.wait(delays[index]);
+    if (!io.isCurrent()) return { verdict: 'superseded' };
+    const latest = await io.read();
+    if (!io.isCurrent()) return { verdict: 'superseded' };
+    if (!latest || latest.fetchedAt === null) continue;
+    const control = latest.controls.find((entry) => entry.entityId === command.entityId);
+    const verdict = settleCommand(command, control, latest.fetchedAt);
+    if (verdict === 'unknown') continue;
+    if (verdict === 'refuted' && index < delays.length - 1) continue;
+    return { verdict, control };
+  }
+  return { verdict: 'unknown' };
+}
+
 /** The state a control shows: the asked-for state while a command is pending or sent, else the read. */
 export function shownState(control: RoomControl, pending: PendingCommand | undefined): { on: boolean | null; brightnessPct: number | null; colorTempKelvin: number | null; percentage: number | null } {
   const base = { on: control.on, brightnessPct: control.brightnessPct, colorTempKelvin: control.colorTempKelvin, percentage: control.percentage };

@@ -19,11 +19,11 @@ import {
   COMMAND_TIMEOUT_MS,
   ROOM_CONTROLS_REFRESH_MS,
   COMMAND_HOLD_MS,
+  confirmCommand,
   createKeyedSerializer,
   createLatestSender,
   createSliderEdit,
   keepLastGoodRead,
-  settleCommand,
   shownState,
   snapPercentage,
   type PendingCommand,
@@ -231,27 +231,28 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
    * a confirm read (`confirm: true`): a Home Assistant read at most 1 s old, never the shared
    * 15-second one, so a read taken while the device was still changing is not seen again.
    */
+  // The newest command per device (its tap time): an older command's confirm loop, toasts and cleanup stop once a newer one is made.
+  const newest = useRef(new Map<string, number>());
+  const isNewest = useCallback((entityId: string, startedAt: number) => newest.current.get(entityId) === startedAt, []);
   const confirm = useCallback(async (command: PendingCommand) => {
-    for (const delay of [600, 1500, 3000, 5000]) {
-      await wait(delay);
-      const latest = await refresh({ confirm: true });
-      if (!latest || !latest.connected || latest.fetchedAt === null) continue;
-      const verdict = settleCommand(command, latest.controls.find((entry) => entry.entityId === command.entityId), latest.fetchedAt);
-      if (verdict === 'unknown') continue;
-      if (verdict === 'refuted') {
-        // A device can take a moment (a dimming transition): only the last read says it didn't happen.
-        if (delay !== 5000) continue;
-        const entry = latest.controls.find((item) => item.entityId === command.entityId);
-        const onOffDiffers = !entry || (entry.on === true) !== (command.desired === 'on');
-        toast({ description: onOffDiffers
-          ? `${entry?.name ?? 'That'} is still ${entry?.on ? 'on' : 'off'}. Home Assistant may not have reached it.`
-          : `${entry.name} didn't change. Home Assistant may not have reached it.` });
-      }
-      break;
+    const { verdict, control: entry } = await confirmCommand(command, {
+      read: async () => {
+        const latest = await refresh({ confirm: true });
+        return latest?.connected ? latest : null;
+      },
+      wait,
+      isCurrent: () => isNewest(command.entityId, command.startedAt),
+    });
+    if (verdict === 'superseded') return;
+    if (verdict === 'refuted') {
+      const onOffDiffers = !entry || (entry.on === true) !== (command.desired === 'on');
+      toast({ description: onOffDiffers
+        ? `${entry?.name ?? 'That'} is still ${entry?.on ? 'on' : 'off'}. Home Assistant may not have reached it.`
+        : `${entry.name} didn't change. Home Assistant may not have reached it.` });
     }
     clearPending(command.entityId, command.startedAt);
     clearDraft(command.entityId);
-  }, [clearDraft, clearPending, refresh]);
+  }, [clearDraft, clearPending, isNewest, refresh]);
 
   const serialize = useMemo(() => createKeyedSerializer(), []);
   const send = useCallback(async (control: RoomControl, desired: 'on' | 'off', settingsIn?: ControlSettings) => {
@@ -260,7 +261,8 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
       clearDraft(control.entityId);
       return;
     }
-    const startedAt = Date.now();
+    const startedAt = Math.max(Date.now(), (newest.current.get(control.entityId) ?? 0) + 1);
+    newest.current.set(control.entityId, startedAt);
     const command: PendingCommand = { entityId: control.entityId, desired, ...(settingsIn ? { settings: settingsIn } : {}), phase: 'pending', sentAt: null, startedAt };
     setPending((current) => ({ ...current, [control.entityId]: command }));
     let answer: RoomCommandResult | null = null;
@@ -298,12 +300,15 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
     if (!outcome.ok) {
       // Refused, or nobody chosen: nothing was sent; the last read shows again.
       clearPending(control.entityId, startedAt);
-      clearDraft(control.entityId);
+      if (isNewest(control.entityId, startedAt)) clearDraft(control.entityId);
       return;
     }
+    // A newer command for this device was made meanwhile: it speaks for the device now.
+    if (!isNewest(control.entityId, startedAt)) return;
     if (noAnswer) {
       // No answer: read the state before saying anything (it may well have switched).
       const latest = await refresh({ confirm: true });
+      if (!isNewest(control.entityId, startedAt)) return;
       const entry = latest?.connected ? latest.controls.find((item) => item.entityId === control.entityId) : undefined;
       const happened = entry && entry.kind !== 'scene' ? (entry.on === true) === (desired === 'on') : false;
       if (!happened) toast({ description: `No answer from HomeHub, and ${control.name} ${entry && entry.kind !== 'scene' ? `is still ${entry.on ? 'on' : 'off'}` : "can't be checked"}. Try again.` });
@@ -317,7 +322,7 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
     const confirmed: PendingCommand = { ...command, phase: 'sent', sentAt: sent.sentAt };
     setPending((current) => (current[control.entityId]?.startedAt === startedAt ? { ...current, [control.entityId]: confirmed } : current));
     await confirm(confirmed);
-  }, [clearDraft, clearPending, confirm, householdId, idToken, refresh, runAction, serialize]);
+  }, [clearDraft, clearPending, confirm, householdId, idToken, isNewest, refresh, runAction, serialize]);
 
   // One coalescing sender per control for slider values (only the latest waits while one is out).
   const senders = useRef(new Map<string, ReturnType<typeof createLatestSender<ControlSettings>>>());

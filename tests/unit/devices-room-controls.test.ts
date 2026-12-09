@@ -5,7 +5,9 @@ import { controlService, fanFeatures, lightFeatures, settingsFit } from '../../s
 import { mayPlaceInRoom, mayPlaceOnHouse, readAutomationConfig, validateAutomationConfig } from '../../src/lib/automation/config';
 import { houseDevices } from '../../src/lib/automation/home-status';
 import {
+  CONFIRM_DELAYS_MS,
   catalogueEntry,
+  confirmCommand,
   commandAllowed,
   CONFIRM_READ_MAX_AGE_MS,
   createKeyedSerializer,
@@ -333,6 +335,34 @@ describe('AU3-6: pending, sent and confirmed on the tablet', () => {
     assert.deepEqual(log, ['gave up waiting', 'next']);
     await assert.rejects(serialize('fan.ceiling', async () => { throw new Error('refused'); }));
     assert.equal(await serialize('fan.ceiling', async () => 'after'), 'after');
+  });
+
+  it('a command superseded by a newer one stops confirming and says nothing (Codex review of #360)', async () => {
+    const main = catalogueEntry(list, 'light.main')!;
+    const onCommand = command({ entityId: 'light.main', desired: 'on' });
+    let current = true;
+    let reads = 0;
+    const io = (onRead?: () => void) => ({
+      read: async () => { reads++; onRead?.(); return { controls: [{ ...main, on: false }], fetchedAt: 2_000 }; },
+      wait: async () => undefined,
+      isCurrent: () => current,
+    });
+    // Off was tapped while "on" was being checked: the reads show off, which is the latest request.
+    const result = await confirmCommand(onCommand, io(() => { current = false; }));
+    assert.deepEqual(result, { verdict: 'superseded' });
+    assert.equal(reads, 1, 'no further reads');
+    current = false;
+    reads = 0;
+    assert.deepEqual(await confirmCommand(onCommand, io()), { verdict: 'superseded' });
+    assert.equal(reads, 0, 'superseded before the first read: nothing read');
+    // Still the newest: a read showing off refutes, but only on the last try.
+    current = true;
+    reads = 0;
+    const refuted = await confirmCommand(onCommand, io());
+    assert.equal(refuted.verdict, 'refuted');
+    assert.equal(reads, CONFIRM_DELAYS_MS.length);
+    const confirmed = await confirmCommand(onCommand, { ...io(), read: async () => ({ controls: [main], fetchedAt: 2_000 }) });
+    assert.equal(confirmed.verdict, 'confirmed');
   });
 
   it('a failed send never stops the next value', async () => {
