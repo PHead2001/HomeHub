@@ -1150,7 +1150,8 @@ export function PantryInventoryClient({
         return false;
       }
       const baseUpdatedAtMs = live.updatedAtMs;
-      const before = editBeforeOf(live);
+      // As shown (with this page's pending edits): what this edit changes on top of them.
+      const before = editBeforeOf(batches.find((batch) => batch.id === id) ?? live);
       pendingOps.track({ kind: 'edit', key: opId, itemId: id, input, baseUpdatedAtMs, before });
       void editPantryBatch(session, { itemId: id, batch: input, baseUpdatedAtMs, before }, opId).then((answer) => {
         if (answer.state === 'refused') {

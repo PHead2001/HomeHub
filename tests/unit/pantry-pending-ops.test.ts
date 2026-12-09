@@ -399,6 +399,20 @@ describe('Codex review of PR 364, fourth round: what the queue knows was never s
     assert.ok(w.shown()[0].pendingSync);
   });
 
+  test('a count-only edit made on top of a pending rename keeps its count once the rename lands (4862778197)', () => {
+    const s = sim({ b: 5 });
+    const named = { name: 'Black beans', location: 'Pantry' as const, unit: 'cans' as const, packageSize: null, expiryDate: null };
+    s.queue({ kind: 'edit', key: 'e1', itemId: 'b', baseUpdatedAtMs: 1_000, before: { ...named, name: 'Beans' }, input: { ...beans, name: 'Black beans', packages: 5 } });
+    // The second edit is made on the batch as shown: already Black beans.
+    s.queue({ kind: 'edit', key: 'e2', itemId: 'b', baseUpdatedAtMs: 1_000, before: named, input: { ...beans, name: 'Black beans', packages: 2 } });
+    s.markSent('e1');
+    s.markSent('e2');
+    s.apply('e1', (server, at) => server.set('b', { ...server.get('b')!, name: 'Black beans', nameKey: 'black beans', updatedAtMs: at }));
+    s.deliver();
+    assert.equal(s.total(), 2, 'the count edit is still on its way');
+    assert.ok(s.shown()[0].pendingSync);
+  });
+
   test('a queued Out of this empties the batch whatever was restocked before it syncs (4862778210)', () => {
     const s = sim({ b: 5 });
     s.queue({ kind: 'count', key: 'o1', changes: [{ itemId: 'b', delta: -5, base: 5 }], empty: true });
@@ -438,6 +452,7 @@ describe('the Pantry page writes through the server operations (EH-23)', () => {
     assert.doesNotMatch(client, /saveBatch|moveBatches\(|deleteBatches\(/);
     assert.match(client, /addPantryStock\(session, input, baseline, opId, ahead\)/);
     assert.match(client, /editPantryBatch\(session, \{ itemId: id, batch: input, baseUpdatedAtMs, before \}, opId\)/);
+    assert.match(client, /const before = editBeforeOf\(batches\.find\(\(batch\) => batch\.id === id\) \?\? live\)/);
     assert.match(client, /pendingOps\.settle\(opId, 'saved', \{ at: answer\.data\.at \}\)/);
     assert.match(client, /kind === 'pantry\.outOf' \? \{ empty: true as const \}/);
     assert.match(client, /moveBatchesTo\(session,/);
