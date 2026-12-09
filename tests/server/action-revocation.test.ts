@@ -5,7 +5,7 @@ import { listChoreSwaps } from '../../src/app/chores/actions';
 import { undoMaintenanceLog } from '../../src/app/maintenance/actions';
 import { deletePetAction } from '../../src/app/pets/actions';
 import { undoTrip } from '../../src/app/shopping/actions';
-import { undoPantryOutOfAction } from '../../src/app/shopping/scanner-actions';
+import { addPantryStockAction, clearPurchasedItemsAction, undoPantryOutOfAction } from '../../src/app/shopping/scanner-actions';
 import { getHomeAssistantStatus } from '../../src/app/automation/actions';
 import { undoQuickAddChore } from '../../src/app/command/actions';
 import { calendarFeedAction } from '../../src/app/calendar/feed-actions';
@@ -77,6 +77,9 @@ const FAMILIES: Record<string, (person: Person) => Promise<unknown>> = {
   'shopping (authorizeMember)': (p) => undoTrip({ ...ctx(p), tripId: 'no-such-trip' }),
   // SH3-1: the pantry actions on a chosen batch (an Undo of something that never happened).
   'pantry (authorizeMember)': (p) => undoPantryOutOfAction({ ...ctx(p), uid: PEOPLE[p === 'expired' ? 'valid' : p].uid, opId: '00000000-0000-4000-8000-000000000001' }),
+  // EH-23: the Pantry page's add (out of shape, so nothing is written) and Clear purchased (a list that does not exist).
+  'pantry add (authorizeMember)': (p) => addPantryStockAction({ ...ctx(p), uid: PEOPLE[p === 'expired' ? 'valid' : p].uid, opId: '00000000-0000-4000-8000-000000000002', name: 'Beans', location: 'Pantry', unit: 'cans', packages: 0 }),
+  'clear purchased (authorizeMember)': (p) => clearPurchasedItemsAction({ ...ctx(p), uid: PEOPLE[p === 'expired' ? 'valid' : p].uid, opId: '00000000-0000-4000-8000-000000000003', listId: 'no-such-list', itemIds: ['no-such-item'] }),
   'automation (authorizeMember)': (p) => getHomeAssistantStatus(ctx(p)),
   'quick add (authorizeMember)': (p) => undoQuickAddChore({ ...ctx(p), choreId: 'no-such-chore' }),
   'AI flows (authorizeMember)': (p) => categorizeGroceryItem({ itemName: 'milk' } as never, ctx(p)),

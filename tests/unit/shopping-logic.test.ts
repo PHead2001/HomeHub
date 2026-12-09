@@ -204,7 +204,11 @@ describe('clearing purchased items', () => {
   test('clear and the empty-list prompt never derive from a local status filter', () => {
     const source = readFileSync(join(__dirname, '..', '..', 'src', 'components', 'shopping-list-client.tsx'), 'utf8');
     const clear = source.slice(source.indexOf('const clearPurchasedItems'), source.indexOf('const archiveList'));
-    assert.match(clear, /deleteStillPurchasedItems\(/);
+    // EH-23: the server's clear deletes only the ids still purchased, in its own transaction.
+    assert.match(clear, /clearPurchased\(\{ uid, householdId \}, \{ listId: list\.id, itemIds \}, crypto\.randomUUID\(\)\)/);
+    const op = readFileSync(join(__dirname, '..', '..', 'src', 'lib', 'server', 'shopping-item-operations.ts'), 'utf8');
+    const clearOp = op.slice(op.indexOf('export async function clearPurchasedItemsAs'));
+    assert.match(clearOp, /if \(snapshot\.exists && isStillPurchased\(snapshot\.data\(\)\)\) \{\s*tx\.delete\(snapshot\.ref\);/);
     assert.match(clear, /isBrowserOffline\(\)/);
     // "Empty" comes from the server (a count query), not from the live list on screen.
     assert.match(clear, /const remaining = await countAllOnServer\(/);

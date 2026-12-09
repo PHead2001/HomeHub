@@ -583,3 +583,14 @@ describe('Codex review of #363 (fifth round): Undo across batches and above 999'
     assert.match(palette, /op: batchOf\[group\]/);
   });
 });
+
+describe('queue reads that overlap (CI: a typed add shown twice in trip mode)', () => {
+  test('only the latest queue read started is applied, on the Shopping and the Pantry page', () => {
+    for (const path of ['src/components/shopping/use-pending-item-ops.ts', 'src/components/shopping/use-pending-pantry-ops.ts']) {
+      const source = readFileSync(path, 'utf8');
+      const read = source.slice(source.indexOf('const readQueue = useCallback'), source.indexOf('}, [uid, householdId, update]);', source.indexOf('const readQueue = useCallback')));
+      // An older read can hold an entry answered since: applied after the answer it would put the op back as waiting.
+      assert.match(read, /const seq = \+\+readSeqRef\.current;\s+const entries = await waitingScannerIntents\(\{ uid, householdId \}\);\s+if \(seq !== readSeqRef\.current\) return;/, path);
+    }
+  });
+});

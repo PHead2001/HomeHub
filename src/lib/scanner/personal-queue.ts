@@ -4,7 +4,8 @@
 //
 // - Every scanner write (a shopping add, a pantry Used up or Restock, a library save, the scan
 //   card's Put in pantry, Add to list and library correction, the Shopping page's typed adds, ticks, Not
-//   bought, item edits and removes (EH-23), and their Undo), and every Pets write a person makes on
+//   bought, item edits, removes and Clear purchased, the Pantry page's Used one, One more, Out of
+//   this, adds, edits, moves and deletes (EH-23), and their Undo), and every Pets write a person makes on
 //   a phone or desktop (a feeding, a care entry, a dose, and their Undo; audit 3 EH-23), is
 //   written to IndexedDB (`homehub-personal`, store `queue`) before it is
 //   sent, so a scan made offline, or one whose answer never came, survives a reload. Its
@@ -56,6 +57,19 @@ export type ScannerCapability =
   | 'shopping.editItem'
   | 'shopping.remove'
   | 'shopping.remove.undo'
+  // The Pantry page's own writes on a phone (EH-23): Used one and One more on the batch the page
+  // chose (`pantry.useOne` / `pantry.addOne`, recorded as pantry.useUp / pantry.restock, whose
+  // Undo they share), Out of this and its Undo, the Add Item form, an edit, a move and a delete;
+  // and the Shopping page's Clear purchased.
+  | 'pantry.useOne'
+  | 'pantry.addOne'
+  | 'pantry.outOf'
+  | 'pantry.outOf.undo'
+  | 'pantry.add'
+  | 'pantry.edit'
+  | 'pantry.move'
+  | 'pantry.delete'
+  | 'shopping.clear'
   // A person's Pets writes (audit 3 EH-23, docs/modules/pets/README.md, "Server operations"):
   // the same queue, the same rules; each is its server operation's own name.
   | 'pets.feed'
@@ -87,6 +101,7 @@ const CAPABILITIES: ReadonlySet<string> = new Set<ScannerCapability>([
   'shopping.add', 'shopping.add.undo', 'pantry.useUp', 'pantry.useUp.undo', 'pantry.restock', 'pantry.restock.undo', 'library.save',
   'card.pantry', 'card.list', 'library.update',
   'list.add', 'shopping.tick', 'shopping.tick.undo', 'shopping.untick', 'shopping.editItem', 'shopping.remove', 'shopping.remove.undo',
+  'pantry.useOne', 'pantry.addOne', 'pantry.outOf', 'pantry.outOf.undo', 'pantry.add', 'pantry.edit', 'pantry.move', 'pantry.delete', 'shopping.clear',
   'pets.feed', 'pets.feed.undo', 'pets.care.add', 'pets.care.undo', 'pets.dose.give', 'pets.dose.undo',
   'pets.note.add', 'pets.note.pin', 'pets.note.unpin', 'pets.note.editPinned', 'pets.note.delete', 'pets.weight.add', 'pets.log.delete', 'pets.log.correctTime', 'pets.dose.oneOff', 'pets.course.edit', 'pets.course.finish', 'pets.course.resume', 'pets.medication.confirmLegacy', 'pets.medication.finishLegacy', 'pets.medication.mergeLegacy', 'pets.pet.create', 'pets.profile.edit',
 ]);
@@ -101,6 +116,9 @@ export const SCANNER_UNDO_OF: Readonly<Partial<Record<ScannerCapability, Scanner
   'list.add': 'shopping.add.undo',
   'shopping.tick': 'shopping.tick.undo',
   'shopping.remove': 'shopping.remove.undo',
+  'pantry.useOne': 'pantry.useUp.undo',
+  'pantry.addOne': 'pantry.restock.undo',
+  'pantry.outOf': 'pantry.outOf.undo',
   'pets.feed': 'pets.feed.undo',
   'pets.care.add': 'pets.care.undo',
   'pets.dose.give': 'pets.dose.undo',
@@ -356,6 +374,8 @@ export async function syncScannerQueue(deps: {
   stopped?: () => boolean;
   /** Whether a rejected send is version skew (default `isVersionSkewError`). */
   isSkew?: (error: unknown) => boolean;
+  /** Told each entry once it is marked in flight, before it is sent (an overlay stops treating it as never sent). */
+  onInflight?: (entry: QueuedScannerIntent) => void;
 }): Promise<SyncReport> {
   return (deps.syncLock ?? localSyncLock)(async () => {
     const report: SyncReport = { sent: 0, results: new Map(), dropped: [], halted: false, waiting: 0, otherSession: 0, skew: false };
@@ -380,6 +400,7 @@ export async function syncScannerQueue(deps: {
       if (!picked) break;
       const { inflight: next, before } = picked;
       tried.add(next.opId);
+      deps.onInflight?.(next);
       let result: SendResult;
       let answered = true;
       try {
@@ -450,6 +471,15 @@ const ACTION_WORDS: Record<ScannerCapability, string> = {
   'shopping.editItem': 'an item edit',
   'shopping.remove': 'a removal from the list',
   'shopping.remove.undo': 'an Undo of a removal',
+  'pantry.useOne': 'a Used one',
+  'pantry.addOne': 'a One more',
+  'pantry.outOf': 'an Out of this',
+  'pantry.outOf.undo': 'an Undo of an Out of this',
+  'pantry.add': 'an addition to the pantry',
+  'pantry.edit': 'a pantry edit',
+  'pantry.move': 'a pantry move',
+  'pantry.delete': 'a pantry delete',
+  'shopping.clear': 'a Clear purchased',
   'pets.feed': 'a feeding',
   'pets.feed.undo': 'an Undo of a feeding',
   'pets.care.add': 'a care entry',

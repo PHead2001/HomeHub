@@ -154,6 +154,19 @@ describe('personal scanner queue: sync', () => {
     assert.equal(server.sent.length, 1);
   });
 
+  test('each entry is reported in flight, already stored as sent, before the server is called (EH-23 overlay)', async () => {
+    const store = memoryStore<QueuedScannerIntent>();
+    const server = fakeServer();
+    await enqueueIntent(store, add(1), lock);
+    const order: string[] = [];
+    const send: typeof server.send = (entry, options) => { order.push(`send ${entry.opId}`); return server.send(entry, options); };
+    await syncScannerQueue({
+      store, send, session: SAM, now: () => T0.getTime() + 60_000, lock,
+      onInflight: (entry) => { order.push(`inflight ${entry.opId}`); assert.equal(neverSent(entry), false); },
+    });
+    assert.deepEqual(order, [`inflight ${uuid(1)}`, `send ${uuid(1)}`]);
+  });
+
   test('a send whose answer never came is resent with the same opId and applies once', async () => {
     const store = memoryStore<QueuedScannerIntent>();
     const server = fakeServer();

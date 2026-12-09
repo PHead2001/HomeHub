@@ -691,8 +691,9 @@ for (const surface of [personal, device]) {
     test('the Pantry view: correcting, moving and deleting a batch (PIN on a tablet); deleting needs shopping.delete', async () => {
       await seedBatch('beans-a');
       await seedBatch('beans-b');
-      assert.deepEqual(await surface.editBatch(sam, opId(), { itemId: 'beans-a', name: 'Black beans', packages: 4, expiryDate: '2027-01-15' }), { status: 'saved', itemId: 'beans-a', name: 'Black beans' });
+      const editAnswer = await surface.editBatch(sam, opId(), { itemId: 'beans-a', name: 'Black beans', packages: 4, expiryDate: '2027-01-15' });
       const edited = (await batch('beans-a').get()).data()!;
+      assert.deepEqual(editAnswer, { status: 'saved', itemId: 'beans-a', name: 'Black beans', at: edited.updatedAt.toMillis() });
       assert.deepEqual([edited.name, edited.nameKey, edited.packages, edited.quantity, edited.expiryDate, edited.updatedByUid], ['Black beans', 'black beans', 4, 4, '2027-01-15', sam.uid]);
       assert.deepEqual(await surface.moveBatches(sam, opId(), ['beans-a', 'beans-b'], 'Fridge', { when: later(1000) }), { status: 'moved', name: 'Black beans', count: 2, location: 'Fridge' });
       assert.equal((await batch('beans-b').get()).get('location'), 'Fridge');

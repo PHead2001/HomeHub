@@ -2,7 +2,7 @@
 
 import { useRef, useState } from 'react';
 import Image from 'next/image';
-import { Archive, GripVertical, MoreVertical, Refrigerator, ShoppingCart, Snowflake, Trash2, Edit, ArrowRightLeft, X, Minus, Plus, PackageX } from 'lucide-react';
+import { Archive, GripVertical, MoreVertical, Refrigerator, ShoppingCart, Snowflake, Trash2, Edit, ArrowRightLeft, X, Minus, Plus, PackageX, CloudUpload } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -262,6 +262,12 @@ export function PantryShelves({
                           </span>
                           <span className="line-clamp-2 break-words text-sm font-medium leading-tight">{item.name}</span>
                           <span className="text-xs text-muted-foreground" data-testid="pantry-tile-summary">{summary}</span>
+                          {item.batches.some((batch) => batch.pendingSync) && (
+                            // Honest pending state (EH-23): this person's change is shown, not yet on the server.
+                            <span className="flex items-center gap-1 text-xs text-muted-foreground" data-testid="pantry-pending-sync">
+                              <CloudUpload className="h-3 w-3" aria-hidden /> Not synced yet
+                            </span>
+                          )}
                         </button>
                         {(label || lifted) && (
                           <span

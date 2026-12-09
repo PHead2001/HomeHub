@@ -16,7 +16,16 @@ import { auth, db } from '@/lib/firebase';
 import { isBrowserOffline } from '@/lib/firestore-offline';
 import { emitScannerQueueChange, onScannerQueueChange, queueLock, queueStore, scannerSends, syncLock } from './personal-store';
 import {
+  addOneToBatchAction,
+  addPantryStockAction,
   addScannedItemsAction,
+  clearPurchasedItemsAction,
+  deletePantryBatchesAction,
+  editPantryBatchAction,
+  movePantryBatchesAction,
+  outOfPantryAction,
+  takeOneFromBatchAction,
+  undoPantryOutOfAction,
   editShoppingItemAction,
   putScannedInPantryAction,
   removeShoppingItemAction,
@@ -147,6 +156,16 @@ const ACTIONS: Record<ScannerCapability, (input: never) => Promise<ActionResult>
   'shopping.editItem': editShoppingItemAction as (input: never) => Promise<ActionResult>,
   'shopping.remove': removeShoppingItemAction as (input: never) => Promise<ActionResult>,
   'shopping.remove.undo': undoShoppingRemoveAction as (input: never) => Promise<ActionResult>,
+  // The Pantry page (EH-23): the operations the tablet's Pantry view runs, on the batch chosen.
+  'pantry.useOne': takeOneFromBatchAction as (input: never) => Promise<ActionResult>,
+  'pantry.addOne': addOneToBatchAction as (input: never) => Promise<ActionResult>,
+  'pantry.outOf': outOfPantryAction as (input: never) => Promise<ActionResult>,
+  'pantry.outOf.undo': undoPantryOutOfAction as (input: never) => Promise<ActionResult>,
+  'pantry.add': addPantryStockAction as (input: never) => Promise<ActionResult>,
+  'pantry.edit': editPantryBatchAction as (input: never) => Promise<ActionResult>,
+  'pantry.move': movePantryBatchesAction as (input: never) => Promise<ActionResult>,
+  'pantry.delete': deletePantryBatchesAction as (input: never) => Promise<ActionResult>,
+  'shopping.clear': clearPurchasedItemsAction as (input: never) => Promise<ActionResult>,
   // A person's Pets writes (audit 3 EH-23): the same queue, the Pets server actions.
   'pets.feed': feedPetAction as (input: never) => Promise<ActionResult>,
   'pets.feed.undo': undoFeedAction as (input: never) => Promise<ActionResult>,
@@ -310,6 +329,10 @@ export async function syncScannerIntents(session: ScannerSession | null = curren
       lock,
       syncLock,
       stopped: () => scannerSends.stoppedSince(since),
+      onInflight: (entry) => {
+        sentHere.add(entry.opId);
+        emitChange();
+      },
     });
     if (report.sent > 0) emitChange();
     void holdPageOnlyScans();
@@ -319,6 +342,13 @@ export async function syncScannerIntents(session: ScannerSession | null = curren
     return null;
   }
 }
+
+/**
+ * The entries this tab has marked in flight (EH-23): from that moment the server may have them, so
+ * the Pantry page's overlay stops treating them as never sent at once, before the next queue read.
+ */
+const sentHere = new Set<string>();
+export const wasSentHere = (opId: string): boolean => sentHere.has(opId);
 
 /** The session the outbox syncs for (set by `ScannerOutbox`; null when signed out). */
 export function setScannerSession(session: ScannerSession | null): void {

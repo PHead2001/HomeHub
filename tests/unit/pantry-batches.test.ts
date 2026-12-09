@@ -203,9 +203,11 @@ describe('tiles group a product and "used one" takes from the soonest batch (SH-
     assert.match(client, /<AlertDialogCancel>Not now<\/AlertDialogCancel>/);
     assert.match(client, /if \(reachedZero && request === promptRequestRef\.current\) setAskAdd\(/);
     const writes = readFileSync(join(__dirname, '..', '..', 'src', 'lib', 'shopping', 'pantry-batch-writes.ts'), 'utf8');
-    // The merge is the Shopping list's own (addItemsToList: findMergeTarget + mergeIntoNeededItem).
-    assert.match(writes, /addItemsToList\(\{[\s\S]*knownItems: needed,/);
+    // The merge is the Shopping page's server add (EH-23): the server merges into a still-needed item.
+    assert.match(writes, /await addEntriesThroughServer\(\{/);
     assert.match(writes, /packages: increment\(delta\)/);
+    // Add is the only way the prompt adds anything (Not now just closes it).
+    assert.match(client, /<AlertDialogAction onClick=\{\(\) => \{ const name = askAdd\?\.name; setAskAdd\(null\); if \(name\) void putOnList\(name\); \}\}>/);
   });
 
   test('recipes get only usable stock (SH-27e)', () => {
@@ -400,12 +402,22 @@ describe('"Out of this" and its Undo commit together; late prompts stay off othe
     const together = writes.slice(writes.indexOf('export async function changePackagesTogether'), writes.indexOf('export type SaveBatchResult'));
     assert.match(together, /const batch = writeBatch\(db\);/);
     assert.match(together, /batch\.commit\(\)/);
-    const apply = client.slice(client.indexOf('const applyChanges'), client.indexOf('// SH-22a / SH-29a'));
+    // An older batch (or one needing repair) keeps the page's own write batch / transaction.
+    const apply = client.slice(client.indexOf('const applyClientChanges'), client.indexOf('/** Whether a change must stay'));
     assert.match(apply, /await changePackagesTogether\(householdId, changes, uid, onError, timeZone\)/);
     assert.doesNotMatch(apply, /Promise\.all/);
-    const undo = client.slice(client.indexOf('const undoChanges'), client.indexOf('const applyChanges'));
+    const undo = client.slice(client.indexOf('const undoClientChanges'), client.indexOf('// A change refused before writing'));
     assert.match(undo, /changePackagesTogether\(/);
     assert.doesNotMatch(undo, /Promise\.all/);
+    // EH-23: a v2 batch's tap is ONE server operation (all its batches in one transaction, up to
+    // the server's 50 per action), and its Undo is that operation's own compare-and-revert Undo.
+    const server = client.slice(client.indexOf('const applyServerChanges'), client.indexOf('const applyChanges'));
+    assert.match(server, /inParts\(changes\.map\([\s\S]*PANTRY_BATCHES_PER_OP\)/);
+    assert.match(server, /outOfBatches\(session, \{ name, changes: part \}, opId\)/);
+    assert.doesNotMatch(server, /Promise\.all/);
+    const serverUndo = client.slice(client.indexOf('const undoServerChanges'), client.indexOf('const applyServerChanges'));
+    assert.match(serverUndo, /undoCountChange\(session, kind, opId,/);
+    assert.match(client, /if \(clientOnly\(changes\)\) void applyClientChanges\(/);
   });
 
   test('hiding the tab drops a pending zero prompt, and the prompt is gated by tabActive', () => {
@@ -442,12 +454,20 @@ describe('Undo is offered only for a change the server acknowledged (SH-29c)', (
       title: 'Used one Milk', description: '1 package left.', offerUndo: true,
     });
   });
-  test('a write queued offline says "Saved on this device" and offers no Undo', () => {
+  test('a change queued offline says "Saved on this device" and offers the server\'s compare-and-revert Undo (EH-23)', () => {
     const shown = packageChangeToast('queued', 'Used one Milk', 'That was the last one.');
-    assert.equal(shown.offerUndo, false);
+    assert.equal(shown.offerUndo, true);
     assert.equal(shown.title, 'Saved on this device');
     assert.match(shown.description, /^Used one Milk\. That was the last one\./);
-    assert.match(shown.description, /Undo is not available/);
+    assert.match(shown.description, /Undo takes it back if nothing changed meanwhile/);
+    const page = packageChangeToast('page', 'Used one Milk', 'That was the last one.');
+    assert.equal(page.offerUndo, true);
+    assert.match(page.description, /Keep this page open/);
+    // Its Undo is never an independent increment: a never-sent change is removed, a sent one is
+    // undone by the server only while the batch is untouched since (undoPantryTakeAs / undoPantryEmptyAs).
+    const queue = readFileSync(join(__dirname, '..', '..', 'src', 'lib', 'scanner', 'personal-queue.ts'), 'utf8');
+    assert.match(queue, /'pantry\.useOne': 'pantry\.useUp\.undo'/);
+    assert.match(queue, /'pantry\.outOf': 'pantry\.outOf\.undo'/);
   });
   test('the client shows the Undo action only when packageChangeToast allows it', () => {
     const client = readFileSync(join(__dirname, '..', '..', 'src', 'components', 'pantry-inventory-client.tsx'), 'utf8');
@@ -716,7 +736,8 @@ describe('a pantry → shopping write refreshes the Lists tab counts (PR #129 re
   test('addToGroceryList goes through the Shopping list save path and announces once the server confirmed', () => {
     const writes = readFileSync(join(__dirname, '..', '..', 'src', 'lib', 'shopping', 'pantry-batch-writes.ts'), 'utf8');
     const add = writes.slice(writes.indexOf('export async function addToGroceryList'));
-    assert.match(add, /await addItemsToList\(\{[\s\S]*knownItems: needed,/);
+    // EH-23: one queued server add (`list.add`); the server merges into a still-needed item.
+    assert.match(add, /await addEntriesThroughServer\(\{[\s\S]*listId: list\.id,[\s\S]*opId: crypto\.randomUUID\(\),/);
     assert.doesNotMatch(add, /allowMerge: false/);
     assert.doesNotMatch(add, /setDoc\(|mergeIntoNeededItem\(|resolveShoppingCategory/);
     assert.match(add, /outcome\.settled\.then\(\(final\) => announceShoppingWrite\(householdId, list\.id, final\)\)/);

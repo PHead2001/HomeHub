@@ -5,7 +5,7 @@ import { isDocId } from '@functions/shared/push-media';
 import { publicDisplayName } from '@/lib/member-directory';
 import { DEFAULT_SHOPPING_CATEGORIES, buildShoppingListItem, normalizeSourceUrl, normalizeStoredCategories } from '@/lib/shopping-items';
 import { mergeStampOf } from '@/lib/dashboard/quick-add-undo';
-import { MAX_ITEM_QUANTITY, findMergeTarget, itemNameKey, normalizeItemName } from '@/lib/shopping/items';
+import { MAX_ITEM_QUANTITY, findMergeTarget, isStillPurchased, itemNameKey, normalizeItemName } from '@/lib/shopping/items';
 import { parseAddEntriesIndexed, type AddEntryInput } from '@/lib/shopping/add-entries';
 import { aliasToRemember, aliasesToPrune } from '@/lib/products/aliases';
 import { initialCategory, rememberedCategories } from '@/lib/shopping/local-categories';
@@ -755,6 +755,57 @@ export async function undoShoppingRemoveAs(db: Firestore, householdId: string, c
     tx.create(itemRef, data);
     const result: ShoppingUndoResult = { status: 'undone' };
     ctx.hooks!.finalize(tx, { targetPath: itemRef.path, summary: { result }, undo: 'reversed', targetName: typeof data.name === 'string' ? data.name : null });
+    return result;
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Clear purchased (EH-23): the Shopping page's "Clear purchased" / "Clear only" */
+/* -------------------------------------------------------------------------- */
+
+/** At most this many items in one clear (the page sends a longer list in parts). */
+export const MAX_CLEAR_ITEMS = 200;
+
+export type ClearResult =
+  /** `deleted`: those of the ids that were still purchased (the rest were left). */
+  | { status: 'cleared'; listId: string; deleted: string[] }
+  /** The list was deleted meanwhile: nothing was written. */
+  | { status: 'gone'; listId: string; deleted: [] };
+
+/**
+ * "Clear purchased" (`shopping.clear`; the permission a phone's delete needs, shopping.delete):
+ * deletes those of `itemIds` (the purchased items the person confirmed, captured when they
+ * pressed Clear) that are still purchased now, re-read in this transaction, and answers which.
+ * An item another member un-ticked (or removed) since is left alone; never "whatever is
+ * purchased now". No Undo (the page's clear has none; Put away & clear is the trip's).
+ */
+export async function clearPurchasedItemsAs(db: Firestore, householdId: string, input: { listId: unknown; itemIds: unknown }, ctx: OperationContext): Promise<ClearResult> {
+  const listId = idOf(input?.listId);
+  const ids = input?.itemIds;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_CLEAR_ITEMS) throw new ShoppingOperationError();
+  const itemIds = ids.map(idOf);
+  if (new Set(itemIds).size !== itemIds.length) throw new ShoppingOperationError();
+  const listRef = listRefOf(db, householdId, listId);
+  return db.runTransaction(async (tx): Promise<ClearResult> => {
+    await ctx.authorize?.(tx);
+    const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
+    if (replay) return replayOf<ClearResult>(replay, listRef.path);
+    const list = await tx.get(listRef);
+    if (!list.exists) {
+      const result: ClearResult = { status: 'gone', listId, deleted: [] };
+      ctx.hooks?.finalize(tx, { targetPath: listRef.path, summary: { result, noop: true } });
+      return result;
+    }
+    const snapshots = await Promise.all(itemIds.map((id) => tx.get(listRef.collection('items').doc(id))));
+    const deleted: string[] = [];
+    snapshots.forEach((snapshot) => {
+      if (snapshot.exists && isStillPurchased(snapshot.data())) {
+        tx.delete(snapshot.ref);
+        deleted.push(snapshot.id);
+      }
+    });
+    const result: ClearResult = { status: 'cleared', listId, deleted };
+    ctx.hooks?.finalize(tx, { targetPath: listRef.path, summary: { result, ...(deleted.length === 0 ? { noop: true } : {}) }, targetName: nameOf(list) });
     return result;
   });
 }

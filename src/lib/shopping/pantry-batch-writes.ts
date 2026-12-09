@@ -14,16 +14,17 @@
  * scripts/ops/migrate-pantry-v2.mjs, removes this case.
  */
 import {
-  collection, deleteDoc, deleteField, doc, getDocs, increment, query, runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch,
+  collection, deleteField, doc, increment, query, runTransaction, serverTimestamp, setDoc, updateDoc, writeBatch,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { notifyDataChanged } from '@/lib/data-changed';
 import { awaitWriteUnlessOffline, getDocOfflineAware, getDocsOfflineAware, isBrowserOffline } from '@/lib/firestore-offline';
 import { DEFAULT_SHOPPING_CATEGORIES, normalizeStoredCategories } from '@/lib/shopping-items';
-import type { PantryItemLocation, ShoppingList, ShoppingListItem } from '@/lib/types';
+import type { ShoppingList } from '@/lib/types';
 import { slugify } from '@/lib/utils';
-import { addItemsToList, type ActiveTarget, type CategorizationReport } from './add-items';
-import type { SaveState, SettledState } from './save-status';
+import type { ActiveTarget, CategorizationReport } from './add-items';
+import { MAX_QUICK_ADD_ITEMS } from './items';
+import { mergeCategorizationReports, type SaveState, type SettledState } from './save-status';
 import {
   BATCH_GONE_MESSAGE, PantryChangeRefused, decidePantryMerge, editResolvesPackage, isCountUnit, packageChangeRoute, pantryBatchFields, planLegacyUpgrade,
   planBatchEdit, planMergeAdd, readPantryBatch, shoppingWriteNotice, shouldDeleteEmptyBatch, undoFits,
@@ -181,21 +182,6 @@ export async function saveBatch(
   return { outcome: await awaitWriteUnlessOffline(setDoc(doc(pantry, slugify(fields.name)), created()), onLateError), merged: false };
 }
 
-/** Moves every batch of a product to another shelf in one batch write. */
-export function moveBatches(householdId: string, batches: readonly PantryBatch[], location: PantryItemLocation, uid: string, onLateError: (error: unknown) => void) {
-  const batch = writeBatch(db);
-  for (const entry of batches) batch.update(doc(pantryCollection(householdId), entry.id), { location, ...touched(uid) });
-  return awaitWriteUnlessOffline(batch.commit(), onLateError);
-}
-
-/** Deletes the given batch documents (one product, or the list view's selection). */
-export function deleteBatches(householdId: string, ids: readonly string[]) {
-  if (ids.length === 1) return deleteDoc(doc(pantryCollection(householdId), ids[0]));
-  const batch = writeBatch(db);
-  for (const id of ids) batch.delete(doc(pantryCollection(householdId), id));
-  return batch.commit();
-}
-
 /**
  * Deletes a used-up batch, online only: a transaction re-reads it and deletes it
  * only if it still has no packages and nobody touched it in the last minute (an
@@ -246,12 +232,11 @@ export type AddToListResult = {
 
 /**
  * Puts a pantry product on a Grocery list (SH-6, SH-29b) through the Shopping
- * list's own save path, `addItemsToList`: online, a still-needed item with the
- * same name is raised by `quantity` in a transaction (`mergeIntoNeededItem`
- * re-checks it is still needed), so "we're out of milk" never adds a second Milk;
- * otherwise (or offline, where nothing merges) a new needed item is saved at once
- * with a local category and sorted later by one AI call. The write's honest state
- * (`trackWrite`) comes back for the toast. Once the server has confirmed the
+ * page's server add (`addAllToGroceryList`, EH-23): a still-needed item with the
+ * same name is raised by `quantity` in the server's transaction, so "we're out of
+ * milk" never adds a second Milk (a queued add merges the same way when it syncs);
+ * otherwise a new needed item is saved, sorted later by one AI call. The answer's
+ * honest state comes back for the toast. Once the server has confirmed the
  * write (at once, or when a pending one settles) it is announced with
  * `notifyDataChanged` (`shoppingWriteNotice`), so the Lists tab's fallback counts
  * (lists beyond the first 20 live ones) refresh.
@@ -291,11 +276,15 @@ export type AddAllToListResult = {
 
 /**
  * Several names onto one Grocery list in one action (the recipe's "Add all
- * missing", SH-22d/SH-31b): the list's needed items and categories are read once,
- * every entry goes through `addItemsToList` (each merged into a still-needed item
- * of the same name online, each write classified on its own) and the new items
- * share ONE batched AI categorization call. Each confirmed write is announced
- * with `notifyDataChanged` as `addToGroceryList` does.
+ * missing", SH-22d/SH-31b), and one name (`addToGroceryList`: "Put on a shopping
+ * list", the zero prompt's Add, Delete & Add to List, the recipe's "+"). Through the
+ * server (EH-23): ONE `list.add` intent in this person's offline queue
+ * (`addEntriesThroughServer`, the Shopping page's typed add), so the server merges
+ * each name into a still-needed item of the same name on that list (re-read in its
+ * transaction, online or when a queued add syncs) or creates it, with the person as
+ * `addedByUid`; each answer is honest (`saved`, `stored-locally`, `sending`,
+ * `failed`), and the new items share ONE batched AI categorization call. Each
+ * confirmed write is announced with `notifyDataChanged`.
  */
 export async function addAllToGroceryList({
   householdId,
@@ -313,29 +302,36 @@ export async function addAllToGroceryList({
   /** An entry's write that was still pending and later failed. */
   onLateError: (name: string, error: unknown) => void;
 }): Promise<AddAllToListResult> {
+  if (!uid) throw new Error('Sign in to add to the shopping list.');
   const listRef = doc(db, 'households', householdId, 'shopping-lists', list.id);
-  const itemsRef = collection(listRef, 'items');
-  const needed = isBrowserOffline()
-    ? []
-    : (await getDocs(query(itemsRef, where('status', '==', 'needed'))).catch(() => null))
-      ?.docs.map((entry) => ({ ...(entry.data() as Omit<ShoppingListItem, 'id'>), id: entry.id })) ?? [];
   const categoriesSnapshot = await getDocOfflineAware(doc(listRef, 'config', 'categories')).catch(() => null);
   const categories = (categoriesSnapshot?.exists() ? normalizeStoredCategories(categoriesSnapshot.data()) : null) ?? DEFAULT_SHOPPING_CATEGORIES;
-  const { outcomes, categorization } = await addItemsToList({
-    householdId,
-    listId: list.id,
-    uid,
-    entries,
-    categories,
-    knownItems: needed,
-    active,
-    onLateError,
-  });
+  // The server takes at most MAX_QUICK_ADD_ITEMS entries per add, and a recipe may miss up to
+  // RECIPE_NEEDED_MAX: each part is its own queued `list.add` (own opId), answered in order.
+  // Loaded on use: this module is also imported by first-load pages (the scan station reads the
+  // lists through it) that never add to a list from the pantry (CI first-load budgets).
+  const [{ addEntriesThroughServer }, { inParts }] = await Promise.all([import('./personal-item-ops'), import('./pantry-pending-ops')]);
+  const outcomes: Awaited<ReturnType<typeof addEntriesThroughServer>>['outcomes'] = [];
+  const reports: Promise<CategorizationReport>[] = [];
+  for (const part of inParts(entries, MAX_QUICK_ADD_ITEMS)) {
+    const sent = await addEntriesThroughServer({
+      session: { uid, householdId },
+      listId: list.id,
+      entries: part,
+      categories,
+      active,
+      opId: crypto.randomUUID(),
+      onLateError,
+    });
+    outcomes.push(...sent.outcomes);
+    reports.push(sent.categorization);
+  }
+  const categorization = Promise.all(reports).then(mergeCategorizationReports);
   for (const outcome of outcomes) void outcome.settled.then((final) => announceShoppingWrite(householdId, list.id, final));
   return {
     listName: list.name,
     entries: outcomes.map((outcome, index) => ({
-      asked: entries[index].name, name: outcome.name, merged: outcome.merged, state: outcome.state, error: outcome.error, settled: outcome.settled,
+      asked: entries[index]?.name ?? outcome.name, name: outcome.name, merged: outcome.merged, state: outcome.state, error: outcome.error, settled: outcome.settled,
     })),
     categorization,
   };

@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { Timestamp, type DocumentReference, type DocumentSnapshot, type Firestore } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, type DocumentReference, type DocumentSnapshot, type Firestore } from 'firebase-admin/firestore';
 import { isDocId } from '@functions/shared/push-media';
 import { slugify } from '@/lib/utils';
 import { normalizeGtin } from '@/lib/barcode/gtin';
@@ -13,9 +13,13 @@ import {
   MAX_PACKAGES,
   MAX_PACKAGE_SIZE,
   clampPantryName,
+  editPackagesLimit,
+  editResolvesPackage,
   findPantryMergeTarget,
   isCountUnit,
   pantryBatchFields,
+  planBatchEdit,
+  planMergeAdd,
   readPantryBatch,
   type PantryBatch,
   type PantryBatchInput,
@@ -688,18 +692,80 @@ export async function undoPantryEmptyAs(db: Firestore, householdId: string, ctx:
 /**
  * A correction to one batch (`pantry.edit`): any of `name` (1 to 120 characters, as the rules),
  * `packages` (a whole 1 to 10,000) and `expiryDate` (a real `YYYY-MM-DD` day, or null for none).
- * The shelf changes through `pantry.move`; the unit and package size stay a phone's edit.
+ * The shelf changes through `pantry.move`; the unit and package size are a full edit's (below).
+ *
+ * A full edit (the Pantry page's edit form, EH-23) gives `unit` and with it every field of the
+ * batch: `name`, `location`, `unit`, `packages` (a whole 0 to 10,000, or up to an older
+ * batch's stored count above 10,000, which is then split as the page split it: `planBatchEdit`),
+ * `packageSize` (one package's size for a weight or volume, or null) and `expiryDate`, and an
+ * optional `barcode`. It rewrites the batch from those fields as the page's form saved it, so
+ * it also upgrades a batch in the older shape and repairs one that needs it.
  */
-export type PantryEditInput = PantryBatchTarget & { name?: unknown; packages?: unknown; expiryDate?: unknown };
+export type PantryEditInput = PantryBatchTarget & {
+  name?: unknown;
+  packages?: unknown;
+  expiryDate?: unknown;
+  location?: unknown;
+  unit?: unknown;
+  packageSize?: unknown;
+  barcode?: unknown;
+};
 
 export type PantryEditResult =
-  | { status: 'saved'; itemId: string; name: string }
+  /** `at`: the server's stamp of this write (ms; the batch's `updatedAt`), by which a phone's overlay recognises it. */
+  | { status: 'saved'; itemId: string; name: string; itemIds?: string[]; at: number }
   | { status: 'gone' }
   | { status: 'needs_phone'; name: string };
 
+const ALL_UNITS: readonly string[] = [...pantryItemUnitCategories.Weight, ...pantryItemUnitCategories.Volume, ...pantryItemUnitCategories.Count];
+
+const expiryOf = (day: unknown): string | null => {
+  if (day === null) return null;
+  if (!isDayString(day) || !realDay(day)) throw new PantryOperationError();
+  return day;
+};
+
+/** A barcode a form keeps on the batch (as the page's form: at most 128 characters), or null. */
+const formBarcodeOf = (value: unknown): string | null => {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string' || value.length > 128) throw new PantryOperationError();
+  return value.trim() || null;
+};
+
+/** One package's size for a weight or volume (null: unknown); a counted unit has none. */
+const formSizeOf = (unit: string, value: unknown): number | null => {
+  if (isCountUnit(unit) || value === null || value === undefined) return null;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > MAX_PACKAGE_SIZE) throw new PantryOperationError();
+  return value;
+};
+
+type FullEdit = { name: string; location: PantryItemLocation; unit: PantryItemUnit; packages: number; packageSize: number | null; expiryDate: string | null; barcode?: string | null };
+
+const fullEditOf = (input: PantryEditInput): FullEdit => {
+  const name = typeof input.name === 'string' ? clampPantryName(input.name) : '';
+  if (!name) throw new PantryOperationError();
+  if (!(LOCATIONS as readonly unknown[]).includes(input.location)) throw new PantryOperationError();
+  if (typeof input.unit !== 'string' || !ALL_UNITS.includes(input.unit)) throw new PantryOperationError();
+  const packages = input.packages;
+  // The upper bound is checked against the stored batch (`editPackagesLimit`).
+  if (typeof packages !== 'number' || !Number.isInteger(packages) || packages < 0) throw new PantryOperationError();
+  if (input.expiryDate === undefined) throw new PantryOperationError();
+  return {
+    name,
+    location: input.location as PantryItemLocation,
+    unit: input.unit as PantryItemUnit,
+    packages,
+    packageSize: formSizeOf(input.unit, input.packageSize),
+    expiryDate: expiryOf(input.expiryDate),
+    ...(input.barcode !== undefined ? { barcode: formBarcodeOf(input.barcode) } : {}),
+  };
+};
+
 const editOf = (input: PantryEditInput | null | undefined) => {
   const itemId = batchIdOf(input);
+  if (input?.unit !== undefined) return { itemId, full: fullEditOf(input), changes: null };
   const changes: { name?: string; packages?: number; expiryDate?: string | null } = {};
+  if (input?.location !== undefined || input?.packageSize !== undefined || input?.barcode !== undefined) throw new PantryOperationError();
   if (input?.name !== undefined) {
     const name = typeof input.name === 'string' ? clampPantryName(input.name) : '';
     if (!name) throw new PantryOperationError();
@@ -710,19 +776,22 @@ const editOf = (input: PantryEditInput | null | undefined) => {
     if (typeof packages !== 'number' || !Number.isInteger(packages) || packages < 1 || packages > MAX_PACKAGES) throw new PantryOperationError();
     changes.packages = packages;
   }
-  if (input?.expiryDate !== undefined) {
-    const day = input.expiryDate;
-    if (day !== null && (!isDayString(day) || !realDay(day))) throw new PantryOperationError();
-    changes.expiryDate = day as string | null;
-  }
+  if (input?.expiryDate !== undefined) changes.expiryDate = expiryOf(input.expiryDate);
   if (Object.keys(changes).length === 0) throw new PantryOperationError();
-  return { itemId, changes };
+  return { itemId, full: null, changes };
 };
 
-/** `pantry.edit`: the given fields of one batch, rebuilt with the Pantry page's builder (`pantryBatchFields`). */
+/**
+ * `pantry.edit`: the given fields of one batch, rebuilt with the Pantry page's builder
+ * (`pantryBatchFields`). A correction leaves a batch in the older shape or needing repair to a
+ * full edit (`needs_phone`); a full edit rewrites it (`planBatchEdit`: a count above 10,000
+ * split across new batches of the same product, written with it), and a real package size
+ * resolves a scanned package kept as written (its text and marker removed, `editResolvesPackage`).
+ */
 export async function editPantryBatchAs(db: Firestore, householdId: string, input: PantryEditInput, ctx: OperationContext): Promise<PantryEditResult> {
-  const { itemId, changes } = editOf(input);
-  const ref = pantryOf(db, householdId).doc(itemId);
+  const { itemId, full, changes } = editOf(input);
+  const pantry = pantryOf(db, householdId);
+  const ref = pantry.doc(itemId);
   return db.runTransaction(async (tx): Promise<PantryEditResult> => {
     await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
@@ -736,16 +805,34 @@ export async function editPantryBatchAs(db: Firestore, householdId: string, inpu
     if (!snapshot.exists) return noop({ status: 'gone' });
     const timeZone = safeTimeZone((await tx.get(db.collection('households').doc(householdId))).get('timeZone'));
     const batch = readPantryBatch(snapshot.id, snapshot.data(), timeZone);
+    const touched = { updatedByUid: ctx.actor.uid, updatedAt: Timestamp.fromDate(ctx.now) };
+    if (full) {
+      if (full.packages > editPackagesLimit(batch)) throw new PantryOperationError();
+      const edited: PantryBatchInput = {
+        name: full.name, location: full.location, unit: full.unit, packages: full.packages, packageSize: full.packageSize, expiryDate: full.expiryDate,
+        barcode: full.barcode !== undefined ? full.barcode : batch.barcode,
+      };
+      const plan = planBatchEdit(edited);
+      const resolved = editResolvesPackage(edited) ? { packageText: FieldValue.delete(), packageUnresolved: FieldValue.delete() } : {};
+      tx.update(ref, { ...plan.fields, ...resolved, ...touched });
+      const extra = plan.newBatches.map((fields) => {
+        const created = pantry.doc(slugify(fields.name));
+        tx.create(created, { ...fields, addedByUid: ctx.actor.uid, ...touched });
+        return created.id;
+      });
+      const result: PantryEditResult = { status: 'saved', itemId, name: plan.fields.name, ...(extra.length > 0 ? { itemIds: [itemId, ...extra] } : {}), at: ctx.now.getTime() };
+      ctx.hooks?.finalize(tx, { targetPath: ref.path, summary: { result, itemId }, targetName: plan.fields.name });
+      return result;
+    }
     if (batch.legacy || batch.needsRepair) return noop({ status: 'needs_phone', name: batch.name });
     const fields = pantryBatchFields({
       name: changes.name ?? batch.name, location: batch.location, unit: batch.unit, packages: changes.packages ?? batch.packages,
       packageSize: batch.packageSize, expiryDate: changes.expiryDate !== undefined ? changes.expiryDate : batch.expiryDate,
     });
     tx.update(ref, {
-      name: fields.name, nameKey: fields.nameKey, packages: fields.packages, quantity: fields.quantity, expiryDate: fields.expiryDate,
-      updatedByUid: ctx.actor.uid, updatedAt: Timestamp.fromDate(ctx.now),
+      name: fields.name, nameKey: fields.nameKey, packages: fields.packages, quantity: fields.quantity, expiryDate: fields.expiryDate, ...touched,
     });
-    const result: PantryEditResult = { status: 'saved', itemId, name: fields.name };
+    const result: PantryEditResult = { status: 'saved', itemId, name: fields.name, at: ctx.now.getTime() };
     ctx.hooks?.finalize(tx, { targetPath: ref.path, summary: { result, itemId }, targetName: fields.name });
     return result;
   });
@@ -801,6 +888,115 @@ export async function deletePantryBatchesAs(db: Firestore, householdId: string, 
     const name = String(snapshots[0].get('name') ?? '');
     const result: PantryBatchesResult = { status: 'deleted', name, count: snapshots.length };
     ctx.hooks?.finalize(tx, { targetPath: snapshots[0].ref.path, summary: { result, itemIds }, targetName: name });
+    return result;
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/* The Pantry page's Add Item form (EH-23)                                     */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The Add Item form's stock (`pantry.add`): what the form saved, checked as the pantry rules
+ * check a phone's batch: `name`, `location`, `unit`, `packages` (a whole 1 to 10,000),
+ * `packageSize` (one package of a weight or volume, or null), `expiryDate` (a real day or null,
+ * on any shelf, as the form allows) and an optional `barcode` (a scan that filled the form in).
+ */
+export type PantryAddInput = {
+  name?: unknown;
+  location?: unknown;
+  unit?: unknown;
+  packages?: unknown;
+  packageSize?: unknown;
+  expiryDate?: unknown;
+  barcode?: unknown;
+  /** An unresolved package as written (1 to 80 characters, never with a `packageSize`): One more's overflow of such a batch. */
+  packageText?: unknown;
+};
+
+export type PantryAddResult = {
+  status: 'added';
+  name: string;
+  /** The batches written: the one merged into first (when `merged`), then each new one. */
+  itemIds: string[];
+  /** Some of the packages went into an existing batch with the same merge key. */
+  merged: boolean;
+  packages: number;
+  /** The server's stamp of this write (ms; the batches' `updatedAt`): a batch written at or after it has the add. */
+  at: number;
+};
+
+const addInputOf = (input: PantryAddInput | null | undefined): PantryBatchInput => {
+  const name = typeof input?.name === 'string' ? clampPantryName(input.name) : '';
+  if (!name) throw new PantryOperationError();
+  if (!(LOCATIONS as readonly unknown[]).includes(input?.location)) throw new PantryOperationError();
+  if (typeof input?.unit !== 'string' || !ALL_UNITS.includes(input.unit)) throw new PantryOperationError();
+  const packages = input.packages;
+  if (typeof packages !== 'number' || !Number.isInteger(packages) || packages < 1 || packages > MAX_PACKAGES) throw new PantryOperationError();
+  const packageSize = formSizeOf(input.unit, input.packageSize);
+  const textGiven = input.packageText !== undefined && input.packageText !== null;
+  const packageText = textGiven ? storedPackageText(input.packageText) : null;
+  if (textGiven && (!packageText || packageSize !== null)) throw new PantryOperationError();
+  return {
+    name,
+    location: input.location as PantryItemLocation,
+    unit: input.unit as PantryItemUnit,
+    packages,
+    packageSize,
+    expiryDate: input.expiryDate === undefined ? null : expiryOf(input.expiryDate),
+    barcode: formBarcodeOf(input.barcode),
+    ...(packageText ? { packageText } : {}),
+  };
+};
+
+/** The ledger's replay, for the same stock only (an opId sent for another name is a conflict). */
+const replayForName = <T,>(replay: { summary: Record<string, unknown> } | undefined, name: string): T | null => {
+  if (!replay) return null;
+  if (replay.summary.name !== name) throw new OperationError('conflict');
+  return replay.summary.result as T;
+};
+
+/**
+ * `pantry.add`: the form's stock into the household's pantry, as the Pantry page's add saved it
+ * and as the scan card's Put in pantry does: into the batch with the same merge key (name,
+ * shelf, unit, package size and expiry; `findPantryMergeTarget`, read in this transaction, so
+ * a queued add replayed later merges only into what matches then) up to its 10,000 packages,
+ * the rest as new batches of the same product (`planMergeAdd`); a new batch when nothing
+ * matches, or when the match is in the older shape or needs repair (never written here). No
+ * Undo (the form has none).
+ */
+export async function addPantryStockAs(db: Firestore, householdId: string, input: PantryAddInput, ctx: OperationContext): Promise<PantryAddResult> {
+  const batch = addInputOf(input);
+  const pantry = pantryOf(db, householdId);
+  return db.runTransaction(async (tx): Promise<PantryAddResult> => {
+    await ctx.authorize?.(tx);
+    const { replay } = (await ctx.hooks?.precheck(tx)) ?? {};
+    const replayed = replayForName<PantryAddResult>(replay, batch.name);
+    if (replayed) return replayed;
+    const batches = await batchesIn(tx, db, householdId);
+    const fields = pantryBatchFields(batch);
+    const target = findPantryMergeTarget(batches, fields);
+    const touched = { updatedByUid: ctx.actor.uid, updatedAt: Timestamp.fromDate(ctx.now) };
+    const create = (created: ReturnType<typeof pantryBatchFields>) => {
+      const ref = pantry.doc(slugify(created.name));
+      tx.create(ref, { ...created, addedByUid: ctx.actor.uid, ...touched });
+      return ref.id;
+    };
+    const itemIds: string[] = [];
+    let merged = false;
+    if (target && !target.legacy && !target.needsRepair) {
+      const plan = planMergeAdd(target.packages, batch);
+      if (plan.toTarget > 0) {
+        tx.update(pantry.doc(target.id), packagesUpdate(target, target.packages + plan.toTarget, ctx.actor.uid, ctx.now));
+        itemIds.push(target.id);
+        merged = true;
+      }
+      for (const extra of plan.newBatches) itemIds.push(create(extra));
+    } else {
+      itemIds.push(create(fields));
+    }
+    const result: PantryAddResult = { status: 'added', name: merged && target ? target.name : fields.name, itemIds, merged, packages: fields.packages, at: ctx.now.getTime() };
+    ctx.hooks?.finalize(tx, { targetPath: pantry.doc(itemIds[0]).path, summary: { result, name: batch.name }, targetName: result.name });
     return result;
   });
 }

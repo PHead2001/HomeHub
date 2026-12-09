@@ -42,9 +42,16 @@ export function usePendingItemOps(session: { uid: string | null; householdId: st
     guessRef.current = guessCategory;
   });
 
+  // Reads overlap (every queue change starts one); only the latest one started is applied. An
+  // older read can still hold an entry the server has answered since (the sync's in-flight
+  // notice starts a read just before the send), and applied after the answer it would put that
+  // op back as waiting: a typed add then showed twice, its pending row beside the saved item.
+  const readSeqRef = useRef(0);
   const readQueue = useCallback(async () => {
     if (!uid || !householdId) return;
+    const seq = ++readSeqRef.current;
     const entries = await waitingScannerIntents({ uid, householdId });
+    if (seq !== readSeqRef.current) return;
     const queued = queuedOpsOf(entries, opsRef.current.map((t) => t.op), guessRef.current);
     const { listId, items } = liveRef.current;
     // An op this page tracks keeps its own copy (an add's answer, an undone remove's item); an

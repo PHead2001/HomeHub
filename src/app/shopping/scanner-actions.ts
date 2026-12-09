@@ -6,6 +6,8 @@ import { OperationError } from '@/lib/server/operation-errors';
 import {
   PersonalScanError,
   addOneToBatchForMember,
+  addPantryStockForMember,
+  clearPurchasedItemsForMember,
   addShoppingItemsForMember,
   deletePantryBatchesForMember,
   discardPantryForMember,
@@ -103,8 +105,9 @@ export async function updateLibraryProductAction(input: Request & LibraryCorrect
 // The pantry actions on a chosen batch (SH3-1, SH3-9): the personal callers of the operations
 // the wall tablet's Pantry view runs (Used one and +1 recorded as `pantry.useUp` / `pantry.restock`,
 // so their Undo is undoPantryUseAction / undoPantryRestockAction; Out of this and Log as
-// discarded with their Undo; correct, move and delete without one). The phone's Pantry page does
-// not call them yet: it still writes through the client SDK under the pantry rules.
+// discarded with their Undo; correct, move and delete without one). The phone's Pantry page sends
+// them through the personal offline queue (EH-23; src/lib/shopping/personal-pantry-ops.ts), with
+// the Add Item form's pantry.add and the edit form's full edit (shelf, unit, package size).
 
 type Batch = { itemId: string };
 type Batches = { itemIds: string[] };
@@ -133,7 +136,9 @@ export async function undoPantryDiscardAction(input: Request) {
   return run('undoPantryDiscard', 'Pantry discard Undo', () => undoPantryDiscardForMember(input));
 }
 
-export async function editPantryBatchAction(input: Request & Batch & { name?: string; packages?: number; expiryDate?: string | null }) {
+export async function editPantryBatchAction(input: Request & Batch & {
+  name?: string; packages?: number; expiryDate?: string | null; location?: string; unit?: string; packageSize?: number | null; barcode?: string | null;
+}) {
   return run('editPantryBatch', 'Pantry edit', () => editPantryBatchForMember(input));
 }
 
@@ -143,6 +148,12 @@ export async function movePantryBatchesAction(input: Request & Batches & { locat
 
 export async function deletePantryBatchesAction(input: Request & Batches) {
   return run('deletePantryBatches', 'Pantry delete', () => deletePantryBatchesForMember(input));
+}
+
+export async function addPantryStockAction(input: Request & {
+  name: string; location: string; unit: string; packages: number; packageSize?: number | null; expiryDate?: string | null; barcode?: string | null; packageText?: string | null;
+}) {
+  return run('addPantryStock', 'Pantry add', () => addPantryStockForMember(input));
 }
 
 // The Shopping page's item writes on a phone (EH-23): a tick and its Undo, Not bought, an
@@ -174,4 +185,9 @@ export async function removeShoppingItemAction(input: Request & Item) {
 
 export async function undoShoppingRemoveAction(input: Request) {
   return run('undoShoppingRemove', 'Shopping item remove Undo', () => undoShoppingRemoveForMember(input));
+}
+
+// "Clear purchased" (EH-23): the confirmed purchased items still purchased, deleted (shopping.delete).
+export async function clearPurchasedItemsAction(input: Request & { listId: string; itemIds: string[] }) {
+  return run('clearPurchasedItems', 'Shopping clear purchased', () => clearPurchasedItemsForMember(input));
 }
