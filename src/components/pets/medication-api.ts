@@ -85,6 +85,8 @@ export function useOfflineDoses(householdId: string | null | undefined, petId: s
   return { logs: state.logs, loading: false, error: state.error, failure: state.failure };
 }
 
+const NO_PENDING: readonly DocumentData[] = [];
+
 export type MedicationState = {
   courses: CourseView[];
   /** Every current countdown (courses and legacy), most urgent first; empty while loading or unavailable. */
@@ -99,17 +101,26 @@ export type MedicationState = {
 };
 
 /** Courses plus the legacy countdown entries, combined into one countdown list for a pet. */
-export function useMedicationState(householdId: string | null | undefined, petId: string, now: Date, timeZone: string | null): MedicationState {
+export function useMedicationState(
+  householdId: string | null | undefined,
+  petId: string,
+  now: Date,
+  timeZone: string | null,
+  /** This device's doses still waiting (the personal queue, audit 3 EH-23): combined as offline doses. */
+  pendingDoses: readonly DocumentData[] = NO_PENDING,
+): MedicationState {
   const loaded = useMedicationCourses(householdId, petId);
   const legacy = useMedicationCountdownLogs(householdId, petId);
   const offline = useOfflineDoses(householdId, petId);
+  // This device's pending doses join the stored offline ones; the server's copy wins once it arrives (same id).
+  const offlineLogs = pendingDoses.length === 0 ? offline.logs : [...offline.logs, ...pendingDoses.filter((dose) => !offline.logs.some((log) => log.id === dose.id))];
   const loading = loaded.loading || legacy.loading || offline.loading;
   const error = loaded.error || legacy.error || offline.error;
   const failures = [loaded.failure, legacy.failure, offline.failure];
   const failure: LiveFailure = failures.includes('unauthorized') ? 'unauthorized' : failures.includes('retrying') ? 'retrying' : false;
   if (loading || error) return { courses: loaded.courses, dues: [], legacy: [], legacyLogs: [], loading, error, failure };
   // A dose recorded offline covers its occurrence like the course's latest dose.
-  const courses = { courses: loaded.courses.map((course) => withOfflineDoses(course, offline.logs)) };
+  const courses = { courses: loaded.courses.map((course) => withOfflineDoses(course, offlineLogs)) };
   return {
     courses: courses.courses,
     dues: medicationDues(courses.courses, legacy.logs, now, timeZone),

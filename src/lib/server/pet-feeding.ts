@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { randomUUID } from 'node:crypto';
-import { FieldValue, Timestamp, type DocumentReference, type Firestore, type Transaction } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, type DocumentReference, type DocumentSnapshot, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import { safeTimeZone } from '@functions/shared/calendar';
 import { isDocId } from '@functions/shared/push-media';
 import { publicDisplayName } from '@/lib/member-directory';
@@ -17,10 +17,11 @@ import {
 } from '@/lib/pets/feed-decision';
 import { feedLogId, planFeed, planFeedDelete, type FeedConfirm, type StateLog } from '@/lib/pets/feed-plan';
 import { feedLogDocument, feedStateDocument, withStampFor, type FeedTimes } from '@/lib/pets/feed-documents';
-import type { OperationContext } from '@/lib/server/operation-context';
+import { isLedgerEntry, undoPlan, type OperationContext, type OperationUndoContext } from '@/lib/server/operation-context';
+import { OperationError } from '@/lib/server/operation-errors';
 import { DeviceActionError } from '@/lib/server/device-errors';
-import { assertActorRule, type DeviceAuthority } from '@/lib/server/device-gate';
-import { assertUndoable, createdRecordUnchanged, type DeviceOp } from '@/lib/server/device-ops';
+import type { DeviceAuthority } from '@/lib/server/device-gate';
+import { createdRecordUnchanged, type OpLedgerEntry } from '@/lib/server/op-ledger';
 
 // Pets feeding and care as an actor (docs/modules/pets/README.md, "Shared feed operation";
 // docs/modules/devices/README.md, "Device actions: pets"; design 9, 10). The server side of
@@ -300,11 +301,11 @@ export const undoContext = (ctx: OperationContext & { authority?: DeviceAuthorit
 };
 
 /** The log a ledger entry points at: `households/h/pets/<pet>/<collection>/<id>`. */
-const logOfEntry = (house: DocumentReference, entry: DeviceOp, collection: 'feeding-logs' | 'care-logs', petId: string | null): { pet: DocumentReference; log: DocumentReference } => {
+const logOfEntry = (house: DocumentReference, entry: OpLedgerEntry, collection: 'feeding-logs' | 'care-logs', petId: string | null): { pet: DocumentReference; log: DocumentReference } => {
   const prefix = `${house.path}/pets/`;
   const rest = entry.targetPath?.startsWith(prefix) ? entry.targetPath.slice(prefix.length).split('/') : [];
-  if (rest.length !== 3 || rest[1] !== collection || !isDocId(rest[0]) || !isDocId(rest[2])) throw new DeviceActionError('not_undoable');
-  if (petId !== null && rest[0] !== petId) throw new DeviceActionError('invalid_input');
+  if (rest.length !== 3 || rest[1] !== collection || !isDocId(rest[0]) || !isDocId(rest[2])) throw new OperationError('not_undoable');
+  if (petId !== null && rest[0] !== petId) throw new OperationError('invalid');
   const pet = house.collection('pets').doc(rest[0]);
   return { pet, log: pet.collection(collection).doc(rest[2]) };
 };
@@ -312,20 +313,39 @@ const logOfEntry = (house: DocumentReference, entry: DeviceOp, collection: 'feed
 export const optionalPetId = (value: unknown): string | null => (value === undefined || value === null ? null : petIdOf(value));
 
 /**
- * The Undo of a tablet's feed (`pets.feed.undo`), by the original's opId (design 10.1-10.2):
- * no ledger entry yet → a tombstone, `not_applied`; already undone → `already`; applied →
- * the same tablet generation, the original person (or a PIN holder with pets.deleteLogs),
- * inside the window, and the log unchanged since it was created and still this tablet's log for
- * that person (`changed_since` after a time correction, a delete by anyone, or a log recreated
- * under the same id by someone else). It deletes the log and stores the state derived
- * from the surviving logs, so a later feed (by anyone, on any device) stays the latest.
+ * The record an Undo reverses is the one this surface wrote for this person, not another one
+ * recreated under the same id (review S3): its author is the original actor and its device
+ * attribution names the surface's tablet (`UndoAuthority.recordDeviceId`; a person's own
+ * writes carry none).
  */
-export async function undoFeedAs(db: Firestore, householdId: string, input: { petId?: unknown; opId?: unknown }, ctx: OperationContext & { authority?: DeviceAuthority }): Promise<PetUndoOutcome> {
+export const writtenByThisSurface = (snap: DocumentSnapshot, original: OpLedgerEntry, ctx: OperationUndoContext): boolean =>
+  snap.get('loggedByUid') === original.actorUid
+  && ((snap.get('deviceAttribution.deviceId') as string | undefined) ?? null) === (ctx.undo.recordDeviceId ?? null);
+
+/** An Undo context with its opId, and the opId the request names (if any) the same one. */
+export const undoOpIdOf = (input: { opId?: unknown } | undefined, ctx: OperationUndoContext): string => {
+  if (!ctx.opId || !ctx.hooks) throw new OperationError('invalid');
+  if (input?.opId !== undefined && input.opId !== ctx.opId) throw new OperationError('invalid');
+  return ctx.opId;
+};
+
+/**
+ * The Undo of a feed (`pets.feed.undo`), by the original's opId (design 10.1-10.2), for any
+ * surface (audit 3 EH-23: the surface supplies who may undo, `UndoAuthority`; a wall tablet's
+ * device ledger and actor rule, or a person's personal ledger): no ledger entry yet → a
+ * tombstone, `not_applied`; already undone → `already`; applied → the surface's checks (the
+ * original person, or on a tablet a PIN holder with pets.deleteLogs; the window), and the log
+ * unchanged since it was created and still the one this surface wrote for that person
+ * (`changed_since` after a time correction, a delete by anyone, or a log recreated under the
+ * same id by someone else). It deletes the log and stores the state derived from the
+ * surviving logs, so a later feed (by anyone, on any device) stays the latest.
+ */
+export async function undoFeedAs(db: Firestore, householdId: string, input: { petId?: unknown; opId?: unknown }, ctx: OperationUndoContext): Promise<PetUndoOutcome> {
   return undoCreatedLog(db, householdId, input, ctx, 'feeding-logs');
 }
 
-/** The Undo of a tablet's care entry (`pets.care.undo`), as `undoFeedAs` without a state to derive. */
-export async function undoCareAs(db: Firestore, householdId: string, input: { petId?: unknown; opId?: unknown }, ctx: OperationContext & { authority?: DeviceAuthority }): Promise<PetUndoOutcome> {
+/** The Undo of a care entry (`pets.care.undo`), as `undoFeedAs` without a state to derive. */
+export async function undoCareAs(db: Firestore, householdId: string, input: { petId?: unknown; opId?: unknown }, ctx: OperationUndoContext): Promise<PetUndoOutcome> {
   return undoCreatedLog(db, householdId, input, ctx, 'care-logs');
 }
 
@@ -333,29 +353,17 @@ async function undoCreatedLog(
   db: Firestore,
   householdId: string,
   input: { petId?: unknown; opId?: unknown },
-  ctx: OperationContext & { authority?: DeviceAuthority },
+  ctx: OperationUndoContext,
   collection: 'feeding-logs' | 'care-logs',
 ): Promise<PetUndoOutcome> {
   const house = householdRef(db, householdId);
-  const authority = undoContext(ctx);
-  if (input?.opId !== undefined && input.opId !== ctx.opId) throw new DeviceActionError('invalid_input');
+  undoOpIdOf(input, ctx);
   const petId = optionalPetId(input?.petId);
   return db.runTransaction(async (tx) => {
-    const plan = await ctx.hooks!.precheck(tx);
-    if (plan.undo === 'already') return { status: 'already', petId: null, logId: null };
-    if (plan.undo === 'tombstone' || !plan.original) {
-      ctx.hooks!.finalize(tx, { targetPath: '', summary: {}, undo: 'tombstone' });
-      return { status: 'not_applied', petId: null, logId: null };
-    }
-    const original = plan.original;
-    const actor = authority.actor!;
-    // The original person, or (at PIN level) a holder of pets.deleteLogs.
-    assertActorRule(authority, original.actorUid);
-    assertUndoable(original, {
-      generation: authority.generation, actorUid: actor.uid, now: authority.now,
-      actorRuleAllows: actor.uid !== original.actorUid,
-      queuedUndo: authority.queued, queuedUndoCreatedAt: authority.queuedCreatedAt,
-    });
+    // The caller's re-check (personal), the ledger's verdict, the original person and the window.
+    const plan = await undoPlan(tx, ctx);
+    if (!isLedgerEntry(plan)) return { status: plan.status, petId: null, logId: null };
+    const original = plan;
     // A replayed feed recorded nothing new: its Undo never removes a log it did not write.
     if ((original.summary.result as { replayed?: unknown } | undefined)?.replayed === true) return { status: 'already', petId: null, logId: null };
     const { pet, log } = logOfEntry(house, original, collection, petId);
@@ -366,16 +374,11 @@ async function undoCreatedLog(
       collection === 'feeding-logs' ? tx.get(pet.collection('feeding-state').doc(FEEDING_STATE_ID)) : Promise.resolve(null),
     ]);
     // Changed since the action (a time correction, a delete): never reverted here.
-    if (!createdRecordUnchanged(logSnap)) throw new DeviceActionError('changed_since');
-    // The log is the one this tablet wrote for this person (not a different log recreated
-    // under the same id after a delete): its author and tablet match the ledger.
-    const attribution = logSnap.get('deviceAttribution') as { deviceId?: unknown } | undefined;
-    if (logSnap.get('loggedByUid') !== original.actorUid || attribution?.deviceId !== authority.deviceId) {
-      throw new DeviceActionError('changed_since');
-    }
+    if (!createdRecordUnchanged(logSnap)) throw new OperationError('changed_since');
+    if (!writtenByThisSurface(logSnap, original, ctx)) throw new OperationError('changed_since');
     let derived = null;
     if (collection === 'feeding-logs' && stateSnap) {
-      const now = authority.now;
+      const now = ctx.now;
       const logs = await stateFeedings(tx, pet.collection('feeding-logs'), householdDayStart(householdDay(now, timeZone), timeZone));
       derived = planFeedDelete({
         now, timeZone, logs, logId: log.id, hasState: stateSnap.exists,

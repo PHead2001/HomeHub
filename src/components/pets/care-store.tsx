@@ -26,6 +26,8 @@ import { usePetLogs } from './pet-log-api';
 import { usePinnedNotes } from './records-api';
 import { useNow } from './use-now';
 import { CareStore } from './care-store-core';
+import { usePendingPetWrites } from './use-pending-pet-writes';
+import { pendingDoseLogs, pendingFeedLogs, withPending } from '@/lib/pets/personal-writes';
 
 export { LINGER_MS } from './care-store-core';
 
@@ -47,8 +49,16 @@ function PetSubscriber({ store, storeKey }: { store: PetCareStore; storeKey: str
   const [householdId, petId] = storeKey.split('/');
   const now = useNow();
   const { household } = useAuth();
-  const feedings = usePetLogs<PetFeedingLog>(householdId, petId, 'feeding-logs', CARE_FEEDING_WINDOW);
-  const medications = useMedicationState(householdId, petId, now, household?.timeZone ?? null);
+  const loadedFeedings = usePetLogs<PetFeedingLog>(householdId, petId, 'feeding-logs', CARE_FEEDING_WINDOW);
+  // This person's feeds and doses still on their way (or held offline) show at once, as the
+  // offline entries the server will write, marked pending (audit 3 EH-23).
+  const pendingWrites = usePendingPetWrites(householdId);
+  const feedings = React.useMemo(() => {
+    const pending = pendingFeedLogs(pendingWrites, petId) as unknown as PetFeedingLog[];
+    return pending.length === 0 ? loadedFeedings : { ...loadedFeedings, logs: withPending(loadedFeedings.logs as (PetFeedingLog & { id: string })[], pending as (PetFeedingLog & { id: string })[]) };
+  }, [loadedFeedings, pendingWrites, petId]);
+  const pendingDoses = React.useMemo(() => pendingDoseLogs(pendingWrites, petId), [pendingWrites, petId]);
+  const medications = useMedicationState(householdId, petId, now, household?.timeZone ?? null, pendingDoses);
   const pinned = usePinnedNotes(householdId, petId);
   React.useEffect(() => {
     store.publish(storeKey, { feedings, medications, pinned });

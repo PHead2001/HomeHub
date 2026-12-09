@@ -5,7 +5,9 @@
 // - Every scanner write (a shopping add, a pantry Used up or Restock, a library save, the scan
 //   card's Put in pantry, Add to list and library correction, the Shopping page's typed adds, ticks, Not
 //   bought, item edits, removes and Clear purchased, the Pantry page's Used one, One more, Out of
-//   this, adds, edits, moves and deletes (EH-23), and their Undo) is written to IndexedDB (`homehub-personal`, store `queue`) before it is
+//   this, adds, edits, moves and deletes (EH-23), and their Undo), and every Pets write a person makes on
+//   a phone or desktop (a feeding, a care entry, a dose, and their Undo; audit 3 EH-23), is
+//   written to IndexedDB (`homehub-personal`, store `queue`) before it is
 //   sent, so a scan made offline, or one whose answer never came, survives a reload. Its
 //   intent is immutable: the account, household, operation and payload never change; only
 //   the send fields (attempts, state, last error, next attempt) do.
@@ -67,13 +69,22 @@ export type ScannerCapability =
   | 'pantry.edit'
   | 'pantry.move'
   | 'pantry.delete'
-  | 'shopping.clear';
+  | 'shopping.clear'
+  // A person's Pets writes (audit 3 EH-23, docs/modules/pets/README.md, "Server operations"):
+  // the same queue, the same rules; each is its server operation's own name.
+  | 'pets.feed'
+  | 'pets.feed.undo'
+  | 'pets.care.add'
+  | 'pets.care.undo'
+  | 'pets.dose.give'
+  | 'pets.dose.undo';
 
 const CAPABILITIES: ReadonlySet<string> = new Set<ScannerCapability>([
   'shopping.add', 'shopping.add.undo', 'pantry.useUp', 'pantry.useUp.undo', 'pantry.restock', 'pantry.restock.undo', 'library.save',
   'card.pantry', 'card.list', 'library.update',
   'list.add', 'shopping.tick', 'shopping.tick.undo', 'shopping.untick', 'shopping.editItem', 'shopping.remove', 'shopping.remove.undo',
   'pantry.useOne', 'pantry.addOne', 'pantry.outOf', 'pantry.outOf.undo', 'pantry.add', 'pantry.edit', 'pantry.move', 'pantry.delete', 'shopping.clear',
+  'pets.feed', 'pets.feed.undo', 'pets.care.add', 'pets.care.undo', 'pets.dose.give', 'pets.dose.undo',
 ]);
 
 /** The Undo of each undoable scanner operation (a card kind's is its server operation's Undo). */
@@ -89,7 +100,13 @@ export const SCANNER_UNDO_OF: Readonly<Partial<Record<ScannerCapability, Scanner
   'pantry.useOne': 'pantry.useUp.undo',
   'pantry.addOne': 'pantry.restock.undo',
   'pantry.outOf': 'pantry.outOf.undo',
+  'pets.feed': 'pets.feed.undo',
+  'pets.care.add': 'pets.care.undo',
+  'pets.dose.give': 'pets.dose.undo',
 };
+
+/** The Pets kinds (a person's feeding, care entry and dose, and their Undo). */
+export const isPetsKind = (capability: ScannerCapability): boolean => capability.startsWith('pets.');
 
 /** The kinds whose server operation is a shopping add (a scan add, the card's Add to list, or a typed add). */
 export const isShoppingAddKind = (capability: ScannerCapability): boolean => capability === 'shopping.add' || capability === 'card.list' || capability === 'list.add';
@@ -441,17 +458,24 @@ const ACTION_WORDS: Record<ScannerCapability, string> = {
   'pantry.move': 'a pantry move',
   'pantry.delete': 'a pantry delete',
   'shopping.clear': 'a Clear purchased',
+  'pets.feed': 'a feeding',
+  'pets.feed.undo': 'an Undo of a feeding',
+  'pets.care.add': 'a care entry',
+  'pets.care.undo': 'an Undo of a care entry',
+  'pets.dose.give': 'a dose',
+  'pets.dose.undo': 'an Undo of a dose',
 };
 
 /** The one plain notice for scanner changes refused when they synced. */
 export function scannerDropNotice(dropped: ReadonlyArray<{ entry: QueuedScannerIntent; code: PersonalScanRefusal }>): string | null {
   if (dropped.length === 0) return null;
   const first = dropped[0];
-  const what = dropped.length === 1 ? ACTION_WORDS[first.entry.capability] : `${dropped.length} scanner changes`;
+  const pets = dropped.every(({ entry }) => isPetsKind(entry.capability));
+  const what = dropped.length === 1 ? ACTION_WORDS[first.entry.capability] : `${dropped.length} ${pets ? 'pet changes' : 'scanner changes'}`;
   const reason = (() => {
     switch (first.code) {
       case 'forbidden':
-        return 'you no longer have shopping access in this household.';
+        return isPetsKind(first.entry.capability) ? 'you can no longer log for pets in this household.' : 'you no longer have shopping access in this household.';
       case 'stale_intent':
         return 'it waited too long to sync.';
       case 'undo_expired':

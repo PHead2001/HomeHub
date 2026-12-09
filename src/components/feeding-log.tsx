@@ -1,5 +1,6 @@
 "use client";
 
+import * as React from 'react';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
@@ -29,6 +30,9 @@ import { Checkbox } from './ui/checkbox';
 import { Input } from './ui/input';
 import { PetLogDeleteAlert } from './pet-log-delete-alert';
 import { LoggedBy } from './pets/logged-by';
+import { usePendingPetWrites } from './pets/use-pending-pet-writes';
+import { isPendingEntry, PendingSync } from './pets/pending-sync';
+import { pendingFeedLogs, withPending } from '@/lib/pets/personal-writes';
 import { useHistoryWindow, usePetLogs } from './pets/pet-log-api';
 import { LoadMoreHistory } from './pets/load-more';
 import { FeedAgainDialog, useFeedAction } from './pets/use-feed-action';
@@ -95,7 +99,13 @@ export function FeedingLogClient({ petId, petName = 'This pet', plan: legacyPlan
   // A paginated window (PE-21h): today's feedings are always in the first page, so the meal status and the
   // last-fed check never depend on how much history is shown.
   const history = useHistoryWindow(petId);
-  const { logs, loading, error, failure, hasMore, loadingMore } = usePetLogs<PetFeedingLog>(householdId, petId, 'feeding-logs', history.max);
+  const { logs: loaded, loading, error, failure, hasMore, loadingMore } = usePetLogs<PetFeedingLog>(householdId, petId, 'feeding-logs', history.max);
+  // Feeds this device is still sending or holding offline show at once, marked pending (EH-23).
+  const pendingWrites = usePendingPetWrites(householdId);
+  const logs = React.useMemo(
+    () => withPending(loaded as (PetFeedingLog & { id: string })[], pendingFeedLogs(pendingWrites, petId) as unknown as (PetFeedingLog & { id: string })[]),
+    [loaded, pendingWrites, petId],
+  );
   const [useCurrentTime, setUseCurrentTime] = useState(true);
   const [logToDelete, setLogToDelete] = useState<string | null>(null);
   const [logToCorrect, setLogToCorrect] = useState<CorrectableFeeding | null>(null);
@@ -382,7 +392,9 @@ export function FeedingLogClient({ petId, petName = 'This pet', plan: legacyPlan
             const when = times.effective ? format(times.effective, 'PPP p') : 'Unknown time';
             const recordedSameDay = times.effective && times.recorded && format(times.effective, 'yyyy-MM-dd') === format(times.recorded, 'yyyy-MM-dd');
             const recorded = times.recorded ? format(times.recorded, recordedSameDay ? 'p' : 'PPP p') : null;
-            const canCorrect = mayCorrectFeedTime(log, currentUser?.uid, canDelete, now);
+            // A pending entry is not on the server yet: nothing to correct or delete (its Undo is the toast's).
+            const pending = isPendingEntry(log);
+            const canCorrect = !pending && mayCorrectFeedTime(log, currentUser?.uid, canDelete, now);
             // The meal this feeding recorded, named by the plan of its own day (PE-22g).
             // An earlier feeding whose meal was already fed is an extra of its day, never a meal.
             const mealName = log.extra ? 'Extra feeding' : pet ? slotNameOf(pet, log, now, household?.timeZone) : null;
@@ -396,6 +408,7 @@ export function FeedingLogClient({ petId, petName = 'This pet', plan: legacyPlan
                   <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
                     <span>{when}</span>
                     <LoggedBy entry={log} />
+                    {isPendingEntry(log) && <PendingSync />}
                   </p>
                   {(times.showRecorded || times.corrected) && (
                     <p className="text-xs text-muted-foreground" data-testid={`feeding-times-${log.id}`}>
@@ -428,7 +441,7 @@ export function FeedingLogClient({ petId, petName = 'This pet', plan: legacyPlan
                     </Button>
                   )}
                   {/* pets.deleteLogs, or the author within 10 minutes of logging (PE-2). */}
-                  {(canDelete || authorMayDelete(log, currentUser?.uid, now)) && (
+                  {!pending && (canDelete || authorMayDelete(log, currentUser?.uid, now)) && (
                     <Button variant="ghost" size="icon" aria-label={`Delete feeding log from ${when}`} className="h-8 w-8" onClick={() => setLogToDelete(log.id)}>
                       <Trash2 className="h-4 w-4" />
                     </Button>

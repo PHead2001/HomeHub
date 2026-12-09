@@ -41,12 +41,14 @@ import {
   updateLibraryProductAction,
   usePantryItemAction,
 } from '@/app/shopping/scanner-actions';
+import { addCareAction, feedPetAction, giveDoseAction, undoCareAction, undoDoseAction, undoFeedAction } from '@/app/pets/personal-actions';
 import { cardListIntent, cardPantryIntent, libraryCorrectionIntent, type CardListInput, type CardPutInput, type LibraryCorrection } from './card-intents';
 import type { PantryRestockResult } from '@/lib/server/pantry-operations';
 import type { AddResult } from '@/lib/server/shopping-item-operations';
 import type { LibraryUpdateResult } from '@/lib/server/library-operations';
 import {
   SCANNER_UNDO_OF,
+  isPetsKind,
   createPageOnlyHold,
   createScannerIntent,
   enqueueIntent,
@@ -64,7 +66,9 @@ import {
 import { lateAnswerNotice, lateAddsToCategorize, type LateAddToCategorize } from './late-notices';
 import type { PersonalScanRefusal } from './refusals';
 
-const noticeListeners = new Set<(notice: string) => void>();
+/** A late notice, and whether it is about Pets writes (the outbox titles it). */
+type LateNoticeListener = (notice: string, about: 'scan' | 'pets') => void;
+const noticeListeners = new Set<LateNoticeListener>();
 
 /**
  * Scans held only in this page's memory (no IndexedDB) keep the shell busy until they are
@@ -85,7 +89,7 @@ const lock = queueLock;
 const emitChange = emitScannerQueueChange;
 
 /** Runs `listener` with each late notice (a queued change refused or found to do nothing). */
-export function onScannerLateNotice(listener: (notice: string) => void): () => void {
+export function onScannerLateNotice(listener: LateNoticeListener): () => void {
   noticeListeners.add(listener);
   return () => noticeListeners.delete(listener);
 }
@@ -138,6 +142,13 @@ const ACTIONS: Record<ScannerCapability, (input: never) => Promise<ActionResult>
   'pantry.move': movePantryBatchesAction as (input: never) => Promise<ActionResult>,
   'pantry.delete': deletePantryBatchesAction as (input: never) => Promise<ActionResult>,
   'shopping.clear': clearPurchasedItemsAction as (input: never) => Promise<ActionResult>,
+  // A person's Pets writes (audit 3 EH-23): the same queue, the Pets server actions.
+  'pets.feed': feedPetAction as (input: never) => Promise<ActionResult>,
+  'pets.feed.undo': undoFeedAction as (input: never) => Promise<ActionResult>,
+  'pets.care.add': addCareAction as (input: never) => Promise<ActionResult>,
+  'pets.care.undo': undoCareAction as (input: never) => Promise<ActionResult>,
+  'pets.dose.give': giveDoseAction as (input: never) => Promise<ActionResult>,
+  'pets.dose.undo': undoDoseAction as (input: never) => Promise<ActionResult>,
 };
 
 /**
@@ -221,7 +232,7 @@ export const categorizeLate = async ({ uid, householdId, listId, items }: LateAd
 };
 
 const reportLate = (report: SyncReport) => {
-  const notices: string[] = [];
+  const notices: Array<{ text: string; about: 'scan' | 'pets' }> = [];
   const handed = new Set<string>();
   for (const [key, sent] of report.results) {
     if (sent.outcome === 'retry' || sent.outcome === 'halt') continue;
@@ -242,14 +253,17 @@ const reportLate = (report: SyncReport) => {
     resolve(sent);
   }
   const lateDrops = report.dropped.filter(({ entry }) => !handed.has(entry.opId));
-  const dropNotice = scannerDropNotice(lateDrops);
-  if (dropNotice) notices.push(dropNotice);
+  // Pets and scanner drops are told apart (each its own title).
+  for (const about of ['scan', 'pets'] as const) {
+    const dropNotice = scannerDropNotice(lateDrops.filter(({ entry }) => isPetsKind(entry.capability) === (about === 'pets')));
+    if (dropNotice) notices.push({ text: dropNotice, about });
+  }
   for (const [key, { entry, result }] of report.results) {
     if (handed.has(key) || !result.ok) continue;
     const notice = lateAnswerNotice(entry, result.data);
-    if (notice) notices.push(notice);
+    if (notice) notices.push({ text: notice, about: isPetsKind(entry.capability) ? 'pets' : 'scan' });
   }
-  for (const notice of notices) noticeListeners.forEach((listener) => { try { listener(notice); } catch { /* ignore */ } });
+  for (const notice of notices) noticeListeners.forEach((listener) => { try { listener(notice.text, notice.about); } catch { /* ignore */ } });
   for (const late of lateAddsToCategorize(report.results, handed)) void categorizeLate(late);
 };
 
@@ -361,31 +375,46 @@ const answerFrom = <T,>(opId: string, sent: SentAnswer | null, durable: boolean)
  */
 const storeAndAnswer = async <T,>(entry: QueuedScannerIntent, session: ScannerSession): Promise<ScannerAnswer<T>> => {
   const store = queueStore();
-  await enqueueIntent(store, entry, lock);
-  await holdPageOnlyScans();
-  emitChange();
-  const final = store.durable ? undefined : new Promise<ScannerAnswer<T>>((resolve) => {
-    observers.set(entry.opId, (sent) => resolve(answerFrom<T>(entry.serverOpId, sent, false)));
-  });
-  let watch: ((sent: SentAnswer) => void) | undefined;
-  const later = new Promise<ScannerAnswer<T>>((resolve) => {
-    watch = (sent) => resolve(answerFrom<T>(entry.serverOpId, sent, store.durable));
-    const set = watchers.get(entry.opId) ?? new Set();
-    set.add(watch);
-    watchers.set(entry.opId, set);
-  });
-  const answer = answerFrom<T>(entry.serverOpId, await answerOf(entry.opId, session), store.durable);
-  if (answer.state !== 'queued') {
-    observers.delete(entry.opId);
-    const set = watchers.get(entry.opId);
-    if (set && watch) {
-      set.delete(watch);
-      if (set.size === 0) watchers.delete(entry.opId);
+  liveAnswers.add(entry.opId);
+  try {
+    await enqueueIntent(store, entry, lock);
+    await holdPageOnlyScans();
+    emitChange();
+    const final = store.durable ? undefined : new Promise<ScannerAnswer<T>>((resolve) => {
+      observers.set(entry.opId, (sent) => resolve(answerFrom<T>(entry.serverOpId, sent, false)));
+    });
+    let watch: ((sent: SentAnswer) => void) | undefined;
+    const later = new Promise<ScannerAnswer<T>>((resolve) => {
+      watch = (sent) => resolve(answerFrom<T>(entry.serverOpId, sent, store.durable));
+      const set = watchers.get(entry.opId) ?? new Set();
+      set.add(watch);
+      watchers.set(entry.opId, set);
+    });
+    const answer = answerFrom<T>(entry.serverOpId, await answerOf(entry.opId, session), store.durable);
+    if (answer.state !== 'queued') {
+      observers.delete(entry.opId);
+      const set = watchers.get(entry.opId);
+      if (set && watch) {
+        set.delete(watch);
+        if (set.size === 0) watchers.delete(entry.opId);
+      }
+      return answer;
     }
-    return answer;
+    return { ...answer, ...(final ? { final } : {}), later };
+  } finally {
+    liveAnswers.delete(entry.opId);
+    emitChange();
   }
-  return { ...answer, ...(final ? { final } : {}), later };
 };
+
+/**
+ * Entries this page is waiting on for a live answer (the first seconds after the press, while
+ * its caller still shows the outcome itself: saved, "Feed again?", a refusal). The Pets screens
+ * show an entry as pending only after that (queued, or held by another tab), so an ordinary
+ * online press never flashes "Not synced yet" or a feed the server may still question.
+ */
+const liveAnswers = new Set<string>();
+export const awaitingLiveAnswer = (opId: string): boolean => liveAnswers.has(opId);
 
 /**
  * Stores one scanner write durably, then sends the queue (when online) and answers for this

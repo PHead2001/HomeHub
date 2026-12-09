@@ -91,6 +91,12 @@ export type UndoAuthority = {
   assertActor(original: OpLedgerEntry): void;
   /** The credential and the window (with the queued-Undo allowance of R1); throws when it can no longer be undone. */
   assertUndoable(original: OpLedgerEntry): void;
+  /**
+   * The device a record the original operation created names in `deviceAttribution`: this
+   * tablet's id for a device Undo, none (absent or null) for a person's. A record naming another
+   * (or none where one is expected) was not written by this surface and is never reversed here.
+   */
+  recordDeviceId?: string | null;
 };
 
 export type OperationUndoContext = OperationContext & { undo: UndoAuthority };
@@ -181,6 +187,7 @@ export const deviceUndoContext = (authority: DeviceAuthority): OperationUndoCont
     hooks: base.hooks,
     undo: {
       ledgerRef: opRef(householdRefOf(authority.householdId), authority.deviceId, authority.opId ?? ''),
+      recordDeviceId: authority.deviceId,
       assertActor: (original) => assertActorRule(authority, original.actorUid),
       assertUndoable: (original) => assertUndoable(original, {
         generation: authority.generation, actorUid: authority.actor!.uid, now: authority.now, actorRuleAllows: false,
