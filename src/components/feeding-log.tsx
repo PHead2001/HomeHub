@@ -32,7 +32,7 @@ import { PetLogDeleteAlert } from './pet-log-delete-alert';
 import { LoggedBy } from './pets/logged-by';
 import { usePendingPetWrites } from './pets/use-pending-pet-writes';
 import { isPendingEntry, PendingSync } from './pets/pending-sync';
-import { pendingFeedLogs, withPending } from '@/lib/pets/personal-writes';
+import { pendingDeletes, pendingFeedLogs, waitingWriteCopy, withoutDeleted, withPending } from '@/lib/pets/personal-writes';
 import { useHistoryWindow, usePetLogs } from './pets/pet-log-api';
 import { LoadMoreHistory } from './pets/load-more';
 import { FeedAgainDialog, useFeedAction } from './pets/use-feed-action';
@@ -103,7 +103,11 @@ export function FeedingLogClient({ petId, petName = 'This pet', plan: legacyPlan
   // Feeds this device is still sending or holding offline show at once, marked pending (EH-23).
   const pendingWrites = usePendingPetWrites(householdId);
   const logs = React.useMemo(
-    () => withPending(loaded as (PetFeedingLog & { id: string })[], pendingFeedLogs(pendingWrites, petId) as unknown as (PetFeedingLog & { id: string })[]),
+    // A removal waiting on this device hides its feed meanwhile.
+    () => withoutDeleted(
+      withPending(loaded as (PetFeedingLog & { id: string })[], pendingFeedLogs(pendingWrites, petId) as unknown as (PetFeedingLog & { id: string })[]),
+      pendingDeletes(pendingWrites, petId, 'feeding-logs'),
+    ),
     [loaded, pendingWrites, petId],
   );
   const [useCurrentTime, setUseCurrentTime] = useState(true);
@@ -169,9 +173,12 @@ export function FeedingLogClient({ petId, petName = 'This pet', plan: legacyPlan
   const deleteLog = async (logId: string) => {
     if (!householdId) return;
     try {
-      // Keeps feeding-state in step (restores the previous feed when this was the latest).
-      await undoFeed({ householdId, petId, logId, timeZone: household?.timeZone, onLateError: (lateError) => toastError(lateError, "Couldn't remove the log") });
-      toast({ title: 'Log removed' });
+      // On the server: the feeding state follows (the previous feed again when this was the latest).
+      if (!currentUser) return;
+      const removed = await undoFeed({ householdId, uid: currentUser.uid, petId, logId, petName });
+      toast(removed.status === 'queued'
+        ? waitingWriteCopy(removed.durable, { title: 'Removal saved on this device', description: 'The feeding is removed when this device is back online.' }, 'The removal is waiting to send.')
+        : { title: 'Log removed' });
     } catch (deleteError) {
       toastError(deleteError, "Couldn't remove the log");
     }

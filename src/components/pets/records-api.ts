@@ -7,28 +7,79 @@ import { useSettledPetAccess } from './pet-access';
 import { petListenerKey, petSnapshotListener, type LiveFailure } from '@/lib/pets/live-listener';
 import { behaviourEntries, headlineNote, pinnedNotes, PINNED_NOTES_MAX, readNote, type PetNote } from '@/lib/pets/notes';
 import { readWeight, trendEntries, trendWindowStart, weightHistory, weightTrend, WEIGHT_TREND_POINTS, type WeightEntry, type WeightTrend, type WeightUnit } from '@/lib/pets/weights';
-import {
-  runCreateNote,
-  runCreateWeight,
-  runDeleteNote,
-  runDeleteWeight,
-  runEditNote,
-  runSetNotePinned,
-  type CreateNoteInput,
-  type CreateWeightInput,
-  type EditNoteInput,
-} from '@/lib/pets/record-transaction';
+import { NoteChangedError } from '@/lib/pets/record-transaction';
+import type { NoteDraft, NoteTag } from '@/lib/pets/notes';
+import { deletePetLogPress, newPetsOpId, PetsRecordRefused, runPetsRecord, type PetsRecordOutcome } from '@/lib/pets/personal-records';
 
 /* ------------------------------------------------------------------------- */
-/* Writes, bound to the app's Firestore                                       */
+/* Writes: server operations through the personal queue (EH-23 part 2)        */
 /* ------------------------------------------------------------------------- */
+// Each is the operation a wall tablet runs (src/lib/server/pet-records.ts), sent through this
+// device's personal offline queue (src/lib/pets/personal-records.ts): offline it is stored on
+// this device and the notes and weights lists show it as pending (`pendingNotes`,
+// `pendingWeights`, `pendingNoteChanges`, `pendingDeletes` in src/lib/pets/personal-writes.ts).
 
-export const createNote = (input: CreateNoteInput) => runCreateNote(db, input);
-export const editNote = (input: EditNoteInput) => runEditNote(db, input);
-export const setNotePinned = (input: Parameters<typeof runSetNotePinned>[1]) => runSetNotePinned(db, input);
-export const deleteNote = (input: Parameters<typeof runDeleteNote>[1]) => runDeleteNote(db, input);
-export const createWeight = (input: CreateWeightInput) => runCreateWeight(db, input);
-export const deleteWeight = (input: Parameters<typeof runDeleteWeight>[1]) => runDeleteWeight(db, input);
+type Author = { uid: string; name: string };
+type Where = { householdId: string; petId: string; petName?: string };
+const sessionOf = (input: Where, author: Author) => ({ uid: author.uid, householdId: input.householdId });
+
+/** A note or pinned fact, under the opened form's opId (one add, one note). */
+export const createNote = (input: Where & { opId: string; draft: NoteDraft; author: Author }): Promise<PetsRecordOutcome> =>
+  runPetsRecord({
+    session: sessionOf(input, input.author),
+    capability: 'pets.note.add',
+    opId: input.opId,
+    intent: { petId: input.petId, text: input.draft.text, tag: input.draft.tag || null, pinned: input.draft.pinned, ...(input.draft.pinned || !input.draft.day ? {} : { day: input.draft.day }) },
+    display: { petName: input.petName, byName: input.author.name },
+  });
+
+/** A note changed or removed since the form opened (`changed`, `gone`): the dialog says so. */
+const asNoteError = (error: unknown): never => {
+  if (error instanceof PetsRecordRefused && (error.reason === 'changed' || error.reason === 'gone')) throw new NoteChangedError(error.reason === 'gone');
+  throw error;
+};
+
+/** A note's text and tag, bound to what the form opened with. */
+export const editNote = (input: Where & { noteId: string; expected: { text: string; tag: NoteTag | null }; text: string; tag: NoteTag | null; editor: Author }): Promise<PetsRecordOutcome> =>
+  runPetsRecord({
+    session: sessionOf(input, input.editor),
+    capability: 'pets.note.editPinned',
+    opId: newPetsOpId(),
+    intent: { petId: input.petId, noteId: input.noteId, expected: input.expected, text: input.text, tag: input.tag },
+    display: { petName: input.petName, byName: input.editor.name },
+  }).catch(asNoteError);
+
+/** Pin a note (a pinned one is shown first) or unpin it. */
+export const setNotePinned = (input: Where & { noteId: string; pinned: boolean; author: Author }): Promise<PetsRecordOutcome> =>
+  runPetsRecord({
+    session: sessionOf(input, input.author),
+    capability: input.pinned ? 'pets.note.pin' : 'pets.note.unpin',
+    opId: newPetsOpId(),
+    intent: { petId: input.petId, noteId: input.noteId },
+    display: { petName: input.petName, byName: input.author.name },
+  }).catch(asNoteError);
+
+export const deleteNote = (input: Where & { noteId: string; author: Author }): Promise<PetsRecordOutcome> =>
+  runPetsRecord({
+    session: sessionOf(input, input.author),
+    capability: 'pets.note.delete',
+    opId: newPetsOpId(),
+    intent: { petId: input.petId, noteId: input.noteId },
+    display: { petName: input.petName, byName: input.author.name },
+  });
+
+/** A weighing, under the opened form's opId. `day`: an earlier household day, or blank for now. */
+export const createWeight = (input: Where & { opId: string; value: number; unit: WeightUnit; day: string; author: Author }): Promise<PetsRecordOutcome> =>
+  runPetsRecord({
+    session: sessionOf(input, input.author),
+    capability: 'pets.weight.add',
+    opId: input.opId,
+    intent: { petId: input.petId, value: input.value, unit: input.unit, ...(input.day ? { day: input.day } : {}) },
+    display: { petName: input.petName, byName: input.author.name },
+  });
+
+export const deleteWeight = (input: Where & { weightId: string; author: Author }): Promise<PetsRecordOutcome> =>
+  deletePetLogPress({ session: sessionOf(input, input.author), petId: input.petId, kind: 'weights', logId: input.weightId, petName: input.petName });
 
 /* ------------------------------------------------------------------------- */
 /* Live reads                                                                 */
