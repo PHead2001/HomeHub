@@ -409,6 +409,24 @@ describe('Add pet and Edit pet (the whole form) with the photo a phone uploaded'
     assert.equal((await pet(petId).get()).get('mealPlan').slots.length, 2);
   });
 
+  test('edit: a species or portion unit from before today\'s lists is kept when unchanged, refused when newly chosen (Codex PR 365)', async () => {
+    await seedPet('edit-species', { name: 'Shelly', type: 'Tortoise', portionUnit: 'leaves', foodSchedule: '5 leaves daily', feedingsPerDay: 1, portionAmount: 5 });
+    const kept = { ...EMPTY_PET_FORM, name: 'Shelly', type: 'Tortoise', foodSchedule: '5 leaves daily', feedingsPerDay: '1', portionAmount: '5', portionUnit: 'leaves', weightUnit: 'kg', vetPhone: '555 0199' };
+    assert.equal((await editPetForMember({ ...as(editor), petId: 'edit-species', values: kept })).status, 'saved');
+    const saved = (await pet('edit-species').get()).data()!;
+    assert.equal(saved.type, 'Tortoise');
+    assert.equal(saved.portionUnit, 'leaves');
+    assert.equal(saved.vetPhone, '555 0199');
+
+    const newType = await editPetForMember({ ...as(editor), petId: 'edit-species', values: { ...kept, type: 'Dragon' } });
+    assert.equal(newType.status, 'refused');
+    const newUnit = await editPetForMember({ ...as(editor), petId: 'edit-species', values: { ...kept, portionUnit: 'handfuls' } });
+    assert.equal(newUnit.status, 'refused');
+    assert.equal((await pet('edit-species').get()).get('type'), 'Tortoise');
+    // Add pet still takes only today's lists.
+    await refusedWith(createPetForMember({ ...as(editor), petId: newPetId(), values: petValues({ name: 'Legacy', type: 'Tortoise' }) }), () => true, 'a create with a legacy species');
+  });
+
   test('a confirmed plan takes effect on the household day, not the UTC date: 10:30 pm in Chicago is still 1 August', async () => {
     // 03:30 UTC on 2 August is 22:30 on 1 August in the household's time zone (America/Chicago).
     const lateEvening = { clock: () => new Date('2026-08-02T03:30:00.000Z') };

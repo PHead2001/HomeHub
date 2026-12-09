@@ -1187,7 +1187,7 @@ export function editProfileAs(db: Firestore, householdId: string, input: Profile
  * parts at PIN level (`editProfileAs`, `saveMealPlanAs`, `setPetPhotoAs`).
  */
 export async function editPetFormAs(db: Firestore, householdId: string, input: { petId: unknown; values: unknown; photoUrl: string | null }, ctx: DeviceCtx): Promise<{ result: PetPinResult; replacedPhotoUrl: string | null }> {
-  const values = petFormValuesOf(input?.values);
+  const values = petFormValuesOf(input?.values, { storedValues: true });
   let replacedPhotoUrl: string | null = null;
   const result = await pinPetAction(db, householdId, input.petId, ctx, (pet) => pet, async (tx, { pet, petSnap, timeZone, actor, now }) => {
     if (actor.permissions['pets.editProfiles'] !== true) throw new OperationError('forbidden');
@@ -1195,7 +1195,11 @@ export async function editPetFormAs(db: Firestore, householdId: string, input: {
     // The form's own checks against the stored pet, as the Edit dialog runs them: unchanged
     // values are exempt from rules added after the pet was created (a legacy name over 40
     // characters stays editable), and a confirmed meal plan keeps at least one meal time.
-    const errors = validatePetDraft(values, [], petFormFromProfile({ ...stored, id: pet.id }), Boolean(readMealPlan(stored)));
+    const original = petFormFromProfile({ ...stored, id: pet.id });
+    // A species or portion unit outside today's lists is kept only when unchanged (a legacy pet stays editable).
+    if (!(PET_SPECIES as readonly string[]).includes(values.type) && values.type !== original.type) return refused('invalid', { type: 'Choose a type from the list.' });
+    if (!(PORTION_UNITS as readonly string[]).includes(values.portionUnit) && values.portionUnit !== original.portionUnit) return refused('invalid', { portionUnit: 'Choose a unit from the list.' });
+    const errors = validatePetDraft(values, [], original, Boolean(readMealPlan(stored)));
     if (hasDraftErrors(errors)) return refused('invalid', draftErrorMap(errors));
     const fields = petFieldsFromForm(values, stored);
     if (fields.name.trim().toLocaleLowerCase('en-US') !== String(stored.name ?? '').trim().toLocaleLowerCase('en-US')) {
@@ -1271,11 +1275,15 @@ const formText = (value: unknown): string => {
  * takes them), or `invalid`. What the values say is checked afterwards by the form's own
  * `validatePetDraft`.
  */
-export function petFormValuesOf(value: unknown): PetFormState {
+export function petFormValuesOf(value: unknown, options: { storedValues?: boolean } = {}): PetFormState {
   const raw = (value && typeof value === 'object' && !Array.isArray(value) ? value : null) as Record<string, unknown> | null;
   if (!raw) throw new PetFeedingError('invalid');
-  if (!(PET_SPECIES as readonly unknown[]).includes(raw.type)) throw new PetFeedingError('invalid');
-  if (!(PORTION_UNITS as readonly unknown[]).includes(raw.portionUnit)) throw new PetFeedingError('invalid');
+  // An edit may carry a pet's stored species or portion unit from before today's lists (the form
+  // offers the stored value, `typeOptions`): any short text here, held to the list unless
+  // unchanged once `editPetFormAs` has read the stored pet.
+  const choice = (field: unknown, list: readonly string[]) => (options.storedValues ? typeof field === 'string' && field.length > 0 && field.length <= 100 : (list as readonly unknown[]).includes(field));
+  if (!choice(raw.type, PET_SPECIES)) throw new PetFeedingError('invalid');
+  if (!choice(raw.portionUnit, PORTION_UNITS)) throw new PetFeedingError('invalid');
   if (!isWeightUnit(raw.weightUnit)) throw new PetFeedingError('invalid');
   const meals = raw.meals === undefined || (Array.isArray(raw.meals) && raw.meals.length === 0) ? [] : slotRowsOf(raw.meals);
   return {
