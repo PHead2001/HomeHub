@@ -1190,6 +1190,8 @@ export function ShoppingListClient({
           if (late.state === 'refused') {
             shoppingTickIO.settleLocal?.(path, opId, 'refused');
             dropUndo(opId);
+            // As an immediate refusal: say so, and a receipt opened by this last tick offline closes.
+            failToggle(late.code);
             return;
           }
           if (late.state !== 'saved') return;

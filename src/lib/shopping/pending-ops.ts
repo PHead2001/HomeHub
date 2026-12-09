@@ -135,13 +135,50 @@ export function undoOpFromQueued(entry: QueuedLike, reversed: PendingItemOp | un
   return null;
 }
 
+/**
+ * The overlay ops of the queue's entries, in the queue's own order (pure): the actions are
+ * looked up first, since an Undo names only its operation (still queued, or `tracked` on this
+ * page, else what the Undo kept on this device); a change made after an Undo (an edit of a
+ * restored item) stays after it.
+ */
+export function queuedOpsOf(entries: readonly QueuedLike[], tracked: readonly PendingItemOp[], guessCategory?: (name: string) => string): PendingItemOp[] {
+  const byOpId = new Map<string, PendingItemOp>();
+  const actions = new Map<string, PendingItemOp>();
+  for (const entry of entries) {
+    const op = opFromQueued(entry, guessCategory);
+    if (op) {
+      actions.set(entry.opId, op);
+      byOpId.set(entry.serverOpId, op);
+    }
+  }
+  const queued: PendingItemOp[] = [];
+  for (const entry of entries) {
+    const action = actions.get(entry.opId);
+    if (action) {
+      queued.push(action);
+      continue;
+    }
+    const op = undoOpFromQueued(entry, byOpId.get(entry.serverOpId) ?? tracked.find((t) => t.key === entry.serverOpId));
+    if (op) queued.push(op);
+  }
+  return queued;
+}
+
 const sameCategory = (a: string | undefined, b: string | undefined) => (a ?? '').toLowerCase() === (b ?? '').toLowerCase();
 
 /**
  * Whether the live list already shows `op`'s effect (or can never show it: the item is gone),
  * so the overlay no longer applies it. `items`: the live listener's items of the op's list.
  */
-export function opShown(op: PendingItemOp, items: readonly ShoppingListItem[]): boolean {
+/**
+ * What earlier adds of the same list were already found shown by (oldest first): the quantity
+ * they account for on each item, and the new items they created. Two adds made against the same
+ * baseline must not both be satisfied by one raise (Codex #358).
+ */
+export type AddsSeen = { raised: Map<string, number>; created: Set<string> };
+export const noAddsSeen = (): AddsSeen => ({ raised: new Map(), created: new Set() });
+
+export function opShown(op: PendingItemOp, items: readonly ShoppingListItem[], seen: AddsSeen = noAddsSeen()): boolean {
   const item = 'itemId' in op ? items.find((entry) => entry.id === op.itemId) : undefined;
   switch (op.kind) {
     case 'tick':
@@ -162,14 +199,23 @@ export function opShown(op: PendingItemOp, items: readonly ShoppingListItem[]): 
       return !item || item.undoOpId === op.opId || (item.status === 'purchased' && item.purchaseOpId !== op.opId);
     case 'undoRemove':
       return Boolean(item);
-    case 'add':
-      if (!op.created) return op.baseline ? addShownSince(op, op.baseline, items) : false;
-      return Boolean(op.created
-        && op.created.every((id) => items.some((entry) => entry.id === id))
+    case 'add': {
+      if (!op.created) return op.baseline ? addShownSince(op, op.baseline, items, seen) : false;
+      const shown = op.created.every((id) => items.some((entry) => entry.id === id))
         && (op.raised ?? []).every(({ itemId, after }) => {
           const raised = items.find((entry) => entry.id === itemId);
           return !raised || raised.status !== 'needed' || raised.quantity >= after;
-        }));
+        });
+      if (shown) {
+        // What it accounts for, so a later add made against the same baseline is judged past it.
+        op.created.forEach((id) => seen.created.add(id));
+        for (const { itemId, after } of op.raised ?? []) {
+          const was = op.baseline?.find((entry) => entry.id === itemId)?.quantity;
+          if (was !== undefined && after > was) seen.raised.set(itemId, (seen.raised.get(itemId) ?? 0) + after - was);
+        }
+      }
+      return shown;
+    }
   }
 }
 
@@ -180,11 +226,12 @@ const keyOf = (name: string) => itemNameKey(normalizeItemName(name) || name);
  * each entry is a new needed item of its name, or its merge target's quantity has risen by what
  * the entries merged into it (or that target is no longer needed: the server made a new item).
  */
-function addShownSince(op: Extract<PendingItemOp, { kind: 'add' }>, baseline: AddBaseline, items: readonly ShoppingListItem[]): boolean {
+function addShownSince(op: Extract<PendingItemOp, { kind: 'add' }>, baseline: AddBaseline, items: readonly ShoppingListItem[], seen: AddsSeen): boolean {
   const before = new Map(baseline.map((entry) => [entry.id, entry.quantity]));
   const needed = items.filter((item) => item.status === 'needed');
   const known = needed.filter((item) => before.has(item.id));
-  const fresh = needed.filter((item) => !before.has(item.id));
+  // A new item an earlier add already accounts for is not this add's.
+  const fresh = needed.filter((item) => !before.has(item.id) && !seen.created.has(item.id));
   const used = new Set<string>();
   const owed = new Map<string, number>();
   for (const entry of op.entries) {
@@ -200,11 +247,16 @@ function addShownSince(op: Extract<PendingItemOp, { kind: 'add' }>, baseline: Ad
     if (!target) return false;
     owed.set(target, (owed.get(target) ?? 0) + entry.quantity);
   }
-  return [...owed].every(([id, extra]) => {
+  const shown = [...owed].every(([id, extra]) => {
     const item = needed.find((entry) => entry.id === id);
     const was = before.get(id);
-    return !item || was === undefined || item.quantity >= was + extra;
+    return !item || was === undefined || item.quantity >= was + (seen.raised.get(id) ?? 0) + extra;
   });
+  if (shown) {
+    used.forEach((id) => seen.created.add(id));
+    owed.forEach((extra, id) => seen.raised.set(id, (seen.raised.get(id) ?? 0) + extra));
+  }
+  return shown;
 }
 
 const mark = (item: ShoppingListItem, patch: Partial<ShoppingListItem>): ShoppingListItem => ({ ...item, ...patch, pendingSync: true });
@@ -275,9 +327,10 @@ export function overlayItems(items: readonly ShoppingListItem[], ops: readonly T
   // even one whose values the listener happens to show already (an edit back to the old
   // quantity, a tick after Not bought): the listener's copy is from before both.
   const waiting = new Set<string>();
+  const adds = noAddsSeen();
   const pending = ofList.filter((op) => {
     const itemId = 'itemId' in op ? op.itemId : null;
-    if (opShown(op, items) && !(itemId !== null && waiting.has(itemId))) return false;
+    if (opShown(op, items, adds) && !(itemId !== null && waiting.has(itemId))) return false;
     if (itemId !== null) waiting.add(itemId);
     return true;
   });
@@ -310,25 +363,59 @@ export function reconcileOps(
   // Items with an earlier op still kept: a later op on them is not judged by the listener alone.
   const held = new Set<string>();
   const hold = (op: PendingItemOp) => { if ('itemId' in op) held.add(op.itemId); };
+  const adds = noAddsSeen();
+  // Adds that leave as shown: a later add made against the same baseline is moved past what they
+  // added, or the listener's raise would read as that later add too once the first is gone.
+  const shownAdds: Array<{ baseline: AddBaseline; raised: Map<string, number>; created: string[] }> = [];
+  const rebase = (op: PendingItemOp): PendingItemOp => {
+    if (op.kind !== 'add' || !op.baseline || shownAdds.length === 0) return op;
+    let baseline = op.baseline;
+    for (const shown of shownAdds) {
+      baseline = baseline.map((entry) => {
+        const extra = shown.raised.get(entry.id);
+        const sameEra = shown.baseline.find((was) => was.id === entry.id)?.quantity === entry.quantity;
+        return extra && sameEra ? { id: entry.id, quantity: entry.quantity + extra } : entry;
+      });
+      const live = new Set(baseline.map((entry) => entry.id));
+      baseline = [...baseline, ...shown.created.filter((id) => !live.has(id)).map((id) => ({ id, quantity: 0 }))];
+    }
+    return { ...op, baseline };
+  };
   for (const tracked of ops) {
     seen.add(tracked.op.key);
-    if (inQueue.has(tracked.op.key)) {
-      next.push({ op: tracked.op, phase: 'queued' });
-      hold(tracked.op);
+    const fromQueue = inQueue.get(tracked.op.key);
+    if (fromQueue) {
+      // The page's own copy is kept (an add's answer, an undone remove's item), with a baseline
+      // a later read took for it (the list had not loaded when it was first rebuilt).
+      const op = tracked.op.kind === 'add' && !tracked.op.baseline && fromQueue.kind === 'add' && fromQueue.baseline
+        ? { ...tracked.op, baseline: fromQueue.baseline }
+        : tracked.op;
+      next.push({ op: rebase(op), phase: 'queued' });
+      hold(op);
       continue;
     }
     if (tracked.phase === 'storing') {
-      next.push(tracked);
+      next.push({ ...tracked, op: rebase(tracked.op) });
       hold(tracked.op);
       continue;
     }
     const answeredAt = tracked.phase === 'answered' && tracked.answeredAt !== undefined ? tracked.answeredAt : nowMs;
     if (nowMs - answeredAt >= ANSWERED_GRACE_MS) continue;
     const earlierHeld = 'itemId' in tracked.op && held.has(tracked.op.itemId);
-    if (live && tracked.op.listId === live.listId && !earlierHeld && opShown(tracked.op, live.items)) continue;
-    next.push({ op: tracked.op, phase: 'answered', answeredAt });
+    if (live && tracked.op.listId === live.listId && !earlierHeld) {
+      const raisedBefore = new Map(adds.raised);
+      const createdBefore = new Set(adds.created);
+      if (opShown(tracked.op, live.items, adds)) {
+        if (tracked.op.kind === 'add' && tracked.op.baseline) {
+          const raised = new Map([...adds.raised].flatMap(([id, n]): Array<[string, number]> => (n > (raisedBefore.get(id) ?? 0) ? [[id, n - (raisedBefore.get(id) ?? 0)]] : [])));
+          shownAdds.push({ baseline: tracked.op.baseline, raised, created: [...adds.created].filter((id) => !createdBefore.has(id)) });
+        }
+        continue;
+      }
+    }
+    next.push({ op: rebase(tracked.op), phase: 'answered', answeredAt });
     hold(tracked.op);
   }
-  for (const op of queued) if (!seen.has(op.key)) next.push({ op, phase: 'queued' });
+  for (const op of queued) if (!seen.has(op.key)) next.push({ op: rebase(op), phase: 'queued' });
   return next;
 }

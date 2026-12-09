@@ -4,6 +4,7 @@ import {
   ANSWERED_GRACE_MS,
   addBaselineOf,
   withAddBaseline,
+  queuedOpsOf,
   isPendingRow,
   opFromQueued,
   opShown,
@@ -369,5 +370,52 @@ describe('Codex review of #358', () => {
     assert.match(dashboard, /answer\.later\?\.then\(\(late\) => \{\s*if \(late\.state === 'refused'\) \{[\s\S]*?set\(key, 'failed'\)/);
     const page = readFileSync(new URL('src/components/shopping-list-client.tsx', root), 'utf8');
     assert.match(page, /answer\.later\?\.then\(\(late\) => \{[\s\S]*?void checkTripComplete\(householdId, list\.id\)/);
+  });
+});
+
+describe('Codex review of #358 (second round)', () => {
+  test('two adds made against the same baseline: one raise on the listener shows the first only', () => {
+    const base = [item('milk', { quantity: 1 })];
+    const add = (key: string): PendingItemOp => ({ kind: 'add', key, listId: LIST, uid: 'sam', entries: [{ name: 'Milk', quantity: 1, category: 'Dairy' }], baseline: addBaselineOf(base) });
+    const ops = [tracked(add(OP)), tracked(add(OP2))];
+    const half = [item('milk', { quantity: 2 })];
+    const shown = overlayItems(half, ops, LIST, NOW)[0];
+    assert.deepEqual([shown.quantity, shown.pendingSync], [3, true]);
+    assert.equal(overlayItems([item('milk', { quantity: 3 })], ops, LIST, NOW)[0].pendingSync, undefined);
+    // Two new rows of one name: one on the listener leaves the second pending.
+    const newAdd = (key: string): PendingItemOp => ({ kind: 'add', key, listId: LIST, uid: 'sam', entries: [{ name: 'Tea', quantity: 1, category: 'Drinks', forceNew: true }], baseline: addBaselineOf(base) });
+    const teas = overlayItems([...base, item('tea-1', { name: 'Tea', nameKey: 'tea' })], [tracked(newAdd(OP)), tracked(newAdd(OP2))], LIST, NOW).filter((entry) => entry.name === 'Tea');
+    assert.equal(teas.length, 2);
+    // Answered while both still kept: the second is not dropped as shown by the first's raise.
+    const answered = ops.map((t) => ({ ...t, phase: 'answered' as const, answeredAt: NOW.getTime() }));
+    assert.deepEqual(reconcileOps(answered, [], NOW.getTime() + 100, { listId: LIST, items: half }).map((t) => t.op.key), [OP2]);
+    // The first answered and gone, the second still queued: it still shows on top of the raise.
+    const rest = reconcileOps([{ ...answered[0] }, tracked(add(OP2))], [add(OP2)], NOW.getTime() + 100, { listId: LIST, items: half });
+    assert.deepEqual(rest.map((t) => t.op.key), [OP2]);
+    assert.equal(overlayItems(half, rest, LIST, NOW)[0].quantity, 3);
+    assert.equal(overlayItems([item('milk', { quantity: 3 })], rest, LIST, NOW)[0].pendingSync, undefined);
+  });
+
+  test('a baseline taken by a later queue read is kept on the tracked add', () => {
+    const op: PendingItemOp = { kind: 'add', key: OP, listId: LIST, uid: 'sam', entries: [{ name: 'Milk', quantity: 1, category: 'Dairy' }] };
+    const withBase = withAddBaseline(op, { listId: LIST, items: [item('milk')], ready: true });
+    const next = reconcileOps([tracked(op)], [withBase], NOW.getTime());
+    assert.deepEqual(next[0].op.kind === 'add' && next[0].op.baseline, [{ id: 'milk', quantity: 1 }]);
+  });
+
+  test('the queue is rebuilt in its own order: an edit after a remove Undo stays after it', () => {
+    const removed = item('milk', { quantity: 1 });
+    const entries = [
+      { opId: `undo:${OP}`, serverOpId: OP, kind: 'undo' as const, uid: 'sam', capability: 'shopping.remove.undo', intent: {}, meta: { listId: LIST, itemId: 'milk', item: removed } },
+      { opId: OP2, serverOpId: OP2, kind: 'action' as const, uid: 'sam', capability: 'shopping.editItem', intent: { listId: LIST, itemId: 'milk', status: 'needed', quantity: 3 } },
+    ];
+    const ops = queuedOpsOf(entries, []);
+    assert.deepEqual(ops.map((op) => op.kind), ['undoRemove', 'edit']);
+    assert.equal(overlayItems([], ops.map((op) => tracked(op)), LIST, NOW)[0].quantity, 3);
+  });
+
+  test('a queued last tick refused later closes the receipt it opened, as an immediate refusal does', () => {
+    const page = readFileSync(new URL('../../src/components/shopping-list-client.tsx', import.meta.url), 'utf8');
+    assert.match(page, /answer\.later\?\.then\(\(late\) => \{\s*if \(late\.state === 'refused'\) \{[\s\S]*?failToggle\(late\.code\)/);
   });
 });

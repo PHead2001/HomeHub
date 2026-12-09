@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onScannerQueueChange, waitingScannerIntents } from '@/lib/scanner/scanner-client';
-import { ANSWERED_GRACE_MS, opFromQueued, withAddBaseline, reconcileOps, undoOpFromQueued, type PendingItemOp, type TrackedOp } from '@/lib/shopping/pending-ops';
+import { ANSWERED_GRACE_MS, queuedOpsOf, withAddBaseline, reconcileOps, type PendingItemOp, type TrackedOp } from '@/lib/shopping/pending-ops';
 import type { ShoppingListItem } from '@/lib/types';
 
 /** `ready`: the listener has loaded `listId`'s items (not the empty placeholder of a list still loading). */
@@ -45,22 +45,7 @@ export function usePendingItemOps(session: { uid: string | null; householdId: st
   const readQueue = useCallback(async () => {
     if (!uid || !householdId) return;
     const entries = await waitingScannerIntents({ uid, householdId });
-    const queued: PendingItemOp[] = [];
-    const byOpId = new Map<string, PendingItemOp>();
-    for (const entry of entries) {
-      const op = opFromQueued(entry, guessRef.current);
-      if (op) {
-        queued.push(op);
-        byOpId.set(entry.serverOpId, op);
-      }
-    }
-    for (const entry of entries) {
-      // An Undo names only its operation: its target comes from that operation, still queued or
-      // still tracked on this page.
-      const tracked = opsRef.current.find((t) => t.op.key === entry.serverOpId)?.op;
-      const op = undoOpFromQueued(entry, byOpId.get(entry.serverOpId) ?? tracked);
-      if (op) queued.push(op);
-    }
+    const queued = queuedOpsOf(entries, opsRef.current.map((t) => t.op), guessRef.current);
     const { listId, items } = liveRef.current;
     // An op this page tracks keeps its own copy (an add's answer, an undone remove's item); an
     // add seen in the queue without a baseline (a reload) takes the loaded list as it is now.
