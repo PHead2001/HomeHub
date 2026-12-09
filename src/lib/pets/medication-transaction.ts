@@ -121,7 +121,8 @@ export type GiveDoseInput = {
 export type GiveDoseResult =
   | { status: 'needsConfirm'; check: DoseCheck; staleConfirm: boolean }
   /** `queued`: offline, saved on this device; nobody else's dose could be checked. */
-  | { status: 'saved' | 'queued'; logId: string; occurrence: Occurrence | null; nextAfter: Occurrence | null; replayed?: boolean };
+  /** `durable: false` (queued only): held by this page alone, lost if it closes before it is sent. */
+  | { status: 'saved' | 'queued'; logId: string; occurrence: Occurrence | null; nextAfter: Occurrence | null; replayed?: boolean; durable?: boolean };
 
 /** How many of a course's newest doses are read (by occurrence): the latest two and ties. */
 const LATEST_DOSES = 6;

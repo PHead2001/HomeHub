@@ -111,7 +111,8 @@ export type FeedPetResult =
   /** Committed on the server, with today's count after this feed. `replayed`: an earlier attempt of this press had already saved it. */
   | ({ status: 'saved'; logId: string; countToday: number; perDay: number | null; replayed?: boolean } & FeedWritten)
   /** Offline: queued on this device; nobody else's feed could be checked. */
-  | ({ status: 'queued'; logId: string; countToday: number; perDay: number | null; replayed?: boolean } & FeedWritten);
+  /** `durable: false`: held by this page only (a browser without IndexedDB), lost if it closes before it is sent. */
+  | ({ status: 'queued'; logId: string; countToday: number; perDay: number | null; replayed?: boolean; durable?: boolean } & FeedWritten);
 
 /** What a written feed was for (P2): its meal slot, the portion logged, and whether it completed today's meals. */
 export type FeedWritten = {

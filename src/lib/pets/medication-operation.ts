@@ -30,7 +30,7 @@ import {
   type GiveDoseInput,
   type GiveDoseResult,
 } from './medication-transaction';
-import { doseAnswerOf, doseIntent, petsRefusalMessage, PetsWriteRefused } from './personal-writes';
+import { doseAnswerOf, doseIntent, petsRefusalMessage, PetsWriteRefused, undoQueuedOutcome, type UndoPressOutcome } from './personal-writes';
 
 export type { GiveDoseInput, GiveDoseResult } from './medication-transaction';
 export { MedicationActionError } from './medication-transaction';
@@ -53,7 +53,7 @@ export async function giveDose(input: GiveDoseInput & ShownDose): Promise<GiveDo
     }),
   });
   if (answer.state === 'refused') throw new PetsWriteRefused(answer.code, petsRefusalMessage(answer.code));
-  if (answer.state === 'queued') return { status: 'queued', logId: answer.opId, occurrence: null, nextAfter: null };
+  if (answer.state === 'queued') return { status: 'queued', logId: answer.opId, occurrence: null, nextAfter: null, durable: answer.durable };
   const result = doseAnswerOf(answer.data);
   // A refusal of the dose itself (a future or too old time, a finished course, an occurrence the schedule lacks).
   if (result.status === 'refused') throw new MedicationActionError(result.reason as MedicationActionError['reason']);
@@ -65,14 +65,14 @@ export async function giveDose(input: GiveDoseInput & ShownDose): Promise<GiveDo
  * this device when never sent, else reversed by the server (`pets.dose.undo`: the same person,
  * inside the window, the record unchanged since; the course's pointer moves off it).
  */
-export async function undoDosePress(input: { householdId: string; uid: string; opId: string }): Promise<'saved' | 'queued'> {
+export async function undoDosePress(input: { householdId: string; uid: string; opId: string }): Promise<UndoPressOutcome> {
   const answer = await undoScannerIntent({ session: { uid: input.uid, householdId: input.householdId }, capability: 'pets.dose.give', opId: input.opId });
   if (answer.state === 'removed' || answer.state === 'saved') return 'saved';
   if (answer.state === 'refused') {
     if (answer.code === 'already_undone') return 'saved';
     throw new PetsWriteRefused(answer.code, petsRefusalMessage(answer.code, true));
   }
-  return 'queued';
+  return undoQueuedOutcome(answer);
 }
 
 /** The history's dose delete by log id (still a client write under the rules). */

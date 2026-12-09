@@ -26,7 +26,7 @@
 import { db } from '@/lib/firebase';
 import { runScannerIntent, undoScannerIntent } from '@/lib/scanner/scanner-client';
 import { runCorrectFeedTime, runUndoFeed, type FeedPetInput, type FeedPetResult } from './feed-transaction';
-import { feedAnswerOf, feedIntent, petsRefusalMessage, PetsWriteRefused } from './personal-writes';
+import { feedAnswerOf, feedIntent, petsRefusalMessage, PetsWriteRefused, undoQueuedOutcome, type UndoPressOutcome } from './personal-writes';
 
 export type { FeedPetInput, FeedPetResult } from './feed-transaction';
 export { FeedCorrectionError } from './feed-transaction';
@@ -48,7 +48,8 @@ export async function feedPet(input: FeedPetInput & { petName?: string }): Promi
   });
   if (answer.state === 'refused') throw new PetsWriteRefused(answer.code, petsRefusalMessage(answer.code));
   // Stored on this device: the log id is the press's opId (the server writes it under it).
-  if (answer.state === 'queued') return { status: 'queued', logId: answer.opId, countToday: 0, perDay: null };
+  // `durable: false`: held by this page only (no IndexedDB), lost if the page closes before it is sent.
+  if (answer.state === 'queued') return { status: 'queued', logId: answer.opId, countToday: 0, perDay: null, durable: answer.durable };
   return feedAnswerOf(answer.data) as FeedPetResult;
 }
 
@@ -57,14 +58,14 @@ export async function feedPet(input: FeedPetInput & { petName?: string }): Promi
  * this device when it was never sent, else reversed by the server (`pets.feed.undo`: the same
  * person, inside the window, the log unchanged since). `queued`: the Undo waits on this device.
  */
-export async function undoFeedPress(input: { householdId: string; uid: string; opId: string }): Promise<'saved' | 'queued'> {
+export async function undoFeedPress(input: { householdId: string; uid: string; opId: string }): Promise<UndoPressOutcome> {
   const answer = await undoScannerIntent({ session: { uid: input.uid, householdId: input.householdId }, capability: 'pets.feed', opId: input.opId });
   if (answer.state === 'removed' || answer.state === 'saved') return 'saved';
   if (answer.state === 'refused') {
     if (answer.code === 'already_undone') return 'saved';
     throw new PetsWriteRefused(answer.code, petsRefusalMessage(answer.code, true));
   }
-  return 'queued';
+  return undoQueuedOutcome(answer);
 }
 
 /**

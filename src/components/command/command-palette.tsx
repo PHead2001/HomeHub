@@ -65,6 +65,7 @@ import { notifyDataChanged, type DataChangedModule } from '@/lib/data-changed';
 import { FEED_UNDO_MS, feedAgainPrompt, petFeedToastGroup } from '@/lib/pets/feed-decision';
 import { feedConfirmOf, newFeedOpId, type FeedConfirm } from '@/lib/pets/feed-plan';
 import { undoFeedPress } from '@/lib/pets/feed-operation';
+import { waitingWriteCopy } from '@/lib/pets/personal-writes';
 import { GO_TARGETS, isComposingKey } from '@/lib/dashboard/shortcuts';
 import { householdWallClock } from '@/lib/household-zone';
 import { useCommandIndex } from './use-command-index';
@@ -799,10 +800,9 @@ export function CommandPalette({
           // One Undo per pet (PE-8i): feeding another pet keeps this one.
           group: petFeedToastGroup(pet.id),
           duration: FEED_UNDO_MS,
-          title: result.status === 'queued' ? 'Saved on this device' : 'Feeding logged',
-          description: result.status === 'queued'
-            ? `Couldn't check whether someone else fed ${pet.name}.`
-            : result.slot ? `${pet.name}'s ${result.slot.name.toLowerCase()} has been logged.` : `${pet.name} has been fed.`,
+          ...(result.status === 'queued'
+            ? waitingWriteCopy(result.durable, { title: 'Saved on this device', description: `Couldn't check whether someone else fed ${pet.name}.` }, `${pet.name}'s feeding is waiting to send.`)
+            : { title: 'Feeding logged', description: result.slot ? `${pet.name}'s ${result.slot.name.toLowerCase()} has been logged.` : `${pet.name} has been fed.` }),
           action: (
             <ToastAction
               altText={`Undo feeding for ${pet.name}`}

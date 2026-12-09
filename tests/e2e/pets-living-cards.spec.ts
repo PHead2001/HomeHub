@@ -153,6 +153,30 @@ test.describe('pets: living cards (H09, D17, section 3)', () => {
     await expect(pixel).toContainText('Fed just now');
   });
 
+  test('without IndexedDB a waiting feed never claims "Saved on this device" (Codex review of PR 362)', async ({ browser }, testInfo) => {
+    desktopOnly(testInfo);
+    const context = await browser.newContext({ baseURL: 'http://127.0.0.1:9002' });
+    // A browser that cannot store on the device: the queue holds the feed in this page only.
+    await context.addInitScript(() => { Object.defineProperty(window, 'indexedDB', { value: undefined, configurable: true }); });
+    const page = await context.newPage();
+    await useLiveClock(page);
+    await page.goto('/e2e-login?uid=e2e-owner-uid');
+    await expect(page).toHaveURL('/');
+    // A client-side navigation keeps the page (and its in-memory sign-in) alive.
+    await page.getByRole('link', { name: 'Pets' }).first().click();
+    await expect(page.getByRole('heading', { name: 'Your Pets', exact: true })).toBeVisible();
+    const pixel = page.getByTestId('pet-card-pixel');
+    await expect(pixel).toContainText('No feedings logged yet');
+    await context.setOffline(true);
+    await feed(pixel, 'Feed Pixel, 1 can');
+    await expect(page.getByText('Waiting to send', { exact: true })).toBeVisible();
+    await expect(page.getByText(/Keep this page open until it syncs/).first()).toBeVisible();
+    await expect(page.getByText('Saved on this device', { exact: true })).toHaveCount(0);
+    await context.setOffline(false);
+    await expect.poll(async () => (await household.collection('pets').doc('pixel').collection('feeding-logs').get()).size, { timeout: 30_000 }).toBe(1);
+    await context.close();
+  });
+
   test('an online feed is never marked as not synced', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
     await useLiveClock(page);

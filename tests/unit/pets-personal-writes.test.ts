@@ -12,6 +12,8 @@ import {
   pendingDoseLogs,
   pendingFeedLogs,
   petsRefusalMessage,
+  undoQueuedOutcome,
+  waitingWriteCopy,
   withPending,
   type QueuedPetsWrite,
 } from '../../src/lib/pets/personal-writes';
@@ -66,6 +68,27 @@ describe('the server\'s answers in the screens\' shapes', () => {
     assert.deepEqual(doseAnswerOf({ status: 'refused', reason: 'finished' }), { status: 'refused', reason: 'finished' });
     const saved = doseAnswerOf({ status: 'saved', logId: 'd', occurrence: { key: 'k', day: '2026-12-01', time: '08:00', at: 1 }, nextAfter: null });
     assert.equal(saved.status, 'saved');
+  });
+
+  test('a waiting write says "Saved on this device" only when the queue stored it on the device (Codex review of PR 362)', () => {
+    const stored = { title: 'Saved on this device', description: 'Rex fed.' };
+    assert.deepEqual(waitingWriteCopy(true, stored, 'Rex\'s feeding is waiting to send.'), stored);
+    assert.deepEqual(waitingWriteCopy(undefined, stored, 'x'), stored);
+    const held = waitingWriteCopy(false, stored, 'Rex\'s feeding is waiting to send.');
+    assert.equal(held.title, 'Waiting to send');
+    assert.match(held.description, /^Rex's feeding is waiting to send\. Keep this page open until it syncs/);
+    assert.equal(undoQueuedOutcome({ durable: true }), 'queued');
+    assert.equal(undoQueuedOutcome({ durable: false }), 'waiting');
+  });
+
+  test('every Pets write keeps the queue\'s durability and its screens use it', () => {
+    for (const op of ['src/lib/pets/feed-operation.ts', 'src/lib/pets/care-operation.ts', 'src/lib/pets/medication-operation.ts']) {
+      assert.match(read(op), /durable: answer\.durable/, op);
+      assert.match(read(op), /return undoQueuedOutcome\(answer\);/, op);
+    }
+    for (const ui of ['src/components/pets/use-feed-action.tsx', 'src/components/care-log.tsx', 'src/components/pets/give-dose-dialog.tsx', 'src/components/command/command-palette.tsx']) {
+      assert.match(read(ui), /waitingWriteCopy\(result\.durable/, ui);
+    }
   });
 
   test('refusals read as plain copy, without codes', () => {
@@ -140,6 +163,15 @@ describe('the migrated screens write through the server operations (EH-23)', () 
       assert.match(read(ui), /undoFeedPress\(/, ui);
     }
     assert.match(read('src/components/pets/give-dose-dialog.tsx'), /undoDosePress\(/);
+  });
+
+  test('pending writes show in every history: feedings, care and medication (Codex review of PR 362)', () => {
+    assert.match(read('src/components/feeding-log.tsx'), /pendingFeedLogs\(pendingWrites, petId\)/);
+    assert.match(read('src/components/care-log.tsx'), /pendingCareLogs\(pendingWrites, petId\)/);
+    const medication = read('src/components/medication-log.tsx');
+    assert.match(medication, /pendingDoseLogs\(pendingWrites, petId\)/);
+    assert.match(medication, /isPendingEntry\(log\) && <PendingSync \/>/);
+    assert.match(medication, /if \(isPendingEntry\(log\)\) return false;/);
   });
 
   test('the personal actions are registered with the queue and authorize the member', () => {

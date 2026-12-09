@@ -13,6 +13,7 @@ import type { FeedConfirm } from './feed-plan';
 import type { DoseCheck, DoseConfirm, Occurrence } from './medication-course';
 import type { FoodType, PortionUnit } from './types';
 import type { PersonalScanRefusal } from '../scanner/refusals';
+import { KEEP_PAGE_OPEN } from '../scanner/copy';
 
 /** What the screens show about a pending write; never sent to the server's operation (it reads only its own fields). */
 export type PendingDisplay = { petName?: string; byName?: string; medication?: string; dosage?: string };
@@ -103,6 +104,21 @@ export class PetsWriteRefused extends Error {
     this.name = 'PetsWriteRefused';
   }
 }
+
+/**
+ * The toast for a write that is waiting to be sent: "Saved on this device" only when the queue
+ * stored it on the device (IndexedDB); held by this page alone (a browser without IndexedDB) it
+ * says so, and that closing the page loses it (Codex review of PR 362).
+ */
+export function waitingWriteCopy(durable: boolean | undefined, stored: { title: string; description: string }, subject: string): { title: string; description: string } {
+  return durable === false ? { title: 'Waiting to send', description: `${subject} ${KEEP_PAGE_OPEN}` } : stored;
+}
+
+/** An Undo's outcome on this device: done, stored on this device, or held by this page only. */
+export type UndoPressOutcome = 'saved' | 'queued' | 'waiting';
+
+/** The Undo's outcome from the queue's answer (`waiting`: held by this page only). */
+export const undoQueuedOutcome = (answer: { durable?: boolean }): UndoPressOutcome => (answer.durable === false ? 'waiting' : 'queued');
 
 /** Plain copy for a refused Pets write (no codes, no ids). */
 export function petsRefusalMessage(code: PersonalScanRefusal, undo = false): string {

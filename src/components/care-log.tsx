@@ -24,7 +24,7 @@ import { deletePetLog, useHistoryWindow, usePetLogs } from './pets/pet-log-api';
 import { ToastAction } from './ui/toast';
 import { FEED_UNDO_MS } from '@/lib/pets/feed-decision';
 import { addCareEntry, undoCarePress } from '@/lib/pets/care-operation';
-import { pendingCareLogs, withPending } from '@/lib/pets/personal-writes';
+import { pendingCareLogs, withPending, waitingWriteCopy } from '@/lib/pets/personal-writes';
 import { usePendingPetWrites } from './pets/use-pending-pet-writes';
 import { isPendingEntry, PendingSync } from './pets/pending-sync';
 import { LoadMoreHistory } from './pets/load-more';
@@ -74,7 +74,7 @@ export function CareLogClient({ petId }: CareLogProps) {
       setFormOpen(false);
       toast({
         ...(result.status === 'queued'
-          ? { title: 'Saved on this device', description: `${values.activity}. It syncs when this device is back online.` }
+          ? waitingWriteCopy(result.durable, { title: 'Saved on this device', description: `${values.activity}. It syncs when this device is back online.` }, `${values.activity} is waiting to send.`)
           : { title: 'Care logged', description: values.activity }),
         duration: FEED_UNDO_MS,
         action: (
@@ -83,7 +83,8 @@ export function CareLogClient({ petId }: CareLogProps) {
             onClick={async () => {
               // A toast action closes its toast.
               try {
-                await undoCarePress({ householdId, uid: currentUser.uid, opId: result.logId });
+                const undone = await undoCarePress({ householdId, uid: currentUser.uid, opId: result.logId });
+                if (undone !== 'saved') toast(waitingWriteCopy(undone === 'queued', { title: 'Undo saved on this device', description: `${values.activity} is removed when this device is back online.` }, `The Undo of ${values.activity} is waiting to send.`));
               } catch (undoError) {
                 toastError(undoError, "Couldn't undo the care entry");
               }
