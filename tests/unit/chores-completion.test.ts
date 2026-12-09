@@ -263,8 +263,8 @@ describe('one actionable row per chore', () => {
     const list = readFileSync(resolve(process.cwd(), 'src/components/chores/chore-list.tsx'), 'utf8');
     assert.match(list, /const leaving = !useIsPresent\(\)/);
     assert.match(list, /aria-hidden=\{leaving \|\| undefined\}/);
-    // Through the shared helper, which sets the attribute under React 18 and 19 (tests/unit/inert.test.ts).
-    assert.match(list, /\{\.\.\.inertProps\(leaving\)\}/);
+    // React 19 reads `inert` as a boolean: true sets the attribute, false leaves it off.
+    assert.match(list, /\sinert=\{leaving\}/);
   });
 });
 
