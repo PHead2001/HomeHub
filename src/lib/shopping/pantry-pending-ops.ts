@@ -28,6 +28,13 @@ import { clampPantryName, pantryBatchFields, type PantryBatch, type PantryBatchI
 
 export { ANSWERED_GRACE_MS };
 
+/** `ids` in parts of at most `size` (pure): bulk actions are sent in parts the server accepts. */
+export const inParts = <T,>(ids: readonly T[], size: number): T[][] => {
+  const parts: T[][] = [];
+  for (let start = 0; start < ids.length; start += size) parts.push(ids.slice(start, start + size));
+  return parts;
+};
+
 export type CountChange = { itemId: string; delta: number; base: number };
 
 export type PantryPendingOp =

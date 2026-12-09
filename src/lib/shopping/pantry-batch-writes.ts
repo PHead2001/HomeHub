@@ -20,7 +20,7 @@ import { db } from '@/lib/firebase';
 import { notifyDataChanged } from '@/lib/data-changed';
 import { awaitWriteUnlessOffline, getDocOfflineAware, getDocsOfflineAware, isBrowserOffline } from '@/lib/firestore-offline';
 import { DEFAULT_SHOPPING_CATEGORIES, normalizeStoredCategories } from '@/lib/shopping-items';
-import type { PantryItemLocation, ShoppingList } from '@/lib/types';
+import type { ShoppingList } from '@/lib/types';
 import { slugify } from '@/lib/utils';
 import type { ActiveTarget, CategorizationReport } from './add-items';
 import { addEntriesThroughServer } from './personal-item-ops';

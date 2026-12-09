@@ -219,7 +219,9 @@ describe('missing ingredients onto the Grocery list (SH-22c/d, SH-31b)', () => {
   test('"Add all missing" is one action through the Shopping list save path, merged, with one categorization call', () => {
     const writes = readFileSync(join(__dirname, '..', '..', 'src', 'lib', 'shopping', 'pantry-batch-writes.ts'), 'utf8');
     const addAll = writes.slice(writes.indexOf('export async function addAllToGroceryList'));
-    assert.match(addAll, /await addItemsToList\(\{[\s\S]*entries,[\s\S]*knownItems: needed,/);
+    // EH-23: every entry in ONE queued server add (one opId), merged by the server, one AI call.
+    assert.match(addAll, /await addEntriesThroughServer\(\{[\s\S]*entries,[\s\S]*opId: crypto\.randomUUID\(\),/);
+    assert.equal((addAll.slice(0, addAll.indexOf('function announceShoppingWrite')).match(/addEntriesThroughServer\(/g) ?? []).length, 1);
     assert.doesNotMatch(addAll, /allowMerge: false/);
     assert.match(addAll, /announceShoppingWrite\(householdId, list\.id, final\)/);
     // The single "+" uses the same path.

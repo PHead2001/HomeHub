@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import {
+  ANSWERED_GRACE_MS,
+  addBaselineOf,
+  inParts,
+  overlayBatches,
+  pantryOpFromQueued,
+  pantryOpShown,
+  pendingBatchId,
+  reconcilePantryOps,
+  type PantryPendingOp,
+  type TrackedPantryOp,
+} from '../../src/lib/shopping/pantry-pending-ops';
+import { readPantryBatch, type PantryBatch } from '../../src/lib/shopping/pantry-batches';
+
+// EH-23: the Pantry page's pending overlay (src/lib/shopping/pantry-pending-ops.ts).
+
+const batch = (id: string, packages: number, extra: Record<string, unknown> = {}): PantryBatch => ({
+  ...readPantryBatch(id, {
+    name: 'Beans', nameKey: 'beans', location: 'Pantry', unit: 'cans', packages, packageSize: null, expiryDate: null, quantity: packages, schemaVersion: 2,
+  }),
+  updatedAtMs: 1_000,
+  ...extra,
+});
+const tracked = (op: PantryPendingOp, phase: TrackedPantryOp['phase'] = 'queued'): TrackedPantryOp => ({ op, phase });
+const packagesOf = (batches: readonly PantryBatch[], id: string) => batches.find((entry) => entry.id === id)?.packages;
+
+describe('count changes (Used one, One more, Out of this)', () => {
+  test('a tap shows at once and is marked pending', () => {
+    const shown = overlayBatches([batch('b', 5)], [tracked({ kind: 'count', key: 'k1', changes: [{ itemId: 'b', delta: -1, base: 5 }] })]);
+    assert.equal(packagesOf(shown, 'b'), 4);
+    assert.equal(shown[0].pendingSync, true);
+  });
+
+  test('the listener showing the server\'s write before the answer never counts it twice', () => {
+    const ops = [tracked({ kind: 'count', key: 'k1', changes: [{ itemId: 'b', delta: -1, base: 5 }] }, 'storing')];
+    const shown = overlayBatches([batch('b', 4)], ops);
+    assert.equal(packagesOf(shown, 'b'), 4, 'never 3');
+    assert.equal(shown[0].pendingSync, undefined);
+  });
+
+  test('two taps: n-1 then n-2, and each lands once', () => {
+    const ops = [
+      tracked({ kind: 'count', key: 'k1', changes: [{ itemId: 'b', delta: -1, base: 5 }] }),
+      tracked({ kind: 'count', key: 'k2', changes: [{ itemId: 'b', delta: -1, base: 4 }] }),
+    ];
+    assert.equal(packagesOf(overlayBatches([batch('b', 5)], ops), 'b'), 3, 'nothing landed');
+    assert.equal(packagesOf(overlayBatches([batch('b', 4)], ops), 'b'), 3, 'the first landed');
+    assert.equal(packagesOf(overlayBatches([batch('b', 3)], ops), 'b'), 3, 'both landed: never 1');
+  });
+
+  test('Out of this empties every batch; a change and its Undo both unapplied cancel out', () => {
+    const out: PantryPendingOp = { kind: 'count', key: 'k1', changes: [{ itemId: 'a', delta: -2, base: 2 }, { itemId: 'b', delta: -3, base: 3 }] };
+    const live = [batch('a', 2), batch('b', 3)];
+    const shown = overlayBatches(live, [tracked(out)]);
+    assert.deepEqual([packagesOf(shown, 'a'), packagesOf(shown, 'b')], [0, 0]);
+    const undo: PantryPendingOp = { kind: 'count', key: 'undo:k1', reverses: 'k1', changes: [{ itemId: 'a', delta: 2, base: 0 }, { itemId: 'b', delta: 3, base: 0 }] };
+    const both = overlayBatches(live, [tracked(out), tracked(undo)]);
+    assert.deepEqual([packagesOf(both, 'a'), packagesOf(both, 'b')], [2, 3]);
+    // The change landed, the Undo not yet: the Undo shows on top of the server's count.
+    const landed = overlayBatches([batch('a', 0), batch('b', 0)], [tracked(out, 'answered'), tracked(undo)]);
+    assert.deepEqual([packagesOf(landed, 'a'), packagesOf(landed, 'b')], [2, 3]);
+  });
+});
+
+describe('moves, deletes, edits and adds', () => {
+  test('a move shows on the new shelf until the listener has it; a delete hides the batches', () => {
+    const move: PantryPendingOp = { kind: 'move', key: 'm', itemIds: ['b'], location: 'Fridge' };
+    assert.equal(overlayBatches([batch('b', 2)], [tracked(move)])[0].location, 'Fridge');
+    assert.equal(pantryOpShown(move, [batch('b', 2, { location: 'Fridge' })]), true);
+    assert.deepEqual(overlayBatches([batch('a', 1), batch('b', 2)], [tracked({ kind: 'delete', key: 'd', itemIds: ['b'] })]).map((entry) => entry.id), ['a']);
+  });
+
+  test('an edit applies while the batch is still the one it was made against', () => {
+    const edit: PantryPendingOp = {
+      kind: 'edit', key: 'e', itemId: 'b', baseUpdatedAtMs: 1_000,
+      input: { name: 'Black beans', location: 'Pantry', unit: 'cans', packages: 4, packageSize: null, expiryDate: null, barcode: null },
+    };
+    const shown = overlayBatches([batch('b', 2)], [tracked(edit)]);
+    assert.equal(shown[0].name, 'Black beans');
+    assert.equal(shown[0].packages, 4);
+    assert.equal(pantryOpShown(edit, [batch('b', 4, { updatedAtMs: 2_000 })]), true);
+  });
+
+  test('an add shows a pending batch until the server\'s batches arrive (or, unanswered, a new batch of it)', () => {
+    const input = { name: 'Beans', location: 'Pantry' as const, unit: 'cans' as const, packages: 2, packageSize: null, expiryDate: null, barcode: null };
+    const live = [batch('a', 1)];
+    const add: PantryPendingOp = { kind: 'add', key: 'n', input, baseline: addBaselineOf(live, input) };
+    const shown = overlayBatches(live, [tracked(add)]);
+    const pending = shown.find((entry) => entry.id === pendingBatchId('n'));
+    assert.equal(pending?.pendingRow, true);
+    assert.equal(pending?.packages, 2);
+    assert.equal(pantryOpShown(add, live), false);
+    assert.equal(pantryOpShown(add, [batch('a', 3)]), true, 'merged into a');
+    assert.equal(pantryOpShown(add, [batch('a', 1), batch('c', 2)]), true, 'a new batch');
+    assert.equal(pantryOpShown({ ...add, itemIds: ['c'] }, [batch('a', 3)]), false, 'the answer names c');
+  });
+});
+
+describe('reconciling with the queue', () => {
+  test('an answered op leaves once the listener shows it, or after the grace', () => {
+    const op: PantryPendingOp = { kind: 'count', key: 'k1', changes: [{ itemId: 'b', delta: -1, base: 5 }] };
+    const answered: TrackedPantryOp = { op, phase: 'answered', answeredAt: 0 };
+    assert.equal(reconcilePantryOps([answered], [], 10, [batch('b', 5)]).length, 1);
+    assert.equal(reconcilePantryOps([answered], [], 10, [batch('b', 4)]).length, 0);
+    assert.equal(reconcilePantryOps([answered], [], ANSWERED_GRACE_MS, [batch('b', 5)]).length, 0);
+  });
+
+  test('after a reload the ops are rebuilt from the queue with the bases kept on this device', () => {
+    const entry = { opId: 'k1', serverOpId: 'k1', kind: 'action' as const, capability: 'pantry.useOne', intent: { itemId: 'b' }, meta: { name: 'Beans', changes: [{ itemId: 'b', delta: -1, base: 5 }] } };
+    const op = pantryOpFromQueued(entry);
+    assert.deepEqual(op, { kind: 'count', key: 'k1', changes: [{ itemId: 'b', delta: -1, base: 5 }] });
+    const ops = reconcilePantryOps([], [op!], 0);
+    assert.equal(packagesOf(overlayBatches([batch('b', 5)], ops), 'b'), 4);
+    const undo = pantryOpFromQueued({ ...entry, opId: 'undo:k1', kind: 'undo', capability: 'pantry.useUp.undo', meta: { name: 'Beans', changes: [{ itemId: 'b', delta: 1, base: 4 }] } });
+    assert.equal(undo?.kind === 'count' && undo.reverses, 'k1');
+    // A scan station's Undo (no bases kept) shows nothing.
+    assert.equal(pantryOpFromQueued({ ...entry, kind: 'undo', capability: 'pantry.useUp.undo', meta: undefined }), null);
+    assert.deepEqual(pantryOpFromQueued({ ...entry, capability: 'pantry.move', intent: { itemIds: ['b'], location: 'Freezer' } }), { kind: 'move', key: 'k1', itemIds: ['b'], location: 'Freezer' });
+  });
+
+  test('bulk actions are sent in parts the server accepts', () => {
+    assert.deepEqual(inParts([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
+    assert.deepEqual(inParts([], 50), []);
+  });
+});
+
+describe('the Pantry page writes through the server operations (EH-23)', () => {
+  const client = readFileSync('src/components/pantry-inventory-client.tsx', 'utf8');
+  test('no direct writes for v2 stock: the form, moves and deletes go through the queue', () => {
+    assert.doesNotMatch(client, /saveBatch|moveBatches\(|deleteBatches\(/);
+    assert.match(client, /addPantryStock\(session, input, baseline, opId\)/);
+    assert.match(client, /editPantryBatch\(session, \{ itemId: id, batch: input, baseUpdatedAtMs \}, opId\)/);
+    assert.match(client, /moveBatchesTo\(session,/);
+    assert.match(client, /deleteBatchesFor\(session,/);
+    assert.match(client, /const batches = useMemo\(\(\) => overlayBatches\(liveBatches, pendingOps\.ops\)/);
+  });
+});

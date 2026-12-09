@@ -1,7 +1,7 @@
-import { doc, runTransaction, type DocumentReference } from 'firebase/firestore';
+import { runTransaction, type DocumentReference } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { quantityIncrement } from './item-writes';
-import { canMergeInto, isStillPurchased } from './items';
+import { canMergeInto } from './items';
 
 /**
  * Online only (transactions need the server). The list on screen comes from
@@ -24,25 +24,5 @@ export function mergeIntoNeededItem(itemRef: DocumentReference, add: number, see
     seen?.(snapshot.data());
     transaction.update(itemRef, quantityIncrement(add));
     return true;
-  });
-}
-
-/**
- * Deletes those of `itemIds` that are still purchased on the server and resolves
- * with the ids actually deleted. An item another member un-ticked (or deleted)
- * since this device last read the list is left alone.
- */
-export function deleteStillPurchasedItems(householdId: string, listId: string, itemIds: readonly string[]): Promise<string[]> {
-  return runTransaction(db, async (transaction) => {
-    const refs = itemIds.map((id) => doc(db, 'households', householdId, 'shopping-lists', listId, 'items', id));
-    const snapshots = await Promise.all(refs.map((ref) => transaction.get(ref)));
-    const deleted: string[] = [];
-    snapshots.forEach((snapshot, index) => {
-      if (snapshot.exists() && isStillPurchased(snapshot.data())) {
-        transaction.delete(refs[index]);
-        deleted.push(itemIds[index]);
-      }
-    });
-    return deleted;
   });
 }

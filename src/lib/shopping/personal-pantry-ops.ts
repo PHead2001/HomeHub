@@ -22,7 +22,7 @@ import type {
   PantryUseResult,
 } from '@/lib/server/pantry-operations';
 import type { ClearResult } from '@/lib/server/shopping-item-operations';
-import type { AddBaseline, CountChange } from './pantry-pending-ops';
+import { inParts, type AddBaseline, type CountChange } from './pantry-pending-ops';
 import type { PantryBatchInput } from './pantry-batches';
 
 /** At most this many batches in one move, delete or Out of this (the server's `MAX_BATCHES_PER_ACTION`). */
@@ -30,12 +30,7 @@ export const PANTRY_BATCHES_PER_OP = 50;
 /** At most this many items in one Clear purchased (the server's `MAX_CLEAR_ITEMS`). */
 export const CLEAR_ITEMS_PER_OP = 200;
 
-/** `ids` in parts of at most `size` (pure). */
-export const inParts = <T,>(ids: readonly T[], size: number): T[][] => {
-  const parts: T[][] = [];
-  for (let start = 0; start < ids.length; start += size) parts.push(ids.slice(start, start + size));
-  return parts;
-};
+export { inParts };
 
 /** The count change's device-only record: the batches' bases for the overlay after a reload, and the name for a late notice. */
 const countMeta = (name: string, changes: readonly CountChange[]) => ({ name, changes: changes.map((change) => ({ ...change })) });
