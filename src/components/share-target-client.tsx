@@ -20,7 +20,7 @@ import { cn } from '@/lib/utils';
 import { renderListIcon } from '@/components/shopping/list-icons';
 import { db } from '@/lib/firebase';
 import { getDocOfflineAware, getDocsOfflineAware } from '@/lib/firestore-offline';
-import { MAX_ITEM_NAME_LENGTH, type SharedContent } from '@/lib/share-target';
+import { MAX_ITEM_NAME_LENGTH, MAX_SHARE_QUANTITY, shareQuantity, type SharedContent } from '@/lib/share-target';
 import { addEntriesThroughServer } from '@/lib/shopping/personal-item-ops';
 import { isPendingState, saveStateLabel, type SaveState } from '@/lib/shopping/save-status';
 import { DEFAULT_SHOPPING_CATEGORIES, normalizeStoredCategories } from '@/lib/shopping-items';
@@ -129,7 +129,7 @@ export function ShareTargetClient({ shared }: { shared: SharedContent }) {
       const { outcomes } = await addEntriesThroughServer({
         session: { uid, householdId },
         listId: list.id,
-        entries: [{ name: trimmedName, quantity, mergeTargetId: null }],
+        entries: [{ name: trimmedName, quantity: shareQuantity(quantity), mergeTargetId: null }],
         categories,
         sourceUrl: saveLink ? shared.url : undefined,
         opId: crypto.randomUUID(),
@@ -248,14 +248,17 @@ export function ShareTargetClient({ shared }: { shared: SharedContent }) {
               id="share-item-quantity"
               type="number"
               min={1}
+              max={MAX_SHARE_QUANTITY}
+              aria-describedby="share-item-quantity-hint"
               className="w-20 text-center"
               value={quantity}
-              onChange={(event) => setQuantity(Math.max(1, Math.floor(Number(event.target.value)) || 1))}
+              onChange={(event) => setQuantity(shareQuantity(event.target.value))}
             />
-            <Button type="button" variant="outline" size="icon" className="h-10 w-10" aria-label="Increase item quantity" onClick={() => setQuantity((value) => value + 1)}>
+            <Button type="button" variant="outline" size="icon" className="h-10 w-10" aria-label="Increase item quantity" disabled={quantity >= MAX_SHARE_QUANTITY} onClick={() => setQuantity((value) => shareQuantity(value + 1))}>
               <Plus className="h-4 w-4" />
             </Button>
           </div>
+          <p id="share-item-quantity-hint" className="text-xs text-muted-foreground">From 1 to {MAX_SHARE_QUANTITY}.</p>
         </div>
 
         {shared.url && (

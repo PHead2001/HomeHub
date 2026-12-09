@@ -442,7 +442,7 @@ describe('the command palette and the share target add through the server', () =
       assert.match(source, /await addEntriesThroughServer\(\{[\s\S]*?session: \{ uid, householdId \}[\s\S]*?opId: crypto\.randomUUID\(\)/, `${name} does not add through the server`);
     }
     // The share target always creates, with its saved link.
-    assert.match(share, /entries: \[\{ name: trimmedName, quantity, mergeTargetId: null \}\]/);
+    assert.match(share, /entries: \[\{ name: trimmedName, quantity: shareQuantity\(quantity\), mergeTargetId: null \}\]/);
     assert.match(share, /sourceUrl: saveLink \? shared\.url : undefined/);
     // The palette's own Undo (QA-9) is fed by the server's answer, a merge with its version.
     assert.match(palette, /editStamp: entry\.editStamp \?\? null/);
