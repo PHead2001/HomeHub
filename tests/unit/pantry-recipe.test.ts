@@ -14,6 +14,8 @@ import {
   withMissingAddState,
   RECIPE_NEEDED_MAX,
 } from '../../src/lib/shopping/recipe';
+import { MAX_QUICK_ADD_ITEMS } from '../../src/lib/shopping/items';
+import { mergeCategorizationReports } from '../../src/lib/shopping/save-status';
 
 const batch = (id: string, overrides: Partial<PantryBatch> = {}): PantryBatch => ({
   id, name: 'Rice', nameKey: 'rice', location: 'Pantry', unit: 'g', packages: 1, packageSize: 450,
@@ -216,11 +218,20 @@ describe('missing ingredients onto the Grocery list (SH-22c/d, SH-31b)', () => {
     assert.match(sending.description, /Salt not confirmed yet/);
   });
 
-  test('"Add all missing" is one action through the Shopping list save path, merged, with one categorization call', () => {
+  test('"Add all missing" is one action through the Shopping list save path, merged, in parts the server accepts', () => {
     const writes = readFileSync(join(__dirname, '..', '..', 'src', 'lib', 'shopping', 'pantry-batch-writes.ts'), 'utf8');
     const addAll = writes.slice(writes.indexOf('export async function addAllToGroceryList'));
-    // EH-23: every entry in ONE queued server add (one opId), merged by the server, one AI call.
-    assert.match(addAll, /await addEntriesThroughServer\(\{[\s\S]*entries,[\s\S]*opId: crypto\.randomUUID\(\),/);
+    // EH-23: the entries as queued server adds (one opId each), merged by the server, in parts of
+    // at most MAX_QUICK_ADD_ITEMS (the server's limit; a recipe may miss up to RECIPE_NEEDED_MAX,
+    // Codex review of PR 364), every part's outcome kept in order and one combined report.
+    assert.match(addAll, /for \(const part of inParts\(entries, MAX_QUICK_ADD_ITEMS\)\) \{\s*const sent = await addEntriesThroughServer\(\{[\s\S]*entries: part,[\s\S]*opId: crypto\.randomUUID\(\),/);
+    assert.match(addAll, /outcomes\.push\(\.\.\.sent\.outcomes\);/);
+    assert.match(addAll, /Promise\.all\(reports\)\.then\(mergeCategorizationReports\)/);
+    assert.ok(RECIPE_NEEDED_MAX > MAX_QUICK_ADD_ITEMS, 'a recipe can miss more than one add takes');
+    assert.deepEqual(mergeCategorizationReports([
+      { requested: 2, applied: ['Salt'], unavailable: [], unconfirmed: [] },
+      { requested: 1, applied: [], unavailable: ['Basil'], unconfirmed: ['Thyme'], reason: 'quota' },
+    ]), { requested: 3, applied: ['Salt'], unavailable: ['Basil'], unconfirmed: ['Thyme'], reason: 'quota' });
     assert.equal((addAll.slice(0, addAll.indexOf('function announceShoppingWrite')).match(/addEntriesThroughServer\(/g) ?? []).length, 1);
     assert.doesNotMatch(addAll, /allowMerge: false/);
     assert.match(addAll, /announceShoppingWrite\(householdId, list\.id, final\)/);

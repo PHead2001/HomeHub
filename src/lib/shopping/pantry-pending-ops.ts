@@ -89,9 +89,17 @@ export function pantryOpShown(op: PantryPendingOp, batches: readonly PantryBatch
       return !batch || batch.updatedAtMs !== op.baseUpdatedAtMs;
     }
     case 'add': {
-      if (op.itemIds) return op.itemIds.every((id) => byId.has(id));
+      const before = new Map((op.baseline ?? []).map((entry) => [entry.id, entry.packages]));
+      // The server's answer names the batches it wrote. A batch it merged into was already in the
+      // listener before the add, so it shows the add only once its count is above the baseline
+      // (Codex review, PR 364): never existence alone.
+      if (op.itemIds) {
+        return op.itemIds.every((id) => {
+          const batch = byId.get(id);
+          return !!batch && (!before.has(id) || batch.packages > (before.get(id) ?? 0));
+        });
+      }
       if (!op.baseline) return false;
-      const before = new Map(op.baseline.map((entry) => [entry.id, entry.packages]));
       const key = productKeyOf(op.input);
       return batches.some((batch) => !batch.pendingRow && batchProductKey(batch) === key
         && (!before.has(batch.id) || batch.packages > (before.get(batch.id) ?? 0)));

@@ -24,7 +24,9 @@ import type { ShoppingList } from '@/lib/types';
 import { slugify } from '@/lib/utils';
 import type { ActiveTarget, CategorizationReport } from './add-items';
 import { addEntriesThroughServer } from './personal-item-ops';
-import type { SaveState, SettledState } from './save-status';
+import { MAX_QUICK_ADD_ITEMS } from './items';
+import { inParts } from './pantry-pending-ops';
+import { mergeCategorizationReports, type SaveState, type SettledState } from './save-status';
 import {
   BATCH_GONE_MESSAGE, PantryChangeRefused, decidePantryMerge, editResolvesPackage, isCountUnit, packageChangeRoute, pantryBatchFields, planLegacyUpgrade,
   planBatchEdit, planMergeAdd, readPantryBatch, shoppingWriteNotice, shouldDeleteEmptyBatch, undoFits,
@@ -306,15 +308,24 @@ export async function addAllToGroceryList({
   const listRef = doc(db, 'households', householdId, 'shopping-lists', list.id);
   const categoriesSnapshot = await getDocOfflineAware(doc(listRef, 'config', 'categories')).catch(() => null);
   const categories = (categoriesSnapshot?.exists() ? normalizeStoredCategories(categoriesSnapshot.data()) : null) ?? DEFAULT_SHOPPING_CATEGORIES;
-  const { outcomes, categorization } = await addEntriesThroughServer({
-    session: { uid, householdId },
-    listId: list.id,
-    entries,
-    categories,
-    active,
-    opId: crypto.randomUUID(),
-    onLateError,
-  });
+  // The server takes at most MAX_QUICK_ADD_ITEMS entries per add, and a recipe may miss up to
+  // RECIPE_NEEDED_MAX: each part is its own queued `list.add` (own opId), answered in order.
+  const outcomes: Awaited<ReturnType<typeof addEntriesThroughServer>>['outcomes'] = [];
+  const reports: Promise<CategorizationReport>[] = [];
+  for (const part of inParts(entries, MAX_QUICK_ADD_ITEMS)) {
+    const sent = await addEntriesThroughServer({
+      session: { uid, householdId },
+      listId: list.id,
+      entries: part,
+      categories,
+      active,
+      opId: crypto.randomUUID(),
+      onLateError,
+    });
+    outcomes.push(...sent.outcomes);
+    reports.push(sent.categorization);
+  }
+  const categorization = Promise.all(reports).then(mergeCategorizationReports);
   for (const outcome of outcomes) void outcome.settled.then((final) => announceShoppingWrite(householdId, list.id, final));
   return {
     listName: list.name,

@@ -1191,6 +1191,12 @@ export function PantryInventoryClient({
 
   const moveItem = (product: PantryProduct, location: PantryItemLocation) => {
     if (!session || product.location === location) return;
+    // Stock still being saved (a pending add's row) cannot be moved yet: moving only the rest
+    // would leave the queued add on the old shelf (Codex review, PR 364).
+    if (stillSavingAmong(product.batches.map((batch) => batch.id), batchesRef.current).length > 0) {
+      toast({ variant: 'destructive', title: 'Not moved', description: STILL_SAVING_MESSAGE });
+      return;
+    }
     const ids = realIds(product.batches.map((batch) => batch.id));
     // The tile moves at once (the overlay); a refused move moves it back.
     for (const itemIds of inParts(ids, PANTRY_BATCHES_PER_OP)) {

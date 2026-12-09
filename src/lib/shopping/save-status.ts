@@ -21,6 +21,7 @@
  */
 
 import { pluralize } from './items';
+import type { CategorizationReport } from './add-items';
 
 export type LocalPersistence = 'durable' | 'memory' | 'unknown';
 export type SaveState = 'saved' | 'stored-locally' | 'sending' | 'uncertain' | 'failed';
@@ -300,5 +301,17 @@ export function dialogAfterSave(
   return {
     reset: unchanged,
     close: unchanged && sameDialog && current.open,
+  };
+}
+
+/** One report for an add sent in parts: every part's names, the first failure's reason. */
+export function mergeCategorizationReports(reports: readonly CategorizationReport[]): CategorizationReport {
+  const reason = reports.find((report) => report.reason)?.reason;
+  return {
+    requested: reports.reduce((sum, report) => sum + report.requested, 0),
+    applied: reports.flatMap((report) => report.applied),
+    unavailable: reports.flatMap((report) => report.unavailable),
+    unconfirmed: reports.flatMap((report) => report.unconfirmed),
+    ...(reason ? { reason } : {}),
   };
 }

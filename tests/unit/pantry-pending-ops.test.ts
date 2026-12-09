@@ -154,6 +154,26 @@ describe('Codex review of #364', () => {
   });
 });
 
+describe('Codex review of PR 364, second round', () => {
+  test('an add the server merged leaves the overlay only once the listener shows the higher count', () => {
+    const input = { name: 'Beans', location: 'Pantry' as const, unit: 'cans' as const, packages: 2, packageSize: null, expiryDate: null, barcode: null };
+    const live = [batch('a', 3)];
+    const add: PantryPendingOp = { kind: 'add', key: 'n', input, baseline: addBaselineOf(live, input), itemIds: ['a'] };
+    assert.equal(pantryOpShown(add, live), false, 'the answer came before the listener');
+    const shown = overlayBatches(live, [tracked(add, 'answered')]);
+    assert.equal(shown.reduce((sum, entry) => sum + entry.packages, 0), 5, 'the stock never drops back after "Item Saved"');
+    assert.equal(reconcilePantryOps([{ op: add, phase: 'answered', answeredAt: 0 }], [], 10, live).length, 1);
+    assert.equal(pantryOpShown(add, [batch('a', 5)]), true);
+    assert.equal(pantryOpShown({ ...add, itemIds: ['a', 'b'] }, [batch('a', 5)]), false, 'an overflow batch not there yet');
+  });
+
+  test('a product with stock still being saved cannot be moved yet', () => {
+    const client = readFileSync('src/components/pantry-inventory-client.tsx', 'utf8');
+    const move = client.slice(client.indexOf('const moveItem'), client.indexOf('const ids = realIds', client.indexOf('const moveItem')));
+    assert.match(move, /if \(stillSavingAmong\(product\.batches\.map\(\(batch\) => batch\.id\), batchesRef\.current\)\.length > 0\) \{\s*toast\(\{ variant: 'destructive', title: 'Not moved', description: STILL_SAVING_MESSAGE \}\);\s*return;/);
+  });
+});
+
 describe('late notices for the Pantry page\'s queued changes', () => {
   const late = (capability: ScannerCapability, status: string) => lateAnswerNotice({ capability, intent: {}, meta: { name: 'Beans' } }, { status });
   test('a change that found the batch changed or gone is told once; one that applied says nothing', () => {
