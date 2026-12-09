@@ -17,7 +17,8 @@ import {
   PANTRY_BATCHES_PER_OP, addOneToBatch, addPantryStock, deleteBatchesFor, editPantryBatch, inParts, moveBatchesTo, outOfBatches, takeOneFromBatch, undoCountChange,
   type CountCapability,
 } from '@/lib/shopping/personal-pantry-ops';
-import { addAheadOf, addBaselineOf, overlayBatches, stillSavingAmong, type CountChange } from '@/lib/shopping/pantry-pending-ops';
+import { addAheadOf, addBaselineOf, overlayBatches, stillSavingAmong, withSendsSince, type CountChange } from '@/lib/shopping/pantry-pending-ops';
+import { wasSentHere } from '@/lib/scanner/scanner-client';
 import { usePendingPantryOps } from './shopping/use-pending-pantry-ops';
 import { undoKey } from '@/lib/scanner/personal-queue';
 import { KEEP_PAGE_OPEN, scannerRefusalCopy, scannerUndoCopy, storedOnDevice } from '@/lib/scanner/copy';
@@ -918,7 +919,9 @@ export function PantryInventoryClient({
   // (pantry-pending-ops.ts), so every tap shows at once and is marked until the listener has it.
   const session = useMemo(() => (uid && householdId ? { uid, householdId } : null), [uid, householdId]);
   const pendingOps = usePendingPantryOps({ uid, householdId }, liveBatches, !loading);
-  const batches = useMemo(() => overlayBatches(liveBatches, pendingOps.ops), [liveBatches, pendingOps.ops]);
+  // An op this tab marked in flight since the last queue read is no longer "never sent" (read at
+  // every render, so a listener update never meets a stale flag).
+  const batches = useMemo(() => overlayBatches(liveBatches, withSendsSince(pendingOps.ops, wasSentHere)), [liveBatches, pendingOps.ops]);
   const batchesRef = useRef(batches);
   useEffect(() => {
     batchesRef.current = batches;
@@ -1178,7 +1181,7 @@ export function PantryInventoryClient({
         pendingOps.settle(opId, 'queued');
         toastAnswer(answer, 'Saved offline', `${fields.name}.`);
       } else {
-        pendingOps.settle(opId, 'saved', { itemIds: answer.data.itemIds });
+        pendingOps.settle(opId, 'saved', { itemIds: answer.data.itemIds, at: answer.data.at });
         toast({
           title: 'Item Saved',
           description: answer.data.merged
@@ -1466,7 +1469,7 @@ export function PantryInventoryClient({
       } else if (answer.state === 'queued') {
         pendingOps.settle(opId, 'queued');
       } else {
-        pendingOps.settle(opId, 'saved', { itemIds: answer.data.itemIds });
+        pendingOps.settle(opId, 'saved', { itemIds: answer.data.itemIds, at: answer.data.at });
       }
     }, (error) => {
       pendingOps.drop(opId);

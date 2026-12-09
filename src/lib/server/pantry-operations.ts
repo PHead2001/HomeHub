@@ -921,6 +921,8 @@ export type PantryAddResult = {
   /** Some of the packages went into an existing batch with the same merge key. */
   merged: boolean;
   packages: number;
+  /** The server's stamp of this write (ms; the batches' `updatedAt`): a batch written at or after it has the add. */
+  at: number;
 };
 
 const addInputOf = (input: PantryAddInput | null | undefined): PantryBatchInput => {
@@ -992,7 +994,7 @@ export async function addPantryStockAs(db: Firestore, householdId: string, input
     } else {
       itemIds.push(create(fields));
     }
-    const result: PantryAddResult = { status: 'added', name: merged && target ? target.name : fields.name, itemIds, merged, packages: fields.packages };
+    const result: PantryAddResult = { status: 'added', name: merged && target ? target.name : fields.name, itemIds, merged, packages: fields.packages, at: ctx.now.getTime() };
     ctx.hooks?.finalize(tx, { targetPath: pantry.doc(itemIds[0]).path, summary: { result, name: batch.name }, targetName: result.name });
     return result;
   });

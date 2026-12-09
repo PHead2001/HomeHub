@@ -72,6 +72,7 @@ describe('pantry.add (the Add Item form)', () => {
     assert.equal(stored.get('addedByUid'), sam.uid);
     assert.equal(stored.get('updatedByUid'), sam.uid);
     assert.equal(stored.get('schemaVersion'), 2);
+    assert.equal(result.at, stored.get('updatedAt').toMillis(), 'the answer carries the write\'s own stamp (the overlay recognises it by it)');
     const ledger = (await personalOpRef(adminDb, H, op).get()).data()!;
     assert.equal(ledger.capability, 'pantry.add');
     assert.equal(ledger.actorUid, sam.uid);

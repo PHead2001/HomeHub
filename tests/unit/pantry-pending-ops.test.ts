@@ -6,12 +6,14 @@ import {
   addAheadOf,
   addBaselineOf,
   inParts,
+  withSendsSince,
   stillSavingAmong,
   overlayBatches,
   pantryOpFromQueued,
   pantryOpShown,
   pendingBatchId,
   reconcilePantryOps,
+  type CountChange,
   type PantryPendingOp,
   type TrackedPantryOp,
 } from '../../src/lib/shopping/pantry-pending-ops';
@@ -77,7 +79,7 @@ describe('moves, deletes, edits and adds', () => {
     assert.deepEqual(overlayBatches([batch('a', 1), batch('b', 2)], [tracked({ kind: 'delete', key: 'd', itemIds: ['b'] })]).map((entry) => entry.id), ['a']);
   });
 
-  test('an edit applies while the batch is still the one it was made against', () => {
+  test('an edit applies until the listener holds its own fields', () => {
     const edit: PantryPendingOp = {
       kind: 'edit', key: 'e', itemId: 'b', baseUpdatedAtMs: 1_000,
       input: { name: 'Black beans', location: 'Pantry', unit: 'cans', packages: 4, packageSize: null, expiryDate: null, barcode: null },
@@ -85,7 +87,9 @@ describe('moves, deletes, edits and adds', () => {
     const shown = overlayBatches([batch('b', 2)], [tracked(edit)]);
     assert.equal(shown[0].name, 'Black beans');
     assert.equal(shown[0].packages, 4);
-    assert.equal(pantryOpShown(edit, [batch('b', 4, { updatedAtMs: 2_000 })]), true);
+    assert.equal(pantryOpShown(edit, [batch('b', 4, { name: 'Black beans', nameKey: 'black beans', updatedAtMs: 2_000 })]), true);
+    // Another member's write to the batch is not this edit.
+    assert.equal(pantryOpShown(edit, [batch('b', 4, { updatedAtMs: 2_000 })]), false);
   });
 
   test('an add shows a pending batch until the server\'s batches arrive (or, unanswered, a new batch of it)', () => {
@@ -212,6 +216,153 @@ describe('Codex review of PR 364, third round', () => {
   });
 });
 
+describe('Codex review of PR 364, fourth round: what the queue knows was never sent is applied as what it does', () => {
+  // A small simulator: the server's batches, this device's queue (with send states), a listener
+  // that lags (or skips snapshots) and the overlay the page shows. After each step the screen
+  // must equal the server's stock plus whatever the server has not applied yet.
+  const beans = { name: 'Beans', location: 'Pantry' as const, unit: 'cans' as const, packageSize: null, expiryDate: null, barcode: null };
+  const totalOf = (batches: readonly PantryBatch[]) => batches.reduce((sum, entry) => sum + entry.packages, 0);
+  const sim = (start: Record<string, number>) => {
+    let server = new Map(Object.entries(start).map(([id, packages]) => [id, batch(id, packages, { updatedAtMs: 1_000 })]));
+    let listener = [...server.values()];
+    let ops: TrackedPantryOp[] = [];
+    let clock = 2_000;
+    const queue = new Map<string, { op: PantryPendingOp; unsent: boolean }>();
+    const read = () => {
+      const queued = [...queue.values()].map(({ op }) => ops.find((t) => t.op.key === op.key)?.op ?? op);
+      const unsent = new Set([...queue].filter(([, entry]) => entry.unsent).map(([key]) => key));
+      ops = reconcilePantryOps(ops, queued, clock, listener, unsent);
+    };
+    const shown = () => overlayBatches(listener, ops, new Date(clock));
+    return {
+      get ops() { return ops; },
+      shown,
+      total: () => totalOf(shown()),
+      queue(op: PantryPendingOp) { ops = [...ops, { op, phase: 'storing' }]; queue.set(op.key, { op, unsent: true }); read(); },
+      cancel(key: string) { queue.delete(key); ops = ops.filter((t) => t.op.key !== key); read(); },
+      /** The server applies the op (a count's delta, an add's packages, an edit's fields), at `clock`. */
+      apply(key: string, write: (server: Map<string, PantryBatch>, at: number) => void) {
+        clock += 1_000;
+        const entry = queue.get(key)!;
+        entry.unsent = false;
+        write(server, clock);
+        server = new Map(server);
+        queue.delete(key);
+      },
+      foreign(write: (server: Map<string, PantryBatch>, at: number) => void) { clock += 1_000; write(server, clock); server = new Map(server); },
+      markSent(key: string) { queue.get(key)!.unsent = false; read(); },
+      deliver() { listener = [...server.values()]; read(); },
+      answer(key: string, patch: Partial<PantryPendingOp> = {}) {
+        ops = ops.map((t) => (t.op.key === key ? { op: { ...t.op, ...patch } as PantryPendingOp, phase: 'answered', answeredAt: clock } : t));
+        read();
+      },
+      tick(ms: number) { clock += ms; read(); },
+    };
+  };
+  const setCount = (id: string, delta: number) => (server: Map<string, PantryBatch>, at: number) => {
+    const current = server.get(id)!;
+    server.set(id, { ...current, packages: current.packages + delta, updatedAtMs: at });
+  };
+  const useOne = (key: string, id: string, base: number): PantryPendingOp => ({ kind: 'count', key, changes: [{ itemId: id, delta: -1, base }] });
+
+  test('another member\'s restock before a queued Used one is sent never hides it (4862138113)', () => {
+    const s = sim({ b: 5 });
+    s.queue(useOne('u1', 'b', 5));
+    assert.equal(s.total(), 4);
+    s.foreign(setCount('b', +1));
+    s.deliver();
+    assert.equal(s.total(), 5, 'six on the server, one Used one still to come');
+    assert.ok(s.shown()[0].pendingSync, 'still marked "Not synced yet"');
+    // Rebased while unsent: sent now, it is recognised against the count it applies to (6).
+    s.markSent('u1');
+    assert.equal(s.total(), 5);
+    s.apply('u1', setCount('b', -1));
+    assert.equal(s.total(), 5, 'answer not here yet, listener behind');
+    s.deliver();
+    assert.equal(s.total(), 5, 'the server has it: never counted twice');
+  });
+
+  test('two queued Used one, the first cancelled: the second still shows and still counts (4861686464)', () => {
+    const s = sim({ b: 5 });
+    s.queue(useOne('u1', 'b', 5));
+    s.queue(useOne('u2', 'b', 4));
+    assert.equal(s.total(), 3);
+    s.cancel('u1');
+    assert.equal(s.total(), 4);
+    assert.ok(s.shown()[0].pendingSync);
+    assert.equal(s.ops.find((t) => t.op.key === 'u2')?.op.kind === 'count' && (s.ops.find((t) => t.op.key === 'u2')!.op as { changes: CountChange[] }).changes[0].base, 5, 'rebased');
+    s.markSent('u2');
+    s.apply('u2', setCount('b', -1));
+    s.deliver();
+    assert.equal(s.total(), 4);
+  });
+
+  test('a second queued edit stays shown after the first lands (4862138103)', () => {
+    const s = sim({ b: 2 });
+    const editTo = (key: string, name: string): PantryPendingOp => ({ kind: 'edit', key, itemId: 'b', baseUpdatedAtMs: 1_000, input: { ...beans, name, packages: 2 } });
+    s.queue(editTo('e1', 'Black beans'));
+    s.queue(editTo('e2', 'Pinto beans'));
+    assert.equal(s.shown()[0].name, 'Pinto beans');
+    s.markSent('e1');
+    s.apply('e1', (server, at) => server.set('b', { ...server.get('b')!, name: 'Black beans', nameKey: 'black beans', updatedAtMs: at }));
+    s.deliver();
+    assert.equal(s.shown()[0].name, 'Pinto beans', 'the second is still queued');
+    assert.ok(s.shown()[0].pendingSync);
+  });
+
+  test('an offline edit of an older count above 10,000 keeps every package (4861686441)', () => {
+    const s = sim({});
+    s.foreign((server, at) => server.set('old', { ...batch('old', 25_000), legacy: true, updatedAtMs: at }));
+    s.deliver();
+    s.queue({ kind: 'edit', key: 'e', itemId: 'old', baseUpdatedAtMs: null, input: { ...beans, name: 'Kidney beans', packages: 25_000 } });
+    assert.equal(s.total(), 25_000);
+    assert.equal(s.shown().filter((entry) => entry.pendingRow).length, 2, 'the overflow batches, pending');
+  });
+
+  test('an answered add followed by a Used one in the same snapshot is not shown twice (4861686452)', () => {
+    const s = sim({ b: 1 });
+    const input = { ...beans, packages: 2 };
+    s.queue({ kind: 'add', key: 'n', input, baseline: [{ id: 'b', packages: 1 }] });
+    assert.equal(s.total(), 3);
+    s.markSent('n');
+    let at = 0;
+    s.apply('n', (server, now) => { at = now; setCount('b', +2)(server, now); });
+    s.answer('n', { itemIds: ['b'], at });
+    s.foreign(setCount('b', -1));
+    s.deliver();
+    assert.equal(s.total(), 2, 'never 4: the batch was written after the add');
+    assert.equal(s.shown().some((entry) => entry.pendingRow), false);
+  });
+
+  test('earlier rounds still hold in the simulator: listener before the answer, two adds on one baseline', () => {
+    const s = sim({ b: 5 });
+    s.queue(useOne('u1', 'b', 5));
+    s.markSent('u1');
+    s.apply('u1', setCount('b', -1));
+    s.deliver();
+    assert.equal(s.total(), 4, 'never 3');
+    const a = sim({ b: 1 });
+    const input = { ...beans, packages: 2 };
+    a.queue({ kind: 'add', key: 'n1', input, baseline: [{ id: 'b', packages: 1 }] });
+    a.queue({ kind: 'add', key: 'n2', input, baseline: [{ id: 'b', packages: 1 }] });
+    assert.equal(a.total(), 5);
+    a.markSent('n1');
+    a.apply('n1', setCount('b', +2));
+    a.deliver();
+    assert.equal(a.total(), 5, 'never 3 or 7');
+    a.markSent('n2');
+    a.apply('n2', setCount('b', +2));
+    a.deliver();
+    assert.equal(a.total(), 5);
+  });
+
+  test('an op this tab marks in flight stops counting as never sent before the next queue read', () => {
+    const ops: TrackedPantryOp[] = [{ op: useOne('u1', 'b', 5), phase: 'queued', unsent: true }];
+    assert.equal(withSendsSince(ops, (key) => key === 'u1')[0].unsent, false);
+    assert.equal(totalOf(overlayBatches([batch('b', 4)], withSendsSince(ops, (key) => key === 'u1'))), 4, 'the listener has it: not taken twice');
+  });
+});
+
 describe('late notices for the Pantry page\'s queued changes', () => {
   const late = (capability: ScannerCapability, status: string) => lateAnswerNotice({ capability, intent: {}, meta: { name: 'Beans' } }, { status });
   test('a change that found the batch changed or gone is told once; one that applied says nothing', () => {
@@ -234,6 +385,6 @@ describe('the Pantry page writes through the server operations (EH-23)', () => {
     assert.match(client, /editPantryBatch\(session, \{ itemId: id, batch: input, baseUpdatedAtMs \}, opId\)/);
     assert.match(client, /moveBatchesTo\(session,/);
     assert.match(client, /deleteBatchesFor\(session,/);
-    assert.match(client, /const batches = useMemo\(\(\) => overlayBatches\(liveBatches, pendingOps\.ops\)/);
+    assert.match(client, /const batches = useMemo\(\(\) => overlayBatches\(liveBatches, withSendsSince\(pendingOps\.ops, wasSentHere\)\)/);
   });
 });

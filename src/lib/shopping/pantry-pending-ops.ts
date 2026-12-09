@@ -6,26 +6,34 @@
  * longer shows them early, so this overlay does, and marks each touched batch `pendingSync`
  * (honest: "not on the server yet") until the live listener shows the server's write.
  *
- * Pantry documents carry no opId, so a change is recognised by what it was made against:
- * - a count change (Used one, One more, Out of this and their Undo) names each batch's count
- *   when it was made (`base`, the count as shown then, this page's earlier pending changes
- *   included) and applies only while the batch, as laid over so far, still holds that count. Once
- *   the listener shows the server's write the count differs and it is not applied again (never
- *   counted twice); a later change made on top of it still applies on top of the server's count.
- * - a move applies while the batch is elsewhere; a delete hides the batches; an edit applies
- *   while the batch's last write is the one it was made against (`baseUpdatedAtMs`).
- * - an add shows a pending batch until the listener has the server's batches (`itemIds`, once
- *   answered) and the product grew since the add's `baseline` by its packages on top of the
- *   earlier adds of the product still pending when it was made (`ahead`), so two queued adds
- *   against one baseline never both count the first one's growth.
+ * Whether the server has an op decides how it is laid over. The queue knows an op was never sent
+ * (`unsent`: a queue read found it never sent, and this tab has not marked it in flight since,
+ * `wasSentHere`): the server cannot have it, so it is applied unconditionally, in queue order,
+ * as what it does (a count as its delta on the count as laid over so far, an edit as its fields,
+ * an add as a pending batch), whatever another member changed meanwhile, and it is never "shown".
+ * While it stays unsent each queue read refreshes what it will be recognised by once sent
+ * (`rebaseUnsent`: a count's `base`, an add's `baseline` and `ahead`), so a change by
+ * another member, or a cancelled earlier change, never leaves it stale.
+ * An op that may have reached the server (being sent, sent without an answer, or answered) is
+ * recognised in the listener by what it did, since pantry documents carry no opId:
+ * - a count change applies only while the batch, as laid over so far, still holds its `base`;
+ *   once the listener shows the server's write the count differs (never counted twice);
+ * - a move applies while the batch is elsewhere; a delete hides the batches; an edit while the
+ *   batch does not hold the edit's fields (`planBatchEdit`: an older count above 10,000 keeps
+ *   the remainder there and shows the rest as pending batches);
+ * - an answered add once every batch it wrote has a write at or after the add's own (`at`, the
+ *   server's stamp); without the answer, once the product grew since its `baseline` by its
+ *   packages on top of this page's earlier adds of the product still pending then (`ahead`).
+ * That inference is the one window left: an op sent but not answered yet, bounded by the answer
+ * and `ANSWERED_GRACE_MS` after it.
  * An op leaves the overlay when it was refused (at once), when the listener shows it, or
  * `ANSWERED_GRACE_MS` after it left the queue without either. After a reload the ops are
- * rebuilt from the queue (`pantryOpFromQueued`: the bases were kept on this device, `meta`).
+ * rebuilt from the queue (`pantryOpFromQueued`: the bases kept on this device, `meta`).
  * Pure; unit tested in tests/unit/pantry-pending-ops.test.ts.
  */
 import { ANSWERED_GRACE_MS } from './pending-ops';
 import { itemNameKey } from './items';
-import { clampPantryName, pantryBatchFields, type PantryBatch, type PantryBatchInput } from './pantry-batches';
+import { clampPantryName, pantryBatchFields, planBatchEdit, type PantryBatch, type PantryBatchInput } from './pantry-batches';
 
 export { ANSWERED_GRACE_MS };
 
@@ -49,11 +57,12 @@ export type PantryPendingOp =
    * this page's earlier adds of the product not yet in the listener then (they grow the same
    * baseline first); `itemIds`: the server's answer.
    */
-  | { kind: 'add'; key: string; input: PantryBatchInput; baseline?: AddBaseline; ahead?: number; itemIds?: string[] };
+  | { kind: 'add'; key: string; input: PantryBatchInput; baseline?: AddBaseline; ahead?: number; itemIds?: string[]; at?: number };
 
 export type AddBaseline = Array<{ id: string; packages: number }>;
 
-export type TrackedPantryOp = { op: PantryPendingOp; phase: 'storing' | 'queued' | 'answered'; answeredAt?: number };
+/** `unsent`: a queue read found it never sent (the server cannot have it; see the header). */
+export type TrackedPantryOp = { op: PantryPendingOp; phase: 'storing' | 'queued' | 'answered'; answeredAt?: number; unsent?: boolean };
 
 /** The id of a pending new batch (never a Firestore id). */
 export const pendingBatchId = (key: string): string => `pending-${key}`;
@@ -61,11 +70,11 @@ export const pendingBatchId = (key: string): string => `pending-${key}`;
 const productKeyOf = (input: Pick<PantryBatchInput, 'name' | 'location'>) => `${itemNameKey(clampPantryName(input.name))}|${input.location}`;
 const batchProductKey = (batch: Pick<PantryBatch, 'nameKey' | 'location'>) => `${batch.nameKey}|${batch.location}`;
 
-/** The baseline of an add made now: the live batches of its product (never this page's pending rows). */
 /** The ids among `ids` that are adds not yet saved (pending rows): they cannot be deleted until the server has them. */
 export const stillSavingAmong = (ids: readonly string[], shown: readonly PantryBatch[]): string[] =>
   ids.filter((id) => shown.some((batch) => batch.id === id && batch.pendingRow));
 
+/** The baseline of an add made now: the live batches of its product (never this page's pending rows). */
 export const addBaselineOf = (batches: readonly PantryBatch[], input: Pick<PantryBatchInput, 'name' | 'location'>): AddBaseline => {
   const key = productKeyOf(input);
   return batches.filter((batch) => !batch.pendingRow && batchProductKey(batch) === key).map((batch) => ({ id: batch.id, packages: batch.packages }));
@@ -90,12 +99,16 @@ export function pantryOpShown(op: PantryPendingOp, batches: readonly PantryBatch
     case 'delete':
       return op.itemIds.every((id) => !byId.has(id));
     case 'edit': {
+      // By the edit's own fields, never by "something wrote the batch" (another edit may have).
       const batch = byId.get(op.itemId);
-      return !batch || batch.updatedAtMs !== op.baseUpdatedAtMs;
+      return !batch || holdsEdit(batch, planBatchEdit(op.input).fields);
     }
     case 'add': {
       // The server's answer names the batches it wrote: all of them must be in the listener.
       if (op.itemIds && !op.itemIds.every((id) => byId.has(id))) return false;
+      // Answered: written at `at` (the server's stamp), so a batch written at or after it has it,
+      // however much was used since (Codex review, PR 364).
+      if (op.itemIds && op.at !== undefined) return op.itemIds.every((id) => (byId.get(id)?.updatedAtMs ?? -Infinity) >= op.at!);
       if (!op.baseline) return !!op.itemIds;
       // Existence alone never proves it (a batch merged into was there before the add), and the
       // product's growth since the baseline is shared by every add made against it: this add is
@@ -105,6 +118,10 @@ export function pantryOpShown(op: PantryPendingOp, batches: readonly PantryBatch
     }
   }
 }
+
+const holdsEdit = (batch: PantryBatch, fields: ReturnType<typeof pantryBatchFields>): boolean =>
+  batch.name === fields.name && batch.location === fields.location && batch.unit === fields.unit && batch.packages === fields.packages
+  && batch.packageSize === fields.packageSize && batch.expiryDate === fields.expiryDate;
 
 /** How many packages the add's product gained in `batches` since the add's baseline (new batches count in full). */
 function productGrowth(op: Extract<PantryPendingOp, { kind: 'add' }>, batches: readonly PantryBatch[]): number {
@@ -122,19 +139,21 @@ function productGrowth(op: Extract<PantryPendingOp, { kind: 'add' }>, batches: r
 export function addAheadOf(ops: readonly TrackedPantryOp[], live: readonly PantryBatch[], input: Pick<PantryBatchInput, 'name' | 'location'>): number {
   const key = productKeyOf(input);
   return ops
+    .filter((tracked) => tracked.unsent || !pantryOpShown(tracked.op, live))
     .map(({ op }) => op)
-    .filter((op): op is Extract<PantryPendingOp, { kind: 'add' }> => op.kind === 'add' && productKeyOf(op.input) === key && !pantryOpShown(op, live))
+    .filter((op): op is Extract<PantryPendingOp, { kind: 'add' }> => op.kind === 'add' && productKeyOf(op.input) === key)
     .reduce((sum, op) => sum + pantryBatchFields(op.input).packages, 0);
 }
 
 /** `batches` with `op` applied, each change only while it still applies (see the header). */
-function applyPantryOp(batches: PantryBatch[], op: PantryPendingOp, now: Date): PantryBatch[] {
+function applyPantryOp(batches: PantryBatch[], op: PantryPendingOp, now: Date, unsent = false): PantryBatch[] {
   switch (op.kind) {
     case 'count': {
       const changes = new Map(op.changes.map((change) => [change.itemId, change]));
       return batches.map((batch) => {
         const change = changes.get(batch.id);
-        if (!change || batch.packages !== change.base) return batch;
+        // Never sent: its delta, on whatever the count is now. Maybe sent: only on its base.
+        if (!change || (!unsent && batch.packages !== change.base)) return batch;
         return mark(batch, { packages: Math.max(0, batch.packages + change.delta) });
       });
     }
@@ -142,25 +161,28 @@ function applyPantryOp(batches: PantryBatch[], op: PantryPendingOp, now: Date): 
       return batches.map((batch) => (op.itemIds.includes(batch.id) && batch.location !== op.location ? mark(batch, { location: op.location }) : batch));
     case 'delete':
       return batches.filter((batch) => !op.itemIds.includes(batch.id));
-    case 'edit':
-      return batches.map((batch) => {
-        if (batch.id !== op.itemId || batch.updatedAtMs !== op.baseUpdatedAtMs) return batch;
-        const fields = pantryBatchFields({ ...op.input, packages: Math.min(op.input.packages, 10_000) });
-        return mark(batch, {
-          name: fields.name, nameKey: fields.nameKey, location: fields.location, unit: fields.unit, packages: fields.packages,
-          packageSize: fields.packageSize, expiryDate: fields.expiryDate, legacy: false, needsRepair: false, repairAmount: null,
-        });
-      });
-    case 'add': {
-      const fields = pantryBatchFields(op.input);
-      return [...batches, {
-        id: pendingBatchId(op.key), name: fields.name, nameKey: fields.nameKey, location: fields.location, unit: fields.unit,
-        packages: fields.packages, packageSize: fields.packageSize, expiryDate: fields.expiryDate, barcode: fields.barcode ?? null,
-        packageText: fields.packageText ?? null, legacy: false, needsRepair: false, repairAmount: null, updatedAtMs: now.getTime(), pendingSync: true, pendingRow: true,
-      } as PantryBatch];
+    case 'edit': {
+      // The server's own plan: an older count above 10,000 keeps the remainder on the batch and
+      // the rest goes to new batches of the same product, shown pending (Codex review, PR 364).
+      const target = batches.find((batch) => batch.id === op.itemId);
+      if (!target) return batches;
+      const plan = planBatchEdit(op.input);
+      const edited = batches.map((batch) => (batch.id !== op.itemId ? batch : mark(batch, {
+        name: plan.fields.name, nameKey: plan.fields.nameKey, location: plan.fields.location, unit: plan.fields.unit, packages: plan.fields.packages,
+        packageSize: plan.fields.packageSize, expiryDate: plan.fields.expiryDate, legacy: false, needsRepair: false, repairAmount: null,
+      })));
+      return [...edited, ...plan.newBatches.map((fields, index) => pendingRowOf(`${pendingBatchId(op.key)}-${index + 1}`, fields, now))];
     }
+    case 'add':
+      return [...batches, pendingRowOf(pendingBatchId(op.key), pantryBatchFields(op.input), now)];
   }
 }
+
+const pendingRowOf = (id: string, fields: ReturnType<typeof pantryBatchFields>, now: Date): PantryBatch => ({
+  id, name: fields.name, nameKey: fields.nameKey, location: fields.location, unit: fields.unit,
+  packages: fields.packages, packageSize: fields.packageSize, expiryDate: fields.expiryDate, barcode: fields.barcode ?? null,
+  packageText: fields.packageText ?? null, legacy: false, needsRepair: false, repairAmount: null, updatedAtMs: now.getTime(), pendingSync: true, pendingRow: true,
+} as PantryBatch);
 
 const targetsOf = (op: PantryPendingOp): string[] => {
   switch (op.kind) {
@@ -184,18 +206,41 @@ const targetsOf = (op: PantryPendingOp): string[] => {
  */
 export function overlayBatches(batches: readonly PantryBatch[], ops: readonly TrackedPantryOp[], now: Date = new Date()): PantryBatch[] {
   const waiting = new Set<string>();
-  const pending = ops.map(({ op }) => op).filter((op) => {
+  const pending = ops.filter(({ op, unsent }) => {
     const targets = targetsOf(op);
-    if (pantryOpShown(op, batches) && !targets.some((id) => waiting.has(id))) return false;
+    if (!unsent && pantryOpShown(op, batches) && !targets.some((id) => waiting.has(id))) return false;
     targets.forEach((id) => waiting.add(id));
     return true;
   });
-  const unapplied = new Set(pending.map((op) => op.key));
-  const reversed = new Set(pending.flatMap((op) => (op.kind === 'count' && op.reverses && unapplied.has(op.reverses) ? [op.reverses, op.key] : [])));
+  const unapplied = new Set(pending.map(({ op }) => op.key));
+  const reversed = new Set(pending.flatMap(({ op }) => (op.kind === 'count' && op.reverses && unapplied.has(op.reverses) ? [op.reverses, op.key] : [])));
   let next = [...batches];
-  for (const op of pending) {
+  for (const { op, unsent } of pending) {
     if (reversed.has(op.key)) continue;
-    next = applyPantryOp(next, op, now);
+    next = applyPantryOp(next, op, now, unsent);
+  }
+  return next;
+}
+
+/**
+ * The never-sent ops with what they will be recognised by once sent refreshed from `live` as laid
+ * over by the ops ahead of them: a count's `base` (the count it now applies to), an add's
+ * `baseline` and `ahead`. Ops that may have been sent keep theirs.
+ */
+export function rebaseUnsent(ops: readonly TrackedPantryOp[], live: readonly PantryBatch[], now: Date = new Date()): TrackedPantryOp[] {
+  const next: TrackedPantryOp[] = [];
+  for (const tracked of ops) {
+    if (!tracked.unsent || (tracked.op.kind !== 'count' && tracked.op.kind !== 'add')) {
+      next.push(tracked);
+      continue;
+    }
+    const shown = new Map(overlayBatches(live, next, now).map((batch) => [batch.id, batch.packages]));
+    const { op } = tracked;
+    if (op.kind === 'count') {
+      next.push({ ...tracked, op: { ...op, changes: op.changes.map((change) => ({ ...change, base: shown.get(change.itemId) ?? change.base })) } });
+    } else if (op.kind === 'add') {
+      next.push({ ...tracked, op: { ...op, baseline: addBaselineOf(live, op.input), ahead: addAheadOf(next, live, op.input) } });
+    }
   }
   return next;
 }
@@ -205,7 +250,7 @@ export function overlayBatches(batches: readonly PantryBatch[], ops: readonly Tr
  * `answered` from now and leaves once the listener shows it or after `ANSWERED_GRACE_MS`.
  * Ops of the queue this page has not seen yet (a reload, another tab) are added.
  */
-export function reconcilePantryOps(ops: readonly TrackedPantryOp[], queued: readonly PantryPendingOp[], nowMs: number, live?: readonly PantryBatch[]): TrackedPantryOp[] {
+export function reconcilePantryOps(ops: readonly TrackedPantryOp[], queued: readonly PantryPendingOp[], nowMs: number, live?: readonly PantryBatch[], unsentKeys: ReadonlySet<string> = new Set()): TrackedPantryOp[] {
   const inQueue = new Map(queued.map((op) => [op.key, op]));
   const next: TrackedPantryOp[] = [];
   const seen = new Set<string>();
@@ -214,7 +259,7 @@ export function reconcilePantryOps(ops: readonly TrackedPantryOp[], queued: read
     seen.add(tracked.op.key);
     const targets = targetsOf(tracked.op);
     if (inQueue.has(tracked.op.key) || tracked.phase === 'storing') {
-      next.push(inQueue.has(tracked.op.key) ? { op: tracked.op, phase: 'queued' } : tracked);
+      next.push(inQueue.has(tracked.op.key) ? { op: tracked.op, phase: 'queued', unsent: unsentKeys.has(tracked.op.key) } : tracked);
       targets.forEach((id) => held.add(id));
       continue;
     }
@@ -224,9 +269,13 @@ export function reconcilePantryOps(ops: readonly TrackedPantryOp[], queued: read
     next.push({ op: tracked.op, phase: 'answered', answeredAt });
     targets.forEach((id) => held.add(id));
   }
-  for (const op of queued) if (!seen.has(op.key)) next.push({ op, phase: 'queued' });
-  return next;
+  for (const op of queued) if (!seen.has(op.key)) next.push({ op, phase: 'queued', unsent: unsentKeys.has(op.key) });
+  return live ? rebaseUnsent(next, live, new Date(nowMs)) : next;
 }
+
+/** `ops` with any op this tab has since marked in flight no longer treated as never sent. */
+export const withSendsSince = (ops: readonly TrackedPantryOp[], sentHere: (key: string) => boolean): TrackedPantryOp[] =>
+  ops.some((tracked) => tracked.unsent && sentHere(tracked.op.key)) ? ops.map((tracked) => (tracked.unsent && sentHere(tracked.op.key) ? { ...tracked, unsent: false } : tracked)) : [...ops];
 
 type QueuedLike = { opId: string; serverOpId: string; kind: 'action' | 'undo'; capability: string; intent: Readonly<Record<string, unknown>>; meta?: Readonly<Record<string, unknown>> };
 

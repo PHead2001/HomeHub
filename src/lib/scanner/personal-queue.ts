@@ -355,6 +355,8 @@ export async function syncScannerQueue(deps: {
   stopped?: () => boolean;
   /** Whether a rejected send is version skew (default `isVersionSkewError`). */
   isSkew?: (error: unknown) => boolean;
+  /** Told each entry once it is marked in flight, before it is sent (an overlay stops treating it as never sent). */
+  onInflight?: (entry: QueuedScannerIntent) => void;
 }): Promise<SyncReport> {
   return (deps.syncLock ?? localSyncLock)(async () => {
     const report: SyncReport = { sent: 0, results: new Map(), dropped: [], halted: false, waiting: 0, otherSession: 0, skew: false };
@@ -379,6 +381,7 @@ export async function syncScannerQueue(deps: {
       if (!picked) break;
       const { inflight: next, before } = picked;
       tried.add(next.opId);
+      deps.onInflight?.(next);
       let result: SendResult;
       let answered = true;
       try {

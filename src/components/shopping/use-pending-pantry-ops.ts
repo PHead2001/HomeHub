@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onScannerQueueChange, waitingScannerIntents } from '@/lib/scanner/scanner-client';
+import { neverSent } from '@/lib/scanner/personal-queue';
 import { ANSWERED_GRACE_MS, pantryOpFromQueued, reconcilePantryOps, type PantryPendingOp, type TrackedPantryOp } from '@/lib/shopping/pantry-pending-ops';
 import type { PantryBatch } from '@/lib/shopping/pantry-batches';
 
@@ -36,8 +37,10 @@ export function usePendingPantryOps(session: { uid: string | null; householdId: 
       const op = pantryOpFromQueued(entry);
       return op ? [op] : [];
     });
+    // Never sent: the server cannot have it (applied as what it does, see pantry-pending-ops.ts).
+    const unsent = new Set(entries.filter((entry) => neverSent(entry)).map((entry) => entry.opId));
     const current = liveRef.current;
-    update((ops) => reconcilePantryOps(ops, queued.map((op) => ops.find((t) => t.op.key === op.key)?.op ?? op), Date.now(), current.ready ? current.batches : undefined));
+    update((ops) => reconcilePantryOps(ops, queued.map((op) => ops.find((t) => t.op.key === op.key)?.op ?? op), Date.now(), current.ready ? current.batches : undefined, unsent));
   }, [uid, householdId, update]);
 
   useEffect(() => {
@@ -60,11 +63,14 @@ export function usePendingPantryOps(session: { uid: string | null; householdId: 
     const timer = window.setTimeout(() => void readQueue(), ANSWERED_GRACE_MS + 50);
     return () => window.clearTimeout(timer);
   }, [answered, ops, readQueue]);
+  // A never-sent op is rebased on every change of the listener (another member's write, or an
+  // earlier change landing), so once sent it is recognised by the count it then applies to.
+  const unsent = ops.some((tracked) => tracked.unsent);
   useEffect(() => {
-    if (!answered) return;
+    if (!answered && !unsent) return;
     const timer = window.setTimeout(() => void readQueue(), 0);
     return () => window.clearTimeout(timer);
-  }, [answered, live, readQueue]);
+  }, [answered, unsent, live, readQueue]);
 
   /** Shows `op` at once (before it is stored). */
   const track = useCallback((op: PantryPendingOp) => {
