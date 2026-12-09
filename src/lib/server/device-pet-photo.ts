@@ -178,8 +178,8 @@ export async function setPetPhotoFromTablet(input: DevicePetPhotoRequest, option
   return withoutEmails(outcome.result);
 }
 
-/** The replaced photo, only when it is this pet's own (PE-21f); a failure is logged (the pet is saved either way). */
-async function deleteReplacedPhoto(householdId: string, petId: string, url: string, bucket: ReturnType<typeof adminStorageBucket>): Promise<void> {
+/** The replaced photo, only when it is this pet's own (PE-21f); a failure is logged (the pet is saved either way). Also a phone's edit's (personal-pets.ts). */
+export async function deleteReplacedPhoto(householdId: string, petId: string, url: string, bucket: ReturnType<typeof adminStorageBucket>): Promise<void> {
   if (!bucket) return;
   try {
     let own = ownedPhotoPath(url, { householdId, petId, bucket: bucket.name });

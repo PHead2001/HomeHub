@@ -77,7 +77,25 @@ export type ScannerCapability =
   | 'pets.care.add'
   | 'pets.care.undo'
   | 'pets.dose.give'
-  | 'pets.dose.undo';
+  | 'pets.dose.undo'
+  // The rest of a person's Pets writes (EH-23 part 2): no Undo of their own (as on a phone before).
+  | 'pets.note.add'
+  | 'pets.note.pin'
+  | 'pets.note.unpin'
+  | 'pets.note.editPinned'
+  | 'pets.note.delete'
+  | 'pets.weight.add'
+  | 'pets.log.delete'
+  | 'pets.log.correctTime'
+  | 'pets.dose.oneOff'
+  | 'pets.course.edit'
+  | 'pets.course.finish'
+  | 'pets.course.resume'
+  | 'pets.medication.confirmLegacy'
+  | 'pets.medication.finishLegacy'
+  | 'pets.medication.mergeLegacy'
+  | 'pets.pet.create'
+  | 'pets.profile.edit';
 
 const CAPABILITIES: ReadonlySet<string> = new Set<ScannerCapability>([
   'shopping.add', 'shopping.add.undo', 'pantry.useUp', 'pantry.useUp.undo', 'pantry.restock', 'pantry.restock.undo', 'library.save',
@@ -85,6 +103,7 @@ const CAPABILITIES: ReadonlySet<string> = new Set<ScannerCapability>([
   'list.add', 'shopping.tick', 'shopping.tick.undo', 'shopping.untick', 'shopping.editItem', 'shopping.remove', 'shopping.remove.undo',
   'pantry.useOne', 'pantry.addOne', 'pantry.outOf', 'pantry.outOf.undo', 'pantry.add', 'pantry.edit', 'pantry.move', 'pantry.delete', 'shopping.clear',
   'pets.feed', 'pets.feed.undo', 'pets.care.add', 'pets.care.undo', 'pets.dose.give', 'pets.dose.undo',
+  'pets.note.add', 'pets.note.pin', 'pets.note.unpin', 'pets.note.editPinned', 'pets.note.delete', 'pets.weight.add', 'pets.log.delete', 'pets.log.correctTime', 'pets.dose.oneOff', 'pets.course.edit', 'pets.course.finish', 'pets.course.resume', 'pets.medication.confirmLegacy', 'pets.medication.finishLegacy', 'pets.medication.mergeLegacy', 'pets.pet.create', 'pets.profile.edit',
 ]);
 
 /** The Undo of each undoable scanner operation (a card kind's is its server operation's Undo). */
@@ -467,6 +486,23 @@ const ACTION_WORDS: Record<ScannerCapability, string> = {
   'pets.care.undo': 'an Undo of a care entry',
   'pets.dose.give': 'a dose',
   'pets.dose.undo': 'an Undo of a dose',
+  'pets.note.add': 'a note',
+  'pets.note.pin': 'a note pin',
+  'pets.note.unpin': 'a note unpin',
+  'pets.note.editPinned': 'a note edit',
+  'pets.note.delete': 'a note removal',
+  'pets.weight.add': 'a weight',
+  'pets.log.delete': 'a removal from a pet\'s history',
+  'pets.log.correctTime': 'a feeding time correction',
+  'pets.dose.oneOff': 'a one-off dose',
+  'pets.course.edit': 'a medication course change',
+  'pets.course.finish': 'a finished course',
+  'pets.course.resume': 'a resumed course',
+  'pets.medication.confirmLegacy': 'a medication schedule',
+  'pets.medication.finishLegacy': 'a finished medication',
+  'pets.medication.mergeLegacy': 'a medication merge',
+  'pets.pet.create': 'a new pet',
+  'pets.profile.edit': 'a pet edit',
 };
 
 /** The one plain notice for scanner changes refused when they synced. */

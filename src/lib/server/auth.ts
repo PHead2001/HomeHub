@@ -78,6 +78,8 @@ export type AuthorizedMember = MemberAuthority & {
    * change that commits before the write is honored. Throws `AuthorizationError('forbidden')`.
    */
   recheck: MemberRecheck;
+  /** `recheck` (without `alsoRequire`), answering the authority it read in the transaction. */
+  recheckAuthority: (tx: FirebaseFirestore.Transaction) => Promise<MemberAuthority>;
 };
 
 /**
@@ -119,7 +121,11 @@ export const authorizeMember = async (
     const current = grantedAuthority(person.uid, (await tx.get(memberRef)).data(), permission);
     if (!alsoRequire.every(name => current.permissions[name])) throw new AuthorizationError('forbidden');
   };
-  return { uid: person.uid, email: person.email, householdId, ...authority, recheck };
+  // The same re-check, answering the authority read in the transaction (for operations that
+  // decide a record's rules on the member's current permissions, such as Pets' author windows).
+  const recheckAuthority = async (tx: FirebaseFirestore.Transaction): Promise<MemberAuthority> =>
+    grantedAuthority(person.uid, (await tx.get(memberRef)).data(), permission);
+  return { uid: person.uid, email: person.email, householdId, ...authority, recheck, recheckAuthority };
 };
 
 /** The authority a membership record grants, refusing when it lacks `permission`. */

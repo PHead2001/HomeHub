@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { ArrowUpToLine, Loader2, Pencil, Pin, PinOff, PlusCircle, Trash2 } from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
@@ -22,7 +22,6 @@ import {
   NOTE_TAG_LABELS,
   NOTE_TEXT_MAX,
   newRecordOpId,
-  noteDate,
   noteTagLabel,
   pinRefusal,
   validateNoteDraft,
@@ -33,6 +32,9 @@ import {
 } from '@/lib/pets/notes';
 import { mayDeleteNote, mayEditNote, mayPet } from '@/lib/pets/pet-actions';
 import { NoteChangedError } from '@/lib/pets/record-transaction';
+import { pendingDeletes, pendingNotes, waitingWriteCopy, withNoteChanges, withoutDeleted, withPending } from '@/lib/pets/personal-writes';
+import { isPendingEntry, PendingSync } from './pending-sync';
+import { usePendingPetWrites } from './use-pending-pet-writes';
 import { LoggedBy } from './logged-by';
 import { LoadMoreHistory } from './load-more';
 import { useHistoryWindow } from './pet-log-api';
@@ -85,9 +87,24 @@ export function NotesTab({ petId, petName }: { petId: string; petName: string })
   const firstPage = useSharedPetCare(householdId, petId).pinned;
   const paging = pinnedMax > PINNED_PAGE;
   const paged = usePinnedNotes(paging ? householdId : null, petId, pinnedMax);
-  const pinned = !paging ? firstPage : paged.loading ? { ...firstPage, loadingMore: true } : paged;
+  const pinnedRead = useMemo(() => (!paging ? firstPage : paged.loading ? { ...firstPage, loadingMore: true } : paged), [paging, firstPage, paged]);
   const history = useHistoryWindow(petId);
-  const entries = useBehaviourEntries(householdId, petId, history.max);
+  const entriesRead = useBehaviourEntries(householdId, petId, history.max);
+  // What this device is still sending or holding offline (EH-23): new notes show at once
+  // (pinned ones first), an edit's text in place, each marked pending; a removal waiting hides
+  // its note meanwhile.
+  const pendingWrites = usePendingPetWrites(householdId);
+  const pinned = useMemo(() => {
+    const removed = pendingDeletes(pendingWrites, petId, 'notes');
+    const known = new Set(pinnedRead.items.map((note) => note.id));
+    const added = pendingNotes(pendingWrites, petId).filter((note) => note.pinned && !known.has(note.id)) as PetNote[];
+    return { ...pinnedRead, items: withNoteChanges(withoutDeleted([...added, ...pinnedRead.items], removed), pendingWrites, petId) };
+  }, [pinnedRead, pendingWrites, petId]);
+  const entries = useMemo(() => {
+    const removed = pendingDeletes(pendingWrites, petId, 'notes');
+    const added = pendingNotes(pendingWrites, petId).filter((note) => !note.pinned) as PetNote[];
+    return { ...entriesRead, items: withNoteChanges(withoutDeleted(withPending(entriesRead.items, added), removed), pendingWrites, petId) };
+  }, [entriesRead, pendingWrites, petId]);
 
   const [adding, setAdding] = useState<AddForm | null>(null);
   const [saving, setSaving] = useState(false);
@@ -102,7 +119,6 @@ export function NotesTab({ petId, petName }: { petId: string; petName: string })
   };
 
   const author = currentUser ? { uid: currentUser.uid, name: loggerName(currentUser) } : null;
-  const lateError = (error: unknown) => toastError(error, "Couldn't save the note");
 
   // One operation id per opened form: Retry after a failure or a lost answer reuses it (one add, one note).
   const openAdd = (pin: boolean) => setAdding({ pinned: pin, opId: newRecordOpId(), draft: { text: '', tag: '', pinned: pin, day: '' }, errors: {}, submitted: false });
@@ -123,17 +139,9 @@ export function NotesTab({ petId, petName }: { petId: string; petName: string })
     }
     setSaving(true);
     try {
-      const outcome = await createNote({
-        householdId,
-        petId,
-        opId: adding.opId,
-        draft: adding.draft,
-        author,
-        date: noteDate(adding.draft, new Date(), timeZone),
-        onLateError: lateError,
-      });
-      toast(outcome === 'queued'
-        ? { title: 'Saved on this device', description: 'The note will sync when you are back online.' }
+      const outcome = await createNote({ householdId, petId, petName, opId: adding.opId, draft: adding.draft, author });
+      toast(outcome.status === 'queued'
+        ? waitingWriteCopy(outcome.durable, { title: 'Saved on this device', description: 'The note will sync when you are back online.' }, 'The note is waiting to send.')
         : { title: adding.pinned ? 'Note pinned' : 'Entry added', description: adding.draft.text.trim().slice(0, 80) });
       setAdding(null);
     } catch (error) {
@@ -152,8 +160,10 @@ export function NotesTab({ petId, petName }: { petId: string; petName: string })
       return;
     }
     try {
-      await setNotePinned({ householdId, petId, noteId: note.id, pinned: pin, onLateError: lateError });
-      toast({ title: pin ? (note.pinned ? 'Shown first' : 'Note pinned') : 'Note unpinned' });
+      if (!author) return;
+      const outcome = await setNotePinned({ householdId, petId, petName, noteId: note.id, pinned: pin, author });
+      const done = pin ? (note.pinned ? 'Shown first' : 'Note pinned') : 'Note unpinned';
+      toast(outcome.status === 'queued' ? waitingWriteCopy(outcome.durable, { title: `${done} on this device`, description: 'It syncs when you are back online.' }, 'The change is waiting to send.') : { title: done });
     } catch (error) {
       toastError(error, "Couldn't change the note");
     }
@@ -162,14 +172,17 @@ export function NotesTab({ petId, petName }: { petId: string; petName: string })
   const remove = async (note: PetNote) => {
     if (!householdId) return;
     try {
-      await deleteNote({ householdId, petId, noteId: note.id, onLateError: (error) => toastError(error, "Couldn't remove the note") });
-      toast({ title: 'Note removed' });
+      if (!author) return;
+      const outcome = await deleteNote({ householdId, petId, petName, noteId: note.id, author });
+      toast(outcome.status === 'queued' ? waitingWriteCopy(outcome.durable, { title: 'Removal saved on this device', description: 'The note is removed when this device is back online.' }, 'The removal is waiting to send.') : { title: 'Note removed' });
     } catch (error) {
       toastError(error, "Couldn't remove the note");
     }
   };
 
   const noteActions = (note: PetNote, first: boolean) => {
+    // A note with a change still waiting on this device takes no other change meanwhile.
+    if (isPendingEntry(note)) return null;
     const canEdit = mayEditNote(note, actor);
     const canDelete = mayDeleteNote(note, actor, now);
     if (!canEdit && !canDelete) return null;
@@ -206,6 +219,7 @@ export function NotesTab({ petId, petName }: { petId: string; petName: string })
       {showDate && <span>{note.date ? householdDateLabel(note.date, timeZone) : 'Unknown date'}</span>}
       <LoggedBy entry={{ loggedByUid: note.loggedByUid ?? undefined, loggedByName: note.loggedByName ?? undefined }} />
       {note.editedAt && <span>· edited{note.editedByName ? ` by ${note.editedByName}` : ''}</span>}
+      {isPendingEntry(note) && <PendingSync />}
     </p>
   );
 
@@ -274,8 +288,8 @@ export function NotesTab({ petId, petName }: { petId: string; petName: string })
         onSave={async (text, tag) => {
           if (!householdId || !author || !editing) return 'failed';
           try {
-            await editNote({ householdId, petId, noteId: editing.id, expected: { text: editing.text, tag: editing.tag }, text, tag, editor: author, onLateError: lateError });
-            toast({ title: 'Note saved' });
+            const outcome = await editNote({ householdId, petId, petName, noteId: editing.id, expected: { text: editing.text, tag: editing.tag }, text, tag, editor: author });
+            toast(outcome.status === 'queued' ? waitingWriteCopy(outcome.durable, { title: 'Saved on this device', description: 'The note syncs when you are back online.' }, 'The edit is waiting to send.') : { title: 'Note saved' });
             return 'saved';
           } catch (error) {
             if (error instanceof NoteChangedError) return error.gone ? 'gone' : 'changed';

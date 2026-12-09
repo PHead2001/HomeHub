@@ -41,7 +41,31 @@ import {
   updateLibraryProductAction,
   usePantryItemAction,
 } from '@/app/shopping/scanner-actions';
-import { addCareAction, feedPetAction, giveDoseAction, undoCareAction, undoDoseAction, undoFeedAction } from '@/app/pets/personal-actions';
+import {
+  addCareAction,
+  addNoteAction,
+  addWeightAction,
+  confirmLegacyAction,
+  correctFeedTimeAction,
+  createPetAction,
+  deleteLogAction,
+  deleteNoteAction,
+  editNoteAction,
+  editPetAction,
+  feedPetAction,
+  finishCourseAction,
+  finishLegacyAction,
+  giveDoseAction,
+  mergeLegacyAction,
+  oneOffDoseAction,
+  pinNoteAction,
+  resumeCourseAction,
+  saveCourseAction,
+  undoCareAction,
+  undoDoseAction,
+  undoFeedAction,
+  unpinNoteAction,
+} from '@/app/pets/personal-actions';
 import { cardListIntent, cardPantryIntent, libraryCorrectionIntent, type CardListInput, type CardPutInput, type LibraryCorrection } from './card-intents';
 import type { PantryRestockResult } from '@/lib/server/pantry-operations';
 import type { AddResult } from '@/lib/server/shopping-item-operations';
@@ -149,6 +173,24 @@ const ACTIONS: Record<ScannerCapability, (input: never) => Promise<ActionResult>
   'pets.care.undo': undoCareAction as (input: never) => Promise<ActionResult>,
   'pets.dose.give': giveDoseAction as (input: never) => Promise<ActionResult>,
   'pets.dose.undo': undoDoseAction as (input: never) => Promise<ActionResult>,
+  // The rest of a person's Pets writes (EH-23 part 2): each its own server action.
+  'pets.note.add': addNoteAction as (input: never) => Promise<ActionResult>,
+  'pets.note.pin': pinNoteAction as (input: never) => Promise<ActionResult>,
+  'pets.note.unpin': unpinNoteAction as (input: never) => Promise<ActionResult>,
+  'pets.note.editPinned': editNoteAction as (input: never) => Promise<ActionResult>,
+  'pets.note.delete': deleteNoteAction as (input: never) => Promise<ActionResult>,
+  'pets.weight.add': addWeightAction as (input: never) => Promise<ActionResult>,
+  'pets.log.delete': deleteLogAction as (input: never) => Promise<ActionResult>,
+  'pets.log.correctTime': correctFeedTimeAction as (input: never) => Promise<ActionResult>,
+  'pets.dose.oneOff': oneOffDoseAction as (input: never) => Promise<ActionResult>,
+  'pets.course.edit': saveCourseAction as (input: never) => Promise<ActionResult>,
+  'pets.course.finish': finishCourseAction as (input: never) => Promise<ActionResult>,
+  'pets.course.resume': resumeCourseAction as (input: never) => Promise<ActionResult>,
+  'pets.medication.confirmLegacy': confirmLegacyAction as (input: never) => Promise<ActionResult>,
+  'pets.medication.finishLegacy': finishLegacyAction as (input: never) => Promise<ActionResult>,
+  'pets.medication.mergeLegacy': mergeLegacyAction as (input: never) => Promise<ActionResult>,
+  'pets.pet.create': createPetAction as (input: never) => Promise<ActionResult>,
+  'pets.profile.edit': editPetAction as (input: never) => Promise<ActionResult>,
 };
 
 /**

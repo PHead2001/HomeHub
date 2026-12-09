@@ -161,10 +161,12 @@ test.describe('pets: meal slots (P2)', () => {
       };
     }).toEqual({
       slots: [['Breakfast', '07:00', 1, 'Cans'], ['Dinner', '17:30', 1, 'Cans']],
-      effectiveFrom: '2026-08-04',
+      // The server decides the day (EH-23 part 2: the Edit pet form is a server operation), on
+      // the one clock tests may pin (EH-15: the suite's instant, 1 August, in Chicago).
+      effectiveFrom: '2026-08-01',
       confirmedByUid: ownerUid,
       // The legacy daily target it replaced is kept for earlier days (PE-22g).
-      history: [{ until: '2026-08-04', perDay: 2 }],
+      history: [{ until: '2026-08-01', perDay: 2 }],
       feedingsPerDay: 2,
     });
     // Now Pixel has meal times: dinner's time has passed unfed, so it is due, and the prompt is gone.

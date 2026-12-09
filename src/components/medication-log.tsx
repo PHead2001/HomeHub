@@ -48,7 +48,7 @@ import { useSharedPetCare } from './pets/care-store';
 import { usePetLogs } from './pets/pet-log-api';
 import { usePendingPetWrites } from './pets/use-pending-pet-writes';
 import { isPendingEntry, PendingSync } from './pets/pending-sync';
-import { pendingDoseLogs, withPending } from '@/lib/pets/personal-writes';
+import { pendingDeletes, pendingDoseLogs, pendingOneOffDoseLogs, waitingWriteCopy, withoutDeleted, withPending } from '@/lib/pets/personal-writes';
 import { useNow } from './pets/use-now';
 import { unavailableText } from '@/lib/pets/live-listener';
 import { useBackCloses } from '@/hooks/use-back-closes';
@@ -87,7 +87,14 @@ export function MedicationLogClient({ petId, petName = 'this pet', doseCourseId 
   // Doses this device is still sending or holding offline show at once, marked pending (EH-23; Codex review of PR 362).
   const pendingWrites = usePendingPetWrites(householdId);
   const logs = React.useMemo(
-    () => withPending(loaded as (PetMedicationLog & { id: string })[], pendingDoseLogs(pendingWrites, petId) as unknown as (PetMedicationLog & { id: string })[]),
+    // One-off doses waiting show too; a removal waiting hides its dose meanwhile.
+    () => withoutDeleted(
+      withPending(
+        loaded as (PetMedicationLog & { id: string })[],
+        [...pendingDoseLogs(pendingWrites, petId), ...pendingOneOffDoseLogs(pendingWrites, petId)] as unknown as (PetMedicationLog & { id: string })[],
+      ),
+      pendingDeletes(pendingWrites, petId, 'medication-logs'),
+    ),
     [loaded, pendingWrites, petId],
   );
   // Courses and countdowns from the household's care store (PE-21a): shared with the summary card.
@@ -140,8 +147,11 @@ export function MedicationLogClient({ petId, petName = 'this pet', doseCourseId 
   const deleteLog = async (logId: string) => {
     if (!householdId) return;
     try {
-      const undone = await undoDose({ householdId, petId, logId, onLateError: (lateError) => toastError(lateError, "Removing the dose record didn't sync") });
-      toast({ title: undone === 'queued' ? `${DOSE_UNDO_COPY.title} on this device` : DOSE_UNDO_COPY.title, description: DOSE_UNDO_COPY.description });
+      if (!currentUser) return;
+      const undone = await undoDose({ householdId, uid: currentUser.uid, petId, logId, petName });
+      toast(undone.status === 'queued'
+        ? waitingWriteCopy(undone.durable, { title: `${DOSE_UNDO_COPY.title} on this device`, description: DOSE_UNDO_COPY.description }, 'The removal of the dose record is waiting to send.')
+        : { title: DOSE_UNDO_COPY.title, description: DOSE_UNDO_COPY.description });
     } catch (deleteError) {
       const refusal = medicationRefusal(deleteError);
       if (refusal) toast({ variant: 'destructive', title: "Couldn't remove the record", description: refusal });
@@ -386,11 +396,11 @@ function OneOffDoseDialog({ petId, petName, open, courses, onOpenChange }: { pet
     if (Object.keys(next).length > 0) return;
     setSaving(true);
     try {
-      const status = await logOneOffDose({
-        householdId, petId, opId, medication, dosage, notes, givenAt: chosen, user: { uid: currentUser.uid, name: loggerName(currentUser) },
-        onLateError: (lateError) => toastError(lateError, "The one-off dose didn't sync"),
-      });
-      toast({ title: status === 'queued' ? 'Saved on this device' : 'Dose recorded', description: `${medication.trim()}, ${dosage.trim()} for ${petName}.` });
+      const outcome = await logOneOffDose({ householdId, petId, petName, opId, medication, dosage, notes, givenAt: chosen, user: { uid: currentUser.uid, name: loggerName(currentUser) } });
+      const recorded = `${medication.trim()}, ${dosage.trim()} for ${petName}.`;
+      toast(outcome.status === 'queued'
+        ? waitingWriteCopy(outcome.durable, { title: 'Saved on this device', description: recorded }, `The one-off dose (${recorded.slice(0, -1)}) is waiting to send.`)
+        : { title: 'Dose recorded', description: recorded });
       onOpenChange(false);
     } catch (saveError) {
       toastError(saveError, "Couldn't record the dose. Try again: it won't be recorded twice.");

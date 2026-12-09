@@ -12,7 +12,7 @@ import type { ResilientHandle } from '@/lib/dashboard/resilient-listener';
 import { liveAnswer, liveFailure, liveNotice, petListenerKey, petSnapshotListener, staleNoticeText, type LiveState } from '@/lib/pets/live-listener';
 import { useSettledPetAccess } from '@/components/pets/pet-access';
 import { petTabFromParam, PET_TABS, type PetTab } from '@/lib/pets/care';
-import { feedingPlan, formatPortion, loggerName, petPhotoMorphName } from '@/lib/pets/care';
+import { feedingPlan, formatPortion, petPhotoMorphName } from '@/lib/pets/care';
 import { readMealPlan } from '@/lib/pets/meal-plan';
 import { morphStyle } from '@/lib/motion';
 import type { PetProfile } from '@/lib/pets/types';
@@ -37,7 +37,8 @@ import { petTypeLabel } from '@/components/pets/living-pet-card';
 import { PetCareSummary } from '@/components/pets/pet-care-summary';
 import { MealPlanList, SetMealTimesButton } from '@/components/pets/meal-status';
 import { deletePet, updatePet } from '@/components/pets/pet-profile-api';
-import type { PetFields } from '@/components/pets/pet-form';
+import type { PetFormState } from '@/components/pets/pet-form';
+import { waitingWriteCopy } from '@/lib/pets/personal-writes';
 import type { PetPhotoChoice } from '@/components/pets/pet-photo-draft';
 import { NotesTab } from '@/components/pets/notes-tab';
 import { PinnedNoteLine } from '@/components/pets/pinned-note-line';
@@ -53,7 +54,7 @@ export default function PetDetailPage({ params }: { params: Promise<{ petId: str
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const { toast, toastError } = useToast();
-  const { currentUser, permissions, household, loading: authLoading } = useAuth();
+  const { currentUser, permissions, loading: authLoading } = useAuth();
   const householdId = currentUser?.householdId ?? null;
   const canEdit = Boolean(permissions['pets.editProfiles']);
 
@@ -137,15 +138,18 @@ export default function PetDetailPage({ params }: { params: Promise<{ petId: str
   const missing = ready && loaded.loaded && !loaded.value;
   const notice = ready && pet ? liveNotice(loaded) : null;
 
-  const handleUpdatePet = async (fields: PetFields, photo: PetPhotoChoice): Promise<boolean | 'name-taken'> => {
-    if (!householdId || !pet) return false;
+  const handleUpdatePet = async (values: PetFormState, photo: PetPhotoChoice): Promise<boolean | 'name-taken'> => {
+    if (!householdId || !pet || !currentUser) return false;
+    const name = values.name.trim();
     try {
-      // Meal times are confirmed by the signed-in member, on the household's day (PE-22k).
-      const confirmer = currentUser ? { uid: currentUser.uid, name: loggerName(currentUser), timeZone: household?.timeZone ?? null } : undefined;
-      // A rename keeps this page's id and every history under it (PE-30b); the duplicate check reads the other pets fresh.
-      await updatePet(householdId, pet.id, fields, photo, pet.name, confirmer);
+      // On the server (`pets.profile.edit`): meal times confirmed by this member on the household's
+      // day (PE-22k); a rename keeps this page's id and every history under it (PE-30b), its
+      // duplicate check reads the other pets in the same transaction.
+      const outcome = await updatePet({ uid: currentUser.uid, householdId }, pet.id, values, photo, pet.name);
       setPetToEdit(null);
-      toast({ title: 'Pet updated', description: `${fields.name}'s details are saved.` });
+      toast(outcome.status === 'queued'
+        ? waitingWriteCopy(outcome.durable, { title: 'Saved on this device', description: `${name}'s changes show when this device is back online.` }, `The changes to ${name} are waiting to send.`)
+        : { title: 'Pet updated', description: `${name}'s details are saved.` });
       return true;
     } catch (error) {
       if (error instanceof DuplicatePetNameError) return 'name-taken';

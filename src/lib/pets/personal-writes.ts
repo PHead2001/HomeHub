@@ -114,6 +114,17 @@ export function waitingWriteCopy(durable: boolean | undefined, stored: { title: 
   return durable === false ? { title: 'Waiting to send', description: `${subject} ${KEEP_PAGE_OPEN}` } : stored;
 }
 
+/**
+ * A course or legacy-card write that is waiting (no answer within the queue's wait, or behind a
+ * retrying entry): nothing has changed yet and the server may still refuse it, so the toast
+ * says it is waiting and what follows once it is applied, never that the schedule or its
+ * reminders already changed (Codex review of PR 365). `null` when it was applied.
+ */
+export function waitingCourseCopy(outcome: { status: string; durable?: boolean }, subject: string, effect: string): { title: string; description: string } | null {
+  if (outcome.status !== 'queued') return null;
+  return waitingWriteCopy(outcome.durable, { title: 'Waiting to send', description: `${subject} is waiting to send. ${effect}` }, `${subject} is waiting to send.`);
+}
+
 /** An Undo's outcome on this device: done, stored on this device, or held by this page only. */
 export type UndoPressOutcome = 'saved' | 'queued' | 'waiting';
 
@@ -343,4 +354,109 @@ export function withPending<T extends { id: string; date?: unknown }>(logs: read
   if (extra.length === 0) return logs as T[];
   const at = (entry: T) => toDate(entry.date)?.getTime() ?? 0;
   return [...extra, ...logs].sort((a, b) => at(b) - at(a));
+}
+
+/* ------------------------------------------------------------------------- */
+/* Step 2 (EH-23 part 2): deletes, records and edits waiting on this device   */
+/* ------------------------------------------------------------------------- */
+
+const waitingFor = (entries: readonly QueuedPetsWrite[], petId: string, test: (entry: QueuedPetsWrite) => boolean) =>
+  entries.filter((entry) => entry.kind === 'action' && entry.intent.petId === petId && test(entry));
+
+const str = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+
+/**
+ * The ids this device has asked the server to remove from one of a pet's lists and that are
+ * still waiting (`pets.log.delete` of that kind; `notes`: `pets.note.delete`): the list hides
+ * them meanwhile, as the removal will (a refusal at sync is told and they come back).
+ */
+export function pendingDeletes(entries: readonly QueuedPetsWrite[], petId: string, kind: 'feeding-logs' | 'care-logs' | 'medication-logs' | 'weights' | 'notes'): ReadonlySet<string> {
+  const ids = waitingFor(entries, petId, (entry) =>
+    kind === 'notes' ? entry.capability === 'pets.note.delete' : entry.capability === 'pets.log.delete' && entry.intent.kind === kind)
+    .map((entry) => str(kind === 'notes' ? entry.intent.noteId : entry.intent.logId))
+    .filter((id): id is string => Boolean(id));
+  return new Set(ids);
+}
+
+/** A list without the entries waiting to be removed. */
+export function withoutDeleted<T extends { id: string }>(logs: readonly T[], deleted: ReadonlySet<string>): T[] {
+  return deleted.size === 0 ? (logs as T[]) : logs.filter((log) => !deleted.has(log.id));
+}
+
+/** This pet's one-off doses waiting on this device, as the dose record the server will write, marked `pending`. */
+export function pendingOneOffDoseLogs(entries: readonly QueuedPetsWrite[], petId: string) {
+  return waitingFor(entries, petId, (entry) => entry.capability === 'pets.dose.oneOff').map((entry) => ({
+    // The record's id is the dose log id of the opId (`doseLogId`): the server's copy replaces it.
+    id: entry.serverOpId,
+    oneOff: true as const,
+    date: timeOf(entry, 'givenAt'),
+    medication: str(entry.intent.medication) ?? '',
+    dosage: str(entry.intent.dosage) ?? '',
+    notes: str(entry.intent.notes) ?? '',
+    loggedByUid: entry.uid,
+    loggedByName: displayOf(entry).byName ?? 'You',
+    pending: true as const,
+  }));
+}
+
+/** This pet's weighings waiting on this device (the server writes them under the opId), marked `pending`. */
+export function pendingWeights(entries: readonly QueuedPetsWrite[], petId: string) {
+  return waitingFor(entries, petId, (entry) => entry.capability === 'pets.weight.add').map((entry) => ({
+    id: entry.serverOpId,
+    value: typeof entry.intent.value === 'number' ? entry.intent.value : 0,
+    unit: entry.intent.unit === 'lb' ? ('lb' as const) : ('kg' as const),
+    // An earlier day is noon of it on the server; shown here at the day the form chose.
+    date: typeof entry.intent.day === 'string' ? new Date(`${entry.intent.day}T12:00:00`) : new Date(entry.createdAt),
+    loggedAt: null,
+    loggedByUid: entry.uid,
+    loggedByName: displayOf(entry).byName ?? 'You',
+    pending: true as const,
+  }));
+}
+
+/** This pet's notes (entries or pinned facts) waiting on this device, marked `pending`. */
+export function pendingNotes(entries: readonly QueuedPetsWrite[], petId: string) {
+  return waitingFor(entries, petId, (entry) => entry.capability === 'pets.note.add').map((entry) => {
+    const pinned = entry.intent.pinned === true;
+    const at = typeof entry.intent.day === 'string' ? new Date(`${entry.intent.day}T12:00:00`) : new Date(entry.createdAt);
+    return {
+      id: entry.serverOpId,
+      text: (str(entry.intent.text) ?? '').trim(),
+      tag: (str(entry.intent.tag) as never) ?? null,
+      pinned,
+      pinnedAt: pinned ? new Date(entry.createdAt) : null,
+      date: at,
+      loggedAt: null,
+      loggedByUid: entry.uid,
+      loggedByName: displayOf(entry).byName ?? 'You',
+      editedAt: null,
+      editedByName: null,
+      pending: true as const,
+    };
+  });
+}
+
+/**
+ * Notes as shown while this device's edits, pins and unpins of them wait: an edit's text and
+ * tag in place, and every such note marked `pending` (a pin or unpin moves it between the
+ * lists once the server has it).
+ */
+export function withNoteChanges<T extends { id: string; text: string; tag: unknown }>(notes: readonly T[], entries: readonly QueuedPetsWrite[], petId: string): T[] {
+  const changes = waitingFor(entries, petId, (entry) => entry.capability === 'pets.note.editPinned' || entry.capability === 'pets.note.pin' || entry.capability === 'pets.note.unpin');
+  if (changes.length === 0) return notes as T[];
+  const byNote = new Map<string, QueuedPetsWrite[]>();
+  for (const entry of changes) {
+    const id = str(entry.intent.noteId);
+    if (id) byNote.set(id, [...(byNote.get(id) ?? []), entry]);
+  }
+  return notes.map((note) => {
+    const waiting = byNote.get(note.id);
+    if (!waiting) return note;
+    const edit = [...waiting].reverse().find((entry) => entry.capability === 'pets.note.editPinned');
+    return {
+      ...note,
+      ...(edit ? { text: (str(edit.intent.text) ?? note.text).trim(), tag: str(edit.intent.tag) ?? null } : {}),
+      pending: true as const,
+    };
+  });
 }

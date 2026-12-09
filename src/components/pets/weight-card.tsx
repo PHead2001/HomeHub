@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton';
 import { FieldError, fieldErrorProps } from '@/components/field-error';
 import { PetLogDeleteAlert } from '@/components/pet-log-delete-alert';
-import { householdDayStart, householdToday } from '@/lib/household-day';
+import { householdToday } from '@/lib/household-day';
 import { loggerName, householdDateLabel } from '@/lib/pets/care';
 import { unavailableText } from '@/lib/pets/live-listener';
 import { newRecordOpId } from '@/lib/pets/notes';
@@ -35,19 +35,15 @@ import { LoggedBy } from './logged-by';
 import { LoadMoreHistory } from './load-more';
 import { useHistoryWindow } from './pet-log-api';
 import { createWeight, deleteWeight, usePetWeights, useWeightTrend } from './records-api';
+import { pendingDeletes, pendingWeights, waitingWriteCopy, withoutDeleted, withPending } from '@/lib/pets/personal-writes';
 import { useNow } from './use-now';
+import { isPendingEntry, PendingSync } from './pending-sync';
+import { usePendingPetWrites } from './use-pending-pet-writes';
 
 const SPARK_W = 120;
 const SPARK_H = 32;
 /** History pages start here and grow by the same step (the trend has its own window, `useWeightTrend`). */
 const WEIGHT_PAGE = 10;
-
-/** The effective time of a weighing: now for today, noon (household time) of an earlier household day. */
-function weighingDate(day: string, now: Date, timeZone: string | null): Date {
-  const today = householdToday(timeZone, now);
-  if (!day || day >= today) return now;
-  return new Date(householdDayStart(timeZone, day).getTime() + 12 * 3_600_000);
-}
 
 type AddForm = { opId: string; draft: WeightDraft; errors: WeightDraftErrors; submitted: boolean };
 
@@ -67,7 +63,10 @@ export function WeightCard({ pet }: { pet: PetProfile }) {
   const unit = petWeightUnit(pet);
   const history = useHistoryWindow(pet.id, WEIGHT_PAGE);
   const weights = usePetWeights(householdId, pet.id, history.max);
-  const entries = weightHistory(weights.items);
+  // Weighings this device is still sending or holding offline show at once, marked pending,
+  // and a removal waiting hides its weighing meanwhile (EH-23).
+  const pendingWrites = usePendingPetWrites(householdId);
+  const entries = weightHistory(withoutDeleted(withPending(weights.items, pendingWeights(pendingWrites, pet.id)), pendingDeletes(pendingWrites, pet.id, 'weights')));
   // The trend reads its own bounded window, never the paged history (Load more never changes it).
   const trendState = useWeightTrend(householdId, pet.id, unit, timeZone);
   const trend = trendState.trend;
@@ -98,15 +97,15 @@ export function WeightCard({ pet }: { pet: PetProfile }) {
       const outcome = await createWeight({
         householdId,
         petId: pet.id,
+        petName: pet.name,
         opId: adding.opId,
         value: Number(adding.draft.value),
         unit: adding.draft.unit,
-        date: weighingDate(adding.draft.day, new Date(), timeZone),
+        day: adding.draft.day,
         author: { uid: currentUser.uid, name: loggerName(currentUser) },
-        onLateError: (error) => toastError(error, "Couldn't save the weight"),
       });
-      toast(outcome === 'queued'
-        ? { title: 'Saved on this device', description: 'The weight will sync when you are back online.' }
+      toast(outcome.status === 'queued'
+        ? waitingWriteCopy(outcome.durable, { title: 'Saved on this device', description: 'The weight will sync when you are back online.' }, 'The weight is waiting to send.')
         : { title: 'Weight logged', description: formatWeight(Number(adding.draft.value), adding.draft.unit) });
       setAdding(null);
     } catch (error) {
@@ -119,8 +118,9 @@ export function WeightCard({ pet }: { pet: PetProfile }) {
   const remove = async (entry: WeightEntry) => {
     if (!householdId) return;
     try {
-      await deleteWeight({ householdId, petId: pet.id, weightId: entry.id, onLateError: (error) => toastError(error, "Couldn't remove the weight") });
-      toast({ title: 'Weight removed' });
+      if (!currentUser) return;
+      const outcome = await deleteWeight({ householdId, petId: pet.id, petName: pet.name, weightId: entry.id, author: { uid: currentUser.uid, name: loggerName(currentUser) } });
+      toast(outcome.status === 'queued' ? waitingWriteCopy(outcome.durable, { title: 'Removal saved on this device', description: 'The weight is removed when this device is back online.' }, 'The removal is waiting to send.') : { title: 'Weight removed' });
     } catch (error) {
       toastError(error, "Couldn't remove the weight");
     }
@@ -239,9 +239,10 @@ export function WeightCard({ pet }: { pet: PetProfile }) {
                       <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
                         <span>{when}</span>
                         <LoggedBy entry={{ loggedByUid: entry.loggedByUid ?? undefined, loggedByName: entry.loggedByName ?? undefined }} />
+                        {isPendingEntry(entry) && <PendingSync />}
                       </p>
                     </div>
-                    {mayDeleteWeight(entry, actor, now) && (
+                    {!isPendingEntry(entry) && mayDeleteWeight(entry, actor, now) && (
                       <Button variant="ghost" size="icon" className="flex-shrink-0" aria-label={`Delete the weight from ${when}`} onClick={() => setToDelete(entry)}>
                         <Trash2 className="h-4 w-4" />
                       </Button>
