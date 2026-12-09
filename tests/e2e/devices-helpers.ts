@@ -72,7 +72,7 @@ export async function createDeviceCode(ownerPage: Page, name: string, room: stri
   await ownerPage.goto('/household?tab=devices');
   await ownerPage.getByRole('button', { name: 'Add a wall tablet' }).click();
   await ownerPage.getByLabel('Tablet name').fill(name);
-  await ownerPage.getByLabel('Room').fill(room);
+  await ownerPage.getByLabel('Room', { exact: true }).fill(room);
   await ownerPage.getByRole('button', { name: 'Create code' }).click();
   // The dialog's big code display (the Devices list shows the same code under "Unused tablet codes").
   const code = ownerPage.getByTestId('device-code-value');

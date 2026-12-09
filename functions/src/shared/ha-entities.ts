@@ -21,6 +21,22 @@ export type HomeAssistantEntitySummary = {
      * anything but lights and fans).
      */
     entity_id?: string[];
+    /** Lights (AU3-6): brightness 0-255 while on. */
+    brightness?: number;
+    /**
+     * Lights (AU3-6): the colour modes the bulb supports ("onoff",
+     * "brightness", "color_temp", "hs"…).
+     */
+    supported_color_modes?: string[];
+    /** Lights (AU3-6): colour temperature now and the bulb's range (K). */
+    color_temp_kelvin?: number;
+    min_color_temp_kelvin?: number;
+    max_color_temp_kelvin?: number;
+    /** Fans (AU3-6): the speed now (0-100) and the step between speeds. */
+    percentage?: number;
+    percentage_step?: number;
+    /** Fans (AU3-6): Home Assistant's feature bits (1: set speed). */
+    supported_features?: number;
   };
   /** ISO time the state last changed (AU-3), when Home Assistant sent one. */
   last_changed?: string;

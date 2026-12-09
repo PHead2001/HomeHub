@@ -35,6 +35,14 @@ export const HOUSE_DOMAINS: ReadonlySet<string> = new Set(['light', 'binary_sens
 export const mayPlaceOnHouse = (entityId: string): boolean => HOUSE_DOMAINS.has(entityDomain(entityId)) && !isSensitiveEntity(entityId);
 
 /**
+ * AU3-6: what may be placed in a chore room: everything drawn on the house, plus fans and scenes,
+ * which are never drawn but give a room's wall tablet its Room controls.
+ */
+export const ROOM_ONLY_DOMAINS: ReadonlySet<string> = new Set(['fan', 'scene']);
+
+export const mayPlaceInRoom = (entityId: string): boolean => mayPlaceOnHouse(entityId) || (ROOM_ONLY_DOMAINS.has(entityDomain(entityId)) && !isSensitiveEntity(entityId));
+
+/**
  * What a caller is sent: the privacy choice and alert rules only for managers
  * (automation.manage); sensitive favourites only for those who may see them (AU-11).
  */
@@ -54,7 +62,7 @@ export function readAutomationConfig(value: unknown): AutomationConfig {
   if (data.rooms && typeof data.rooms === 'object' && !Array.isArray(data.rooms)) {
     for (const [entityId, roomId] of Object.entries(data.rooms as Record<string, unknown>)) {
       if (Object.keys(rooms).length >= MAX_ROOM_LINKS) break;
-      if (isEntityId(entityId) && mayPlaceOnHouse(entityId) && isRoomId(roomId)) rooms[entityId] = roomId;
+      if (isEntityId(entityId) && mayPlaceInRoom(entityId) && isRoomId(roomId)) rooms[entityId] = roomId;
     }
   }
   const alerts = readAlertRules(data.alerts);
@@ -74,7 +82,7 @@ export function validateAutomationConfig(input: unknown): ConfigValidation {
   if (roomEntries.length > MAX_ROOM_LINKS) return { ok: false, message: `Place at most ${MAX_ROOM_LINKS} devices on the house.` };
   for (const [entityId, roomId] of roomEntries) {
     if (!isEntityId(entityId) || !isRoomId(roomId)) return { ok: false, message: 'A room choice could not be read.' };
-    if (!mayPlaceOnHouse(entityId)) return { ok: false, message: 'Only lights, doors, windows and leak sensors can go on the house.' };
+    if (!mayPlaceInRoom(entityId)) return { ok: false, message: 'Only lights, fans, scenes, doors, windows and leak sensors can be placed in a room.' };
   }
   if (typeof data.showSensitiveToMembers !== 'boolean') return { ok: false, message: 'The privacy choice could not be read.' };
   if (!Array.isArray(data.alerts)) return { ok: false, message: 'Those alerts could not be read.' };

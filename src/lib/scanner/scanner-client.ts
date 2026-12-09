@@ -17,7 +17,13 @@ import { isBrowserOffline } from '@/lib/firestore-offline';
 import { emitScannerQueueChange, onScannerQueueChange, queueLock, queueStore, scannerSends, syncLock } from './personal-store';
 import {
   addScannedItemsAction,
+  editShoppingItemAction,
   putScannedInPantryAction,
+  removeShoppingItemAction,
+  tickShoppingItemAction,
+  undoShoppingRemoveAction,
+  undoShoppingTickAction,
+  untickShoppingItemAction,
   restockPantryItemAction,
   saveProductToLibraryAction,
   undoPantryRestockAction,
@@ -109,6 +115,14 @@ const ACTIONS: Record<ScannerCapability, (input: never) => Promise<ActionResult>
   'card.pantry': putScannedInPantryAction as (input: never) => Promise<ActionResult>,
   'card.list': addScannedItemsAction as (input: never) => Promise<ActionResult>,
   'library.update': updateLibraryProductAction as (input: never) => Promise<ActionResult>,
+  // The Shopping page (EH-23): a typed add is the same server add as a scan's.
+  'list.add': addScannedItemsAction as (input: never) => Promise<ActionResult>,
+  'shopping.tick': tickShoppingItemAction as (input: never) => Promise<ActionResult>,
+  'shopping.tick.undo': undoShoppingTickAction as (input: never) => Promise<ActionResult>,
+  'shopping.untick': untickShoppingItemAction as (input: never) => Promise<ActionResult>,
+  'shopping.editItem': editShoppingItemAction as (input: never) => Promise<ActionResult>,
+  'shopping.remove': removeShoppingItemAction as (input: never) => Promise<ActionResult>,
+  'shopping.remove.undo': undoShoppingRemoveAction as (input: never) => Promise<ActionResult>,
   // A person's Pets writes (audit 3 EH-23): the same queue, the Pets server actions.
   'pets.feed': feedPetAction as (input: never) => Promise<ActionResult>,
   'pets.feed.undo': undoFeedAction as (input: never) => Promise<ActionResult>,
@@ -166,6 +180,12 @@ const waiting = new Map<string, (sent: SentAnswer | null) => void>();
  * Observing never takes the answer from the late notices.
  */
 const observers = new Map<string, (sent: SentAnswer) => void>();
+/**
+ * Watchers of an entry's eventual answer on this page, by record key (`later` on a queued
+ * answer, durable or not): the Shopping page and the dashboard settle what a queued change
+ * showed once a sync here answers it. Watching never takes the answer from the late notices.
+ */
+const watchers = new Map<string, Set<(sent: SentAnswer) => void>>();
 let currentSession: ScannerSession | null = null;
 
 /**
@@ -201,6 +221,11 @@ const reportLate = (report: SyncReport) => {
     if (observe) {
       observers.delete(key);
       observe(sent);
+    }
+    const watching = watchers.get(key);
+    if (watching) {
+      watchers.delete(key);
+      watching.forEach((watch) => { try { watch(sent); } catch { /* ignore */ } });
     }
     const resolve = waiting.get(key);
     if (!resolve) continue;
@@ -267,7 +292,18 @@ export type ScannerAnswer<T> =
    * IndexedDB): held by this page only, lost if it is closed; `final` then resolves with the
    * answer once it comes, and the screen keeps it pending until then.
    */
-  | { state: 'queued'; opId: string; durable: boolean; final?: Promise<ScannerAnswer<T>> };
+  | {
+    state: 'queued';
+    opId: string;
+    durable: boolean;
+    final?: Promise<ScannerAnswer<T>>;
+    /**
+     * The answer once a sync on this page gets one (durable or not; never resolves if the page
+     * closes first). Unlike `final`, for a durable entry too: what the screen showed for it can
+     * settle then (a dashboard tick refused at sync, a trip finished by a queued last tick).
+     */
+    later?: Promise<ScannerAnswer<T>>;
+  };
 
 /**
  * How long a scan waits for the server's answer before it reads as stored on this device
@@ -328,9 +364,24 @@ const storeAndAnswer = async <T,>(entry: QueuedScannerIntent, session: ScannerSe
     const final = store.durable ? undefined : new Promise<ScannerAnswer<T>>((resolve) => {
       observers.set(entry.opId, (sent) => resolve(answerFrom<T>(entry.serverOpId, sent, false)));
     });
+    let watch: ((sent: SentAnswer) => void) | undefined;
+    const later = new Promise<ScannerAnswer<T>>((resolve) => {
+      watch = (sent) => resolve(answerFrom<T>(entry.serverOpId, sent, store.durable));
+      const set = watchers.get(entry.opId) ?? new Set();
+      set.add(watch);
+      watchers.set(entry.opId, set);
+    });
     const answer = answerFrom<T>(entry.serverOpId, await answerOf(entry.opId, session), store.durable);
-    if (answer.state !== 'queued') observers.delete(entry.opId);
-    return answer.state === 'queued' && final ? { ...answer, final } : answer;
+    if (answer.state !== 'queued') {
+      observers.delete(entry.opId);
+      const set = watchers.get(entry.opId);
+      if (set && watch) {
+        set.delete(watch);
+        if (set.size === 0) watchers.delete(entry.opId);
+      }
+      return answer;
+    }
+    return { ...answer, ...(final ? { final } : {}), later };
   } finally {
     liveAnswers.delete(entry.opId);
     emitChange();
@@ -355,6 +406,8 @@ export async function runScannerIntent<T>(input: {
   capability: Exclude<ScannerCapability, `${string}.undo`>;
   intent: Record<string, unknown>;
   opId?: string;
+  /** Kept on this device only, never sent (the item's name for a late notice). */
+  meta?: Record<string, unknown>;
 }): Promise<ScannerAnswer<T>> {
   const entry = createScannerIntent({
     opId: input.opId ?? crypto.randomUUID(),
@@ -363,6 +416,7 @@ export async function runScannerIntent<T>(input: {
     householdId: input.session.householdId,
     capability: input.capability,
     intent: input.intent,
+    ...(input.meta ? { meta: input.meta } : {}),
   }, new Date());
   return storeAndAnswer<T>(entry, input.session);
 }
@@ -373,7 +427,7 @@ export type UndoAnswer =
   | ScannerAnswer<{ status: 'undone' | 'already' | 'not_applied' }>;
 
 /** Undo of a scanner write by its opId: removed locally if never sent, else an Undo intent. */
-export async function undoScannerIntent(input: { session: ScannerSession; capability: ScannerCapability; opId: string }): Promise<UndoAnswer> {
+export async function undoScannerIntent(input: { session: ScannerSession; capability: ScannerCapability; opId: string; meta?: Record<string, unknown> }): Promise<UndoAnswer> {
   const undoCapability = SCANNER_UNDO_OF[input.capability];
   if (!undoCapability) throw new Error('That change has no Undo.');
   if (await removeIfNeverSent(queueStore(), input.opId, lock)) {
@@ -382,6 +436,7 @@ export async function undoScannerIntent(input: { session: ScannerSession; capabi
   }
   const entry = createScannerIntent({
     opId: input.opId, kind: 'undo', uid: input.session.uid, householdId: input.session.householdId, capability: undoCapability,
+    ...(input.meta ? { meta: input.meta } : {}),
   }, new Date());
   return storeAndAnswer(entry, input.session);
 }

@@ -105,6 +105,8 @@ const CASES: Case[] = [
   { path: 'sections.shopping', value: false, applied: (a) => [a.permissions['shopping.view'], a.rail.rail.some((i) => i.key === 'shopping'), a.noticeCategories.includes('shopping')], expected: [false, false, false] },
   { path: 'sections.pets', value: false, applied: (a) => [a.permissions['pets.view'], a.rail.rail.some((i) => i.key === 'pets'), a.noticeCategories.includes('pets')], expected: [false, false, false] },
   { path: 'sections.calendar', value: false, applied: (a) => a.rail.rail.some((i) => i.key === 'calendar'), expected: false },
+  // AU3-6: Room controls (off by default) puts it on the rail when switched on; automation notices still never reach a tablet.
+  { path: 'sections.controls', value: true, applied: (a) => [a.rail.rail.some((i) => i.key === 'controls'), (a.noticeCategories as readonly string[]).includes('automation')], expected: [true, false] },
   { path: 'sections.maintenance', value: false, applied: (a) => [a.permissions['maintenance.view'], a.rail.more.some((i) => i.key === 'maintenance'), a.noticeCategories.includes('maintenance')], expected: [false, false, false] },
   { path: 'startPage', value: { kind: 'pets' }, applied: (a) => a.start, expected: { kind: 'section', section: 'pets' } },
   { path: 'comfort.theme', value: 'light', applied: (a) => a.appearance.mode, expected: 'light' },

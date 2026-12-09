@@ -149,6 +149,43 @@ describe('AU-14: service calls', () => {
     assert.equal(seen!.init.body, JSON.stringify({ entity_id: 'light.kitchen' }));
   });
 
+  test('AU3-6: a light\'s brightness and colour temperature and a fan\'s speed go as service data; nothing else ever does', async () => {
+    const bodies: unknown[] = [];
+    const fetchImpl = (async (_url: string, init: RequestInit) => { bodies.push(JSON.parse(String(init.body))); return new Response('[]', { status: 200 }); }) as unknown as typeof fetch;
+    await callHomeAssistantService('https://h.example.com', 't'.repeat(30), { domain: 'light', service: 'turn_on', entityId: 'light.k', data: { brightness_pct: 40, color_temp_kelvin: 3000 } }, { fetchImpl, resolve: publicResolver });
+    await callHomeAssistantService('https://h.example.com', 't'.repeat(30), { domain: 'fan', service: 'turn_on', entityId: 'fan.k', data: { percentage: 50 } }, { fetchImpl, resolve: publicResolver });
+    assert.deepEqual(bodies, [{ entity_id: 'light.k', brightness_pct: 40, color_temp_kelvin: 3000 }, { entity_id: 'fan.k', percentage: 50 }]);
+    for (const call of [
+      { domain: 'light', service: 'turn_off', entityId: 'light.k', data: { brightness_pct: 40 } },
+      { domain: 'light', service: 'turn_on', entityId: 'light.k', data: { percentage: 40 } },
+      { domain: 'fan', service: 'turn_on', entityId: 'fan.k', data: { brightness_pct: 40 } },
+      { domain: 'scene', service: 'turn_on', entityId: 'scene.k', data: { brightness_pct: 40 } },
+      { domain: 'light', service: 'turn_on', entityId: 'light.k', data: { brightness_pct: 400 } },
+      { domain: 'light', service: 'turn_on', entityId: 'light.k', data: { entity_id: 'lock.front' } },
+      { domain: 'light', service: 'turn_on', entityId: 'light.k', data: {} },
+      { domain: 'light', service: 'turn_on', entityId: 'light.k', data: ['x'] },
+    ]) {
+      await rejectsWith(callHomeAssistantService('https://h.example.com', 't'.repeat(30), call as never, { fetchImpl, resolve: publicResolver }), /only switch lights, fans and scenes/);
+    }
+    assert.equal(bodies.length, 2);
+  });
+
+  test('AU3-6: the state read keeps what a light or fan control needs, only for lights and fans', async () => {
+    const fetchImpl = (async () => new Response(JSON.stringify([
+      { entity_id: 'light.k', state: 'on', attributes: { brightness: 128, supported_color_modes: ['color_temp'], color_temp_kelvin: 3000, min_color_temp_kelvin: 2700, max_color_temp_kelvin: 6500, rgb_color: [1, 2, 3] } },
+      { entity_id: 'fan.k', state: 'on', attributes: { percentage: 50, percentage_step: 25, supported_features: 1, preset_mode: 'x' } },
+      { entity_id: 'sensor.k', state: '1', attributes: { brightness: 9, percentage: 9 } },
+    ]), { status: 200 })) as unknown as typeof fetch;
+    const snapshot = await fetchHomeAssistantSnapshot('https://h.example.com', 't'.repeat(30), { fetchImpl, resolve: publicResolver });
+    const [light, fan, sensor] = snapshot.entities;
+    assert.deepEqual([light.attributes.brightness, light.attributes.supported_color_modes, light.attributes.color_temp_kelvin, light.attributes.min_color_temp_kelvin, light.attributes.max_color_temp_kelvin], [128, ['color_temp'], 3000, 2700, 6500]);
+    assert.equal((light.attributes as Record<string, unknown>).rgb_color, undefined);
+    assert.deepEqual([fan.attributes.percentage, fan.attributes.percentage_step, fan.attributes.supported_features], [50, 25, 1]);
+    assert.equal((fan.attributes as Record<string, unknown>).preset_mode, undefined);
+    assert.equal(sensor.attributes.brightness, undefined);
+    assert.equal(sensor.attributes.percentage, undefined);
+  });
+
   test('refuses anything but lights, fans and scenes before any request', async () => {
     let called = false;
     const fetchImpl = (async () => { called = true; return new Response('[]'); }) as unknown as typeof fetch;

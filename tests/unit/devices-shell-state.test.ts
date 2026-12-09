@@ -214,7 +214,10 @@ describe('start page and sections (14.5, D-T18, WT-11b)', () => {
     assert.deepEqual(viewOfPath('/chores?room=kitchen'), { kind: 'section', section: 'chores', roomId: 'kitchen' });
     assert.deepEqual(viewOfPath('/shopping?list=weekly'), { kind: 'section', section: 'shopping', listId: 'weekly' });
     assert.deepEqual(viewOfPath('/notifications'), { kind: 'notices' });
-    for (const never of ['/profile', '/household?tab=devices', '/automation', '/library', '/setup', '/share']) assert.equal(viewOfPath(never), null, never);
+    for (const never of ['/profile', '/household?tab=devices', '/library', '/setup', '/share']) assert.equal(viewOfPath(never), null, never);
+    // AU3-6: the Automation address is Room controls on a tablet (only when that section is on).
+    assert.deepEqual(viewOfPath('/automation'), { kind: 'section', section: 'controls' });
+    assert.equal(pathOfView({ kind: 'section', section: 'controls' }), '/automation');
     assert.equal(pathOfView({ kind: 'section', section: 'chores', roomId: 'a b' }), '/chores?room=a%20b');
   });
 
@@ -232,6 +235,10 @@ describe('start page and sections (14.5, D-T18, WT-11b)', () => {
     const settings = { sections: off('shopping'), startPage: { kind: 'pets' } as const };
     assert.deepEqual(resolveTabletPath('/shopping?list=x', settings), { view: { kind: 'section', section: 'pets' }, redirected: true });
     assert.deepEqual(resolveTabletPath('/profile', settings), { view: { kind: 'section', section: 'pets' }, redirected: true });
+    // AU3-6: Room controls is off unless an owner or admin turns it on: /automation lands on the start page.
+    assert.equal(settings.sections.controls, false);
+    assert.deepEqual(resolveTabletPath('/automation', settings), { view: { kind: 'section', section: 'pets' }, redirected: true });
+    assert.deepEqual(resolveTabletPath('/automation', { ...settings, sections: { ...settings.sections, controls: true } }), { view: { kind: 'section', section: 'controls' }, redirected: false });
     assert.deepEqual(resolveTabletPath('/pets?feed=1', settings), { view: { kind: 'section', section: 'pets' }, redirected: false });
     assert.deepEqual(resolveTabletPath('/notifications', settings).redirected, false, 'household notices are always on');
     assert.deepEqual(resolveTabletPath('/chores?room=gone', { sections: all, startPage: { kind: 'home' } }, { roomIds: new Set(['r1']) }), { view: { kind: 'section', section: 'chores' }, redirected: true });

@@ -7,12 +7,14 @@
  */
 import { isShoppingAddKind, type QueuedScannerIntent } from './personal-queue';
 
-const nameOf = (entry: Pick<QueuedScannerIntent, 'intent'>, data: Record<string, unknown>): string => {
+const nameOf = (entry: Pick<QueuedScannerIntent, 'intent' | 'meta'>, data: Record<string, unknown>): string => {
   const fromAnswer = typeof data.name === 'string' ? data.name : null;
+  // The Shopping page keeps the item's shown name on this device only (`meta`, EH-23).
+  const fromMeta = typeof entry.meta?.name === 'string' ? entry.meta.name : null;
   const fromIntent = typeof entry.intent.name === 'string' ? entry.intent.name : null;
   const entries = Array.isArray(entry.intent.entries) ? entry.intent.entries as Array<{ name?: unknown }> : [];
   const fromEntries = typeof entries[0]?.name === 'string' ? entries[0].name : null;
-  return fromAnswer ?? fromIntent ?? fromEntries ?? 'That product';
+  return fromAnswer ?? fromMeta ?? fromIntent ?? fromEntries ?? 'That product';
 };
 
 /** The pet a Pets intent was for, as its screen named it (never an id). */
@@ -30,7 +32,8 @@ const DOSE_REFUSALS: Record<string, string> = {
   conflict: 'the course changed at the same moment.',
 };
 
-export function lateAnswerNotice(entry: Pick<QueuedScannerIntent, 'capability' | 'intent'>, data: unknown): string | null {
+export function lateAnswerNotice(entry: Pick<QueuedScannerIntent, 'capability' | 'intent' | 'meta'>, data: unknown): string | null {
+
   if (!data || typeof data !== 'object') return null;
   const answer = data as Record<string, unknown>;
   const name = nameOf(entry, answer);
@@ -63,8 +66,19 @@ export function lateAnswerNotice(entry: Pick<QueuedScannerIntent, 'capability' |
     }
     case 'shopping.add':
     case 'card.list':
+    case 'list.add':
       if (answer.status === 'gone') return `${name} was not added: that list was removed before it synced.`;
       if (answer.status === 'target_changed') return `${name} was not added: the item it was meant for changed before it synced.`;
+      return null;
+    case 'shopping.tick':
+      if (answer.status === 'already') return typeof answer.byName === 'string' && answer.byName ? `${name} was already bought by ${answer.byName}.` : `${name} was already in the cart.`;
+      if (answer.status === 'gone') return `Your tick of ${name} was not applied: it was removed from the list before it synced.`;
+      return null;
+    case 'shopping.untick':
+      if (answer.status === 'gone') return `Your Not bought of ${name} was not applied: it was removed from the list before it synced.`;
+      return null;
+    case 'shopping.editItem':
+      if (answer.status === 'gone') return `Your edit of ${name} was not saved: it was bought or removed before it synced.`;
       return null;
     default:
       return null;

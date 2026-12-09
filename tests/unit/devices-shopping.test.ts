@@ -213,7 +213,7 @@ describe('the tablet shell and dashboard', () => {
   const read = (path: string) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
 
   it('the Shopping section grants the tile its Tick (shopping.edit) and takes it away when switched off', () => {
-    const sections = { chores: true, shopping: true, pets: true, calendar: true, maintenance: true };
+    const sections = { chores: true, shopping: true, pets: true, calendar: true, maintenance: true, controls: false };
     assert.equal(devicePermissions(sections)['shopping.edit'], true);
     assert.equal(devicePermissions({ ...sections, shopping: false })['shopping.edit'], false);
     assert.equal(devicePermissions(sections)['shopping.delete'], false);

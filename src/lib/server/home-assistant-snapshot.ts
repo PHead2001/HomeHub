@@ -2,7 +2,8 @@ import 'server-only';
 
 import { Timestamp } from 'firebase-admin/firestore';
 import { adminDb } from '@/lib/server/firebase-admin';
-import { HomeAssistantError, fetchHomeAssistantEntity, fetchHomeAssistantSnapshot, type HomeAssistantSnapshot } from '@/lib/server/home-assistant';
+import { HomeAssistantError, fetchHomeAssistantEntity, fetchHomeAssistantSnapshot, type FetchOptions, type HomeAssistantSnapshot } from '@/lib/server/home-assistant';
+import { e2eHomeAssistantTransport } from '@/lib/server/home-assistant-e2e';
 import { isSafeScene } from '@/lib/automation/controls';
 import { readCredentials } from '@/lib/server/home-assistant-store';
 import { SnapshotCache } from '@/lib/automation/snapshot-cache';
@@ -32,11 +33,22 @@ export const runAlerts = async (householdId: string, snapshot: HomeAssistantSnap
   }
 };
 
-/** The household's states, from the cache when fresh enough; throws HomeAssistantError when not connected. */
-export const householdSnapshot = async (householdId: string): Promise<HouseholdSnapshot> => {
+/**
+ * The transport the state reads use when set. Tests only: a server test points it at a fake Home
+ * Assistant (AU3-6). Production leaves it unset: the address-pinned transport (or, in the
+ * emulator-only e2e mode, the e2e fake for its one address).
+ */
+export const snapshotTransport: { options?: FetchOptions } = {};
+
+/**
+ * The household's states, from the cache when fresh enough (`maxAgeMs`: at most that old, for a
+ * tablet confirming its own command, AU3-6); throws HomeAssistantError when not connected.
+ */
+export const householdSnapshot = async (householdId: string, options: { maxAgeMs?: number } = {}): Promise<HouseholdSnapshot> => {
   const credentials = await readCredentials(householdId);
   if (!credentials) throw new HomeAssistantError('Home Assistant is not connected yet.');
-  const result = await cache.get(householdId, credentials.version, () => fetchHomeAssistantSnapshot(credentials.url, credentials.token));
+  const transport = snapshotTransport.options ?? e2eHomeAssistantTransport(credentials.url);
+  const result = await cache.get(householdId, credentials.version, () => fetchHomeAssistantSnapshot(credentials.url, credentials.token, transport), options.maxAgeMs);
   if (result.fresh) await runAlerts(householdId, result.value);
   return { ...result.value, fetchedAt: result.fetchedAt };
 };

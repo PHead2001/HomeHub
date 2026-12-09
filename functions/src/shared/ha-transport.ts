@@ -389,6 +389,39 @@ const trimEntity = (item: unknown): HomeAssistantEntitySummary[] => {
       (attributes[key] as string) :
       undefined;
   const temperature = attributes.current_temperature;
+  const domain = entity.entity_id.split(".")[0];
+  const number = (key: string): Record<string, number> =>
+    typeof attributes[key] === "number" &&
+    Number.isFinite(attributes[key] as number) ?
+      {[key]: attributes[key] as number} :
+      {};
+  // AU3-6: what a light or fan control needs (dimming, colour temperature,
+  // speed), only for those domains.
+  const controlAttributes =
+    domain === "light" ?
+      {
+        ...number("brightness"),
+        ...number("color_temp_kelvin"),
+        ...number("min_color_temp_kelvin"),
+        ...number("max_color_temp_kelvin"),
+        ...(Array.isArray(attributes.supported_color_modes) &&
+        attributes.supported_color_modes.length <= 20 &&
+        attributes.supported_color_modes.every(
+          (mode) => typeof mode === "string" && mode.length <= 40,
+        ) ?
+          {
+            supported_color_modes:
+              attributes.supported_color_modes as string[],
+          } :
+          {}),
+      } :
+      domain === "fan" ?
+        {
+          ...number("percentage"),
+          ...number("percentage_step"),
+          ...number("supported_features"),
+        } :
+        {};
   const changed =
     typeof entity.last_changed === "string" &&
     Number.isFinite(Date.parse(entity.last_changed)) ?
@@ -412,6 +445,7 @@ const trimEntity = (item: unknown): HomeAssistantEntitySummary[] => {
         Array.isArray(attributes.entity_id) ?
           sceneMembers(attributes.entity_id) :
           {}),
+        ...controlAttributes,
       },
       ...(changed ? {last_changed: changed} : {}),
     },
@@ -537,10 +571,49 @@ export const fetchHomeAssistantEntity = async (
 };
 
 /**
+ * AU3-6: the only service data HomeHub ever sends, all with `turn_on`: a
+ * light's brightness (1-100 %) and colour temperature (1000-20000 K), a fan's
+ * speed (1-100 %). Checked again here, whatever the caller built.
+ */
+export type HomeAssistantServiceData = {
+  brightness_pct?: number;
+  color_temp_kelvin?: number;
+  percentage?: number;
+};
+
+const intIn = (value: unknown, min: number, max: number) =>
+  typeof value === "number" &&
+  Number.isInteger(value) &&
+  value >= min &&
+  value <= max;
+
+/** Whether service data is one HomeHub may send for this domain and service. */
+export const serviceDataAllowed = (
+  domain: string,
+  service: string,
+  data: unknown,
+): boolean => {
+  if (data === undefined) return true;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+  const entries = Object.entries(data as Record<string, unknown>);
+  if (entries.length === 0 || service !== "turn_on") return false;
+  return entries.every(([key, value]) => {
+    if (domain === "light" && key === "brightness_pct") {
+      return intIn(value, 1, 100);
+    }
+    if (domain === "light" && key === "color_temp_kelvin") {
+      return intIn(value, 1000, 20000);
+    }
+    if (domain === "fan" && key === "percentage") return intIn(value, 1, 100);
+    return false;
+  });
+};
+
+/**
  * AU-14: `POST /api/services/{domain}/{service}` for one entity. Callers pass
  * only what `controlService` (src/lib/automation/controls.ts) produced: lights,
- * fans and scenes, explicit on or off. Same address checks, pinning, timeout
- * and size cap as the read.
+ * fans and scenes, explicit on or off, and (AU3-6) the allowed service data.
+ * Same address checks, pinning, timeout and size cap as the read.
  */
 export const callHomeAssistantService = async (
   rawUrl: string,
@@ -549,6 +622,7 @@ export const callHomeAssistantService = async (
     domain: "light" | "fan" | "scene";
     service: "turn_on" | "turn_off";
     entityId: string;
+    data?: HomeAssistantServiceData;
   },
   {
     resolve = defaultResolver,
@@ -558,7 +632,8 @@ export const callHomeAssistantService = async (
   if (
     !["light", "fan", "scene"].includes(call.domain) ||
     !["turn_on", "turn_off"].includes(call.service) ||
-    !new RegExp(`^${call.domain}\\.[a-z0-9_]{1,200}$`).test(call.entityId)
+    !new RegExp(`^${call.domain}\\.[a-z0-9_]{1,200}$`).test(call.entityId) ||
+    !serviceDataAllowed(call.domain, call.service, call.data)
   ) {
     throw new HomeAssistantError(
       "HomeHub can only switch lights, fans and scenes.",
@@ -574,7 +649,7 @@ export const callHomeAssistantService = async (
         "Accept": "application/json",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({entity_id: call.entityId}),
+      body: JSON.stringify({entity_id: call.entityId, ...call.data}),
     },
     fetchImpl,
   );

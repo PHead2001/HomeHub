@@ -12,9 +12,11 @@ import {
   addShoppingItemsAs,
   editShoppingItemAs,
   removeShoppingItemAs,
+  tickShoppingItemAs,
   undoShoppingAddAs,
   undoShoppingEditAs,
   undoShoppingRemoveAs,
+  undoShoppingTickAs,
   undoShoppingUntickAs,
   untickShoppingItemAs,
   type AddExtras,
@@ -23,6 +25,7 @@ import {
   type ItemEditResult,
   type RemoveResult,
   type ShoppingUndoResult,
+  type TickResult,
   type UntickResult,
 } from '@/lib/server/shopping-item-operations';
 import {
@@ -288,9 +291,29 @@ export async function deletePantryBatchesForMember(input: PersonalScanRequest & 
   return plain(await deletePantryBatchesAs(adminDb, householdId, { itemIds: input.itemIds }, ctx));
 }
 
-/* The cart and the item sheet (SH3-7, SH3-8): the operations a wall tablet runs, for a person. */
+/*
+ * The Shopping page on a phone (EH-23) and the cart and item sheet (SH3-7, SH3-8): the
+ * operations a wall tablet runs, for a person. The phone's ticks, Not bought, item edits and
+ * removes go through these (src/lib/shopping/personal-item-ops.ts), queued like scans.
+ */
 
 type ItemTarget = { listId: unknown; itemId: unknown };
+
+/**
+ * A tick (`shopping.tick`): a needed item into the cart with the person as `purchasedByUid`,
+ * the server's time and the opId as `purchaseOpId` (the id its Undo names). An item someone
+ * bought first is `already` (their purchase stays); one removed is `gone`.
+ */
+export async function tickShoppingItemForMember(input: PersonalScanRequest & ItemTarget, options: PersonalScanOptions = {}): Promise<TickResult> {
+  const { ctx, householdId } = await authorize('shopping.tick', input, options);
+  return plain(await tickShoppingItemAs(adminDb, householdId, { listId: input.listId, itemId: input.itemId }, ctx));
+}
+
+/** `shopping.tick.undo`: back to needed, only while the item is still this person's purchase under this tick. */
+export async function undoShoppingTickForMember(input: PersonalScanRequest, options: PersonalScanOptions = {}): Promise<ShoppingUndoResult> {
+  const { ctx, householdId } = await authorize('shopping.tick.undo', input, options);
+  return plain(await undoShoppingTickAs(adminDb, householdId, undoContextOf(ctx)));
+}
 
 /** "Not bought" (`shopping.untick`): a purchased item back on the list; the purchase kept for the Undo. */
 export async function untickShoppingItemForMember(input: PersonalScanRequest & ItemTarget, options: PersonalScanOptions = {}): Promise<UntickResult> {
@@ -312,6 +335,7 @@ export async function editShoppingItemForMember(input: PersonalScanRequest & Ite
     ...(input.name !== undefined ? { name: input.name } : {}),
     ...(input.quantity !== undefined ? { quantity: input.quantity } : {}),
     ...(input.category !== undefined ? { category: input.category } : {}),
+    ...(input.status !== undefined ? { status: input.status } : {}),
   }, ctx));
 }
 

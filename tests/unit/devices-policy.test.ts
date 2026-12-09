@@ -371,6 +371,10 @@ describe('audit 3 HH-10: face selection is attribution, not authentication', () 
     // HO3-5, OD-9 (b): Message the house, sendOnly (no Undo, never queued; a ledger entry, a
     // duplicate window and durable budgets instead) and for owners and admins only (roles).
     'house.message',
+    // AU3-6 (owner decision OD-9e): Room controls. A light or fan on or off (brightness, colour
+    // temperature, speed) and a scene made only of lights and fans: immediate commands with the
+    // person's own automation.control, no household record changed and so no Undo (`command`).
+    'controls.switch', 'controls.scene',
   ].sort();
 
   it('exactly the reviewed list is reachable with a face, for every role', () => {
@@ -380,7 +384,8 @@ describe('audit 3 HH-10: face selection is attribution, not authentication', () 
     }
   });
 
-  it('every face entry that writes is face* (PIN until its Undo is proven); only a read-only or staged entry is plain face', () => {
+  it('every face entry that writes is face* (PIN until its Undo is proven); only a read-only, staged or command entry is plain face', () => {
+    const commands: string[] = [];
     for (const capability of DEVICE_CAPABILITIES) {
       if (policy(capability).levelClass !== 'face') continue;
       if (policy(capability).readOnly || policy(capability).staged) {
@@ -394,9 +399,20 @@ describe('audit 3 HH-10: face selection is attribution, not authentication', () 
         assert.equal(requiresOpId(capability), true, capability);
         continue;
       }
+      if (policy(capability).command) {
+        // AU3-6: never queued, no actor rule, no Undo, an opId for duplicate prevention, and only
+        // with automation.control (the Automation page's permission for the same switch).
+        assert.ok(!policy(capability).queueable && !policy(capability).actorRule && !policy(capability).faceNeedsUndoProof, capability);
+        assert.equal(requiresOpId(capability), true, capability);
+        assert.deepEqual(policy(capability).permissions, ['automation.control'], capability);
+        assert.equal(policy(capability).section, 'controls', capability);
+        commands.push(capability);
+        continue;
+      }
       assert.equal(policy(capability).faceNeedsUndoProof, true, capability);
       assert.equal(requiredLevel(capability, { pointsPin: 'off', actorRole: 'owner' }, new Set()), 'pin', capability);
     }
+    assert.deepEqual(commands.sort(), ['controls.scene', 'controls.switch']);
   });
 
   it("selecting an owner's or admin's face never lowers the level: role never trades for a PIN", () => {

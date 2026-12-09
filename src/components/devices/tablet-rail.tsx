@@ -1,12 +1,12 @@
 'use client';
 
-// The tablet's side rail (WT-14a): Home, Chores, Shopping, Pets, Calendar and More,
+// The tablet's side rail (WT-14a): Home, Room controls (AU3-6), Chores, Shopping, Pets, Calendar and More,
 // with a big Add button. Switched-off sections are absent (WT-11b). There is no Speak
 // button (JC-28), no account menu and no Log out (WT-14k): More holds Maintenance,
 // Household notices and Tablet settings.
 
 import { useState } from 'react';
-import { Bell, CalendarDays, CheckSquare, Home, MoreHorizontal, PawPrint, Plus, Settings, ShoppingCart, Wrench, type LucideIcon } from 'lucide-react';
+import { Bell, CalendarDays, CheckSquare, Home, Lightbulb, MoreHorizontal, PawPrint, Plus, Settings, ShoppingCart, Wrench, type LucideIcon } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
 import { tabletNavItems, type TabletNavItem } from '@/lib/devices/start-page';
@@ -19,6 +19,7 @@ const ICONS: Record<TabletNavItem['key'], LucideIcon> = {
   pets: PawPrint,
   calendar: CalendarDays,
   maintenance: Wrench,
+  controls: Lightbulb,
   notices: Bell,
 };
 

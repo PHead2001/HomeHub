@@ -797,7 +797,9 @@ function TabletFrame(props: {
       return { ok: true };
     }
     if (answer.code === 'pin_session_invalid' || answer.code === 'pin_required' || answer.code === 'pin_fresh_required') apply({ type: 'pin-invalid' });
-    message(answer.code, who, answer.retryAfterSec);
+    // AU3-6: a refusal that carries its own words (Home Assistant's answer to a room control).
+    if (answer.message) toast({ description: answer.message, variant: answer.code === 'rate_limited' || answer.code === 'unavailable' ? undefined : 'destructive' });
+    else message(answer.code, who, answer.retryAfterSec);
     return { ok: false };
   }, [apply, askDoseAgain, askFeedAgain, askPerson, deviceActions, household.pointsPin, message, person, pinFor, requestAdmin, timers.faceMemoryMs]);
 
