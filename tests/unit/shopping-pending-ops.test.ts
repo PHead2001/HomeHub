@@ -19,6 +19,7 @@ import { addBatches, entryResults, foldAddEntries, saveTargetOf, typedEntriesOf,
 import { parseAddEntries, parseAddEntriesIndexed } from '../../src/lib/shopping/add-entries';
 import { itemIntentOf, retryAfterTargetChanged, settledOf } from '../../src/lib/shopping/item-intents';
 import { readFileSync } from 'node:fs';
+import { parseItemUndos } from '../../src/lib/dashboard/quick-add-undo';
 import { createScannerIntent, SCANNER_UNDO_OF, isShoppingAddKind } from '../../src/lib/scanner/personal-queue';
 import { waitingScanNames } from '../../src/lib/scanner/waiting';
 import { lateAnswerNotice, lateAddsToCategorize } from '../../src/lib/scanner/late-notices';
@@ -489,7 +490,7 @@ describe('Codex review of #363: the palette submission as the server takes it', 
 
   test('the palette folds before it sends, sends one add per batch, and builds its Undo from the folded entries', () => {
     const palette = readFileSync(new URL('../../src/components/command/quick-add-actions.ts', import.meta.url), 'utf8');
-    assert.match(palette, /const \{ folded, groupOf \} = foldAddEntries\(items\);[\s\S]*?for \(const batch of addBatches\(folded\)\) \{[\s\S]*?entries: batch,[\s\S]*?opId: crypto\.randomUUID\(\)/);
+    assert.match(palette, /const \{ folded, groupOf \} = foldAddEntries\(items\);[\s\S]*?for \(const \[batchIndex, batch\] of addBatches\(folded\)\.entries\(\)\) \{[\s\S]*?entries: batch,[\s\S]*?opId: crypto\.randomUUID\(\)/);
     assert.match(palette, /const confirmed = foldedOutcomes\.filter/);
     assert.match(palette, /const outcomes = items\.map\(\(_, index\) => foldedOutcomes\[groupOf\[index\]\]\)/);
   });
@@ -547,5 +548,38 @@ describe('Codex review of #363 (fourth round): the palette Undo takes back what 
     assert.match(palette, /undo: undoRequestsOf\(late\.flatMap/);
     assert.doesNotMatch(palette, /quantity: entry\.entry\.quantity/);
     assert.doesNotMatch(palette, /quantity: entryOutcome\.entry\.quantity/);
+  });
+});
+
+describe('Codex review of #363 (fifth round): Undo across batches and above 999', () => {
+  test('what separate adds put on one item adds up; within one add an item counts once', () => {
+    const first = saveTargetOf({ itemId: 'egg', name: 'Egg', quantity: 1, created: false, before: 5, after: 6 });
+    const second = saveTargetOf({ itemId: 'egg', name: 'Egg', quantity: 1, created: false, before: 6, after: 7 });
+    assert.deepEqual(undoRequestsOf([{ target: first, fallback: 1, op: 0 }, { target: second, fallback: 1, op: 1 }]), [{ itemId: 'egg', merged: true, quantity: 2, editStamp: null }]);
+    assert.deepEqual(undoRequestsOf([{ target: first, fallback: 1, op: 0 }, { target: first, fallback: 1, op: 0 }]), [{ itemId: 'egg', merged: true, quantity: 1, editStamp: null }]);
+  });
+
+  test('an item created by one add and raised by a later one: the raise is taken back first, then the creation (which may delete it)', () => {
+    const created = saveTargetOf({ itemId: 'tea-1', name: 'Tea', quantity: 1, created: true, category: 'Drinks' });
+    const raised = saveTargetOf({ itemId: 'tea-1', name: 'Tea', quantity: 2, created: false, before: 1, after: 3 });
+    assert.deepEqual(undoRequestsOf([{ target: created, fallback: 1, op: 0 }, { target: raised, fallback: 2, op: 1 }]), [
+      { itemId: 'tea-1', merged: true, quantity: 2, editStamp: null },
+      { itemId: 'tea-1', merged: false, quantity: 1 },
+    ]);
+  });
+
+  test('an increase above 999 is split into requests the Undo action accepts', () => {
+    const big = saveTargetOf({ itemId: 'egg', name: 'Egg', quantity: 1998, created: false, before: 5, after: 2003 });
+    const requests = undoRequestsOf([{ target: big, fallback: 1998, op: 0 }, { target: saveTargetOf({ itemId: 'rice', name: 'Rice', quantity: 1, created: false, before: 1, after: 2 }), fallback: 1, op: 0 }]);
+    assert.deepEqual(requests.map((request) => [request.itemId, request.quantity]), [['egg', 999], ['egg', 999], ['rice', 1]]);
+    assert.deepEqual(parseItemUndos(requests)?.length, 3, 'the whole batch is accepted');
+    assert.equal(parseItemUndos([{ itemId: 'egg', merged: true, quantity: 1998, editStamp: null }]), null, 'one request of 1998 would be refused');
+  });
+
+  test('the palette names the add (batch) each target came from', () => {
+    const palette = readFileSync(new URL('../../src/components/command/quick-add-actions.ts', import.meta.url), 'utf8');
+    assert.match(palette, /batchOf\.push\(\.\.\.outcomes\.map\(\(\) => batchIndex\)\)/);
+    assert.match(palette, /op: batchOf\[foldedOutcomes\.indexOf\(entry\)\]/);
+    assert.match(palette, /op: batchOf\[group\]/);
   });
 });

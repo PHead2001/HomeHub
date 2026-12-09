@@ -8,7 +8,7 @@ import { OperationError, type OperationErrorCode } from '../../src/lib/server/op
 import { deviceOperationContext, personalOperationContext } from '../../src/lib/server/operation-context';
 import { personalLedger, personalOpRef } from '../../src/lib/server/personal-ops';
 import { undoQuickAddItemsOnServer } from '../../src/lib/server/quick-add-undo';
-import { mergeStampOf } from '../../src/lib/dashboard/quick-add-undo';
+import { mergeStampOf, parseItemUndos } from '../../src/lib/dashboard/quick-add-undo';
 import { saveTargetOf, undoRequestsOf } from '../../src/lib/shopping/typed-add';
 import { addShoppingItemsAs, tickShoppingItemAs, type AddResult, type ItemEditResult, type RemoveResult, type ShoppingUndoResult, type TickResult, type UntickResult } from '../../src/lib/server/shopping-item-operations';
 import {
@@ -404,6 +404,26 @@ for (const surface of [personal, device]) {
       assert.deepEqual(requests, [{ itemId: 'rice', merged: true, quantity: 1, editStamp: null }]);
       assert.deepEqual(await undoQuickAddItemsOnServer(adminDb, { householdId: H, uid: sam.uid, listId: LIST, items: requests }), { undone: 1, kept: [] });
       assert.deepEqual([(await item('rice').get()).get('quantity'), (await item('salt').get()).get('quantity')], [99_999, 100_000]);
+    });
+
+    test('the palette Undo of several adds and of an increase above 999 puts every item back (Codex review of #363)', async () => {
+      await seedItem('egg', { name: 'Egg', nameKey: 'egg', quantity: 5 });
+      // One add raises Egg by 1998 (999 Egg + 999 Eggs); two later adds create Tea, then raise it.
+      const big = await surface.add(sam, opId(), { entries: [{ name: 'Egg', quantity: 999 }, { name: 'Eggs', quantity: 999 }] });
+      const first = await surface.add(sam, opId(), { entries: [{ name: 'Tea', quantity: 1 }, { name: 'Egg', quantity: 1 }] });
+      const second = await surface.add(sam, opId(), { entries: [{ name: 'Tea', quantity: 2 }, { name: 'Eggs', quantity: 1 }] });
+      const targets = [big, first, second].flatMap((result, op) => {
+        assert.ok(result.status === 'added');
+        return result.entryItemIds!.map((id) => ({ target: saveTargetOf(result.items.find((entry) => entry.itemId === id)!), fallback: 1, op }));
+      });
+      assert.equal((await item('egg').get()).get('quantity'), 2005);
+      const requests = undoRequestsOf(targets);
+      assert.ok(requests.every((request) => request.quantity <= 999));
+      assert.ok(parseItemUndos(requests));
+      const result = await undoQuickAddItemsOnServer(adminDb, { householdId: H, uid: sam.uid, listId: LIST, items: requests });
+      assert.deepEqual(result.kept, []);
+      assert.equal((await item('egg').get()).get('quantity'), 5);
+      assert.equal((await itemsNamed('Tea')).length, 0);
     });
 
     test('explicit merge: into the chosen needed item, several entries into it are one change; Undo restores it', async () => {

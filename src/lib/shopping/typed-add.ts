@@ -70,21 +70,46 @@ export function saveTargetOf(result: AddedItem | null): SaveTarget | null {
     : { itemId: result.itemId, merged: true, editStamp: result.mergeStamp ?? null, quantity: Math.max(0, result.after - result.before) };
 }
 
+/** The most one Undo request may take back (`parseItemUndos`: a whole quantity from 1 to 999). */
+export const MAX_UNDO_QUANTITY = MAX_ITEM_QUANTITY;
+
 /**
- * The command palette's Undo requests (QA-9, `ItemUndo`) for the items an add saved (pure): one per
- * item, however many entries went into it, taking back what the add put on it as a whole (the
- * target's `quantity`, else `fallback`, the entry's asked quantity, for a target without one);
- * an item the add did not raise (0 at the quantity ceiling) gets none.
+ * The command palette's Undo requests (QA-9, `ItemUndo`) for the items its adds saved (pure).
+ * `op` names the server add a target came from (one per batch of 20, `addBatches`): within one
+ * add, an item counts once however many entries went into it (the target already holds what that
+ * add put on it as a whole: its `quantity`, else `fallback`, the entry's asked quantity); across
+ * adds, what each put on the same item adds up, so a preview whose "Egg" and "Eggs" fell in two
+ * batches takes back both increases. An item an add did not raise (0 at the quantity ceiling)
+ * gets nothing from it. An amount above what one request may carry (999) is split into several
+ * requests for the same item, and an item's merges come before its creation: a merge Undo only
+ * decrements, so the created item's own request, last, is the one that may delete it.
  */
-export function undoRequestsOf(targets: ReadonlyArray<{ target: SaveTarget | null; fallback: number }>): ItemUndo[] {
+export function undoRequestsOf(targets: ReadonlyArray<{ target: SaveTarget | null; fallback: number; op?: string | number }>): ItemUndo[] {
   const seen = new Set<string>();
-  const requests: ItemUndo[] = [];
-  for (const { target, fallback } of targets) {
-    if (!target || seen.has(target.itemId)) continue;
-    seen.add(target.itemId);
+  const items = new Map<string, { merged: number; created: number; editStamp: string | null }>();
+  for (const { target, fallback, op } of targets) {
+    if (!target) continue;
+    const key = JSON.stringify([op ?? null, target.itemId]);
+    if (seen.has(key)) continue;
+    seen.add(key);
     const quantity = target.quantity ?? fallback;
     if (!(quantity > 0)) continue;
-    requests.push({ itemId: target.itemId, merged: target.merged, quantity, ...(target.merged ? { editStamp: target.editStamp ?? null } : {}) });
+    const item = items.get(target.itemId) ?? { merged: 0, created: 0, editStamp: null };
+    if (target.merged) {
+      if (item.merged === 0) item.editStamp = target.editStamp ?? null;
+      item.merged += quantity;
+    } else item.created += quantity;
+    items.set(target.itemId, item);
+  }
+  const requests: ItemUndo[] = [];
+  const split = (itemId: string, merged: boolean, total: number, editStamp: string | null) => {
+    for (let left = total; left > 0; left -= MAX_UNDO_QUANTITY) {
+      requests.push({ itemId, merged, quantity: Math.min(MAX_UNDO_QUANTITY, left), ...(merged ? { editStamp } : {}) });
+    }
+  };
+  for (const [itemId, item] of items) {
+    split(itemId, true, item.merged, item.editStamp);
+    split(itemId, false, item.created, null);
   }
   return requests;
 }

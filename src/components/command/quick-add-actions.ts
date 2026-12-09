@@ -81,7 +81,9 @@ export async function addShoppingItems(
   // no limit) is sent as several adds (`addBatches`), each with its own opId and outcome.
   const { folded, groupOf } = foldAddEntries(items);
   const foldedOutcomes: EntryOutcome[] = [];
-  for (const batch of addBatches(folded)) {
+  /** The server add (batch) each folded entry was sent in: its Undo counts per add. */
+  const batchOf: number[] = [];
+  for (const [batchIndex, batch] of addBatches(folded).entries()) {
     const { outcomes } = await addEntriesThroughServer({
       session: { uid, householdId },
       listId: list.id,
@@ -93,6 +95,7 @@ export async function addShoppingItems(
       onLateError: (_name, error) => onLateError(error),
     });
     foldedOutcomes.push(...outcomes);
+    batchOf.push(...outcomes.map(() => batchIndex));
   }
   // Each entry the palette shows takes the outcome of the entry it was folded into.
   const outcomes = items.map((_, index) => foldedOutcomes[groupOf[index]]);
@@ -112,10 +115,10 @@ export async function addShoppingItems(
     if (entryOutcome.state !== 'sending' && entryOutcome.state !== 'uncertain') return null;
     if ((await entryOutcome.settled) === 'failed') return { failed: entriesOf(group) };
     const target = await (entryOutcome.saveTarget ?? Promise.resolve(null));
-    return target ? { target, fallback: entryOutcome.entry.quantity, mergedName: target.merged ? entryOutcome.name : null } : {};
+    return target ? { target, fallback: entryOutcome.entry.quantity, op: batchOf[group], mergedName: target.merged ? entryOutcome.name : null } : {};
   })).then((late): LateShoppingSettlement => ({
     failed: late.flatMap((entry) => (entry && 'failed' in entry && entry.failed ? entry.failed : [])),
-    undo: undoRequestsOf(late.flatMap((entry) => (entry && 'target' in entry && entry.target ? [{ target: entry.target, fallback: entry.fallback }] : []))),
+    undo: undoRequestsOf(late.flatMap((entry) => (entry && 'target' in entry && entry.target ? [{ target: entry.target, fallback: entry.fallback, op: entry.op }] : []))),
     mergedNames: late.flatMap((entry) => (entry && 'mergedName' in entry && entry.mergedName ? [entry.mergedName] : [])),
   }));
   // Only entries the server confirmed can be taken back (QA-9); queued ones cannot. Each item once,
@@ -123,6 +126,7 @@ export async function addShoppingItems(
   // the increase the server applied, and one that raised nothing offers no Undo for it.
   const confirmed = foldedOutcomes.filter((entry) => entry.state === 'saved' && entry.itemId);
   const undo = undoRequestsOf(await Promise.all(confirmed.map(async (entry) => ({
+    op: batchOf[foldedOutcomes.indexOf(entry)],
     target: (await (entry.saveTarget ?? Promise.resolve(null))) ?? { itemId: entry.itemId as string, merged: entry.merged, editStamp: entry.editStamp ?? null },
     fallback: entry.entry.quantity,
   }))));
