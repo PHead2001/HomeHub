@@ -15,7 +15,8 @@ import {
   type PendingItemOp,
   type TrackedOp,
 } from '../../src/lib/shopping/pending-ops';
-import { entryResults, saveTargetOf, typedEntriesOf } from '../../src/lib/shopping/typed-add';
+import { addBatches, entryResults, foldAddEntries, saveTargetOf, typedEntriesOf } from '../../src/lib/shopping/typed-add';
+import { parseAddEntries } from '../../src/lib/shopping/add-entries';
 import { itemIntentOf, retryAfterTargetChanged, settledOf } from '../../src/lib/shopping/item-intents';
 import { readFileSync } from 'node:fs';
 import { createScannerIntent, SCANNER_UNDO_OF, isShoppingAddKind } from '../../src/lib/scanner/personal-queue';
@@ -448,5 +449,48 @@ describe('the command palette and the share target add through the server', () =
     const ops = readFileSync(new URL('src/lib/shopping/personal-item-ops.ts', root), 'utf8');
     assert.match(ops, /editStamp: result\.mergeStamp \?\? null/);
     assert.match(ops, /saveTarget: late\.then\(\(results\) => saveTargetOf\(results\?\.\[index\] \?\? null\)\)/);
+  });
+});
+
+// Codex review of #363: the palette's preview can hold the same name twice (Split "Mac and
+// cheese" beside "Cheese") and more than the server's 20 entries (Split has no limit).
+describe('Codex review of #363: the palette submission as the server takes it', () => {
+  test('entries of one name are folded as the server folds them, so the Undo takes back the whole quantity', () => {
+    const entries = [{ name: 'Mac', quantity: 1 }, { name: 'Cheese', quantity: 1 }, { name: 'cheese', quantity: 1 }, { name: 'Milk', quantity: 1, mergeTargetId: 'whole-milk' }, { name: 'Milk', quantity: 2, mergeTargetId: null }];
+    const { folded, groupOf } = foldAddEntries(entries);
+    assert.deepEqual(folded.map((entry) => [entry.name, entry.quantity]), [['Mac', 1], ['Cheese', 2], ['Milk', 1], ['Milk', 2]]);
+    assert.deepEqual(groupOf, [0, 1, 1, 2, 3]);
+    // The server folds nothing further: one entry per folded entry, same quantities.
+    const parsed = parseAddEntries(typedEntriesOf(folded));
+    assert.deepEqual(parsed?.map((entry) => entry.quantity), [1, 2, 1, 2]);
+    // The server's one Cheese item (quantity 2) goes to the folded entry, whose quantity the Undo sends.
+    const answer = [
+      { itemId: 'mac-1', name: 'Mac', quantity: 1, created: true as const, category: 'Pantry' },
+      { itemId: 'cheese-1', name: 'Cheese', quantity: 2, created: true as const, category: 'Dairy' },
+      { itemId: 'whole-milk', name: 'Whole milk', quantity: 1, created: false as const, before: 1, after: 2 },
+      { itemId: 'milk-1', name: 'Milk', quantity: 2, created: true as const, category: 'Dairy' },
+    ];
+    const results = entryResults(folded, answer);
+    assert.deepEqual(results.map((result) => result?.itemId), ['mac-1', 'cheese-1', 'whole-milk', 'milk-1']);
+    assert.equal(folded[1].quantity, results[1]?.quantity);
+    // Repeats add up to the server's cap.
+    assert.equal(foldAddEntries([{ name: 'Eggs', quantity: 998 }, { name: 'eggs', quantity: 5 }]).folded[0].quantity, 999);
+  });
+
+  test('a preview longer than the server\'s 20 entries is sent in batches of 20, in order, none lost', () => {
+    const entries = Array.from({ length: 21 }, (_, index) => ({ name: `Item ${index}`, quantity: 1 }));
+    const batches = addBatches(entries);
+    assert.deepEqual(batches.map((batch) => batch.length), [20, 1]);
+    assert.deepEqual(batches.flat(), entries);
+    for (const batch of batches) assert.ok(parseAddEntries(typedEntriesOf(batch)), 'each batch is accepted by the server');
+    assert.equal(parseAddEntries(typedEntriesOf(entries)), null, 'the whole preview would be refused');
+    assert.deepEqual(addBatches([]), []);
+  });
+
+  test('the palette folds before it sends, sends one add per batch, and builds its Undo from the folded entries', () => {
+    const palette = readFileSync(new URL('../../src/components/command/quick-add-actions.ts', import.meta.url), 'utf8');
+    assert.match(palette, /const \{ folded, groupOf \} = foldAddEntries\(items\);[\s\S]*?for \(const batch of addBatches\(folded\)\) \{[\s\S]*?entries: batch,[\s\S]*?opId: crypto\.randomUUID\(\)/);
+    assert.match(palette, /const confirmed = foldedOutcomes\.filter/);
+    assert.match(palette, /const outcomes = items\.map\(\(_, index\) => foldedOutcomes\[groupOf\[index\]\]\)/);
   });
 });

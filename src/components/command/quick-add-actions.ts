@@ -42,6 +42,8 @@ import { loggerName } from '@/lib/pets/care';
 import type { FoodType, PortionUnit } from '@/lib/pets/types';
 import type { QuickAddEntry } from '@/lib/shopping/items';
 import { addEntriesThroughServer } from '@/lib/shopping/personal-item-ops';
+import { addBatches, foldAddEntries } from '@/lib/shopping/typed-add';
+import type { EntryOutcome } from '@/lib/shopping/add-items';
 import { shoppingAddOutcome, type ShoppingAddOutcome } from '@/lib/dashboard/quick-add';
 import { requestAssignmentNotice } from '@/lib/chores/complete-client';
 import { DEFAULT_SHOPPING_CATEGORIES, normalizeStoredCategories } from '@/lib/shopping-items';
@@ -70,20 +72,31 @@ export async function addShoppingItems(
   // The list's categories, for the batched AI call on names the server saved under Other.
   const categoriesSnapshot = await getDocOfflineAware(doc(db, 'households', householdId, 'shopping-lists', list.id, 'config', 'categories')).catch(() => null);
   const categories = (categoriesSnapshot?.exists() ? normalizeStoredCategories(categoriesSnapshot.data()) : null) ?? DEFAULT_SHOPPING_CATEGORIES;
-  // The Shopping page's own add (EH-23): one `list.add` intent in the person's offline queue,
+  // The Shopping page's own add (EH-23): a `list.add` intent in the person's offline queue,
   // sent with an idempotent opId to the server's add operation, which merges into a still-needed
   // item of the same name (or the chosen one) and picks a remembered or local category; then one
-  // batched, quota-counted AI call for the names it saved under Other.
-  const { outcomes } = await addEntriesThroughServer({
-    session: { uid, householdId },
-    listId: list.id,
-    entries: items,
-    categories,
-    opId: crypto.randomUUID(),
-    // Late AI answers only while the same household is signed in (the palette has no open list).
-    active: () => ({ householdId: auth.currentUser ? householdId : null, listId: list.id }),
-    onLateError: (_name, error) => onLateError(error),
-  });
+  // batched, quota-counted AI call for the names it saved under Other. Entries of one name are
+  // folded first, as the server folds them (`foldAddEntries`), so each gets the server's item
+  // with its whole quantity; a preview longer than the server's 20 entries (the chips' Split has
+  // no limit) is sent as several adds (`addBatches`), each with its own opId and outcome.
+  const { folded, groupOf } = foldAddEntries(items);
+  const foldedOutcomes: EntryOutcome[] = [];
+  for (const batch of addBatches(folded)) {
+    const { outcomes } = await addEntriesThroughServer({
+      session: { uid, householdId },
+      listId: list.id,
+      entries: batch,
+      categories,
+      opId: crypto.randomUUID(),
+      // Late AI answers only while the same household is signed in (the palette has no open list).
+      active: () => ({ householdId: auth.currentUser ? householdId : null, listId: list.id }),
+      onLateError: (_name, error) => onLateError(error),
+    });
+    foldedOutcomes.push(...outcomes);
+  }
+  // Each entry the palette shows takes the outcome of the entry it was folded into.
+  const outcomes = items.map((_, index) => foldedOutcomes[groupOf[index]]);
+  const entriesOf = (group: number) => items.filter((_, index) => groupOf[index] === group);
   // Each save state is kept: only `saved` and `stored-locally` are confirmed;
   // `sending` stays unconfirmed until `settled` says how it ended.
   const typed = shoppingAddOutcome(items, outcomes);
@@ -93,19 +106,20 @@ export async function addShoppingItems(
     const result = outcomes[items.indexOf(entry)];
     return result?.merged ? { ...entry, name: result.name } : entry;
   }) };
-  // A late confirmation carries where it was saved (`saveTarget`), so it gets Undo too (QA-9).
-  const settled = Promise.all(outcomes.map(async (entryOutcome, index) => {
+  // A late confirmation carries where it was saved (`saveTarget`), so it gets Undo too (QA-9),
+  // for the folded entry's whole quantity.
+  const settled = Promise.all(foldedOutcomes.map(async (entryOutcome, group) => {
     if (entryOutcome.state !== 'sending' && entryOutcome.state !== 'uncertain') return null;
-    if ((await entryOutcome.settled) === 'failed') return { failed: items[index] };
+    if ((await entryOutcome.settled) === 'failed') return { failed: entriesOf(group) };
     const target = await (entryOutcome.saveTarget ?? Promise.resolve(null));
     return target ? { undo: { ...target, quantity: entryOutcome.entry.quantity }, mergedName: target.merged ? entryOutcome.name : null } : {};
   })).then((late): LateShoppingSettlement => ({
-    failed: late.flatMap((entry) => (entry && 'failed' in entry && entry.failed ? [entry.failed] : [])),
+    failed: late.flatMap((entry) => (entry && 'failed' in entry && entry.failed ? entry.failed : [])),
     undo: late.flatMap((entry) => (entry && 'undo' in entry && entry.undo ? [entry.undo] : [])),
     mergedNames: late.flatMap((entry) => (entry && 'mergedName' in entry && entry.mergedName ? [entry.mergedName] : [])),
   }));
   // Only entries the server confirmed can be taken back (QA-9); queued ones cannot.
-  const confirmed = outcomes.filter((entry) => entry.state === 'saved' && entry.itemId);
+  const confirmed = foldedOutcomes.filter((entry) => entry.state === 'saved' && entry.itemId);
   const undo = confirmed.map((entry) => ({ itemId: entry.itemId as string, merged: entry.merged, quantity: entry.entry.quantity, ...(entry.merged ? { editStamp: entry.editStamp ?? null } : {}) }));
   // "Already on the list" (QA-9): entries merged into a still-needed item.
   const mergedNames = confirmed.filter((entry) => entry.merged).map((entry) => entry.name);
