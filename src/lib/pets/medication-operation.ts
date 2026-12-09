@@ -7,7 +7,9 @@
  * operation id: saved (with "Already given?" asked by the server when it applies), refused
  * (thrown as `MedicationActionError` with the reason, or `PetsWriteRefused`), or saved on
  * this device (sent later with the same opId; the server records an offline dose at this
- * device's time with the occurrence, medication and dosage shown). Every Give dose entry point
+ * device's time with the occurrence, medication and dosage shown; it never asks then, so
+ * offline "Already given?" is asked on this device first, from its cache and its own waiting
+ * doses: `offlineDoseCheck`). Every Give dose entry point
  * (card chip, Medication tab, reminder deep link) goes through `giveDose`.
  *
  * The rest still writes through the client SDK under the rules (`medication-transaction.ts`,
@@ -16,9 +18,11 @@
  * legacy confirmation; they move to server operations in the next step.
  */
 import { db } from '@/lib/firebase';
-import { runScannerIntent, undoScannerIntent } from '@/lib/scanner/scanner-client';
+import { isBrowserOffline } from '@/lib/firestore-offline';
+import { runScannerIntent, undoScannerIntent, waitingScannerIntents } from '@/lib/scanner/scanner-client';
 import {
   MedicationActionError,
+  offlineDoseCheck,
   runConfirmLegacy,
   runFinishCourse,
   runFinishLegacy,
@@ -30,7 +34,7 @@ import {
   type GiveDoseInput,
   type GiveDoseResult,
 } from './medication-transaction';
-import { doseAnswerOf, doseIntent, petsRefusalMessage, PetsWriteRefused, undoQueuedOutcome, type UndoPressOutcome } from './personal-writes';
+import { doseAnswerOf, doseIntent, pendingDoseLogs, petsRefusalMessage, PetsWriteRefused, undoQueuedOutcome, type UndoPressOutcome } from './personal-writes';
 
 export type { GiveDoseInput, GiveDoseResult } from './medication-transaction';
 export { MedicationActionError } from './medication-transaction';
@@ -42,8 +46,16 @@ export type ShownDose = { occurrenceAt: number; medication: string; dosage: stri
 
 /** Records a dose through the server operation, or returns `needsConfirm` ("Already given?"). */
 export async function giveDose(input: GiveDoseInput & ShownDose): Promise<GiveDoseResult> {
+  const session = { uid: input.user.uid, householdId: input.householdId };
+  if (isBrowserOffline()) {
+    // Offline the dose is queued, and the server records a queued dose without asking: ask
+    // "Already given?" here first, from this device's cache and its own waiting doses.
+    const waiting = pendingDoseLogs(await waitingScannerIntents(session).catch(() => []), input.petId);
+    const asked = await offlineDoseCheck(db, input, waiting);
+    if (asked) return asked;
+  }
   const answer = await runScannerIntent<Parameters<typeof doseAnswerOf>[0]>({
-    session: { uid: input.user.uid, householdId: input.householdId },
+    session,
     capability: 'pets.dose.give',
     opId: input.opId,
     intent: doseIntent({

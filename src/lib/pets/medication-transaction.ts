@@ -330,6 +330,49 @@ async function giveDoseOffline(db: Firestore, input: GiveDoseInput, logId: strin
   return { status: status === 'saved' ? 'saved' : 'queued', logId, occurrence: plan.occurrence, nextAfter: plan.nextAfter };
 }
 
+/**
+ * The offline Give dose check, before a dose is queued for the server (audit 3 EH-23; Codex
+ * review of PR 362): the server records a queued dose without asking (it cannot ask a person
+ * who has left), so "Already given?" is asked here, from what this device knows: the course and
+ * its doses as cached, plus the doses still waiting in this device's queue (`waiting`, offline
+ * shaped). `needsConfirm` asks (nothing is queued); a refusal (a finished course, a future or
+ * too old time, an occurrence the schedule lacks) throws; null: queue it. A press answering the
+ * question (`confirm`) is checked again against the dose it named. Pure; unit tested.
+ */
+export function planOfflineDose(
+  stored: CourseView,
+  logs: Parameters<typeof doseRecordsOf>[1],
+  input: Pick<GiveDoseInput, 'opId' | 'occurrenceKey' | 'givenAt' | 'confirm' | 'timeZone' | 'user'>,
+  now: Date,
+): Extract<GiveDoseResult, { status: 'needsConfirm' }> | null {
+  const own = doseLogId(input.opId);
+  const course = withRecords(stored, doseRecordsOf(stored.id, logs, own));
+  // Unknown here whether the latest dose was removed elsewhere: assume it stands (ask rather than double).
+  const plan = planDose(
+    { now, timeZone: input.timeZone, course, lastDoseSurvives: Boolean(course.lastDose), existing: null, offline: true },
+    { userUid: input.user.uid, occurrenceKey: input.occurrenceKey, givenAt: input.givenAt, confirm: input.confirm },
+  );
+  if (plan.kind === 'refused') throw new MedicationActionError(plan.reason);
+  if (plan.kind === 'needsConfirm') return { status: 'needsConfirm', check: plan.check, staleConfirm: plan.staleConfirm };
+  return null;
+}
+
+/**
+ * `planOfflineDose` on this device's cache: a course this device has not loaded cannot be given
+ * offline (`offline`), as before the server operations.
+ */
+export async function offlineDoseCheck(db: Firestore, input: GiveDoseInput, waiting: Parameters<typeof doseRecordsOf>[1]): Promise<Extract<GiveDoseResult, { status: 'needsConfirm' }> | null> {
+  const { householdId, petId, courseId } = input;
+  const [courseSnapshot, cachedDoses] = await Promise.all([
+    getDocFromCache(courseRef(db, householdId, petId, courseId)).catch(() => null),
+    getDocsFromCache(query(logsRef(db, householdId, petId), where('courseId', '==', courseId))).catch(() => null),
+  ]);
+  const stored = courseSnapshot?.exists() ? readCourse(courseId, courseSnapshot.data()) : null;
+  if (!stored) throw new MedicationActionError('offline');
+  const cached = cachedDoses?.docs.map((entry) => ({ id: entry.id, ...entry.data() })) ?? [];
+  return planOfflineDose(stored, [...cached, ...waiting], input, new Date());
+}
+
 /* ------------------------------------------------------------------------- */
 /* Undo / delete a dose                                                       */
 /* ------------------------------------------------------------------------- */

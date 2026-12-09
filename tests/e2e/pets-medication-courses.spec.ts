@@ -201,6 +201,16 @@ test.describe('pets: medication courses (P3)', () => {
     await expect(entries.getByRole('button', { name: /Delete Apoquel medication log/ })).toHaveCount(0);
     expect((await courseDoses()).length).toBe(0);
 
+    // Still offline, the same dose again: asked here first, from the dose waiting on this
+    // device (the server records a queued dose without asking; Codex review of PR 362).
+    await give.click();
+    await giveDoseDialog(page).getByRole('button', { name: 'Record dose' }).click();
+    const again = giveDoseDialog(page).getByTestId('dose-again');
+    await expect(again).toContainText('Already given?');
+    await again.getByRole('button', { name: "Don't record" }).click();
+    await expect(giveDoseDialog(page)).toBeHidden();
+    await expect(entries).toHaveCount(1);
+
     await context.setOffline(false);
     await expect.poll(async () => (await courseDoses()).length, { timeout: 30_000 }).toBe(1);
     await expect(entries).toHaveCount(1);
