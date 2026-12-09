@@ -380,7 +380,24 @@ describe('tab overlays close when their tab is hidden', () => {
     const { readFileSync } = await import('node:fs');
     const center = readFileSync('src/components/shopping-center-client.tsx', 'utf8');
     assert.match(center, /<TabActivity active=\{state\.tab === 'lists'\}>\s*<ShoppingListClient/);
-    assert.match(center, /<TabActivity active=\{state\.tab === 'inventory'\}>\s*<PantryInventoryClient/);
+    assert.match(center, /<TabActivity active=\{state\.tab === 'inventory'\}>\s*\{pantryMounted && <PantryInventoryClient/);
+  });
+
+  test('the Pantry tab is out of the first load: loaded on first open (or when idle), then kept mounted', async () => {
+    const { readFileSync } = await import('node:fs');
+    const center = readFileSync('src/components/shopping-center-client.tsx', 'utf8');
+    // Never a static import: next/dynamic over a dynamic import(), client only, with a loading state.
+    assert.doesNotMatch(center, /import \{[^}]*PantryInventoryClient[^}]*\} from/);
+    assert.match(center, /const loadPantryTab = \(\) => import\('@\/components\/pantry-inventory-client'\);/);
+    assert.match(center, /const PantryInventoryClient = dynamic\(\(\) => loadPantryTab\(\)\.then\(\(module\) => module\.PantryInventoryClient\), \{\s*ssr: false,\s*loading: \(\) => \(/);
+    assert.match(center, /aria-label="Loading pantry"/);
+    // Mounted from the first time the tab is shown (a ?tab=pantry deep link mounts it at once), never unmounted.
+    assert.match(center, /useState\(state\.tab === 'inventory'\)/);
+    assert.match(center, /if \(state\.tab === 'inventory' && !pantryMounted\) setPantryMounted\(true\);/);
+    assert.doesNotMatch(center, /setPantryMounted\(false\)/);
+    // The offline queue's sender is the app shell's ScannerOutbox, not the Pantry tab.
+    assert.doesNotMatch(readFileSync('src/components/pantry-inventory-client.tsx', 'utf8'), /ScannerOutbox|syncScannerIntents/);
+    assert.match(readFileSync('src/components/deferred-push-notification-manager.tsx', 'utf8'), /ScannerOutbox/);
     for (const file of ['src/components/shopping/list-card.tsx', 'src/components/shopping/pantry-shelves.tsx']) {
       const source = readFileSync(file, 'utf8');
       assert.doesNotMatch(source, /<DropdownMenu[\s>]/, `${file} uses a plain DropdownMenu`);

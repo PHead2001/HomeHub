@@ -1,10 +1,11 @@
 'use client';
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ShoppingListClient } from './shopping-list-client';
-import { PantryInventoryClient } from '@/components/pantry-inventory-client';
+import { ListCardsSkeleton } from '@/components/shopping/shopping-skeletons';
 import { ClipboardList, Archive } from 'lucide-react';
 import { parseShoppingUrlState, shoppingHref, type ShoppingTab } from '@/lib/shopping/url-state';
 import { TabActivity } from '@/components/shopping/tab-activity';
@@ -13,6 +14,20 @@ import { useLivePantry } from '@/lib/shopping/live';
 import { cn } from '@/lib/utils';
 import { useLibraryPhotos } from '@/lib/barcode/use-library-photos';
 import { LibraryFactsContext } from '@/components/barcode/nutrition-chips';
+
+// The Pantry tab is loaded when it is first opened (or once the page is idle), never in the
+// page's first load (audit 3 19.7.4 first-load budgets): it carries the pantry form, the recipe
+// card and its offline-queue overlay. The personal offline queue is sent by `ScannerOutbox`
+// (mounted by the app shell), so queued pantry changes sync whether or not this tab was opened.
+const loadPantryTab = () => import('@/components/pantry-inventory-client');
+const PantryInventoryClient = dynamic(() => loadPantryTab().then((module) => module.PantryInventoryClient), {
+  ssr: false,
+  loading: () => (
+    <div role="status" aria-label="Loading pantry" aria-busy="true">
+      <ListCardsSkeleton className="mt-2 min-h-[24rem]" />
+    </div>
+  ),
+});
 
 /**
  * The Shopping Center: Shopping Lists and Pantry Inventory tabs. The open tab and
@@ -78,6 +93,16 @@ export function ShoppingCenterClient() {
   }, [openPantry]);
   const clearPantryFocus = useCallback(() => setPantryFocus(null), []);
 
+  // The Pantry tab mounts the first time it is shown (a deep link to `?tab=pantry` included)
+  // and then stays mounted like the lists (SH-25b). Its code is fetched once the page is idle,
+  // so the first switch is usually instant.
+  const [pantryMounted, setPantryMounted] = useState(state.tab === 'inventory');
+  if (state.tab === 'inventory' && !pantryMounted) setPantryMounted(true);
+  useEffect(() => {
+    const idle = window.requestIdleCallback?.(() => void loadPantryTab()) ?? window.setTimeout(() => void loadPantryTab(), 2_000);
+    return () => (window.cancelIdleCallback ? window.cancelIdleCallback(idle) : window.clearTimeout(idle));
+  }, []);
+
   // The one-shot `?quickAdd=1` request is consumed by replacing the entry, so Back
   // never reopens the dialog.
   const handleQuickAddHandled = useCallback((listId: string | null) => {
@@ -113,7 +138,7 @@ export function ShoppingCenterClient() {
         </TabsContent>
         <TabsContent value="inventory" forceMount className="min-h-[24rem] data-[state=inactive]:hidden">
           <TabActivity active={state.tab === 'inventory'}>
-            <PantryInventoryClient pantryState={pantryState} focusItemId={pantryFocus} onFocusHandled={clearPantryFocus} />
+            {pantryMounted && <PantryInventoryClient pantryState={pantryState} focusItemId={pantryFocus} onFocusHandled={clearPantryFocus} />}
           </TabActivity>
         </TabsContent>
       </Tabs>
