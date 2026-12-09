@@ -42,7 +42,8 @@ import {
   type DoseConfirm,
 } from '@/lib/pets/medication-course';
 import { mayMedication } from '@/lib/pets/medication-permissions';
-import { finishCourse, giveDose, MedicationActionError, resumeCourse, undoDose } from '@/lib/pets/medication-operation';
+import { finishCourse, giveDose, MedicationActionError, resumeCourse, undoDosePress } from '@/lib/pets/medication-operation';
+import { waitingWriteCopy } from '@/lib/pets/personal-writes';
 import { useNow } from './use-now';
 import { TabletContext } from '@/components/devices/tablet-context';
 import { backdatedCapability } from '@/lib/devices/action-policy';
@@ -256,6 +257,8 @@ export function GiveDoseDialog({
     try {
       const result = await giveDose({
         householdId, petId, courseId: course.id, opId, occurrenceKey: occurrenceId(selected), givenAt: chosen, notes, confirm, timeZone,
+        // What this dialog shows: a dose queued on this device is recorded as given.
+        occurrenceAt: selected.at, medication: course.name, dosage: course.dosage, petName,
         user: { uid: currentUser.uid, name: loggerName(currentUser) },
         onLateError: (lateError) => toastError(lateError, `${course.name} for ${petName} didn't sync`),
       });
@@ -270,7 +273,7 @@ export function GiveDoseDialog({
         group: petDoseToastGroup(petId, course.id),
         duration: FEED_UNDO_MS,
         ...(result.status === 'queued'
-          ? { title: 'Saved on this device', description: `${course.name} for ${petName}. Couldn't check whether someone else already gave it.` }
+          ? waitingWriteCopy(result.durable, { title: 'Saved on this device', description: `${course.name} for ${petName}. Couldn't check whether someone else already gave it.` }, `${course.name} for ${petName} is waiting to send.`)
           : { title: `${course.name} recorded`, description: `${course.dosage} for ${petName}, ${occurrenceLabel(selected, new Date(), timeZone)} dose.${nextLine}` }),
         action: (
           <ToastAction
@@ -278,8 +281,11 @@ export function GiveDoseDialog({
             onClick={async () => {
               dismiss();
               try {
-                const undone = await undoDose({ householdId, petId, logId: result.logId, onLateError: (lateError) => toastError(lateError, "Removing the dose record didn't sync") });
-                toast({ title: undone === 'queued' ? `${DOSE_UNDO_COPY.title} on this device` : DOSE_UNDO_COPY.title, description: DOSE_UNDO_COPY.description });
+                // By the press's operation id (the log id): the same person, inside the window.
+                const undone = await undoDosePress({ householdId, uid: currentUser.uid, opId: result.logId });
+                toast(undone === 'saved'
+                  ? DOSE_UNDO_COPY
+                  : waitingWriteCopy(undone === 'queued', { title: `${DOSE_UNDO_COPY.title} on this device`, description: DOSE_UNDO_COPY.description }, 'Removing the dose record is waiting to send.'));
               } catch (undoError) {
                 toastError(undoError, "Couldn't remove the dose record");
               }

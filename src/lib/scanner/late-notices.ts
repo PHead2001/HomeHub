@@ -17,7 +17,23 @@ const nameOf = (entry: Pick<QueuedScannerIntent, 'intent' | 'meta'>, data: Recor
   return fromAnswer ?? fromMeta ?? fromIntent ?? fromEntries ?? 'That product';
 };
 
+/** The pet a Pets intent was for, as its screen named it (never an id). */
+const petNameOf = (entry: Pick<QueuedScannerIntent, 'intent'>): string => {
+  const display = entry.intent.display as { petName?: unknown } | undefined;
+  return typeof display?.petName === 'string' && display.petName ? display.petName : 'Your pet';
+};
+
+const DOSE_REFUSALS: Record<string, string> = {
+  missing: 'the course was removed.',
+  finished: 'the course was finished.',
+  occurrence: 'the schedule changed.',
+  future: 'its time was in the future.',
+  'too-old': 'it was more than 7 days ago.',
+  conflict: 'the course changed at the same moment.',
+};
+
 export function lateAnswerNotice(entry: Pick<QueuedScannerIntent, 'capability' | 'intent' | 'meta'>, data: unknown): string | null {
+
   if (!data || typeof data !== 'object') return null;
   const answer = data as Record<string, unknown>;
   const name = nameOf(entry, answer);
@@ -35,6 +51,19 @@ export function lateAnswerNotice(entry: Pick<QueuedScannerIntent, 'capability' |
     case 'library.update':
       if (answer.status === 'gone') return `Your correction was not saved: ${name} was removed from the library before it synced.`;
       return null;
+    case 'pets.feed': {
+      // Asked "Feed again?" after the wait: nothing was written (someone fed since, or the day's meals are done).
+      const pet = petNameOf(entry);
+      if (answer.status === 'needsConfirm') return `${pet}'s feeding from this device was not logged: ${pet} was already fed. Feed again from the card if it was another meal.`;
+      return null;
+    }
+    case 'pets.dose.give': {
+      const pet = petNameOf(entry);
+      const medication = typeof entry.intent.medication === 'string' && entry.intent.medication ? entry.intent.medication : 'The dose';
+      if (answer.status === 'needsConfirm') return `${medication} for ${pet} was not recorded: that dose was already given. Open Give dose if this was another one.`;
+      if (answer.status === 'refused') return `${medication} for ${pet} was not recorded: ${DOSE_REFUSALS[String(answer.reason)] ?? 'HomeHub refused it.'}`;
+      return null;
+    }
     case 'shopping.add':
     case 'card.list':
     case 'list.add':

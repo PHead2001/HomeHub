@@ -1,5 +1,6 @@
 "use client";
 
+import * as React from 'react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { format } from 'date-fns';
 import { Loader2, MoreVertical, Pencil, Pill, PlusCircle, Square, Trash2 } from 'lucide-react';
@@ -45,6 +46,9 @@ import { GiveDoseDialog, medicationRefusal, useFinishCourse } from './pets/give-
 import { LegacyMedicationCard } from './pets/legacy-medication-card';
 import { useSharedPetCare } from './pets/care-store';
 import { usePetLogs } from './pets/pet-log-api';
+import { usePendingPetWrites } from './pets/use-pending-pet-writes';
+import { isPendingEntry, PendingSync } from './pets/pending-sync';
+import { pendingDoseLogs, withPending } from '@/lib/pets/personal-writes';
 import { useNow } from './pets/use-now';
 import { unavailableText } from '@/lib/pets/live-listener';
 import { useBackCloses } from '@/hooks/use-back-closes';
@@ -79,7 +83,13 @@ export function MedicationLogClient({ petId, petName = 'this pet', doseCourseId 
   const canFinish = mayMedication('pets.course.finish', permissions);
   const canOneOff = mayMedication('pets.dose.oneOff', permissions);
   const canDeleteAny = Boolean(permissions['pets.deleteLogs']);
-  const { logs, loading, error, failure } = usePetLogs<PetMedicationLog>(householdId, petId, 'medication-logs', 100);
+  const { logs: loaded, loading, error, failure } = usePetLogs<PetMedicationLog>(householdId, petId, 'medication-logs', 100);
+  // Doses this device is still sending or holding offline show at once, marked pending (EH-23; Codex review of PR 362).
+  const pendingWrites = usePendingPetWrites(householdId);
+  const logs = React.useMemo(
+    () => withPending(loaded as (PetMedicationLog & { id: string })[], pendingDoseLogs(pendingWrites, petId) as unknown as (PetMedicationLog & { id: string })[]),
+    [loaded, pendingWrites, petId],
+  );
   // Courses and countdowns from the household's care store (PE-21a): shared with the summary card.
   const state = useSharedPetCare(householdId, petId).medications;
   const finish = useFinishCourse(petId);
@@ -120,6 +130,8 @@ export function MedicationLogClient({ petId, petName = 'this pet', doseCourseId 
   }, [seenDose, doseCourse, state.error, onDoseHandled, toast]);
 
   const mayDelete = (log: PetMedicationLog) => {
+    // Not on the server yet: nothing to delete (its Undo is the toast's).
+    if (isPendingEntry(log)) return false;
     if (canDeleteAny) return true;
     const loggedAt = toDate(log.loggedAt);
     return Boolean(canGive && log.loggedByUid === currentUser?.uid && loggedAt && now.getTime() - loggedAt.getTime() < AUTHOR_WINDOW_MS && (log.courseId || log.oneOff));
@@ -311,6 +323,7 @@ export function MedicationLogClient({ petId, petName = 'this pet', doseCourseId 
                   <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
                     <span>{given ? `Given ${format(given, 'PPP p')}` : 'Unknown time'}</span>
                     <LoggedBy entry={log} />
+                    {isPendingEntry(log) && <PendingSync />}
                   </p>
                   {occurrence && <p className="text-muted-foreground">For the {occurrenceLabel(occurrence, now, timeZone)} dose{log.repeat === 'confirmed' ? ' (recorded again)' : ''}</p>}
                   {log.oneOff && <p className="text-muted-foreground">One-off dose</p>}

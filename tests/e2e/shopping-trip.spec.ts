@@ -198,7 +198,12 @@ test.describe('shopping trip', () => {
     // Typed adds are one server operation per submission (EH-23): failing the server action
     // keeps the whole submission in this device's queue, never a half-saved one.
     const serverAction = (url: URL) => url.pathname.startsWith('/shopping');
-    const failActions = (route: Route) => (route.request().method() === 'POST' && route.request().headers()['next-action'] ? route.abort('failed') : route.fallback());
+    let failedSends = 0;
+    const failActions = (route: Route) => {
+      if (route.request().method() !== 'POST' || !route.request().headers()['next-action']) return route.fallback();
+      failedSends += 1;
+      return route.abort('failed');
+    };
     try {
       await open(page, '/shopping?list=weekly-groceries');
       await expect(page.locator('#item-needed-e2e-fail-merge')).toBeVisible();
@@ -211,11 +216,16 @@ test.describe('shopping trip', () => {
       await expect(field).toHaveValue('', { timeout: 30_000 });
       await expect(page.getByRole('checkbox', { name: new RegExp(freshName) })).toBeVisible();
       await expect(page.getByTestId('shopping-item-e2e-fail-merge').getByTestId('item-pending-sync')).toBeVisible();
+      // The send really went out and got no answer (it follows the store by a moment: the
+      // pending row shows first), so what follows is a resend, never the first send.
+      await expect.poll(() => failedSends, { timeout: 30_000 }).toBeGreaterThan(0);
       expect((await target.get()).data()?.quantity).toBe(1);
 
-      // Back online: sent once, nothing added twice. The failed sends left a backoff (5 s,
-      // 10 s, 20 s …) and the outbox retries every 15 s, so the resend may take a while.
+      // Back online: sent once, nothing added twice. The failed send left a backoff (5 s, then
+      // 10 s, 20 s …) measured on this page's clock, which the suite fixes: move it past the
+      // backoff, as real time would, before the reconnect's sync resends it.
       await page.unroute(serverAction, failActions);
+      await page.clock.setFixedTime(new Date(fixedNow.getTime() + 60_000));
       await page.context().setOffline(true);
       await page.context().setOffline(false);
       await expect.poll(async () => (await target.get()).data()?.quantity, { timeout: 60_000 }).toBe(2);

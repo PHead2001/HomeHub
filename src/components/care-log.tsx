@@ -1,8 +1,8 @@
 "use client";
 
+import * as React from 'react';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { serverTimestamp } from 'firebase/firestore';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { format } from 'date-fns';
@@ -20,7 +20,13 @@ import type { PetCareLog } from '@/lib/pets/types';
 import { Skeleton } from './ui/skeleton';
 import { PetLogDeleteAlert } from './pet-log-delete-alert';
 import { LoggedBy } from './pets/logged-by';
-import { addPetLog, deletePetLog, useHistoryWindow, usePetLogs } from './pets/pet-log-api';
+import { deletePetLog, useHistoryWindow, usePetLogs } from './pets/pet-log-api';
+import { ToastAction } from './ui/toast';
+import { FEED_UNDO_MS } from '@/lib/pets/feed-decision';
+import { addCareEntry, undoCarePress } from '@/lib/pets/care-operation';
+import { pendingCareLogs, withPending, waitingWriteCopy } from '@/lib/pets/personal-writes';
+import { usePendingPetWrites } from './pets/use-pending-pet-writes';
+import { isPendingEntry, PendingSync } from './pets/pending-sync';
 import { LoadMoreHistory } from './pets/load-more';
 import { unavailableText } from '@/lib/pets/live-listener';
 
@@ -42,7 +48,10 @@ export function CareLogClient({ petId }: CareLogProps) {
   const canDelete = Boolean(permissions['pets.deleteLogs']);
   const householdId = currentUser?.householdId ?? null;
   const history = useHistoryWindow(petId);
-  const { logs, loading, error, failure, hasMore, loadingMore } = usePetLogs<PetCareLog>(householdId, petId, 'care-logs', history.max);
+  const { logs: loaded, loading, error, failure, hasMore, loadingMore } = usePetLogs<PetCareLog>(householdId, petId, 'care-logs', history.max);
+  // Entries this device is still sending or holding offline show at once, marked pending (EH-23).
+  const pendingWrites = usePendingPetWrites(householdId);
+  const logs = React.useMemo(() => withPending(loaded, pendingCareLogs(pendingWrites, petId) as PetCareLog[]), [loaded, pendingWrites, petId]);
   const [logToDelete, setLogToDelete] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
 
@@ -54,19 +63,37 @@ export function CareLogClient({ petId }: CareLogProps) {
   const onSubmit = async (values: LogValues) => {
     if (!householdId || !currentUser) return;
     try {
-      await addPetLog(householdId, petId, 'care-logs', {
-        date: new Date().toISOString(),
-        activity: values.activity,
-        notes: values.notes || '',
-        loggedByUid: currentUser.uid,
-        loggedByName: loggerName(currentUser),
-        // Server time: opens the author's 10-minute delete window (the rules' care-log Undo).
-        loggedAt: serverTimestamp(),
+      // The server operation a tablet runs (audit 3 EH-23): the entry at server time, its author
+      // the signed-in person; offline it waits on this device and shows as pending.
+      const result = await addCareEntry({
+        householdId, petId, user: { uid: currentUser.uid, name: loggerName(currentUser) },
+        activity: values.activity, notes: values.notes || '',
       });
       playFeedback('complete');
       form.reset({ activity: '', notes: '' });
       setFormOpen(false);
-      toast({ title: 'Care logged', description: values.activity });
+      toast({
+        ...(result.status === 'queued'
+          ? waitingWriteCopy(result.durable, { title: 'Saved on this device', description: `${values.activity}. It syncs when this device is back online.` }, `${values.activity} is waiting to send.`)
+          : { title: 'Care logged', description: values.activity }),
+        duration: FEED_UNDO_MS,
+        action: (
+          <ToastAction
+            altText={`Undo ${values.activity}`}
+            onClick={async () => {
+              // A toast action closes its toast.
+              try {
+                const undone = await undoCarePress({ householdId, uid: currentUser.uid, opId: result.logId });
+                if (undone !== 'saved') toast(waitingWriteCopy(undone === 'queued', { title: 'Undo saved on this device', description: `${values.activity} is removed when this device is back online.` }, `The Undo of ${values.activity} is waiting to send.`));
+              } catch (undoError) {
+                toastError(undoError, "Couldn't undo the care entry");
+              }
+            }}
+          >
+            Undo
+          </ToastAction>
+        ),
+      });
     } catch (submitError) {
       toastError(submitError, "Couldn't log the activity");
     }
@@ -168,10 +195,11 @@ export function CareLogClient({ petId }: CareLogProps) {
                 <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
                   <span>{when ? format(when, 'PPP p') : 'Unknown time'}</span>
                   <LoggedBy entry={log} />
+                  {isPendingEntry(log) && <PendingSync />}
                 </p>
                 {log.notes && <p className="mt-1 text-muted-foreground">{log.notes}</p>}
               </div>
-              {canDelete && (
+              {canDelete && !isPendingEntry(log) && (
                 <Button variant="ghost" size="icon" aria-label={`Delete ${log.activity} care log`} className="h-8 w-8 flex-shrink-0" onClick={() => setLogToDelete(log.id)}>
                   <Trash2 className="h-4 w-4" />
                 </Button>

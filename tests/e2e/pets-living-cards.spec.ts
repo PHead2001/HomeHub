@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page, type TestInfo } from '@playwright/test';
 import { getApps, initializeApp } from 'firebase-admin/app';
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import { fixedNow } from './test-helpers';
 
 const projectId = 'demo-homehub-e2e';
@@ -126,6 +126,78 @@ test.describe('pets: living cards (H09, D17, section 3)', () => {
     // Radix also mirrors the toast into its own live region; target the visible title.
     await expect(page.getByText('Pixel is all fed for today', { exact: true })).toBeVisible();
     await expect(pixel).toContainText('All fed today');
+  });
+
+  test('offline, a feed is kept on this device and shown as not synced; back online it syncs once (EH-23)', async ({ page, context }, testInfo) => {
+    desktopOnly(testInfo);
+    await useLiveClock(page);
+    await page.goto('/pets');
+    const pixel = page.getByTestId('pet-card-pixel');
+    await expect(pixel).toContainText('No feedings logged yet');
+    // An ordinary online feed is told by its own toast, never marked pending.
+    // Fully loaded first: the deferred toast viewport and outbox load once the browser is idle (CI on PR 362).
+    await expect(page.getByRole('region', { name: /^Notifications/ })).toBeAttached();
+    await context.setOffline(true);
+    await feed(pixel, 'Feed Pixel, 1 can');
+    await expect(page.getByText('Saved on this device', { exact: true })).toBeVisible();
+    // The feeding shows at once, honestly marked as not synced yet.
+    await expect(pixel.getByTestId('pet-pending-sync')).toContainText('Not synced yet');
+    await expect(pixel).toContainText('Fed just now');
+    expect((await household.collection('pets').doc('pixel').collection('feeding-logs').get()).size).toBe(0);
+
+    await context.setOffline(false);
+    await expect.poll(async () => {
+      const logs = await household.collection('pets').doc('pixel').collection('feeding-logs').get();
+      // Sent within 10 s of the press it is a live feed, later a queued replay (an offline entry): one feeding either way.
+      return logs.docs.map((entry) => ({ loggedByUid: entry.data().loggedByUid }));
+    }, { timeout: 30_000 }).toEqual([{ loggedByUid: ownerUid }]);
+    await expect(pixel.getByTestId('pet-pending-sync')).toHaveCount(0);
+    await expect(pixel).toContainText('Fed just now');
+  });
+
+  test('without IndexedDB a waiting feed never claims "Saved on this device" (Codex review of PR 362)', async ({ browser }, testInfo) => {
+    desktopOnly(testInfo);
+    const context = await browser.newContext({ baseURL: 'http://127.0.0.1:9002' });
+    // A browser that cannot store on the device: the queue holds the feed in this page only.
+    await context.addInitScript(() => { Object.defineProperty(window, 'indexedDB', { value: undefined, configurable: true }); });
+    const page = await context.newPage();
+    await useLiveClock(page);
+    await page.goto('/e2e-login?uid=e2e-owner-uid');
+    await expect(page).toHaveURL('/');
+    // A client-side navigation keeps the page (and its in-memory sign-in) alive.
+    await page.getByRole('link', { name: 'Pets' }).first().click();
+    await expect(page.getByRole('heading', { name: 'Your Pets', exact: true })).toBeVisible();
+    const pixel = page.getByTestId('pet-card-pixel');
+    await expect(pixel).toContainText('No feedings logged yet');
+    // Fully loaded first: the deferred toast viewport and outbox load once the browser is idle (CI on PR 362).
+    await expect(page.getByRole('region', { name: /^Notifications/ })).toBeAttached();
+    await context.setOffline(true);
+    await feed(pixel, 'Feed Pixel, 1 can');
+    await expect(page.getByText('Waiting to send', { exact: true })).toBeVisible();
+    await expect(page.getByText(/Keep this page open until it syncs/).first()).toBeVisible();
+    await expect(page.getByText('Saved on this device', { exact: true })).toHaveCount(0);
+    await context.setOffline(false);
+    await expect.poll(async () => (await household.collection('pets').doc('pixel').collection('feeding-logs').get()).size, { timeout: 30_000 }).toBe(1);
+    await context.close();
+  });
+
+  test('an online feed is never marked as not synced', async ({ page }, testInfo) => {
+    desktopOnly(testInfo);
+    await useLiveClock(page);
+    await page.goto('/pets');
+    const pixel = page.getByTestId('pet-card-pixel');
+    await expect(pixel).toContainText('No feedings logged yet');
+    let flashed = false;
+    await page.exposeFunction('pendingSeen', () => { flashed = true; });
+    await page.evaluate(() => {
+      new MutationObserver(() => {
+        if (document.querySelector('[data-testid="pet-pending-sync"]')) (window as unknown as { pendingSeen: () => void }).pendingSeen();
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await feed(pixel, 'Feed Pixel, 1 can');
+    await expect(page.getByText('Pixel fed', { exact: true })).toBeVisible();
+    await expect(pixel).toContainText('Fed just now by Alex');
+    expect(flashed).toBe(false);
   });
 
   test('new feedings show up even behind many legacy ISO-string feedings', async ({ page }, testInfo) => {
@@ -335,10 +407,14 @@ test.describe('pets: living cards (H09, D17, section 3)', () => {
 
   test('detail page puts history first, shows who logged and defaults to the planned portion', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
-    await page.clock.setFixedTime(fixedNow);
+    // The server decides "Feed again?" on its own (real) clock (audit 3 EH-23), so the page runs at
+    // the real time with a feeding from just now: the tap asks first.
+    await household.collection('pets').doc('maple').collection('feeding-logs').doc('e2e-just-fed').set({
+      date: Timestamp.now(), cups: 1.5, foodType: 'Dry', foodAmountType: 'Cups', comments: '', ampm: 'AM',
+    });
+    await useLiveClock(page);
     await page.goto('/pets/maple');
     await expect(page.getByRole('heading', { name: 'Maple', exact: true })).toBeVisible();
-    // Maple's seeded feeding is "just now" at fixedNow: the tap asks first.
     await feed(page, 'Feed Maple, 1.5 cups');
     await feedAgain(page, 'Maple was fed just now.');
     await expect(page.getByText('by Alex').first()).toBeVisible();
