@@ -1,9 +1,10 @@
 import 'server-only';
 
 import { adminDb, adminStorageBucket } from '@/lib/server/firebase-admin';
-import { authorizeDeviceAction, QUEUED_MAX_AGE_MS } from '@/lib/server/device-gate';
-import { DeviceActionError } from '@/lib/server/device-errors';
-import { deviceOperationContext } from '@/lib/server/operation-context';
+import { authorizeDeviceAction, QUEUED_MAX_AGE_MS, type DeviceAuthority } from '@/lib/server/device-gate';
+import { DeviceActionError, asDeviceError as asOperationDeviceError } from '@/lib/server/device-errors';
+import { assertUndoable } from '@/lib/server/device-ops';
+import { deviceOperationContext, deviceUndoContext, type OperationUndoContext } from '@/lib/server/operation-context';
 import { withoutEmails } from '@/lib/server/device-chores';
 import { DOSE_CAPABILITIES, FEED_CAPABILITIES, doseCapability, feedCapability, type DeviceCapability } from '@/lib/devices/action-policy';
 import {
@@ -80,7 +81,31 @@ const asDeviceError = (error: unknown): never => {
   if (error instanceof PetFeedingError) throw new DeviceActionError(error.reason === 'conflict' ? 'conflict' : 'invalid_input');
   // An opId that is not a valid record id (`doseLogId`, `recordDocId`).
   if (error instanceof Error && /^invalid-(dose|record)-operation$/.test(error.message)) throw new DeviceActionError('invalid_input');
-  throw error;
+  // The shared operations' neutral refusals (the Undo checks), one to one.
+  return asOperationDeviceError(error);
+};
+
+/**
+ * A tablet's Undo of a Pets record (feed, care, dose, note, weighing): the device op ledger and
+ * credential checks, and the capability's actor rule (`assertActorRule`: the original person,
+ * or at PIN level a holder of pets.deleteLogs), so the window check lets that holder through.
+ */
+const petsUndoContext = (authority: DeviceAuthority): OperationUndoContext => {
+  const base = deviceUndoContext(authority);
+  return {
+    get actor() { return base.actor; },
+    get now() { return base.now; },
+    opId: base.opId,
+    hooks: base.hooks,
+    undo: {
+      ...base.undo,
+      assertUndoable: (original) => assertUndoable(original, {
+        generation: authority.generation, actorUid: authority.actor!.uid, now: authority.now,
+        actorRuleAllows: authority.actor!.uid !== original.actorUid,
+        queuedUndo: authority.queued, queuedUndoCreatedAt: authority.queuedCreatedAt,
+      }),
+    },
+  };
 };
 
 /** The device's clock for a queued replay (the gate has already bounded it, JC-18). */
@@ -137,7 +162,7 @@ export async function feedPetFromTablet(input: DeviceFeedRequest, options: Devic
 /** `pets.feed.undo`: by the original's opId only. */
 export async function undoFeedFromTablet(input: DevicePetsRequest & { petId?: unknown }, options: DevicePetsOptions = {}): Promise<PetUndoOutcome> {
   const authority = await authorize('pets.feed.undo', input, options);
-  return undoFeedAs(adminDb, authority.householdId, { petId: input.petId }, { ...deviceOperationContext(authority), authority }).catch(asDeviceError);
+  return undoFeedAs(adminDb, authority.householdId, { petId: input.petId }, petsUndoContext(authority)).catch(asDeviceError);
 }
 
 /** `pets.care.add`: a care entry credited to the chosen person. */
@@ -149,7 +174,7 @@ export async function addCareFromTablet(input: DevicePetsRequest & { petId: unkn
 /** `pets.care.undo`: by the original's opId only. */
 export async function undoCareFromTablet(input: DevicePetsRequest & { petId?: unknown }, options: DevicePetsOptions = {}): Promise<PetUndoOutcome> {
   const authority = await authorize('pets.care.undo', input, options);
-  return undoCareAs(adminDb, authority.householdId, { petId: input.petId }, { ...deviceOperationContext(authority), authority }).catch(asDeviceError);
+  return undoCareAs(adminDb, authority.householdId, { petId: input.petId }, petsUndoContext(authority)).catch(asDeviceError);
 }
 
 
@@ -195,7 +220,7 @@ export async function giveDoseFromTablet(input: DeviceDoseRequest, options: Devi
 /** `pets.dose.undo`: by the original's opId only; removes the record and moves the course's pointer off it. */
 export async function undoDoseFromTablet(input: DevicePetsRequest & { petId?: unknown }, options: DevicePetsOptions = {}): Promise<PetUndoOutcome> {
   const authority = await authorize('pets.dose.undo', input, options);
-  return undoDoseAs(adminDb, authority.householdId, { petId: input.petId }, { ...deviceOperationContext(authority), authority }).catch(asDeviceError);
+  return undoDoseAs(adminDb, authority.householdId, { petId: input.petId }, petsUndoContext(authority)).catch(asDeviceError);
 }
 
 /** `pets.note.add`: a dated behaviour entry credited to the chosen person. */
@@ -207,7 +232,7 @@ export async function addNoteFromTablet(input: DevicePetsRequest & { petId: unkn
 /** `pets.note.undo`: by the original's opId only. */
 export async function undoNoteFromTablet(input: DevicePetsRequest & { petId?: unknown }, options: DevicePetsOptions = {}): Promise<PetUndoOutcome> {
   const authority = await authorize('pets.note.undo', input, options);
-  return undoNoteAs(adminDb, authority.householdId, { petId: input.petId }, { ...deviceOperationContext(authority), authority }).catch(asDeviceError);
+  return undoNoteAs(adminDb, authority.householdId, { petId: input.petId }, petsUndoContext(authority)).catch(asDeviceError);
 }
 
 /** `pets.weight.add`: a weighing credited to the chosen person. */
@@ -219,7 +244,7 @@ export async function addWeightFromTablet(input: DevicePetsRequest & { petId: un
 /** `pets.weight.undo`: by the original's opId only. */
 export async function undoWeightFromTablet(input: DevicePetsRequest & { petId?: unknown }, options: DevicePetsOptions = {}): Promise<PetUndoOutcome> {
   const authority = await authorize('pets.weight.undo', input, options);
-  return undoWeightAs(adminDb, authority.householdId, { petId: input.petId }, { ...deviceOperationContext(authority), authority }).catch(asDeviceError);
+  return undoWeightAs(adminDb, authority.householdId, { petId: input.petId }, petsUndoContext(authority)).catch(asDeviceError);
 }
 
 // --- F4b-2: PIN-level Pets actions (JC-14, D-P6) ---------------------------------------------

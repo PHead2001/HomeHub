@@ -180,6 +180,43 @@ test.describe('pets: medication courses (P3)', () => {
     expect(repeat).toMatchObject({ repeat: 'confirmed', confirmOf: dose.id });
   });
 
+  test('offline, a dose shows at once in the history as not synced, and syncs once back online (EH-23, Codex review of PR 362)', async ({ page, context }, testInfo) => {
+    desktopOnly(testInfo);
+    await seedCourse();
+    await openMedicationTab(page);
+    const entries = page.getByTestId('medication-entry').filter({ hasText: 'Apoquel' });
+    const give = page.getByTestId('medication-course').filter({ hasText: 'Apoquel' }).getByRole('button', { name: 'Give dose' });
+    await expect(give).toBeVisible();
+    await expect(entries).toHaveCount(0);
+    // The page has fully loaded before the connection drops: its deferred shell (the toast
+    // viewport and the outbox) loads once the browser is idle after load (CI on PR 362).
+    await expect(toasts(page)).toBeAttached();
+    await context.setOffline(true);
+    await give.click();
+    await giveDoseDialog(page).getByRole('button', { name: 'Record dose' }).click();
+    await expect(toastText(page, 'Saved on this device')).toBeVisible();
+    // In the history at once (a first dose never reads "No medication logged yet"), marked pending, never deletable.
+    await expect(entries).toHaveCount(1);
+    await expect(entries.getByTestId('pet-pending-sync')).toContainText('Not synced yet');
+    await expect(entries.getByRole('button', { name: /Delete Apoquel medication log/ })).toHaveCount(0);
+    expect((await courseDoses()).length).toBe(0);
+
+    // Still offline, the same dose again: asked here first, from the dose waiting on this
+    // device (the server records a queued dose without asking; Codex review of PR 362).
+    await give.click();
+    await giveDoseDialog(page).getByRole('button', { name: 'Record dose' }).click();
+    const again = giveDoseDialog(page).getByTestId('dose-again');
+    await expect(again).toContainText('Already given?');
+    await again.getByRole('button', { name: "Don't record" }).click();
+    await expect(giveDoseDialog(page)).toBeHidden();
+    await expect(entries).toHaveCount(1);
+
+    await context.setOffline(false);
+    await expect.poll(async () => (await courseDoses()).length, { timeout: 30_000 }).toBe(1);
+    await expect(entries).toHaveCount(1);
+    await expect(entries.getByTestId('pet-pending-sync')).toHaveCount(0);
+  });
+
   test("Undo removes the dose record (never claims the dose was undone) and restores the course's latest dose (PE-24l)", async ({ page }, testInfo) => {
     desktopOnly(testInfo);
     await seedCourse();

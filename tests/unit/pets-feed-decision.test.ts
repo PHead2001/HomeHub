@@ -243,9 +243,14 @@ describe('feed operation: every entry point uses it', () => {
     assert.match(api, /OtherLogKind = Exclude<PetLogKind, 'feeding-logs'>/);
     assert.match(read('src/components/pets/quick-feed-button.tsx'), /useFeedAction/);
     assert.match(read('src/components/feeding-log.tsx'), /useFeedAction/);
+    // The history's delete is by log id (a client write under the rules until EH-23 step 2).
     assert.match(read('src/components/feeding-log.tsx'), /undoFeed\(/);
     assert.match(read('src/components/command/quick-add-actions.ts'), /feedPet\(/);
-    assert.match(read('src/components/command/command-palette.tsx'), /undoFeed\(/);
+    // The palette's Undo is a feed's own Undo, by its operation id, through the server (EH-23).
+    const palette = read('src/components/command/command-palette.tsx');
+    assert.match(palette, /undoFeedPress\(\{ householdId, uid: currentUser\.uid, opId: result\.logId \}\)/);
+    assert.doesNotMatch(palette, /\bundoFeed\(/);
+    assert.match(read('src/components/pets/use-feed-action.tsx'), /undoFeedPress\(\{ householdId, uid: currentUser\.uid, opId: result\.logId \}\)/);
     assert.match(read('src/components/pets/feed-picker-dialog.tsx'), /useQuickFeed/);
   });
 
@@ -254,8 +259,12 @@ describe('feed operation: every entry point uses it', () => {
     assert.equal((op.match(/await stateFeedings\(/g) ?? []).length, 3, 'runFeed, runUndoFeed and runCorrectFeedTime');
     assert.match(op, /const recent = await stateFeedings\(db, householdId, petId, feedReadStart/, 'runFeed');
     assert.doesNotMatch(op, /reconcileDayCount|Math\.max/);
-    // The app binds its Firestore; nothing else writes feedings.
-    assert.match(read('src/lib/pets/feed-operation.ts'), /runFeed\(db, input\)/);
+    // The client transaction stays for older clients under the rules; the app's feeds go to the
+    // server operation through the personal queue (audit 3 EH-23), never through runFeed.
+    const app = read('src/lib/pets/feed-operation.ts');
+    assert.match(app, /capability: 'pets\.feed'/);
+    assert.match(app, /runScannerIntent/);
+    assert.doesNotMatch(app, /runFeed\(/);
   });
 
   it('online feeds use server time; offline ones are marked and say so', () => {

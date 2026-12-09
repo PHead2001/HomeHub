@@ -88,7 +88,8 @@ describe('Pets "today" is the household day, not the device day (PE-7a-c)', () =
     assert.match(read('src/lib/dashboard/facts.ts'), /mealStatus\(pet as unknown as PetProfile, logs, now, timeZone\)/);
     // Medication countdowns (courses and legacy, P3) come from one hook with the household zone,
     // run once per pet by the household care store (P4, PE-21a) for the card and the Medication tab.
-    assert.match(read('src/components/pets/care-store.tsx'), /useMedicationState\(householdId, petId, now, household\?\.timeZone \?\? null\)/);
+    // (with this device's pending doses, audit 3 EH-23)
+    assert.match(read('src/components/pets/care-store.tsx'), /useMedicationState\(householdId, petId, now, household\?\.timeZone \?\? null, pendingDoses\)/);
     assert.match(read('src/components/medication-log.tsx'), /useSharedPetCare\(householdId, petId\)\.medications/);
     assert.match(read('src/components/pets/medication-api.ts'), /medicationDues\(courses\.courses, legacy\.logs, now, timeZone\)/);
     // No device-local day helper is left in the Pets model.

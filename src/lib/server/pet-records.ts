@@ -51,10 +51,12 @@ import { duplicatePetName, isPetId } from '@/lib/pets/profile';
 import { hasDraftErrors, petFieldsFromForm, validatePetDraft, type PetDraftErrors, type PetFormState } from '@/lib/pets/pet-draft';
 import { newPetDocument } from '@/lib/pets/new-pet';
 import { PET_SPECIES, PORTION_UNITS, type PetProfile, type PortionUnit } from '@/lib/pets/types';
-import type { OperationContext } from '@/lib/server/operation-context';
+import { isLedgerEntry, undoPlan, type OperationContext, type OperationUndoContext } from '@/lib/server/operation-context';
+import { OperationError } from '@/lib/server/operation-errors';
+import type { OpLedgerEntry } from '@/lib/server/op-ledger';
 import { DeviceActionError } from '@/lib/server/device-errors';
-import { assertActorRule, type DeviceAuthority } from '@/lib/server/device-gate';
-import { assertUndoable, createdRecordUnchanged, type DeviceOp } from '@/lib/server/device-ops';
+import { type DeviceAuthority } from '@/lib/server/device-gate';
+import { createdRecordUnchanged } from '@/lib/server/device-ops';
 import {
   ADMIN_TIMES,
   PetFeedingError,
@@ -64,6 +66,8 @@ import {
   readHousehold,
   stateFeedings,
   undoContext,
+  undoOpIdOf,
+  writtenByThisSurface,
   type FeedAsOptions,
   type PetUndoOutcome,
 } from '@/lib/server/pet-feeding';
@@ -556,53 +560,42 @@ export async function addWeightAs(db: Firestore, householdId: string, input: Wei
 type UndoCollection = 'medication-logs' | 'notes' | 'weights';
 
 /** The record a ledger entry points at: `households/h/pets/<pet>/<collection>/<id>`. */
-const recordOfEntry = (house: DocumentReference, entry: DeviceOp, collection: UndoCollection, petId: string | null) => {
+const recordOfEntry = (house: DocumentReference, entry: OpLedgerEntry, collection: UndoCollection, petId: string | null) => {
   const prefix = `${house.path}/pets/`;
   const rest = entry.targetPath?.startsWith(prefix) ? entry.targetPath.slice(prefix.length).split('/') : [];
-  if (rest.length !== 3 || rest[1] !== collection || !isDocId(rest[0]) || !isDocId(rest[2])) throw new DeviceActionError('not_undoable');
-  if (petId !== null && rest[0] !== petId) throw new DeviceActionError('invalid_input');
+  if (rest.length !== 3 || rest[1] !== collection || !isDocId(rest[0]) || !isDocId(rest[2])) throw new OperationError('not_undoable');
+  if (petId !== null && rest[0] !== petId) throw new OperationError('invalid');
   const pet = house.collection('pets').doc(rest[0]);
   return { pet, record: pet.collection(collection).doc(rest[2]) };
 };
 
 /**
- * The Undo of a tablet's dose, note or weighing, by the original's opId (design 10.1-10.2),
- * as `undoFeedAs`: no ledger entry yet → a tombstone (`not_applied`); already undone →
- * `already`; applied → the same tablet generation, the original person (or at PIN level a
- * holder of pets.deleteLogs), inside the window, and the record unchanged since it was
+ * The Undo of a dose, note or weighing, by the original's opId (design 10.1-10.2), for any
+ * surface, as `undoFeedAs`: no ledger entry yet → a tombstone (`not_applied`); already undone →
+ * `already`; applied → the surface's checks (on a tablet the same generation and the original
+ * person or at PIN level a holder of pets.deleteLogs; for a person the original person), inside
+ * the window, the record still the one this surface wrote, and unchanged since it was
  * created (`changed_since`: an edit, a pin, a delete by anyone). A dose's Undo moves the
  * course's pointer off it in the same commit (`pointerAfter` over the surviving doses),
  * so a later dose by anyone stays the latest.
  */
-async function undoCreatedRecord(db: Firestore, householdId: string, input: { petId?: unknown; opId?: unknown }, ctx: DeviceCtx, collection: UndoCollection): Promise<PetUndoOutcome> {
+async function undoCreatedRecord(db: Firestore, householdId: string, input: { petId?: unknown; opId?: unknown }, ctx: OperationUndoContext, collection: UndoCollection): Promise<PetUndoOutcome> {
   const house = householdRef(db, householdId);
-  const authority = undoContext(ctx);
-  if (input?.opId !== undefined && input.opId !== ctx.opId) throw new DeviceActionError('invalid_input');
+  undoOpIdOf(input, ctx);
   const petId = optionalPetId(input?.petId);
   return db.runTransaction(async (tx) => {
-    const plan = await ctx.hooks!.precheck(tx);
-    if (plan.undo === 'already') return { status: 'already', petId: null, logId: null };
-    if (plan.undo === 'tombstone' || !plan.original) {
-      ctx.hooks!.finalize(tx, { targetPath: '', summary: {}, undo: 'tombstone' });
-      return { status: 'not_applied', petId: null, logId: null };
-    }
-    const original = plan.original;
-    const actor = authority.actor!;
-    assertActorRule(authority, original.actorUid);
-    assertUndoable(original, {
-      generation: authority.generation, actorUid: actor.uid, now: authority.now,
-      actorRuleAllows: actor.uid !== original.actorUid,
-      queuedUndo: authority.queued, queuedUndoCreatedAt: authority.queuedCreatedAt,
-    });
+    // The caller's re-check (personal), the ledger's verdict, the original person and the window.
+    const plan = await undoPlan(tx, ctx);
+    if (!isLedgerEntry(plan)) return { status: plan.status, petId: null, logId: null };
+    const original = plan;
     // A replayed or refused action recorded nothing new: its Undo never removes a record it did not write.
     const stored = original.summary.result as { replayed?: unknown; status?: unknown } | undefined;
     if (stored?.replayed === true || (stored?.status !== 'saved' && stored?.status !== 'added')) return { status: 'already', petId: null, logId: null };
     const { pet, record } = recordOfEntry(house, original, collection, petId);
     const [snap, petSnap] = await Promise.all([tx.get(record), tx.get(pet)]);
-    if (!createdRecordUnchanged(snap)) throw new DeviceActionError('changed_since');
-    // The record this tablet wrote for this person, not another one recreated under the same id (review S3).
-    const attribution = snap.get('deviceAttribution') as { deviceId?: unknown } | undefined;
-    if (snap.get('loggedByUid') !== original.actorUid || attribution?.deviceId !== authority.deviceId) throw new DeviceActionError('changed_since');
+    if (!createdRecordUnchanged(snap)) throw new OperationError('changed_since');
+    // The record this surface wrote for this person, not another one recreated under the same id (review S3).
+    if (!writtenByThisSurface(snap, original, ctx)) throw new OperationError('changed_since');
     let pointer: { ref: DocumentReference; data: Record<string, unknown> | undefined; value: DocumentData | null } | null = null;
     const courseId = collection === 'medication-logs' ? snap.get('courseId') : null;
     if (typeof courseId === 'string' && isDocId(courseId)) {
@@ -611,7 +604,7 @@ async function undoCreatedRecord(db: Firestore, householdId: string, input: { pe
       const course = courseSnap.exists ? readCourse(courseId, courseSnap.data() ?? {}) : null;
       // A course that exists but can't be read: never remove its dose without the course write
       // the rules require (final review N4).
-      if (courseSnap.exists && !course) throw new DeviceActionError('changed_since');
+      if (courseSnap.exists && !course) throw new OperationError('changed_since');
       if (course) {
         const doses = await courseDoses(tx, pet.collection('medication-logs'), courseId, record.id);
         const next = pointerAfter(course, doses.records);
@@ -625,9 +618,9 @@ async function undoCreatedRecord(db: Firestore, householdId: string, input: { pe
   });
 }
 
-export const undoDoseAs = (db: Firestore, householdId: string, input: { petId?: unknown; opId?: unknown }, ctx: DeviceCtx) => undoCreatedRecord(db, householdId, input, ctx, 'medication-logs');
-export const undoNoteAs = (db: Firestore, householdId: string, input: { petId?: unknown; opId?: unknown }, ctx: DeviceCtx) => undoCreatedRecord(db, householdId, input, ctx, 'notes');
-export const undoWeightAs = (db: Firestore, householdId: string, input: { petId?: unknown; opId?: unknown }, ctx: DeviceCtx) => undoCreatedRecord(db, householdId, input, ctx, 'weights');
+export const undoDoseAs = (db: Firestore, householdId: string, input: { petId?: unknown; opId?: unknown }, ctx: OperationUndoContext) => undoCreatedRecord(db, householdId, input, ctx, 'medication-logs');
+export const undoNoteAs = (db: Firestore, householdId: string, input: { petId?: unknown; opId?: unknown }, ctx: OperationUndoContext) => undoCreatedRecord(db, householdId, input, ctx, 'notes');
+export const undoWeightAs = (db: Firestore, householdId: string, input: { petId?: unknown; opId?: unknown }, ctx: OperationUndoContext) => undoCreatedRecord(db, householdId, input, ctx, 'weights');
 
 /* ------------------------------------------------------------------------- */
 /* PIN-level actions (JC-14, D-P6)                                            */
