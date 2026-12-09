@@ -28,6 +28,8 @@ export const SECTION_PATHS: Record<DeviceSectionKey, string> = {
   pets: '/pets',
   calendar: '/calendar',
   maintenance: '/maintenance',
+  // AU3-6: the personal app's Automation address opens Room controls on a tablet that shows it.
+  controls: '/automation',
 };
 
 export const NOTICES_PATH = '/notifications';
@@ -112,11 +114,15 @@ export function resolveTabletPath(
 
 export type TabletNavItem = { key: 'home' | DeviceSectionKey | 'notices'; label: string; path: string };
 
-/** The rail (Home, Chores, Shopping, Pets, Calendar; Maintenance and notices in More), sections that are off left out. */
+/**
+ * The rail (Home, Room controls, Chores, Shopping, Pets, Calendar; Maintenance and notices in
+ * More), sections that are off left out. Room controls (AU3-6) sits next to Home: the tablet is
+ * the room's light switch.
+ */
 export function tabletNavItems(sections: DeviceSections): { rail: TabletNavItem[]; more: TabletNavItem[] } {
   const item = (key: DeviceSectionKey): TabletNavItem => ({ key, label: DEVICE_SECTION_LABELS[key], path: SECTION_PATHS[key] });
   const rail: TabletNavItem[] = [{ key: 'home', label: 'Home', path: '/' }];
-  for (const key of ['chores', 'shopping', 'pets', 'calendar'] as const) if (sections[key]) rail.push(item(key));
+  for (const key of ['controls', 'chores', 'shopping', 'pets', 'calendar'] as const) if (sections[key]) rail.push(item(key));
   const more: TabletNavItem[] = [];
   if (sections.maintenance) more.push(item('maintenance'));
   more.push({ key: 'notices', label: 'Household notices', path: NOTICES_PATH });

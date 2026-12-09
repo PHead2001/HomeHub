@@ -4,12 +4,13 @@ import { adminDb } from '@/lib/server/firebase-admin';
 import { HomeAssistantError, callHomeAssistantService, fetchHomeAssistantEntity, type FetchOptions } from '@/lib/server/home-assistant';
 import { readCredentials } from '@/lib/server/home-assistant-store';
 import { confirmSceneSafeNow, forgetSnapshot } from '@/lib/server/home-assistant-snapshot';
+import { e2eHomeAssistantTransport } from '@/lib/server/home-assistant-e2e';
 import { takeRateBudgets, type RateBudget } from '@/lib/server/rate-budget';
 import { controlService } from '@/lib/automation/controls';
 
 /**
- * Who a command is for. `interactive`: a person tapping a control (the Automation page, later a
- * wall tablet's room controls). `automated`: a rule the household set up (the section 18
+ * Who a command is for. `interactive`: a person tapping a control (the Automation page, a wall
+ * tablet's room controls, AU3-6). `automated`: a rule the household set up (the section 18
  * engine). Each has its own budgets, so automations can never use up the household's
  * interactive budget, or the other way round.
  */
@@ -29,6 +30,7 @@ export const CONTROL_BUDGETS: Record<ControlChannel, { household: number; actor:
  */
 export const controlTransport: { options?: FetchOptions } = {};
 
+export const CONTROL_REFUSED = 'HomeHub can only switch lights, fans and scenes.';
 export const CONTROL_RATE_LIMITED = 'Too many switches at once. Wait a few seconds and try again.';
 export const CONTROL_BUDGET_UNCHECKED = 'HomeHub could not check how many switches were sent just now, so it did not send this one. Try again in a moment.';
 
@@ -51,11 +53,16 @@ export const controlBudgetsFor = (householdId: string, actorKey: string, channel
  * re-audit HH-03). A different transport later (a local bridge) keeps this policy.
  */
 export async function controlEntityAs(
-  input: { householdId: string; actorKey: string; channel: ControlChannel; entityId: unknown; desired: unknown; recheck?: () => Promise<unknown> },
+  input: {
+    householdId: string; actorKey: string; channel: ControlChannel; entityId: unknown; desired: unknown;
+    /** AU3-6: a light's brightness and colour temperature or a fan's speed with "on" (`controlService` decides). */
+    settings?: unknown;
+    recheck?: () => Promise<unknown>;
+  },
   deps: { takeBudgets?: typeof takeRateBudgets; nowMs?: number; readCredentials?: typeof readCredentials; transport?: FetchOptions } = {},
 ): Promise<void> {
-  const call = controlService(input.entityId, input.desired);
-  if (!call) throw new HomeAssistantError('HomeHub can only switch lights, fans and scenes.');
+  const call = controlService(input.entityId, input.desired, input.settings);
+  if (!call) throw new HomeAssistantError(CONTROL_REFUSED);
   let allowed: boolean;
   try {
     allowed = await (deps.takeBudgets ?? takeRateBudgets)(adminDb, controlBudgetsFor(input.householdId, input.actorKey, input.channel), deps.nowMs ?? Date.now());
@@ -66,14 +73,15 @@ export async function controlEntityAs(
   if (!allowed) throw new HomeAssistantError(CONTROL_RATE_LIMITED);
   const credentials = await (deps.readCredentials ?? readCredentials)(input.householdId);
   if (!credentials) throw new HomeAssistantError('Home Assistant is not connected yet.');
+  const transport = deps.transport ?? controlTransport.options ?? e2eHomeAssistantTransport(credentials.url);
   if (call.domain === 'scene') {
     // A scene can set locks or garage doors too: only scenes of lights and fans run, checked
     // against Home Assistant right now, never the cached snapshot (audit 3 HH-02, fail closed).
     await confirmSceneSafeNow(credentials, call.entityId,
-      (url, token, entityId) => fetchHomeAssistantEntity(url, token, entityId, deps.transport ?? controlTransport.options));
+      (url, token, entityId) => fetchHomeAssistantEntity(url, token, entityId, transport));
   }
   // Throws if the caller lost the permission (or was removed) since it was first checked.
   if (input.recheck) await input.recheck();
-  await callHomeAssistantService(credentials.url, credentials.token, call, deps.transport ?? controlTransport.options);
+  await callHomeAssistantService(credentials.url, credentials.token, call, transport);
   forgetSnapshot(input.householdId);
 }

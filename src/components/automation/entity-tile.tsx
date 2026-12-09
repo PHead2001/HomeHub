@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { describeEntityState, entityName, formatEntityTime, sinceLabel, type HomeAssistantEntitySummary } from '@/lib/automation/entities';
 import { controlFor } from '@/lib/automation/controls';
-import { mayPlaceOnHouse } from '@/lib/automation/config';
+import { mayPlaceInRoom, mayPlaceOnHouse } from '@/lib/automation/config';
 
 const STATE_TONE_CLASSES = {
   on: 'bg-success/15 text-success',
@@ -55,7 +55,9 @@ export function EntityTile({
   const since = sinceLabel(entity.last_changed, now);
   const control = canControl ? controlFor(entity) : null;
   const changedAt = entity.last_changed ? formatEntityTime(entity.last_changed, timeZone) : null;
-  const placeable = canManage && rooms.length > 0 && mayPlaceOnHouse(entity.entity_id);
+  const placeable = canManage && rooms.length > 0 && mayPlaceInRoom(entity.entity_id);
+  // AU3-6: fans and scenes are never drawn on the house; their room gives that room's wall tablet its controls.
+  const onHouse = mayPlaceOnHouse(entity.entity_id);
   return (
     <li className="flex min-w-0 flex-col gap-2 rounded-lg border bg-card p-3" data-entity-id={entity.entity_id}>
       <div className="flex items-start justify-between gap-3">
@@ -99,13 +101,13 @@ export function EntityTile({
           )}
           {placeable && (
             <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              Show on the house in
+              {onHouse ? 'Show on the house in' : 'Room (for its wall tablet)'}
               <select
                 className="h-[var(--target-min)] rounded-md border bg-background px-2 text-sm text-foreground"
                 value={roomId ?? ''}
                 onChange={(event) => onRoomChange(event.target.value || null)}
               >
-                <option value="">Not on the house</option>
+                <option value="">{onHouse ? 'Not on the house' : 'No room'}</option>
                 {rooms.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}
               </select>
             </label>

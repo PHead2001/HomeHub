@@ -20,10 +20,16 @@ export class SnapshotCache<T> {
 
   constructor(private readonly ttlMs = SNAPSHOT_TTL_MS, private readonly clock: () => number = () => Date.now(), private readonly maxKeys = 500) {}
 
-  async get(key: string, version: string, load: () => Promise<T>): Promise<CachedValue<T>> {
+  /**
+   * `maxAgeMs` (below the TTL) asks for an answer at most that old: a tablet confirming its own
+   * command (AU3-6) must not see the read it took a moment earlier for the next 15 s. A load in
+   * flight is still shared.
+   */
+  async get(key: string, version: string, load: () => Promise<T>, maxAgeMs?: number): Promise<CachedValue<T>> {
     const now = this.clock();
     const current = this.entries.get(key);
-    if (current && current.version === version && (!current.settled || now - current.at < this.ttlMs)) {
+    const ttl = maxAgeMs !== undefined && maxAgeMs >= 0 ? Math.min(this.ttlMs, maxAgeMs) : this.ttlMs;
+    if (current && current.version === version && (!current.settled || now - current.at < ttl)) {
       return { value: await current.promise, fetchedAt: current.at, fresh: false };
     }
     const entry: Entry<T> = { version, at: now, promise: Promise.resolve().then(load), settled: false };

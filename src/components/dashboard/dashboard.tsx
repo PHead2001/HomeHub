@@ -12,7 +12,7 @@
  * tall (HP-12e): the house card and the tile rows share the height the screen has. The
  * DOM order is the same in both, so focus order follows the reading order.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useContext, useEffect, useState } from 'react';
 import { Cake, Keyboard } from 'lucide-react';
 import { HouseCleanMoment } from '@/components/chores/house-clean-moment';
 import { openShortcutHelp } from '@/components/command/events';
@@ -33,6 +33,7 @@ import { HomeWrapped } from './home-wrapped';
 import { LivingHouse } from './living-house';
 import { MorningBrief } from './morning-brief';
 import { HomeStatusCard, useHomeStatus } from './home-status-card';
+import { TabletHouseDevicesContext } from './house-devices-context';
 import styles from './dashboard.module.css';
 
 export function Dashboard() {
@@ -45,8 +46,11 @@ export function Dashboard() {
   // page that never reloads turns gold at the 100th chore. Unknown is never gold.
   const golden = facts.completedChores !== undefined && isGoldenRoof(facts.completedChores);
   const houseClean = useHouseClean(facts, sections.chores, scope.householdId, today);
-  // AU-13, AU-15: Home Assistant on the house and as a card (personal accounts only).
+  // AU-13, AU-15: Home Assistant on the house and as a card (personal accounts only). AU3-6: a
+  // wall tablet with Room controls on gets the house marks from its own device read.
   const homeStatus = useHomeStatus(!tablet);
+  const tabletDevices = useContext(TabletHouseDevicesContext);
+  const houseDevices = tablet ? tabletDevices ?? undefined : homeStatus?.rooms;
 
   return (
     <div className={cn('container mx-auto px-4', styles.page)} data-testid="dashboard-page">
@@ -58,7 +62,7 @@ export function Dashboard() {
           {/* HP3-1: on a wall tablet the top bar is the one clock; the subtitle is the name alone. */}
           <DashboardSubtitle householdName={scope.householdName ?? undefined} timeZone={timeZone} nameOnly={tablet} />
         </div>
-        <LivingHouse facts={facts} title={scope.householdName || 'Your home'} golden={golden} now={now} rooms={sections.chores} outline={houseOutline} timeZone={timeZone} onRetry={retry} devices={homeStatus?.rooms} />
+        <LivingHouse facts={facts} title={scope.householdName || 'Your home'} golden={golden} now={now} rooms={sections.chores} outline={houseOutline} timeZone={timeZone} onRetry={retry} devices={houseDevices} />
       </div>
 
       <div className={cn(styles.tilesPane, 'min-w-0')}>

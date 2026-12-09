@@ -29,7 +29,8 @@ import type { DeviceNotice } from '@/lib/devices/device-session';
 /** What an action executor gets: the person and, when unlocked, their PIN session. */
 export type TabletActor = { actorUid: string; pinSessionId?: string };
 
-export type TabletActionAnswer = { ok: true } | { ok: false; code: DeviceRefusal; retryAfterSec?: number };
+/** `message`: the server's own words for a refusal (Room controls: Home Assistant's answer), shown instead of the code's copy. */
+export type TabletActionAnswer = { ok: true } | { ok: false; code: DeviceRefusal; retryAfterSec?: number; message?: string };
 
 /**
  * A request to do something on the tablet. A capability the tablet can send to the server
