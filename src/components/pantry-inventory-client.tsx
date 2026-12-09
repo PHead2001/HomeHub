@@ -11,13 +11,13 @@ import { pantryItemUnitCategories } from '@/lib/types';
 import { useAuth } from '@/hooks/use-auth';
 import { auth } from '@/lib/firebase';
 import { isBrowserOffline } from '@/lib/firestore-offline';
-import { daysUntilDay, EXPIRY_CHIPS, MAX_PACKAGE_SIZE, PANTRY_NAME_MAX, USED_UP_UNDO_MS, BATCH_GONE_MESSAGE, CHANGED_ELSEWHERE_MESSAGE, NOTHING_LEFT_MESSAGE, STILL_SAVING_MESSAGE, batchAmountLabel, editPackagesLimit, planAddOne, stepPackages, PantryChangeRefused, dayFromPicker, expiryFromChip, groupPantryBatches, isCountUnit, pantryBatchFields, pickerDateForDay, readPantryBatch, repairEditError, repairEditPrefill, usableRecipeItems, usedUpOutcome, packageChangeToast, EMPTY_BATCH_GRACE_MS, type PantryBatch, type RecipeStockItem, type PantryBatchInput, type PantryProduct } from '@/lib/shopping/pantry-batches';
+import { daysUntilDay, EXPIRY_CHIPS, MAX_PACKAGE_SIZE, PANTRY_NAME_MAX, USED_UP_UNDO_MS, BATCH_GONE_MESSAGE, CHANGED_ELSEWHERE_MESSAGE, NOTHING_LEFT_MESSAGE, PARTLY_CHANGED_MESSAGE, STILL_SAVING_MESSAGE, batchAmountLabel, editPackagesLimit, planAddOne, stepPackages, PantryChangeRefused, dayFromPicker, expiryFromChip, groupPantryBatches, isCountUnit, pantryBatchFields, pickerDateForDay, readPantryBatch, repairEditError, repairEditPrefill, usableRecipeItems, usedUpOutcome, packageChangeToast, EMPTY_BATCH_GRACE_MS, type PantryBatch, type RecipeStockItem, type PantryBatchInput, type PantryProduct } from '@/lib/shopping/pantry-batches';
 import { addToGroceryList, changePackagesTogether, createGroceriesList, readShoppingLists, deleteEmptyBatchIfIdle } from '@/lib/shopping/pantry-batch-writes';
 import {
   PANTRY_BATCHES_PER_OP, addOneToBatch, addPantryStock, deleteBatchesFor, editPantryBatch, inParts, moveBatchesTo, outOfBatches, takeOneFromBatch, undoCountChange,
   type CountCapability,
 } from '@/lib/shopping/personal-pantry-ops';
-import { addBaselineOf, overlayBatches, stillSavingAmong, type CountChange } from '@/lib/shopping/pantry-pending-ops';
+import { addAheadOf, addBaselineOf, overlayBatches, stillSavingAmong, type CountChange } from '@/lib/shopping/pantry-pending-ops';
 import { usePendingPantryOps } from './shopping/use-pending-pantry-ops';
 import { undoKey } from '@/lib/scanner/personal-queue';
 import { KEEP_PAGE_OPEN, scannerRefusalCopy, scannerUndoCopy, storedOnDevice } from '@/lib/scanner/copy';
@@ -1168,8 +1168,9 @@ export function PantryInventoryClient({
     // Adding stock that matches a batch exactly (name, shelf, size, unit, expiry) adds to it: the
     // server finds that batch in its own transaction (also when a queued add syncs later).
     const baseline = addBaselineOf(liveBatches, input);
-    pendingOps.track({ kind: 'add', key: opId, input, baseline });
-    void addPantryStock(session, input, baseline, opId).then((answer) => {
+    const ahead = addAheadOf(pendingOps.ops, liveBatches, input);
+    pendingOps.track({ kind: 'add', key: opId, input, baseline, ahead });
+    void addPantryStock(session, input, baseline, opId, ahead).then((answer) => {
       if (answer.state === 'refused') {
         pendingOps.drop(opId);
         refusedToast(answer.code, 'Not saved');
@@ -1385,8 +1386,12 @@ export function PantryInventoryClient({
       sent.push({ opId, changes: part });
     }
     if (sent.length === 0 || quiet) return;
+    // A refusal after earlier parts went through (a product above 50 batches): Undo covers the
+    // parts done, but the product is not announced as gone and nothing asks to add it (Codex
+    // review, PR 364).
+    const complete = sent.length === parts.length;
     const token = ++askTokenRef.current;
-    const shown = packageChangeToast(queued ? (storedOnDevice(queued) ? 'queued' : 'page') : 'saved', title, description);
+    const shown = packageChangeToast(queued ? (storedOnDevice(queued) ? 'queued' : 'page') : 'saved', complete ? title : `${title}: only partly`, complete ? description : PARTLY_CHANGED_MESSAGE);
     const handle = toast({
       title: shown.title,
       description: shown.description,
@@ -1397,7 +1402,7 @@ export function PantryInventoryClient({
         </ToastAction>
       ),
     });
-    if (reachedZero && request === promptRequestRef.current) setAskAdd({ name, token });
+    if (complete && reachedZero && request === promptRequestRef.current) setAskAdd({ name, token });
   };
 
   const applyChanges = (kind: CountCapability, name: string, changes: PackageChange[], reachedZero: boolean, title: string, description: string) => {
@@ -1452,8 +1457,9 @@ export function PantryInventoryClient({
     }
     const opId = crypto.randomUUID();
     const baseline = addBaselineOf(liveBatches, plan.input);
-    pendingOps.track({ kind: 'add', key: opId, input: plan.input, baseline });
-    void addPantryStock(session, plan.input, baseline, opId).then((answer) => {
+    const ahead = addAheadOf(pendingOps.ops, liveBatches, plan.input);
+    pendingOps.track({ kind: 'add', key: opId, input: plan.input, baseline, ahead });
+    void addPantryStock(session, plan.input, baseline, opId, ahead).then((answer) => {
       if (answer.state === 'refused') {
         pendingOps.drop(opId);
         refusedToast(answer.code);

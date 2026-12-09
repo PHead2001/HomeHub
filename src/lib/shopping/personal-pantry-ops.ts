@@ -64,7 +64,7 @@ export function undoCountChange(session: ScannerSession, capability: CountCapabi
 }
 
 /** The Add Item form's stock (`pantry.add`). `baseline`: the product's batches now, kept on this device. */
-export function addPantryStock(session: ScannerSession, input: PantryBatchInput, baseline: AddBaseline, opId: string): Promise<ScannerAnswer<PantryAddResult>> {
+export function addPantryStock(session: ScannerSession, input: PantryBatchInput, baseline: AddBaseline, opId: string, ahead = 0): Promise<ScannerAnswer<PantryAddResult>> {
   return runScannerIntent<PantryAddResult>({
     session,
     capability: 'pantry.add',
@@ -74,7 +74,7 @@ export function addPantryStock(session: ScannerSession, input: PantryBatchInput,
       // One more's overflow batch is the same stock as the full one: its unresolved package goes too.
       ...(input.packageText ? { packageText: input.packageText } : {}),
     },
-    meta: { name: input.name, baseline: baseline.map((entry) => ({ ...entry })) },
+    meta: { name: input.name, baseline: baseline.map((entry) => ({ ...entry })), ...(ahead > 0 ? { ahead } : {}) },
     opId,
   });
 }

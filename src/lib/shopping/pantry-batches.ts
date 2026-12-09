@@ -797,6 +797,8 @@ export const BATCH_GONE_MESSAGE = 'This item was removed on another device.';
 /** A change sent to the server against a batch someone changed meanwhile (the server left it to the page). */
 export const CHANGED_ELSEWHERE_MESSAGE = 'This item changed on another device. Try again.';
 /** A change aimed at stock this page added that the server has not created yet. */
+/** Out of this on a product above 50 batches, refused after some parts went through. */
+export const PARTLY_CHANGED_MESSAGE = 'Only part of it was changed: some of its stock was not, so it is still in the pantry.';
 export const STILL_SAVING_MESSAGE = 'This item is still being saved. Try again in a moment.';
 
 /** How many packages of a split legacy count the document itself keeps: the remainder, so undoing a "used one" still fits. */

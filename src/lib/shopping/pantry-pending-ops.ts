@@ -14,9 +14,10 @@
  *   counted twice); a later change made on top of it still applies on top of the server's count.
  * - a move applies while the batch is elsewhere; a delete hides the batches; an edit applies
  *   while the batch's last write is the one it was made against (`baseUpdatedAtMs`).
- * - an add shows a pending batch until the server's batches are in the listener (`itemIds`,
- *   once answered) or, without the answer, a new batch of that product appeared or one of its
- *   batches grew (`baseline`).
+ * - an add shows a pending batch until the listener has the server's batches (`itemIds`, once
+ *   answered) and the product grew since the add's `baseline` by its packages on top of the
+ *   earlier adds of the product still pending when it was made (`ahead`), so two queued adds
+ *   against one baseline never both count the first one's growth.
  * An op leaves the overlay when it was refused (at once), when the listener shows it, or
  * `ANSWERED_GRACE_MS` after it left the queue without either. After a reload the ops are
  * rebuilt from the queue (`pantryOpFromQueued`: the bases were kept on this device, `meta`).
@@ -43,8 +44,12 @@ export type PantryPendingOp =
   | { kind: 'move'; key: string; itemIds: string[]; location: PantryBatch['location'] }
   | { kind: 'delete'; key: string; itemIds: string[] }
   | { kind: 'edit'; key: string; itemId: string; input: PantryBatchInput; baseUpdatedAtMs: number | null }
-  /** `baseline`: the product's batches (id and count) when it was made; `itemIds`: the server's answer. */
-  | { kind: 'add'; key: string; input: PantryBatchInput; baseline?: AddBaseline; itemIds?: string[] };
+  /**
+   * `baseline`: the product's batches (id and count) when it was made; `ahead`: the packages of
+   * this page's earlier adds of the product not yet in the listener then (they grow the same
+   * baseline first); `itemIds`: the server's answer.
+   */
+  | { kind: 'add'; key: string; input: PantryBatchInput; baseline?: AddBaseline; ahead?: number; itemIds?: string[] };
 
 export type AddBaseline = Array<{ id: string; packages: number }>;
 
@@ -89,22 +94,37 @@ export function pantryOpShown(op: PantryPendingOp, batches: readonly PantryBatch
       return !batch || batch.updatedAtMs !== op.baseUpdatedAtMs;
     }
     case 'add': {
-      const before = new Map((op.baseline ?? []).map((entry) => [entry.id, entry.packages]));
-      // The server's answer names the batches it wrote. A batch it merged into was already in the
-      // listener before the add, so it shows the add only once its count is above the baseline
-      // (Codex review, PR 364): never existence alone.
-      if (op.itemIds) {
-        return op.itemIds.every((id) => {
-          const batch = byId.get(id);
-          return !!batch && (!before.has(id) || batch.packages > (before.get(id) ?? 0));
-        });
-      }
-      if (!op.baseline) return false;
-      const key = productKeyOf(op.input);
-      return batches.some((batch) => !batch.pendingRow && batchProductKey(batch) === key
-        && (!before.has(batch.id) || batch.packages > (before.get(batch.id) ?? 0)));
+      // The server's answer names the batches it wrote: all of them must be in the listener.
+      if (op.itemIds && !op.itemIds.every((id) => byId.has(id))) return false;
+      if (!op.baseline) return !!op.itemIds;
+      // Existence alone never proves it (a batch merged into was there before the add), and the
+      // product's growth since the baseline is shared by every add made against it: this add is
+      // shown only once the product grew by its packages on top of the earlier adds still
+      // pending when it was made (`ahead`) (Codex review, PR 364).
+      return productGrowth(op, batches) >= (op.ahead ?? 0) + pantryBatchFields(op.input).packages;
     }
   }
+}
+
+/** How many packages the add's product gained in `batches` since the add's baseline (new batches count in full). */
+function productGrowth(op: Extract<PantryPendingOp, { kind: 'add' }>, batches: readonly PantryBatch[]): number {
+  const before = new Map((op.baseline ?? []).map((entry) => [entry.id, entry.packages]));
+  const key = productKeyOf(op.input);
+  return batches
+    .filter((batch) => !batch.pendingRow && batchProductKey(batch) === key)
+    .reduce((sum, batch) => sum + batch.packages - (before.get(batch.id) ?? 0), 0);
+}
+
+/**
+ * The packages of this page's earlier adds of the same product that the listener does not show
+ * yet (`ahead` of a new add): the product must grow by those before the new one counts as shown.
+ */
+export function addAheadOf(ops: readonly TrackedPantryOp[], live: readonly PantryBatch[], input: Pick<PantryBatchInput, 'name' | 'location'>): number {
+  const key = productKeyOf(input);
+  return ops
+    .map(({ op }) => op)
+    .filter((op): op is Extract<PantryPendingOp, { kind: 'add' }> => op.kind === 'add' && productKeyOf(op.input) === key && !pantryOpShown(op, live))
+    .reduce((sum, op) => sum + pantryBatchFields(op.input).packages, 0);
 }
 
 /** `batches` with `op` applied, each change only while it still applies (see the header). */
@@ -264,7 +284,8 @@ export function pantryOpFromQueued(entry: QueuedLike): PantryPendingOp | null {
       const input = inputOf(entry.intent);
       if (!input) return null;
       const baseline = Array.isArray(meta.baseline) ? meta.baseline as AddBaseline : undefined;
-      return { kind: 'add', key, input, ...(baseline ? { baseline } : {}) };
+      const ahead = typeof meta.ahead === 'number' && meta.ahead > 0 ? meta.ahead : undefined;
+      return { kind: 'add', key, input, ...(baseline ? { baseline } : {}), ...(ahead ? { ahead } : {}) };
     }
     default:
       return null;

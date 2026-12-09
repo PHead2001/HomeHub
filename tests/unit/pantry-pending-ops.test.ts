@@ -3,6 +3,7 @@ import { describe, test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import {
   ANSWERED_GRACE_MS,
+  addAheadOf,
   addBaselineOf,
   inParts,
   stillSavingAmong,
@@ -174,6 +175,43 @@ describe('Codex review of PR 364, second round', () => {
   });
 });
 
+describe('Codex review of PR 364, third round', () => {
+  const input = { name: 'Beans', location: 'Pantry' as const, unit: 'cans' as const, packages: 2, packageSize: null, expiryDate: null, barcode: null };
+  const total = (batches: readonly PantryBatch[]) => batches.reduce((sum, entry) => sum + entry.packages, 0);
+
+  test('two queued adds against one baseline: the first one\'s growth never counts for the second', () => {
+    const live = [batch('a', 1)];
+    const first: PantryPendingOp = { kind: 'add', key: 'n1', input, baseline: addBaselineOf(live, input), ahead: addAheadOf([], live, input) };
+    const second: PantryPendingOp = { kind: 'add', key: 'n2', input, baseline: addBaselineOf(live, input), ahead: addAheadOf([tracked(first)], live, input) };
+    assert.equal(second.kind === 'add' && second.ahead, 2);
+    const ops = [tracked(first), tracked(second)];
+    assert.equal(total(overlayBatches(live, ops)), 5, 'nothing synced');
+    const firstSynced = [batch('a', 3)];
+    assert.equal(pantryOpShown(first, firstSynced), true);
+    assert.equal(pantryOpShown(second, firstSynced), false, 'the second is still queued');
+    const shown = overlayBatches(firstSynced, ops);
+    assert.equal(total(shown), 5, 'never 3 while the second is pending');
+    assert.ok(shown.some((entry) => entry.pendingRow), 'the second still shows "Not synced yet"');
+    assert.equal(total(overlayBatches([batch('a', 5)], ops)), 5, 'both synced: never 7');
+    // An earlier add the listener already shows is not ahead of a new one.
+    assert.equal(addAheadOf([tracked(first, 'answered')], firstSynced, input), 0);
+    // After a reload `ahead` comes back from the device-only meta.
+    const entry = { opId: 'n2', serverOpId: 'n2', kind: 'action' as const, capability: 'pantry.add', intent: { ...input }, meta: { name: 'Beans', baseline: [{ id: 'a', packages: 1 }], ahead: 2 } };
+    const reloaded = pantryOpFromQueued(entry);
+    assert.equal(reloaded?.kind === 'add' && reloaded.ahead, 2);
+  });
+
+  test('Out of this refused after some parts went through is not announced as the whole product', () => {
+    const client = readFileSync('src/components/pantry-inventory-client.tsx', 'utf8');
+    const apply = client.slice(client.indexOf('const applyServerChanges'), client.indexOf('const applyChanges'));
+    assert.match(apply, /const complete = sent\.length === parts\.length;/);
+    assert.match(apply, /complete \? title : `\$\{title\}: only partly`, complete \? description : PARTLY_CHANGED_MESSAGE\)/);
+    assert.match(apply, /if \(complete && reachedZero && request === promptRequestRef\.current\) setAskAdd\(/);
+    // Undo still covers the parts that went through.
+    assert.match(apply, /undoServerChanges\(kind, sent, name, token\)/);
+  });
+});
+
 describe('late notices for the Pantry page\'s queued changes', () => {
   const late = (capability: ScannerCapability, status: string) => lateAnswerNotice({ capability, intent: {}, meta: { name: 'Beans' } }, { status });
   test('a change that found the batch changed or gone is told once; one that applied says nothing', () => {
@@ -192,7 +230,7 @@ describe('the Pantry page writes through the server operations (EH-23)', () => {
   const client = readFileSync('src/components/pantry-inventory-client.tsx', 'utf8');
   test('no direct writes for v2 stock: the form, moves and deletes go through the queue', () => {
     assert.doesNotMatch(client, /saveBatch|moveBatches\(|deleteBatches\(/);
-    assert.match(client, /addPantryStock\(session, input, baseline, opId\)/);
+    assert.match(client, /addPantryStock\(session, input, baseline, opId, ahead\)/);
     assert.match(client, /editPantryBatch\(session, \{ itemId: id, batch: input, baseUpdatedAtMs \}, opId\)/);
     assert.match(client, /moveBatchesTo\(session,/);
     assert.match(client, /deleteBatchesFor\(session,/);
