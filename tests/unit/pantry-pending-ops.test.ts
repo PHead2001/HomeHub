@@ -5,6 +5,8 @@ import {
   ANSWERED_GRACE_MS,
   addAheadOf,
   addBaselineOf,
+  emptiedChangesOf,
+  takenChangesOf,
   inParts,
   withSendsSince,
   stillSavingAmong,
@@ -430,6 +432,21 @@ describe('Codex review of PR 364, fourth round: what the queue knows was never s
     assert.equal(s.total(), 0);
     assert.equal(s.shown()[0].pendingSync, undefined);
   });
+  test('Undo of Out of this takes back what the server emptied, not what the screen showed (4863419571)', () => {
+    // Shown at 5, restocked to 10 by someone else before it ran: the server emptied 10.
+    const made: CountChange[] = [{ itemId: 'b', delta: -5, base: 5 }, { itemId: 'c', delta: -2, base: 2 }];
+    const answered = { opId: 'o1', changes: emptiedChangesOf([{ itemId: 'b', before: 10 }]), answered: true };
+    assert.deepEqual(answered.changes, [{ itemId: 'b', delta: -10, base: 10 }], 'c was already empty: nothing of it to put back');
+    assert.deepEqual(takenChangesOf(answered, [tracked({ kind: 'count', key: 'o1', changes: made, empty: true })]), answered.changes, 'the answer wins');
+    // Queued, no answer yet: the pending op, rebased on the count while it waited.
+    const s = sim({ b: 5 });
+    s.queue({ kind: 'count', key: 'o1', changes: [{ itemId: 'b', delta: -5, base: 5 }], empty: true });
+    s.foreign(setCount('b', +5));
+    s.deliver();
+    assert.deepEqual(takenChangesOf({ opId: 'o1', changes: [{ itemId: 'b', delta: -5, base: 5 }] }, s.ops), [{ itemId: 'b', delta: -10, base: 10 }]);
+    // Neither known: as made.
+    assert.deepEqual(takenChangesOf({ opId: 'gone', changes: made }, []), made);
+  });
 });
 
 describe('late notices for the Pantry page\'s queued changes', () => {
@@ -455,6 +472,9 @@ describe('the Pantry page writes through the server operations (EH-23)', () => {
     assert.match(client, /const before = editBeforeOf\(batches\.find\(\(batch\) => batch\.id === id\) \?\? live\)/);
     assert.match(client, /pendingOps\.settle\(opId, 'saved', \{ at: answer\.data\.at \}\)/);
     assert.match(client, /kind === 'pantry\.outOf' \? \{ empty: true as const \}/);
+    assert.match(client, /const changes = takenChangesOf\(part, pendingOpsRef\.current\)/);
+    assert.match(client, /if \(answer\.data\.status === 'emptied'\) Object\.assign\(done, \{ changes: emptiedChangesOf\(answer\.data\.batches\), answered: true \}\)/);
+    assert.match(client, /answer\.later\?\.then\(\(late\) => \{\s+if \(late\.state === 'saved' && late\.data\.status === 'emptied'\) Object\.assign\(done, \{ changes: emptiedChangesOf\(late\.data\.batches\), answered: true \}\)/);
     assert.match(client, /moveBatchesTo\(session,/);
     assert.match(client, /deleteBatchesFor\(session,/);
     assert.match(client, /const batches = useMemo\(\(\) => overlayBatches\(liveBatches, withSendsSince\(pendingOps\.ops, wasSentHere\)\)/);

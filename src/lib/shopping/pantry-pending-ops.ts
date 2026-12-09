@@ -49,6 +49,24 @@ export const inParts = <T,>(ids: readonly T[], size: number): T[][] => {
 
 export type CountChange = { itemId: string; delta: number; base: number };
 
+/**
+ * Out of this as the server ran it (its answer's `batches`, each batch's count before): what it
+ * took, so its Undo shows and keeps what the server will put back (Codex review, PR 364).
+ */
+export const emptiedChangesOf = (batches: ReadonlyArray<{ itemId: string; before: number }>): CountChange[] =>
+  batches.map(({ itemId, before }) => ({ itemId, delta: -before, base: before }));
+
+/**
+ * What a sent count change took, as best known when its Undo is pressed: the server's answer
+ * (`answered`), else the pending op (an Out of this rebased on the count while it waited), else
+ * the change as made.
+ */
+export function takenChangesOf(sent: { opId: string; changes: CountChange[]; answered?: boolean }, ops: readonly TrackedPantryOp[]): CountChange[] {
+  if (sent.answered) return sent.changes;
+  const tracked = ops.find((entry) => entry.op.key === sent.opId)?.op;
+  return tracked?.kind === 'count' ? tracked.changes : sent.changes;
+}
+
 /** The fields an edit changes besides the count, as the batch held them when the edit was made. */
 export type EditBefore = Pick<PantryBatch, 'name' | 'location' | 'unit' | 'packageSize' | 'expiryDate'>;
 

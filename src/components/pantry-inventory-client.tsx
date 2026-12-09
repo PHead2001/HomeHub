@@ -17,7 +17,7 @@ import {
   PANTRY_BATCHES_PER_OP, addOneToBatch, addPantryStock, deleteBatchesFor, editPantryBatch, inParts, moveBatchesTo, outOfBatches, takeOneFromBatch, undoCountChange,
   type CountCapability,
 } from '@/lib/shopping/personal-pantry-ops';
-import { addAheadOf, addBaselineOf, editBeforeOf, overlayBatches, stillSavingAmong, withSendsSince, type CountChange } from '@/lib/shopping/pantry-pending-ops';
+import { addAheadOf, addBaselineOf, editBeforeOf, emptiedChangesOf, takenChangesOf, overlayBatches, stillSavingAmong, withSendsSince, type CountChange } from '@/lib/shopping/pantry-pending-ops';
 import { wasSentHere } from '@/lib/scanner/scanner-client';
 import { usePendingPantryOps } from './shopping/use-pending-pantry-ops';
 import { undoKey } from '@/lib/scanner/personal-queue';
@@ -885,6 +885,9 @@ type DeleteTarget = { name: string; ids: string[] };
 /** One package change of a used-up tap, kept for its Undo. */
 type PackageChange = { batch: PantryBatch; delta: number };
 
+/** A count change sent (or queued) from this page; `answered`: its changes are the server's. */
+type SentCountChange = { opId: string; changes: CountChange[]; answered?: boolean };
+
 export function PantryInventoryClient({
   pantryState,
   focusItemId = null,
@@ -923,9 +926,11 @@ export function PantryInventoryClient({
   // every render, so a listener update never meets a stale flag).
   const batches = useMemo(() => overlayBatches(liveBatches, withSendsSince(pendingOps.ops, wasSentHere)), [liveBatches, pendingOps.ops]);
   const batchesRef = useRef(batches);
+  const pendingOpsRef = useRef(pendingOps.ops);
   useEffect(() => {
     batchesRef.current = batches;
-  }, [batches]);
+    pendingOpsRef.current = pendingOps.ops;
+  }, [batches, pendingOps.ops]);
   const products = useMemo(() => groupPantryBatches(batches), [batches]);
   const visibleBatches = useMemo(() => products.flatMap((product) => product.batches), [products]);
   // SH-27e / SH-31a: recipes get only usable stock (packages left, not expired), soonest expiry first.
@@ -1325,11 +1330,15 @@ export function PantryInventoryClient({
   // The Undo of a server count change (SH-29c, EH-23): the server takes the packages back only
   // while nothing changed the batches since (compare-and-revert); never sent yet, it is simply
   // removed from this device. Its own bases are the counts shown now.
-  const undoServerChanges = useCallback(async (kind: CountCapability, sent: Array<{ opId: string; changes: CountChange[] }>, name: string, token: number) => {
+  const undoServerChanges = useCallback(async (kind: CountCapability, sent: SentCountChange[], name: string, token: number) => {
     if (!session) return;
     setAskAdd((current) => (current?.token === token ? null : current));
     const shown = new Map(batchesRef.current.map((batch) => [batch.id, batch.packages]));
-    for (const { opId, changes } of sent) {
+    for (const part of sent) {
+      // What the server took (Out of this empties whatever is there when it runs), not what the
+      // screen showed when it was pressed (Codex review, PR 364).
+      const { opId } = part;
+      const changes = takenChangesOf(part, pendingOpsRef.current);
       const back = changes.map((change) => ({ itemId: change.itemId, delta: -change.delta, base: shown.get(change.itemId) ?? change.base + change.delta }));
       const key = undoKey(opId);
       pendingOps.track({ kind: 'count', key, changes: back, reverses: opId });
@@ -1363,7 +1372,7 @@ export function PantryInventoryClient({
     if (!session || changes.length === 0) return;
     const request = promptRequestRef.current;
     const parts = inParts(changes.map(({ batch, delta }): CountChange => ({ itemId: batch.id, delta, base: batch.packages })), PANTRY_BATCHES_PER_OP);
-    const sent: Array<{ opId: string; changes: CountChange[] }> = [];
+    const sent: SentCountChange[] = [];
     let queued: { state: 'queued'; durable: boolean } | null = null;
     for (const part of parts) {
       const opId = crypto.randomUUID();
@@ -1376,9 +1385,14 @@ export function PantryInventoryClient({
         refusedToast(answer ? answer.code : 'failed');
         break;
       }
+      const done: SentCountChange = { opId, changes: part };
       if (answer.state === 'queued') {
         pendingOps.settle(opId, 'queued');
         queued = answer;
+        // Out of this synced later: its Undo takes back what the server emptied then.
+        void answer.later?.then((late) => {
+          if (late.state === 'saved' && late.data.status === 'emptied') Object.assign(done, { changes: emptiedChangesOf(late.data.batches), answered: true });
+        });
       } else {
         const status = answer.data.status;
         if (status !== 'used' && status !== 'restocked' && status !== 'emptied') {
@@ -1387,8 +1401,9 @@ export function PantryInventoryClient({
           break;
         }
         pendingOps.settle(opId, 'saved');
+        if (answer.data.status === 'emptied') Object.assign(done, { changes: emptiedChangesOf(answer.data.batches), answered: true });
       }
-      sent.push({ opId, changes: part });
+      sent.push(done);
     }
     if (sent.length === 0 || quiet) return;
     // A refusal after earlier parts went through (a product above 50 batches): Undo covers the
