@@ -225,8 +225,11 @@ export async function undoDoseFromTablet(input: DevicePetsRequest & { petId?: un
 
 /** `pets.note.add`: a dated behaviour entry credited to the chosen person. */
 export async function addNoteFromTablet(input: DevicePetsRequest & { petId: unknown; text: unknown; tag?: unknown; day?: unknown }, options: DevicePetsOptions = {}): Promise<RecordAsResult> {
+  // A pinned note is a profile fact: on a tablet only `pets.note.pin` (PIN, JC-14) pins one.
+  const pinned = (input as { pinned?: unknown }).pinned;
+  if (pinned !== undefined && pinned !== false) throw new DeviceActionError('invalid_input');
   const authority = await authorize('pets.note.add', input, options);
-  return withoutEmails(await addNoteAs(adminDb, authority.householdId, { petId: input.petId, text: input.text, tag: input.tag, day: input.day, pinned: (input as { pinned?: unknown }).pinned }, deviceOperationContext(authority), { queuedAt: queuedAtOf(authority.queuedCreatedAt) }).catch(asDeviceError));
+  return withoutEmails(await addNoteAs(adminDb, authority.householdId, { petId: input.petId, text: input.text, tag: input.tag, day: input.day }, deviceOperationContext(authority), { queuedAt: queuedAtOf(authority.queuedCreatedAt) }).catch(asDeviceError));
 }
 
 /** `pets.note.undo`: by the original's opId only. */
@@ -251,7 +254,7 @@ export async function undoWeightFromTablet(input: DevicePetsRequest & { petId?: 
 
 const pinAction = async (capability: DeviceCapability, input: DevicePetsRequest, options: DevicePetsOptions, run: (ctx: Parameters<typeof setNotePinnedAs>[3], householdId: string) => Promise<PetPinResult>): Promise<PetPinResult> => {
   const authority = await authorize(capability, input, options);
-  return withoutEmails(await run({ ...deviceOperationContext(authority), authority }, authority.householdId).catch(asDeviceError));
+  return withoutEmails(await run(deviceOperationContext(authority), authority.householdId).catch(asDeviceError));
 };
 
 /** `pets.note.pin` / `pets.note.unpin`. */

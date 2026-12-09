@@ -17,7 +17,6 @@ import { Label } from '@/components/ui/label';
 import { FieldError, fieldErrorProps } from '@/components/field-error';
 import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
-import { loggerName } from '@/lib/pets/care';
 import { CORRECTION_FUTURE_MARGIN_MS, checkFeedCorrection } from '@/lib/pets/feed-plan';
 import { correctFeedTime, FeedCorrectionError } from '@/lib/pets/feed-operation';
 import { isBrowserOffline } from '@/lib/firestore-offline';
@@ -61,7 +60,7 @@ export function CorrectFeedTimeDialog({
   onOpenChange: (open: boolean) => void;
   onCloseAutoFocus?: (event: Event) => void;
 }) {
-  const { currentUser, permissions, household } = useAuth();
+  const { currentUser, permissions } = useAuth();
   const { toast, toastError } = useToast();
   const [value, setValue] = React.useState('');
   const [error, setError] = React.useState<string | null>(null);
@@ -100,16 +99,10 @@ export function CorrectFeedTimeDialog({
     }
     setSaving(true);
     try {
-      await correctFeedTime({
-        householdId,
-        petId,
-        logId: log.id,
-        date: chosen,
-        user: { uid: currentUser.uid, name: loggerName(currentUser) },
-        canDeleteLogs,
-        timeZone: household?.timeZone ?? null,
-      });
-      toast({ title: 'Feeding time changed', description: `${petName} was fed ${format(chosen, 'PPP p')}.` });
+      const outcome = await correctFeedTime({ householdId, uid: currentUser.uid, petId, logId: log.id, date: chosen, petName });
+      toast(outcome === 'queued'
+        ? { title: 'Waiting to send', description: `The new time for ${petName}'s feeding is sent when HomeHub answers.` }
+        : { title: 'Feeding time changed', description: `${petName} was fed ${format(chosen, 'PPP p')}.` });
       onOpenChange(false);
     } catch (saveError) {
       if (saveError instanceof FeedCorrectionError) setError(REASONS[saveError.reason]);

@@ -5,7 +5,7 @@
  * was removed, or the item an addition named changed. Applied changes say nothing more (the
  * scan already said "saved on this device"). Pure; unit tested.
  */
-import { isShoppingAddKind, type QueuedScannerIntent } from './personal-queue';
+import { isPetsKind, isShoppingAddKind, type QueuedScannerIntent } from './personal-queue';
 
 const nameOf = (entry: Pick<QueuedScannerIntent, 'intent' | 'meta'>, data: Record<string, unknown>): string => {
   const fromAnswer = typeof data.name === 'string' ? data.name : null;
@@ -81,8 +81,49 @@ export function lateAnswerNotice(entry: Pick<QueuedScannerIntent, 'capability' |
       if (answer.status === 'gone') return `Your edit of ${name} was not saved: it was bought or removed before it synced.`;
       return null;
     default:
+      // The rest of a person's Pets writes (EH-23 part 2): an operation that refused once it synced.
+      if (isPetsKind(entry.capability) && answer.status === 'refused') return petsRefusedNotice(entry, String(answer.reason ?? ''));
       return null;
   }
+}
+
+/** What a Pets write that waited on this device was, in the words its screen used. */
+const PETS_WRITE_WORDS: Partial<Record<QueuedScannerIntent['capability'], string>> = {
+  'pets.note.add': 'note',
+  'pets.note.pin': 'pin',
+  'pets.note.unpin': 'unpin',
+  'pets.note.editPinned': 'note edit',
+  'pets.note.delete': 'note removal',
+  'pets.weight.add': 'weight',
+  'pets.log.delete': 'removal',
+  'pets.log.correctTime': 'time correction',
+  'pets.dose.oneOff': 'one-off dose',
+  'pets.course.edit': 'course change',
+  'pets.course.finish': 'Finish',
+  'pets.course.resume': 'Resume',
+  'pets.medication.confirmLegacy': 'schedule',
+  'pets.medication.finishLegacy': 'Finish',
+  'pets.medication.mergeLegacy': 'merge',
+  'pets.pet.create': 'new pet',
+  'pets.profile.edit': 'edit',
+};
+
+const PETS_REFUSALS: Record<string, string> = {
+  gone: 'it was removed before it synced.',
+  changed: 'someone changed it before it synced.',
+  missing: 'the course was removed before it synced.',
+  'not-active': 'the course was finished before it synced.',
+  'pin-limit': 'there were already as many pinned notes as allowed.',
+  'duplicate-name': 'another pet already has that name.',
+  invalid: 'what was entered could not be saved.',
+  future: 'its time was in the future.',
+  'too-old': 'it was more than 7 days ago.',
+};
+
+function petsRefusedNotice(entry: Pick<QueuedScannerIntent, 'capability' | 'intent'>, reason: string): string {
+  const pet = petNameOf(entry);
+  const what = PETS_WRITE_WORDS[entry.capability] ?? 'change';
+  return `Your ${what} for ${pet} was not saved: ${PETS_REFUSALS[reason] ?? 'HomeHub refused it.'}`;
 }
 
 export type LateAddToCategorize = { uid: string; householdId: string; listId: string; items: Array<{ itemId: string; name: string }> };

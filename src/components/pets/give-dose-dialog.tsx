@@ -43,7 +43,7 @@ import {
 } from '@/lib/pets/medication-course';
 import { mayMedication } from '@/lib/pets/medication-permissions';
 import { finishCourse, giveDose, MedicationActionError, resumeCourse, undoDosePress } from '@/lib/pets/medication-operation';
-import { waitingWriteCopy } from '@/lib/pets/personal-writes';
+import { waitingCourseCopy, waitingWriteCopy } from '@/lib/pets/personal-writes';
 import { useNow } from './use-now';
 import { TabletContext } from '@/components/devices/tablet-context';
 import { backdatedCapability } from '@/lib/devices/action-policy';
@@ -89,7 +89,13 @@ export function useFinishCourse(petId: string) {
     const householdId = currentUser?.householdId;
     if (!householdId || !currentUser) return false;
     try {
-      await finishCourse({ householdId, petId, courseId: course.id, user: { uid: currentUser.uid, name: loggerName(currentUser) } });
+      const finished = await finishCourse({ householdId, petId, courseId: course.id, user: { uid: currentUser.uid, name: loggerName(currentUser) } });
+      // Waiting (no answer yet): nothing has stopped, so no "finished" and no Undo of it.
+      const waiting = waitingCourseCopy(finished, `Finishing ${course.name}`, 'Its reminders stop once HomeHub confirms it.');
+      if (waiting) {
+        toast({ group: petDoseToastGroup(petId, course.id), ...waiting });
+        return true;
+      }
       const { dismiss } = toast({
         group: petDoseToastGroup(petId, course.id),
         duration: FEED_UNDO_MS,
@@ -101,8 +107,9 @@ export function useFinishCourse(petId: string) {
             onClick={async () => {
               dismiss();
               try {
-                await resumeCourse({ householdId, petId, courseId: course.id });
-                toast({ title: `${course.name} is active again`, description: 'Its schedule and reminders are back.' });
+                const resumed = await resumeCourse({ householdId, petId, courseId: course.id, user: { uid: currentUser.uid, name: loggerName(currentUser) } });
+                toast(waitingCourseCopy(resumed, `Resuming ${course.name}`, 'Its schedule and reminders come back once HomeHub confirms it.')
+                  ?? { title: `${course.name} is active again`, description: 'Its schedule and reminders are back.' });
               } catch (error) {
                 toastError(error, "Couldn't undo finishing the course");
               }

@@ -6,12 +6,29 @@ import { OperationError } from '@/lib/server/operation-errors';
 import {
   PersonalPetsError,
   addCareForMember,
+  addNoteForMember,
+  addWeightForMember,
+  correctFeedTimeForMember,
+  createPetForMember,
+  deleteLogForMember,
+  deleteNoteForMember,
+  editNoteForMember,
+  editPetForMember,
   feedPetForMember,
+  finishLegacyForMember,
   giveDoseForMember,
+  mergeLegacyForMember,
+  oneOffDoseForMember,
+  saveCourseForMember,
+  setCourseFinishedForMember,
+  setNotePinnedForMember,
   undoCareForMember,
   undoDoseForMember,
   undoFeedForMember,
 } from '@/lib/server/personal-pets';
+import type { CourseFormValues } from '@/lib/pets/medication-course';
+import type { NoteTag } from '@/lib/pets/notes';
+import type { PetFormState } from '@/lib/pets/pet-draft';
 import type { PersonalScanRefusal } from '@/lib/scanner/refusals';
 
 // A person's Pets writes (docs/modules/pets/README.md, "Server operations"; audit 3 EH-23):
@@ -87,4 +104,77 @@ export async function giveDoseAction(input: Request & PersonalDoseInput) {
 
 export async function undoDoseAction(input: Request & { petId?: string }) {
   return run('undoDose', 'Pets dose Undo', () => undoDoseForMember(input));
+}
+
+
+// --- Step 2 (EH-23 part 2): the rest of a person's Pets writes ---------------------------------
+// History deletes and a feeding's time correction, notes and weights, one-off doses, courses and
+// the legacy medication card, Add pet and the Edit pet form. Same boundary and answers as above.
+
+export async function addNoteAction(input: Request & { petId: string; text: string; tag?: NoteTag | null; day?: string; pinned?: boolean }) {
+  return run('addNote', 'Pets note', () => addNoteForMember(input));
+}
+
+export async function addWeightAction(input: Request & { petId: string; value: number; unit: string; day?: string }) {
+  return run('addWeight', 'Pets weight', () => addWeightForMember(input));
+}
+
+export async function pinNoteAction(input: Request & { petId: string; noteId: string }) {
+  return run('pinNote', 'Pets note pin', () => setNotePinnedForMember({ ...input, pinned: true }));
+}
+
+export async function unpinNoteAction(input: Request & { petId: string; noteId: string }) {
+  return run('unpinNote', 'Pets note unpin', () => setNotePinnedForMember({ ...input, pinned: false }));
+}
+
+export async function editNoteAction(input: Request & { petId: string; noteId: string; expected: { text: string; tag: NoteTag | null }; text: string; tag?: NoteTag | null }) {
+  return run('editNote', 'Pets note edit', () => editNoteForMember(input));
+}
+
+export async function deleteNoteAction(input: Request & { petId: string; noteId: string }) {
+  return run('deleteNote', 'Pets note delete', () => deleteNoteForMember(input));
+}
+
+export async function deleteLogAction(input: Request & { petId: string; kind: 'feeding-logs' | 'care-logs' | 'medication-logs' | 'weights'; logId: string }) {
+  return run('deleteLog', 'Pets log delete', () => deleteLogForMember(input));
+}
+
+export async function correctFeedTimeAction(input: Request & { petId: string; logId: string; date: string }) {
+  return run('correctFeedTime', 'Pets feeding time correction', () => correctFeedTimeForMember(input));
+}
+
+export async function oneOffDoseAction(input: Request & { petId: string; medication: string; dosage: string; notes?: string; givenAt?: string | null }) {
+  return run('oneOffDose', 'Pets one-off dose', () => oneOffDoseForMember(input));
+}
+
+export async function saveCourseAction(input: Request & { petId: string; courseId?: string; create?: boolean; values: CourseFormValues; base?: unknown }) {
+  return run('saveCourse', 'Pets course save', () => saveCourseForMember({ ...input, legacyKey: undefined }));
+}
+
+export async function confirmLegacyAction(input: Request & { petId: string; legacyKey: string; values: CourseFormValues }) {
+  return run('confirmLegacy', 'Pets legacy medication confirm', () => saveCourseForMember({ ...input, create: true }));
+}
+
+export async function finishCourseAction(input: Request & { petId: string; courseId: string }) {
+  return run('finishCourse', 'Pets course finish', () => setCourseFinishedForMember({ ...input, finished: true }));
+}
+
+export async function resumeCourseAction(input: Request & { petId: string; courseId: string }) {
+  return run('resumeCourse', 'Pets course resume', () => setCourseFinishedForMember({ ...input, finished: false }));
+}
+
+export async function finishLegacyAction(input: Request & { petId: string; key: string; name: string; dosage: string }) {
+  return run('finishLegacy', 'Pets legacy medication finish', () => finishLegacyForMember(input));
+}
+
+export async function mergeLegacyAction(input: Request & { petId: string; key: string; courseId: string }) {
+  return run('mergeLegacy', 'Pets legacy medication merge', () => mergeLegacyForMember(input));
+}
+
+export async function createPetAction(input: Request & { petId: string; values: PetFormState; photoUrl?: string }) {
+  return run('createPet', 'Pets create', () => createPetForMember(input));
+}
+
+export async function editPetAction(input: Request & { petId: string; values: PetFormState; photoUrl?: string | null }) {
+  return run('editPet', 'Pets edit', () => editPetForMember(input));
 }

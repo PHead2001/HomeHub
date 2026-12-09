@@ -26,6 +26,13 @@ export type OperationActor = {
   name: string;
   /** Present only for device actions: the attribution to store with the record. */
   device?: DeviceAttribution;
+  /**
+   * The actor's effective permissions as re-checked inside the current transaction (the device
+   * gate's precheck, or a personal caller's `authorize`): operations that decide on the
+   * record's rules (an author's window, `pets.deleteLogs`) read them here, never a copy from
+   * before the transaction.
+   */
+  permissions?: Readonly<Partial<Record<string, boolean>>>;
 };
 
 /**
@@ -135,18 +142,28 @@ export const isLedgerEntry = (value: UndoPlanAnswer | OpLedgerEntry): value is O
  * opId (`personalLedger` in src/lib/server/personal-ops.ts); without it no hooks run.
  */
 export const personalOperationContext = (
-  caller: { uid: string; name: string; recheck: TxAuthorityCheck },
+  caller: { uid: string; name: string; recheck: TxAuthorityCheck | PermissionRecheck },
   now = new Date(),
   opId?: string,
   ledger?: { hooks: OperationHooks; undo?: UndoAuthority },
-): OperationContext & { undo?: UndoAuthority } => ({
-  actor: { uid: caller.uid, name: caller.name },
-  authorize: caller.recheck,
-  now,
-  ...(opId ? { opId } : {}),
-  ...(ledger ? { hooks: ledger.hooks } : {}),
-  ...(ledger?.undo ? { undo: ledger.undo } : {}),
-});
+): OperationContext & { undo?: UndoAuthority } => {
+  const actor: OperationActor = { uid: caller.uid, name: caller.name };
+  return {
+    actor,
+    // The re-check's answer (the membership read in this transaction) is the actor's permissions.
+    authorize: async (tx) => {
+      const current = await caller.recheck(tx);
+      if (current && typeof current === 'object' && 'permissions' in current) actor.permissions = current.permissions;
+    },
+    now,
+    ...(opId ? { opId } : {}),
+    ...(ledger ? { hooks: ledger.hooks } : {}),
+    ...(ledger?.undo ? { undo: ledger.undo } : {}),
+  };
+};
+
+/** A re-check that answers the authority it read (`authorizeMember(...).recheck`). */
+export type PermissionRecheck = (tx: FirebaseFirestore.Transaction) => Promise<{ permissions: Readonly<Partial<Record<string, boolean>>> } | void>;
 
 /**
  * A device authority as an operation context. The actor and attribution are read
@@ -160,6 +177,7 @@ export const deviceOperationContext = (authority: DeviceAuthority): OperationCon
       return {
         uid: authority.actor!.uid,
         name: authority.actor!.name,
+        permissions: authority.actor!.permissions,
         ...(authority.attribution ? { device: authority.attribution } : {}),
       };
     },

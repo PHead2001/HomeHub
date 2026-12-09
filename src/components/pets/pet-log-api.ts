@@ -2,10 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import {
-  addDoc,
   collection,
-  deleteDoc,
-  doc,
   limit as limitTo,
   onSnapshot,
   orderBy,
@@ -24,26 +21,13 @@ import { mergeById, newestFirst, pendingWindowStart, toDate } from '@/lib/pets/c
 import type { PetCareLog, PetFeedingLog, PetMedicationLog } from '@/lib/pets/types';
 
 export type PetLogKind = 'feeding-logs' | 'medication-logs' | 'care-logs';
-/** Log kinds written directly; feedings go through `feedPet` / `undoFeed`. */
-export type OtherLogKind = Exclude<PetLogKind, 'feeding-logs'>;
 
 export function petLogsCollection(householdId: string, petId: string, kind: PetLogKind): CollectionReference {
   return collection(db, 'households', householdId, 'pets', petId, kind);
 }
 
-/**
- * Medication and care entries. Feedings never use this: they go through the
- * shared feed operation (`src/lib/pets/feed-operation.ts`), which also keeps
- * `feeding-state/current` in step. New log entries get Firestore auto IDs. (Older entries used "count + 1", which
- * could overwrite an existing entry after a deletion.)
- */
-export async function addPetLog(householdId: string, petId: string, kind: OtherLogKind, data: Record<string, unknown>) {
-  return addDoc(petLogsCollection(householdId, petId, kind), data);
-}
-
-export async function deletePetLog(householdId: string, petId: string, kind: OtherLogKind, logId: string) {
-  await deleteDoc(doc(petLogsCollection(householdId, petId, kind), logId));
-}
+// Reads only: every Pets write on a phone or desktop is a server operation (audit 3 EH-23;
+// src/lib/pets/personal-records.ts and the feed, care and medication operations).
 
 /**
  * `failure` says why `error` is set: `retrying` (resubscribing on its own) or

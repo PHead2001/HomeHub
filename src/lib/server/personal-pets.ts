@@ -1,12 +1,13 @@
 import 'server-only';
 
-import { adminDb } from '@/lib/server/firebase-admin';
+import { adminDb, adminStorageBucket } from '@/lib/server/firebase-admin';
+import { serverNow } from '@/lib/server/clock';
 import { exceedsPayloadBudget } from '@/lib/payload-budget';
 import { authorizeMember, type IdTokenVerifier } from '@/lib/server/auth';
 import { personalOperationContext, type OperationContext, type OperationUndoContext } from '@/lib/server/operation-context';
 import { OperationError } from '@/lib/server/operation-errors';
 import { assertQueuedFresh, personalLedger } from '@/lib/server/personal-ops';
-import type { DeviceCapability } from '@/lib/devices/action-policy';
+import { DEVICE_ACTION_POLICY, type DeviceCapability } from '@/lib/devices/action-policy';
 import type { HouseholdPermission } from '@/lib/types';
 import { PET_PERMISSIONS } from '@/lib/permissions';
 import { MEDICATION_ACTION_PERMISSIONS } from '@/lib/pets/medication-permissions';
@@ -20,7 +21,30 @@ import {
   type FeedAsResult,
   type PetUndoOutcome,
 } from '@/lib/server/pet-feeding';
-import { giveDoseAs, undoDoseAs, type DoseAsResult } from '@/lib/server/pet-records';
+import {
+  addNoteAs,
+  addWeightAs,
+  correctFeedTimeAs,
+  createPetAs,
+  deleteLogAs,
+  deleteNoteAs,
+  editNoteAs,
+  editPetFormAs,
+  finishLegacyAs,
+  giveDoseAs,
+  mergeLegacyAs,
+  oneOffDoseAs,
+  saveCourseAs,
+  setCourseFinishedAs,
+  setNotePinnedAs,
+  undoDoseAs,
+  type DoseAsResult,
+  type OneOffDoseAsResult,
+  type PetPinResult,
+  type RecordAsResult,
+} from '@/lib/server/pet-records';
+import { deleteReplacedPhoto } from '@/lib/server/device-pet-photo';
+import { petPhotoFolder, storagePathOfUrl } from '@/lib/pets/profile';
 
 // A person's Pets writes on the server (docs/modules/pets/README.md, "Server operations";
 // audit 3 EH-23, EH-13, HH-03, HH-04): feeding (live, an earlier time, a replay from this
@@ -62,6 +86,13 @@ export type PersonalPetsRequest = {
  */
 export type PersonalPetsOptions = { clock?: () => Date; verify?: IdTokenVerifier };
 
+/**
+ * Add pet and the Edit pet form decide only a calendar day (the day a confirmed meal plan takes
+ * effect), never against a Firestore stamp: they read the one server clock tests may pin
+ * (`serverNow`, EH-15), so against the emulator the day is the suite's pinned instant's.
+ */
+const calendarClock = (options: PersonalPetsOptions): PersonalPetsOptions => ({ ...options, clock: options.clock ?? (() => serverNow()) });
+
 /** The request names another account than the one signed in: never applied. */
 export class PersonalPetsError extends Error {
   constructor(readonly code: 'wrong_account') {
@@ -72,17 +103,46 @@ export class PersonalPetsError extends Error {
 
 type Authorized = { ctx: OperationContext & { undo?: OperationUndoContext['undo'] }; householdId: string; queuedAt: Date | null };
 
-/** The permission (any of) each personal Pets capability needs: the rules' own for a phone's write. */
-const PERMISSION_OF: Partial<Record<DeviceCapability, readonly HouseholdPermission[]>> = {
+/** The personal Pets operations a tablet does not have (a phone's one-off dose and legacy medication card). */
+export type PersonalOnlyPetsCapability = 'pets.dose.oneOff' | 'pets.medication.finishLegacy' | 'pets.medication.mergeLegacy';
+export type PersonalPetsCapability = DeviceCapability | PersonalOnlyPetsCapability;
+
+/** The tablet's permission list for a capability (one place, R5): the gate's any-of. */
+const policyPermissions = (capability: DeviceCapability): readonly HouseholdPermission[] => DEVICE_ACTION_POLICY[capability].permissions ?? [];
+
+/**
+ * The permission (any of) each personal Pets capability needs before anything is read: the
+ * rules' own for a phone's write, the same lists a tablet's gate uses. Each operation then
+ * applies its finer rule (an author within 10 minutes, pets.editProfiles for a pinned note's
+ * delete, the medication table) against the permissions re-read in its transaction.
+ */
+const PERMISSION_OF: Partial<Record<PersonalPetsCapability, readonly HouseholdPermission[]>> = {
   'pets.feed': [PET_PERMISSIONS.addLogs],
   'pets.feed.undo': [PET_PERMISSIONS.addLogs],
   'pets.care.add': [PET_PERMISSIONS.addLogs],
   'pets.care.undo': [PET_PERMISSIONS.addLogs],
   'pets.dose.give': MEDICATION_ACTION_PERMISSIONS['pets.dose.give'],
   'pets.dose.undo': MEDICATION_ACTION_PERMISSIONS['pets.dose.undo'],
+  'pets.note.add': policyPermissions('pets.note.add'),
+  'pets.weight.add': policyPermissions('pets.weight.add'),
+  'pets.note.pin': policyPermissions('pets.note.pin'),
+  'pets.note.unpin': policyPermissions('pets.note.unpin'),
+  'pets.note.editPinned': policyPermissions('pets.note.editPinned'),
+  'pets.note.delete': policyPermissions('pets.note.delete'),
+  'pets.log.delete': policyPermissions('pets.log.delete'),
+  'pets.log.correctTime': policyPermissions('pets.log.correctTime'),
+  'pets.course.edit': policyPermissions('pets.course.edit'),
+  'pets.course.finish': policyPermissions('pets.course.finish'),
+  'pets.course.resume': policyPermissions('pets.course.resume'),
+  'pets.medication.confirmLegacy': policyPermissions('pets.medication.confirmLegacy'),
+  'pets.profile.edit': [PET_PERMISSIONS.editProfiles],
+  'pets.pet.create': policyPermissions('pets.pet.create'),
+  'pets.dose.oneOff': MEDICATION_ACTION_PERMISSIONS['pets.dose.oneOff'],
+  'pets.medication.finishLegacy': MEDICATION_ACTION_PERMISSIONS['pets.course.finish'],
+  'pets.medication.mergeLegacy': MEDICATION_ACTION_PERMISSIONS['pets.course.edit'],
 };
 
-const authorize = async (capability: DeviceCapability, input: PersonalPetsRequest, options: PersonalPetsOptions): Promise<Authorized> => {
+const authorize = async (capability: PersonalPetsCapability, input: PersonalPetsRequest, options: PersonalPetsOptions): Promise<Authorized> => {
   if (!input || typeof input !== 'object' || exceedsPayloadBudget(input, PERSONAL_PETS_REQUEST_MAX_BYTES)) throw new OperationError('invalid');
   if (typeof input.opId !== 'string' || !UUID.test(input.opId)) throw new OperationError('invalid');
   const permission = PERMISSION_OF[capability];
@@ -100,10 +160,12 @@ const authorize = async (capability: DeviceCapability, input: PersonalPetsReques
   // The author's name as a tablet records it: the member record's display name (never an email).
   const record = await adminDb.collection('households').doc(member.householdId).collection('members').doc(member.uid).get();
   const name = typeof record.get('displayName') === 'string' ? (record.get('displayName') as string) : '';
-  const ledger = personalLedger({ db: adminDb, householdId: member.householdId, uid: member.uid, capability, opId, now, queuedCreatedAt });
+  // The ledger keys by name only: a personal-only name is recorded as itself.
+  const ledger = personalLedger({ db: adminDb, householdId: member.householdId, uid: member.uid, capability: capability as DeviceCapability, opId, now, queuedCreatedAt });
   return {
     householdId: member.householdId,
-    ctx: personalOperationContext({ uid: member.uid, name, recheck: member.recheck }, now, opId, ledger),
+    // The re-check answers the member's current permissions (HH-03): the operations' finer rules read them.
+    ctx: personalOperationContext({ uid: member.uid, name, recheck: member.recheckAuthority }, now, opId, ledger),
     // A queued replay happened at its own time (the device's clock, bounded above): never later than now.
     queuedAt: queuedCreatedAt ? new Date(Math.min(Date.parse(queuedCreatedAt), now.getTime())) : null,
   };
@@ -199,4 +261,99 @@ export async function giveDoseForMember(input: PersonalPetsRequest & PersonalDos
 export async function undoDoseForMember(input: PersonalPetsRequest & { petId?: unknown }, options: PersonalPetsOptions = {}): Promise<PetUndoOutcome> {
   const { ctx, householdId } = await authorize('pets.dose.undo', input, options);
   return plain(await undoDoseAs(adminDb, householdId, { petId: input.petId }, undoContextOf(ctx)).catch(neutral));
+}
+
+
+// --- Step 2: the rest of a person's Pets writes (EH-23 part 2) -----------------------------
+// Each is the operation a wall tablet runs at PIN level (src/lib/server/pet-records.ts), or for
+// a phone's own controls (a one-off dose, the legacy medication card, the whole Edit pet form)
+// one written beside them in the same style; recorded by opId in the personal op ledger (a
+// retry or a queued replay answers what the first run answered) and re-checked in the
+// transaction (HH-03: the member's current permissions, which the operation's own rules read).
+
+const pin = async <T,>(capability: PersonalPetsCapability, input: PersonalPetsRequest, options: PersonalPetsOptions, run: (ctx: OperationContext, householdId: string, queuedAt: Date | null) => Promise<T>): Promise<T> => {
+  const { ctx, householdId, queuedAt } = await authorize(capability, input, options);
+  // An operation may refuse its input before it returns a promise (a synchronous throw): the same refusal.
+  return plain(await Promise.resolve().then(() => run(ctx, householdId, queuedAt)).catch(neutral));
+};
+
+/** `pets.note.add`: a dated entry or a pinned note (held to the cap on pinned notes). */
+export const addNoteForMember = (input: PersonalPetsRequest & { petId: unknown; text: unknown; tag?: unknown; day?: unknown; pinned?: unknown }, options: PersonalPetsOptions = {}): Promise<RecordAsResult> =>
+  pin('pets.note.add', input, options, (ctx, h, queuedAt) => addNoteAs(adminDb, h, { petId: input.petId, text: input.text, tag: input.tag, day: input.day, pinned: input.pinned }, ctx, { queuedAt }));
+
+/** `pets.weight.add`: a weighing. */
+export const addWeightForMember = (input: PersonalPetsRequest & { petId: unknown; value: unknown; unit: unknown; day?: unknown }, options: PersonalPetsOptions = {}): Promise<RecordAsResult> =>
+  pin('pets.weight.add', input, options, (ctx, h, queuedAt) => addWeightAs(adminDb, h, { petId: input.petId, value: input.value, unit: input.unit, day: input.day }, ctx, { queuedAt }));
+
+/** `pets.note.pin` / `pets.note.unpin` (pinning a pinned note shows it first). */
+export const setNotePinnedForMember = (input: PersonalPetsRequest & { petId: unknown; noteId: unknown; pinned: unknown }, options: PersonalPetsOptions = {}): Promise<PetPinResult> =>
+  pin(input.pinned === true ? 'pets.note.pin' : 'pets.note.unpin', input, options, (ctx, h) => setNotePinnedAs(adminDb, h, { petId: input.petId, noteId: input.noteId, pinned: input.pinned === true }, ctx));
+
+/** `pets.note.editPinned`: a note's text and tag, bound to what the form opened with (`changed`, `gone`). */
+export const editNoteForMember = (input: PersonalPetsRequest & { petId: unknown; noteId: unknown; expected: unknown; text: unknown; tag?: unknown }, options: PersonalPetsOptions = {}): Promise<PetPinResult> =>
+  pin('pets.note.editPinned', input, options, (ctx, h) => editNoteAs(adminDb, h, { petId: input.petId, noteId: input.noteId, expected: input.expected, text: input.text, tag: input.tag }, ctx));
+
+/** `pets.note.delete`. */
+export const deleteNoteForMember = (input: PersonalPetsRequest & { petId: unknown; noteId: unknown }, options: PersonalPetsOptions = {}): Promise<PetPinResult> =>
+  pin('pets.note.delete', input, options, (ctx, h) => deleteNoteAs(adminDb, h, { petId: input.petId, noteId: input.noteId }, ctx));
+
+/** `pets.log.delete`: the history's delete of a feeding, care entry, dose or weighing, by log id. */
+export const deleteLogForMember = (input: PersonalPetsRequest & { petId: unknown; kind: unknown; logId: unknown }, options: PersonalPetsOptions = {}): Promise<PetPinResult> =>
+  pin('pets.log.delete', input, options, (ctx, h) => deleteLogAs(adminDb, h, { petId: input.petId, kind: input.kind, logId: input.logId }, ctx));
+
+/** `pets.log.correctTime`: a feeding's effective time. */
+export const correctFeedTimeForMember = (input: PersonalPetsRequest & { petId: unknown; logId: unknown; date: unknown }, options: PersonalPetsOptions = {}): Promise<PetPinResult> =>
+  pin('pets.log.correctTime', input, options, (ctx, h) => correctFeedTimeAs(adminDb, h, { petId: input.petId, logId: input.logId, date: input.date }, ctx));
+
+/** `pets.dose.oneOff`: a dose outside any course. */
+export const oneOffDoseForMember = (input: PersonalPetsRequest & { petId: unknown; medication: unknown; dosage: unknown; notes?: unknown; givenAt?: unknown }, options: PersonalPetsOptions = {}): Promise<OneOffDoseAsResult> =>
+  pin('pets.dose.oneOff', input, options, (ctx, h, queuedAt) => oneOffDoseAs(adminDb, h, { petId: input.petId, medication: input.medication, dosage: input.dosage, notes: input.notes, givenAt: input.givenAt }, ctx, { queuedAt }));
+
+/** `pets.course.edit` (create or edit) and, with a legacy key, `pets.medication.confirmLegacy`. */
+export const saveCourseForMember = (input: PersonalPetsRequest & { petId: unknown; courseId?: unknown; create?: unknown; values: unknown; legacyKey?: unknown; base?: unknown }, options: PersonalPetsOptions = {}): Promise<PetPinResult> =>
+  pin(input.legacyKey !== undefined && input.legacyKey !== null ? 'pets.medication.confirmLegacy' : 'pets.course.edit', input, options, (ctx, h) =>
+    saveCourseAs(adminDb, h, { petId: input.petId, courseId: input.courseId, create: input.create === true, values: input.values, legacyKey: input.legacyKey, base: input.base }, ctx));
+
+/** `pets.course.finish` / `pets.course.resume`. */
+export const setCourseFinishedForMember = (input: PersonalPetsRequest & { petId: unknown; courseId: unknown; finished: unknown }, options: PersonalPetsOptions = {}): Promise<PetPinResult> =>
+  pin(input.finished === true ? 'pets.course.finish' : 'pets.course.resume', input, options, (ctx, h) => setCourseFinishedAs(adminDb, h, { petId: input.petId, courseId: input.courseId, finished: input.finished === true }, ctx));
+
+/** `pets.medication.finishLegacy`: a legacy medication finished without a schedule. */
+export const finishLegacyForMember = (input: PersonalPetsRequest & { petId: unknown; key: unknown; name: unknown; dosage: unknown }, options: PersonalPetsOptions = {}): Promise<PetPinResult> =>
+  pin('pets.medication.finishLegacy', input, options, (ctx, h) => finishLegacyAs(adminDb, h, { petId: input.petId, key: input.key, name: input.name, dosage: input.dosage }, ctx));
+
+/** `pets.medication.mergeLegacy`: a legacy name merged into an active course. */
+export const mergeLegacyForMember = (input: PersonalPetsRequest & { petId: unknown; key: unknown; courseId: unknown }, options: PersonalPetsOptions = {}): Promise<PetPinResult> =>
+  pin('pets.medication.mergeLegacy', input, options, (ctx, h) => mergeLegacyAs(adminDb, h, { petId: input.petId, key: input.key, courseId: input.courseId }, ctx));
+
+/**
+ * A photo a phone uploaded for this pet (Storage rules: its own folder), or `''` (none or
+ * removed): only a download URL of this project's bucket inside the pet's own folder is
+ * accepted (`invalid` otherwise), so a pet never points at another pet's or household's object.
+ */
+const ownPhotoUrl = (value: unknown, householdId: string, petId: unknown): string => {
+  if (value === undefined || value === null || value === '') return '';
+  if (typeof value !== 'string' || value.length > 2048 || typeof petId !== 'string') throw new OperationError('invalid');
+  const path = storagePathOfUrl(value, adminStorageBucket()?.name ?? null);
+  if (!path || !path.startsWith(petPhotoFolder(householdId, petId))) throw new OperationError('invalid');
+  return value;
+};
+
+/** `pets.pet.create`: the Add pet form under the dialog's id, with the photo it uploaded first. */
+export const createPetForMember = (input: PersonalPetsRequest & { petId: unknown; values: unknown; photoUrl?: unknown }, options: PersonalPetsOptions = {}): Promise<PetPinResult> =>
+  pin('pets.pet.create', input, calendarClock(options), (ctx, h) => createPetAs(adminDb, h, { petId: input.petId, values: input.values, photoUrl: ownPhotoUrl(input.photoUrl, h, input.petId) }, ctx));
+
+/**
+ * `pets.profile.edit`: the whole Edit pet form (`editPetFormAs`). `photoUrl`: a new photo
+ * uploaded to the pet's folder, `''` to remove it, null or absent to keep it. After the commit
+ * the replaced photo is deleted when it is the pet's own (as a tablet's photo change).
+ */
+export async function editPetForMember(input: PersonalPetsRequest & { petId: unknown; values: unknown; photoUrl?: unknown }, options: PersonalPetsOptions = {}): Promise<PetPinResult> {
+  const outcome = await pin('pets.profile.edit', input, calendarClock(options), (ctx, h) =>
+    editPetFormAs(adminDb, h, { petId: input.petId, values: input.values, photoUrl: input.photoUrl === undefined || input.photoUrl === null ? null : ownPhotoUrl(input.photoUrl, h, input.petId) }, ctx)
+      .then(async (result) => {
+        if (result.replacedPhotoUrl && typeof input.petId === 'string') await deleteReplacedPhoto(h, input.petId, result.replacedPhotoUrl, adminStorageBucket());
+        return result.result;
+      }));
+  return outcome;
 }

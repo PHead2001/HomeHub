@@ -23,9 +23,7 @@ import {
   validatePetDraft,
   type PetDraftErrors,
   focusFirstError,
-  petFieldsFromForm,
   petFormFromProfile,
-  type PetFields,
   type PetFormState,
 } from "./pets/pet-form";
 import { useBackCloses } from '@/hooks/use-back-closes';
@@ -38,7 +36,7 @@ interface EditPetDialogProps {
    * Resolves true when saved, `'name-taken'` when a fresh read found the name in
    * use (shown under the field); other failures are reported by the caller as toasts.
    */
-  onUpdatePet: (fields: PetFields, photo: PetPhotoChoice) => Promise<boolean | 'name-taken'>;
+  onUpdatePet: (values: PetFormState, photo: PetPhotoChoice) => Promise<boolean | 'name-taken'>;
   onOpenChange: (isOpen: boolean) => void;
   /** Where focus goes on close (PE-20e): the pet's actions button when opened from its menu. */
   onCloseAutoFocus?: (event: Event) => void;
@@ -102,7 +100,7 @@ export function EditPetDialog({ pet, otherNames = NO_NAMES, onUpdatePet, onOpenC
     setSaving(true);
     try {
       // An unchanged type keeps the stored photo hint (legacy species art, PE-8a).
-      const saved = await onUpdatePet(petFieldsFromForm(values, pet), photo.choice);
+      const saved = await onUpdatePet(values, photo.choice);
       if (saved === 'name-taken') {
         const taken = { ...nextErrors, fields: { ...nextErrors.fields, name: `You already have a pet named ${values.name.trim()}.` } };
         setErrors(taken);

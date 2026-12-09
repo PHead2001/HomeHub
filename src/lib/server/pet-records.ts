@@ -46,16 +46,14 @@ import { mayMedication } from '@/lib/pets/medication-permissions';
 import { checkFeedCorrection, mayCorrectFeedTime, planFeedCorrection, planFeedDelete, type StateLog } from '@/lib/pets/feed-plan';
 import { FEEDING_STATE_ID, householdDay, householdDayStart, readFeedingState } from '@/lib/pets/feed-decision';
 import { feedStateDocument } from '@/lib/pets/feed-documents';
-import { confirmMealPlan, slotsFromDraft, validateMealDraft, type MealSlotDraft } from '@/lib/pets/meal-plan';
+import { confirmMealPlan, readMealPlan, slotsFromDraft, validateMealDraft, type MealSlotDraft } from '@/lib/pets/meal-plan';
 import { duplicatePetName, isPetId } from '@/lib/pets/profile';
-import { hasDraftErrors, petFieldsFromForm, validatePetDraft, type PetDraftErrors, type PetFormState } from '@/lib/pets/pet-draft';
+import { hasDraftErrors, petFieldsFromForm, petFormFromProfile, validatePetDraft, type PetDraftErrors, type PetFormState } from '@/lib/pets/pet-draft';
 import { newPetDocument } from '@/lib/pets/new-pet';
 import { PET_SPECIES, PORTION_UNITS, type PetProfile, type PortionUnit } from '@/lib/pets/types';
 import { isLedgerEntry, undoPlan, type OperationContext, type OperationUndoContext } from '@/lib/server/operation-context';
 import { OperationError } from '@/lib/server/operation-errors';
 import type { OpLedgerEntry } from '@/lib/server/op-ledger';
-import { DeviceActionError } from '@/lib/server/device-errors';
-import { type DeviceAuthority } from '@/lib/server/device-gate';
 import { createdRecordUnchanged } from '@/lib/server/device-ops';
 import {
   ADMIN_TIMES,
@@ -65,7 +63,6 @@ import {
   petIdOf,
   readHousehold,
   stateFeedings,
-  undoContext,
   undoOpIdOf,
   writtenByThisSurface,
   type FeedAsOptions,
@@ -85,7 +82,8 @@ import {
 // writes bypass the rules, so `tests/server/device-pets-records.test.ts` replays them through
 // the rules as that person), plus the server-only `deviceAttribution` on created records.
 
-type DeviceCtx = OperationContext & { authority?: DeviceAuthority };
+/** A recorded operation's context (opId and hooks: the device or personal op ledger). */
+type DeviceCtx = OperationContext;
 type ActorFacts = { uid: string; permissions: ActorPermissions };
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -105,10 +103,15 @@ const docIdOf = (value: unknown): string => {
   return value;
 };
 /** The device actor with its effective permissions (re-checked by precheck). */
+/** The actor and the permissions re-checked in this transaction (the device gate's precheck, or a person's `authorize`). */
 const actorFacts = (ctx: DeviceCtx): ActorFacts => {
-  const actor = undoContext(ctx).actor;
-  if (!actor) throw new DeviceActionError('actor_required');
-  return { uid: actor.uid, permissions: actor.permissions };
+  const actor = ctx.actor;
+  if (!actor?.uid || !actor.permissions) throw new OperationError('forbidden');
+  return { uid: actor.uid, permissions: actor.permissions as ActorPermissions };
+};
+/** A recorded operation needs its opId and ledger hooks. */
+const recorded = (ctx: DeviceCtx) => {
+  if (!ctx.opId || !ctx.hooks) throw new OperationError('invalid');
 };
 const authorName = (ctx: OperationContext) => publicDisplayName(ctx.actor.name, 'Someone');
 const deviceExtra = (ctx: OperationContext) => (ctx.actor.device ? { deviceAttribution: ctx.actor.device } : {});
@@ -475,7 +478,7 @@ async function createRecordOnce(
   ctx: OperationContext,
   petId: string,
   collection: 'notes' | 'weights',
-  build: (timeZone: string, now: Date) => { data: Record<string, unknown> } | { errors: Record<string, string> },
+  build: (timeZone: string, now: Date, tx: Transaction, pet: DocumentReference) => Promise<{ data: Record<string, unknown> } | { errors: Record<string, string> }> | { data: Record<string, unknown> } | { errors: Record<string, string> },
   options: FeedAsOptions,
 ): Promise<RecordAsResult> {
   const house = householdRef(db, householdId);
@@ -494,7 +497,7 @@ async function createRecordOnce(
     if (!petSnap.exists) throw new PetFeedingError('not-found');
     if (existing.exists && existing.get('loggedByUid') !== ctx.actor.uid) throw new PetFeedingError('conflict');
     // A queued replay is dated by the device's clock (at most the gate's 5 minutes ahead).
-    const built = build(timeZone, options.queuedAt ?? ctx.now);
+    const built = await build(timeZone, options.queuedAt ?? ctx.now, tx, pet);
     if ('errors' in built) return { status: 'refused', reason: 'invalid', errors: built.errors };
     const result: RecordAsResult = { status: 'added', petId, recordId, ...(existing.exists ? { replayed: true as const } : {}) };
     if (!existing.exists) {
@@ -517,21 +520,25 @@ const dayOf = (value: unknown): string => {
 };
 
 /**
- * A dated behaviour entry as the actor (`pets.note.add`): the shape `runCreateNote` writes
+ * A note as the actor (`pets.note.add`): the shape `runCreateNote` writes
  * (`noteCreateFields`, `noteDate` in the household's zone, `loggedAt` at server time), id =
- * opId. Pinned notes are profile facts: pinning is `pets.note.pin` (PIN, JC-14), so a pinned
- * add is refused here.
+ * opId. A pinned note (a profile fact, "Pin a note" on a phone) is held to the shared cap on
+ * pinned notes read in the same transaction (`validateNoteDraft` with the pinned count) and
+ * stamped `pinnedAt` at server time. A wall tablet pins only at PIN level (`pets.note.pin`,
+ * JC-14): its boundary (src/lib/server/device-pets.ts) refuses a pinned add before this runs.
  */
 export async function addNoteAs(db: Firestore, householdId: string, input: NoteAsInput, ctx: OperationContext, options: FeedAsOptions = {}): Promise<RecordAsResult> {
-  if (!input || typeof input !== 'object' || (input.pinned !== undefined && input.pinned !== false)) throw new PetFeedingError('invalid');
+  if (!input || typeof input !== 'object' || (input.pinned !== undefined && typeof input.pinned !== 'boolean')) throw new PetFeedingError('invalid');
   const petId = petIdOf(input.petId);
   if (typeof input.text !== 'string' || input.text.length > 2000) throw new PetFeedingError('invalid');
-  const draft = { text: input.text, tag: tagOf(input.tag), pinned: false, day: dayOf(input.day) };
-  return createRecordOnce(db, householdId, ctx, petId, 'notes', (timeZone, at) => {
-    const errors = validateNoteDraft(draft, householdDay(at, timeZone));
+  const pinned = input.pinned === true;
+  const draft = { text: input.text, tag: tagOf(input.tag), pinned, day: pinned ? '' : dayOf(input.day) };
+  return createRecordOnce(db, householdId, ctx, petId, 'notes', async (timeZone, at, tx, pet) => {
+    const pinnedCount = pinned ? (await tx.get(pet.collection('notes').where('pinned', '==', true))).size : 0;
+    const errors = validateNoteDraft(draft, householdDay(at, timeZone), pinnedCount);
     if (Object.keys(errors).length > 0) return { errors: errors as Record<string, string> };
     const fields = noteCreateFields(draft, { uid: ctx.actor.uid, name: authorName(ctx) }, noteDate(draft, at, timeZone));
-    return { data: { ...fields, date: Timestamp.fromDate(fields.date) } };
+    return { data: { ...fields, date: Timestamp.fromDate(fields.date), ...(pinned ? { pinnedAt: FieldValue.serverTimestamp() } : {}) } };
   }, options);
 }
 
@@ -648,12 +655,14 @@ type PinBody = {
  */
 async function pinPetAction(db: Firestore, householdId: string, petIdInput: unknown, ctx: DeviceCtx, targetOf: (pet: DocumentReference) => DocumentReference, body: (tx: Transaction, scope: { pet: DocumentReference; petSnap: DocumentSnapshot; timeZone: string; actor: ActorFacts; now: Date }) => Promise<PinBody>): Promise<PetPinResult> {
   const house = householdRef(db, householdId);
-  undoContext(ctx);
+  recorded(ctx);
   const petId = petIdOf(petIdInput);
   const pet = house.collection('pets').doc(petId);
   // The record this request acts on, known before any read: a replay of the same opId for another record is a conflict (review S3).
   const target = targetOf(pet).path;
   return db.runTransaction(async (tx) => {
+    // A person's in-transaction re-check first (HH-03; it also reads their current permissions).
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks!.precheck(tx)) ?? {};
     if (replay) {
       if (replay.targetPath !== target) throw new PetFeedingError('conflict');
@@ -684,7 +693,7 @@ export function setNotePinnedAs(db: Firestore, householdId: string, input: { pet
     const snap = await tx.get(ref);
     if (!snap.exists) return refused('gone');
     // The author with pets.addLogs, or pets.editProfiles (the rules' petNoteUpdate, D-P11).
-    if (!mayEditNote(authored(snap), actor)) throw new DeviceActionError('forbidden');
+    if (!mayEditNote(authored(snap), actor)) throw new OperationError('forbidden');
     if (!input.pinned && snap.get('pinned') !== true) return { targetPath: ref.path, result: { status: 'already', petId: pet.id } };
     // The shared cap on pinned notes (P5's `pinRefusal`): pinning another note past it is refused, as on a phone.
     if (input.pinned && snap.get('pinned') !== true) {
@@ -712,7 +721,7 @@ export function editNoteAs(db: Firestore, householdId: string, input: { petId: u
     const ref = pet.collection('notes').doc(noteId);
     const snap = await tx.get(ref);
     if (!snap.exists) return refused('gone');
-    if (!mayEditNote(authored(snap), actor)) throw new DeviceActionError('forbidden');
+    if (!mayEditNote(authored(snap), actor)) throw new OperationError('forbidden');
     if (snap.get('text') !== expected.text || (snap.get('tag') ?? null) !== expectedTag) return refused('changed');
     return {
       targetPath: ref.path,
@@ -735,7 +744,7 @@ export function deleteNoteAs(db: Firestore, householdId: string, input: { petId:
     const ref = pet.collection('notes').doc(noteId);
     const snap = await tx.get(ref);
     if (!snap.exists) return { targetPath: ref.path, result: { status: 'already', petId: pet.id } };
-    if (!mayDeleteNote({ ...authored(snap), pinned: snap.get('pinned') === true }, actor, marginNow(now))) throw new DeviceActionError('forbidden');
+    if (!mayDeleteNote({ ...authored(snap), pinned: snap.get('pinned') === true }, actor, marginNow(now))) throw new OperationError('forbidden');
     return { targetPath: ref.path, result: { status: 'deleted', petId: pet.id }, write: (t) => t.delete(ref) };
   });
 }
@@ -775,7 +784,7 @@ export function deleteLogAs(db: Firestore, householdId: string, input: { petId: 
     const deleteLogs = actor.permissions['pets.deleteLogs'] === true;
     // Care entries: pets.deleteLogs or the author within 10 minutes of `loggedAt`, as feedings (rules after the F4b-1 review; review N5).
     const allowed = kind === 'weights' ? mayDeleteWeight(authored(snap), actor, marginNow(now)) : deleteLogs || authorWithin(snap, actor, now);
-    if (!allowed) throw new DeviceActionError('forbidden');
+    if (!allowed) throw new OperationError('forbidden');
     let derived: ((t: Transaction) => void) | null = null;
     let dosePointer: { ref: DocumentReference; data: Record<string, unknown> | undefined; pointer: DocumentData | null } | null = null;
     if (kind === 'feeding-logs') {
@@ -832,10 +841,10 @@ export function correctFeedTimeAs(db: Firestore, householdId: string, input: { p
     const data = snap.data() ?? {};
     const canDeleteLogs = actor.permissions['pets.deleteLogs'] === true;
     // The author's window with the commit margin (review N1); the rest of the check at the server's time.
-    if (!canDeleteLogs && !mayCorrectFeedTime(data, actor.uid, false, marginNow(now))) throw new DeviceActionError('forbidden');
+    if (!canDeleteLogs && !mayCorrectFeedTime(data, actor.uid, false, marginNow(now))) throw new OperationError('forbidden');
     const check = checkFeedCorrection({ log: data, viewerUid: actor.uid, canDeleteLogs, newDate: date, now, futureMarginMs: 60_000 });
     if (!check.ok) {
-      if (check.reason === 'not-allowed') throw new DeviceActionError('forbidden');
+      if (check.reason === 'not-allowed') throw new OperationError('forbidden');
       return refused(check.reason);
     }
     const read = await stateFeedings(tx, pet.collection('feeding-logs'), householdDayStart(householdDay(now, timeZone), timeZone));
@@ -866,7 +875,7 @@ export function correctFeedTimeAs(db: Firestore, householdId: string, input: { p
 export function setCourseFinishedAs(db: Firestore, householdId: string, input: { petId: unknown; courseId: unknown; finished: boolean }, ctx: DeviceCtx) {
   const courseId = docIdOf(input?.courseId);
   return pinPetAction(db, householdId, input?.petId, ctx, (pet) => pet.collection('medication-courses').doc(courseId), async (tx, { pet, actor }) => {
-    if (!mayMedication('pets.course.finish', actor.permissions)) throw new DeviceActionError('forbidden');
+    if (!mayMedication('pets.course.finish', actor.permissions)) throw new OperationError('forbidden');
     const ref = pet.collection('medication-courses').doc(courseId);
     const snap = await tx.get(ref);
     if (!snap.exists) return refused('missing');
@@ -878,6 +887,146 @@ export function setCourseFinishedAs(db: Firestore, householdId: string, input: {
     if (snap.get('status') === 'active') return { ...base, result: { status: 'already', petId: pet.id } };
     if (!snap.get('schedule')) return refused('not-active');
     return { ...base, result: { status: 'saved', petId: pet.id, courseId }, write: (t) => t.update(ref, { status: 'active', finishedAt: null, finishedByUid: null, finishedByName: null }) };
+  });
+}
+
+/** A legacy medication's key (`legacyMedicationKey` of its name), as a course form sends it. */
+const legacyKeyOf = (value: unknown): string => {
+  if (typeof value !== 'string' || !value.trim() || value.length > 200) throw new PetFeedingError('invalid');
+  return value;
+};
+
+/**
+ * Finish a legacy medication without a schedule ("no more doses", as `runFinishLegacy`): a
+ * finished course record under the legacy name's course id takes the name over, so its stale
+ * countdown and reminders end and its entries stay as history. Already there: `already`.
+ */
+export function finishLegacyAs(db: Firestore, householdId: string, input: { petId: unknown; key: unknown; name: unknown; dosage: unknown }, ctx: DeviceCtx) {
+  const key = legacyKeyOf(input?.key);
+  if (typeof input.name !== 'string' || input.name.length > 200 || typeof input.dosage !== 'string' || input.dosage.length > 200) throw new PetFeedingError('invalid');
+  const name = input.name.trim().slice(0, 80) || key.slice(0, 80);
+  const dosage = input.dosage.trim().slice(0, 80);
+  let courseId: string;
+  try {
+    courseId = legacyCourseId(key);
+  } catch {
+    throw new PetFeedingError('invalid');
+  }
+  return pinPetAction(db, householdId, input.petId, ctx, (pet) => pet.collection('medication-courses').doc(courseId), async (tx, { pet, timeZone, actor, now }) => {
+    if (!mayMedication('pets.course.finish', actor.permissions)) throw new OperationError('forbidden');
+    const ref = pet.collection('medication-courses').doc(courseId);
+    const snap = await tx.get(ref);
+    if (snap.exists) return { targetPath: ref.path, result: { status: 'already', petId: pet.id } };
+    const by = { uid: actor.uid, name: authorName(ctx) };
+    return {
+      targetPath: ref.path,
+      result: { status: 'saved', petId: pet.id, courseId },
+      write: (t) => t.set(ref, {
+        name, dosage, schedule: null, startDay: householdDay(now, timeZone), endDay: null, status: 'finished', legacyKeys: [key],
+        lastDose: null, prevDose: null, coveredUntil: null,
+        createdAt: FieldValue.serverTimestamp(), createdByUid: by.uid, createdByName: by.name,
+        finishedAt: FieldValue.serverTimestamp(), finishedByUid: by.uid, finishedByName: by.name,
+      }),
+    };
+  });
+}
+
+/**
+ * Merge a legacy name into an active course (a typo such as "Apoquell" next to "Apoquel"; as
+ * `runMergeLegacy`): the course takes the name over. A name already merged: `already`.
+ */
+export function mergeLegacyAs(db: Firestore, householdId: string, input: { petId: unknown; key: unknown; courseId: unknown }, ctx: DeviceCtx) {
+  const key = legacyKeyOf(input?.key);
+  const courseId = docIdOf(input.courseId);
+  return pinPetAction(db, householdId, input.petId, ctx, (pet) => pet.collection('medication-courses').doc(courseId), async (tx, { pet, actor }) => {
+    if (!mayMedication('pets.course.edit', actor.permissions)) throw new OperationError('forbidden');
+    const ref = pet.collection('medication-courses').doc(courseId);
+    const snap = await tx.get(ref);
+    if (!snap.exists) return refused('missing');
+    if (snap.get('status') !== 'active') return refused('not-active');
+    const keys: string[] = Array.isArray(snap.get('legacyKeys')) ? (snap.get('legacyKeys') as string[]) : [];
+    if (keys.includes(key)) return { targetPath: ref.path, result: { status: 'already', petId: pet.id } };
+    return {
+      targetPath: ref.path,
+      result: { status: 'saved', petId: pet.id, courseId },
+      write: (t) => t.update(ref, { legacyKeys: [...keys, key], updatedAt: FieldValue.serverTimestamp(), updatedByUid: actor.uid, updatedByName: authorName(ctx) }),
+    };
+  });
+}
+
+/* ------------------------------------------------------------------------- */
+/* One-off dose (pets.dose.oneOff: a person's phone or desktop)               */
+/* ------------------------------------------------------------------------- */
+
+export type OneOffDoseAsInput = { petId: unknown; medication: unknown; dosage: unknown; notes?: unknown; givenAt?: unknown };
+export type OneOffDoseAsResult =
+  | { status: 'saved'; petId: string; logId: string; offline?: true; replayed?: true }
+  | { status: 'refused'; reason: 'future' | 'too-old' };
+
+/**
+ * A dose outside any course (history only: no schedule, no reminders), as `runOneOffDose`
+ * writes it, under the press's opId (`doseLogId`): one press, one record. Live: now (server
+ * time) or a chosen earlier time within 7 days (`backdated`). A queued replay is recorded at
+ * this device's time (`clockSource: 'device'`, the rules' offline dose), never more than 7 days
+ * old when it was made. A record already under the id by the same person is a replay.
+ */
+export async function oneOffDoseAs(db: Firestore, householdId: string, input: OneOffDoseAsInput, ctx: OperationContext, options: FeedAsOptions = {}): Promise<OneOffDoseAsResult> {
+  if (!input || typeof input !== 'object') throw new PetFeedingError('invalid');
+  const petId = petIdOf(input.petId);
+  if (typeof input.medication !== 'string' || !input.medication.trim() || input.medication.length > 200) throw new PetFeedingError('invalid');
+  if (typeof input.dosage !== 'string' || input.dosage.length > 200) throw new PetFeedingError('invalid');
+  const medication = input.medication.trim();
+  const dosage = input.dosage.trim();
+  if (input.notes !== undefined && (typeof input.notes !== 'string' || input.notes.length > 2000)) throw new PetFeedingError('invalid');
+  const givenAt = input.givenAt === undefined || input.givenAt === null || input.givenAt === '' ? null : typeof input.givenAt === 'string' ? new Date(input.givenAt) : null;
+  if (givenAt === null && input.givenAt !== undefined && input.givenAt !== null && input.givenAt !== '') throw new PetFeedingError('invalid');
+  if (givenAt && Number.isNaN(givenAt.getTime())) throw new PetFeedingError('invalid');
+  recorded(ctx);
+  const logId = doseLogId(ctx.opId!);
+  const house = householdRef(db, householdId);
+  const pet = house.collection('pets').doc(petId);
+  const ref = pet.collection('medication-logs').doc(logId);
+  return db.runTransaction(async (tx): Promise<OneOffDoseAsResult> => {
+    await ctx.authorize?.(tx);
+    const { replay } = (await ctx.hooks!.precheck(tx)) ?? {};
+    if (replay) {
+      if (replay.targetPath !== ref.path) throw new PetFeedingError('conflict');
+      return { ...(replay.summary.result as OneOffDoseAsResult), replayed: true } as OneOffDoseAsResult;
+    }
+    const actor = actorFacts(ctx);
+    if (!mayMedication('pets.dose.oneOff', actor.permissions)) throw new OperationError('forbidden');
+    await readHousehold(tx, house);
+    const [petSnap, existing] = await Promise.all([tx.get(pet), tx.get(ref)]);
+    if (!petSnap.exists) throw new PetFeedingError('not-found');
+    if (existing.exists && existing.get('loggedByUid') !== actor.uid) throw new PetFeedingError('conflict');
+    const now = ctx.now.getTime();
+    const queued = options.queuedAt ?? null;
+    // Judged at the press's own time (a queued replay: when it was made on this device).
+    const at = queued ? queued.getTime() : now;
+    if (givenAt && givenAt.getTime() > at + DOSE_FUTURE_SLACK_MS) return { status: 'refused', reason: 'future' };
+    if (givenAt && givenAt.getTime() < at - DOSE_BACKDATE_MAX_MS) return { status: 'refused', reason: 'too-old' };
+    const recordedAt = givenAt ? givenAt.getTime() : at;
+    // The rules' offline window: at most 8 days old when it syncs.
+    if (queued && recordedAt < now - 8 * DAY_MS) return { status: 'refused', reason: 'too-old' };
+    const result: OneOffDoseAsResult = { status: 'saved', petId, logId, ...(queued ? { offline: true as const } : {}), ...(existing.exists ? { replayed: true as const } : {}) };
+    if (!existing.exists) {
+      const live = !queued && (!givenAt || Math.abs(givenAt.getTime() - now) <= DOSE_FUTURE_SLACK_MS);
+      const backdated = Boolean(givenAt) && Math.abs(givenAt!.getTime() - at) > DOSE_FUTURE_SLACK_MS;
+      tx.set(ref, {
+        oneOff: true,
+        date: live ? FieldValue.serverTimestamp() : Timestamp.fromMillis(recordedAt),
+        loggedAt: FieldValue.serverTimestamp(),
+        ...(queued ? { clockSource: 'device' } : {}),
+        medication,
+        dosage,
+        notes: typeof input.notes === 'string' ? input.notes.trim().slice(0, 2000) : '',
+        loggedByUid: actor.uid,
+        loggedByName: authorName(ctx),
+        ...(backdated ? { backdated: true } : {}),
+      });
+    }
+    ctx.hooks!.finalize(tx, { targetPath: ref.path, summary: { result }, targetName: nameOf(petSnap) });
+    return result;
   });
 }
 
@@ -927,7 +1076,7 @@ export function saveCourseAs(db: Firestore, householdId: string, input: { petId:
   }
   const create = legacyKey ? true : input.create === true;
   return pinPetAction(db, householdId, input.petId, ctx, (pet) => pet.collection('medication-courses').doc(courseId), async (tx, { pet, timeZone, actor }) => {
-    if (!mayMedication(legacyKey ? 'pets.medication.confirmLegacy' : 'pets.course.edit', actor.permissions)) throw new DeviceActionError('forbidden');
+    if (!mayMedication(legacyKey ? 'pets.medication.confirmLegacy' : 'pets.course.edit', actor.permissions)) throw new OperationError('forbidden');
     const ref = pet.collection('medication-courses').doc(courseId);
     const [snap, active] = await Promise.all([tx.get(ref), tx.get(pet.collection('medication-courses').where('status', '==', 'active'))]);
     const activeNames = active.docs.filter((entry) => entry.id !== courseId).map((entry) => legacyMedicationKey(entry.get('name')));
@@ -1024,6 +1173,70 @@ export function editProfileAs(db: Firestore, householdId: string, input: Profile
   });
 }
 
+/**
+ * The whole Edit pet form (a phone's or desktop's Edit dialog, PE-30, PE-22k, PE-28, PE-21f) as
+ * one operation, as `runUpdatePet` writes it: the form's values checked by `validatePetDraft`
+ * (refused `invalid` with the field errors), the profile fields (`petFieldsFromForm`, the
+ * stored type's image hint kept), a rename checked against the household's pets read here
+ * (`duplicate-name`), the vet contact (a cleared value removed), the weight unit, the meal
+ * plan confirmed by the actor at server time on the household's day (`confirmMealPlan`;
+ * unchanged: not stamped again) or, without meal times, the legacy count and portion, and the
+ * photo (`photoUrl`: a new photo already stored in the pet's own folder, `''` to remove it,
+ * null to keep it). Answers the photo URL it really replaced, so the caller deletes that object
+ * (only when it is the pet's own) after the commit. A wall tablet edits the same document in
+ * parts at PIN level (`editProfileAs`, `saveMealPlanAs`, `setPetPhotoAs`).
+ */
+export async function editPetFormAs(db: Firestore, householdId: string, input: { petId: unknown; values: unknown; photoUrl: string | null }, ctx: DeviceCtx): Promise<{ result: PetPinResult; replacedPhotoUrl: string | null }> {
+  const values = petFormValuesOf(input?.values, { storedValues: true });
+  let replacedPhotoUrl: string | null = null;
+  const result = await pinPetAction(db, householdId, input.petId, ctx, (pet) => pet, async (tx, { pet, petSnap, timeZone, actor, now }) => {
+    if (actor.permissions['pets.editProfiles'] !== true) throw new OperationError('forbidden');
+    const stored = (petSnap.data() ?? {}) as PetProfile;
+    // The form's own checks against the stored pet, as the Edit dialog runs them: unchanged
+    // values are exempt from rules added after the pet was created (a legacy name over 40
+    // characters stays editable), and a confirmed meal plan keeps at least one meal time.
+    const original = petFormFromProfile({ ...stored, id: pet.id });
+    // A species or portion unit outside today's lists is kept only when unchanged (a legacy pet stays editable).
+    if (!(PET_SPECIES as readonly string[]).includes(values.type) && values.type !== original.type) return refused('invalid', { type: 'Choose a type from the list.' });
+    if (!(PORTION_UNITS as readonly string[]).includes(values.portionUnit) && values.portionUnit !== original.portionUnit) return refused('invalid', { portionUnit: 'Choose a unit from the list.' });
+    const errors = validatePetDraft(values, [], original, Boolean(readMealPlan(stored)));
+    if (hasDraftErrors(errors)) return refused('invalid', draftErrorMap(errors));
+    const fields = petFieldsFromForm(values, stored);
+    if (fields.name.trim().toLocaleLowerCase('en-US') !== String(stored.name ?? '').trim().toLocaleLowerCase('en-US')) {
+      const pets = await tx.get(pet.parent);
+      if (duplicatePetName(fields.name, pets.docs.map((entry) => ({ id: entry.id, name: entry.get('name') as unknown })), pet.id)) return refused('duplicate-name');
+    }
+    const update: DocumentData = { name: fields.name, type: fields.type, dataAiHint: fields.dataAiHint, foodSchedule: fields.foodSchedule };
+    if (input.photoUrl !== null) update.photoUrl = input.photoUrl;
+    for (const key of ['vetName', 'vetClinic', 'vetPhone'] as const) {
+      if (key in fields) update[key] = fields[key] ? fields[key] : FieldValue.delete();
+    }
+    if (fields.weightUnit) update.weightUnit = fields.weightUnit;
+    if (fields.slots) {
+      const confirmed = confirmMealPlan(stored, fields.slots, householdDay(now, timeZone));
+      if (confirmed) {
+        Object.assign(update, {
+          mealPlan: { ...confirmed.mealPlan, confirmedAt: FieldValue.serverTimestamp(), confirmedByUid: actor.uid, confirmedByName: authorName(ctx) },
+          mealPlanHistory: confirmed.mealPlanHistory,
+          feedingsPerDay: confirmed.feedingsPerDay,
+          portionAmount: confirmed.portionAmount,
+          portionUnit: confirmed.portionUnit,
+        });
+      }
+    } else {
+      Object.assign(update, {
+        feedingsPerDay: fields.feedingsPerDay ?? FieldValue.delete(),
+        portionAmount: fields.portionAmount ?? FieldValue.delete(),
+        portionUnit: fields.portionAmount ? fields.portionUnit : FieldValue.delete(),
+      });
+    }
+    const storedPhoto = typeof stored.photoUrl === 'string' ? stored.photoUrl : '';
+    replacedPhotoUrl = input.photoUrl !== null && storedPhoto !== input.photoUrl ? storedPhoto || null : null;
+    return { targetPath: pet.path, result: { status: 'saved', petId: pet.id }, write: (t) => t.update(pet, update) };
+  });
+  return { result, replacedPhotoUrl: result.status === 'saved' && !result.replayed ? replacedPhotoUrl : null };
+}
+
 const SLOT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const slotRowsOf = (value: unknown): MealSlotDraft[] => {
   if (!Array.isArray(value) || value.length === 0 || value.length > 12) throw new PetFeedingError('invalid');
@@ -1039,7 +1252,16 @@ const slotRowsOf = (value: unknown): MealSlotDraft[] => {
 };
 
 /** `pets.pet.create` (PE3-8): the tablet's Add pet form, as the personal Add dialog sends it. */
-export type CreatePetAsInput = { petId: unknown; values: unknown };
+export type CreatePetAsInput = {
+  petId: unknown;
+  values: unknown;
+  /**
+   * A photo already stored in the pet's own folder (a phone's upload, checked by the personal
+   * boundary, src/lib/server/personal-pets.ts); never sent by a tablet, whose photo is
+   * `pets.photo.upload` afterwards.
+   */
+  photoUrl?: string;
+};
 
 const FORM_TEXT_MAX = 1000;
 const formText = (value: unknown): string => {
@@ -1053,11 +1275,15 @@ const formText = (value: unknown): string => {
  * takes them), or `invalid`. What the values say is checked afterwards by the form's own
  * `validatePetDraft`.
  */
-export function petFormValuesOf(value: unknown): PetFormState {
+export function petFormValuesOf(value: unknown, options: { storedValues?: boolean } = {}): PetFormState {
   const raw = (value && typeof value === 'object' && !Array.isArray(value) ? value : null) as Record<string, unknown> | null;
   if (!raw) throw new PetFeedingError('invalid');
-  if (!(PET_SPECIES as readonly unknown[]).includes(raw.type)) throw new PetFeedingError('invalid');
-  if (!(PORTION_UNITS as readonly unknown[]).includes(raw.portionUnit)) throw new PetFeedingError('invalid');
+  // An edit may carry a pet's stored species or portion unit from before today's lists (the form
+  // offers the stored value, `typeOptions`): any short text here, held to the list unless
+  // unchanged once `editPetFormAs` has read the stored pet.
+  const choice = (field: unknown, list: readonly string[]) => (options.storedValues ? typeof field === 'string' && field.length > 0 && field.length <= 100 : (list as readonly unknown[]).includes(field));
+  if (!choice(raw.type, PET_SPECIES)) throw new PetFeedingError('invalid');
+  if (!choice(raw.portionUnit, PORTION_UNITS)) throw new PetFeedingError('invalid');
   if (!isWeightUnit(raw.weightUnit)) throw new PetFeedingError('invalid');
   const meals = raw.meals === undefined || (Array.isArray(raw.meals) && raw.meals.length === 0) ? [] : slotRowsOf(raw.meals);
   return {
@@ -1103,9 +1329,10 @@ export async function createPetAs(db: Firestore, householdId: string, input: Cre
   if (hasDraftErrors(errors)) return { status: 'refused', reason: 'invalid', errors: draftErrorMap(errors) };
   const fields = petFieldsFromForm(values);
   const house = householdRef(db, householdId);
-  undoContext(ctx);
+  recorded(ctx);
   const pet = house.collection('pets').doc(input.petId);
   return db.runTransaction(async (tx): Promise<PetPinResult> => {
+    await ctx.authorize?.(tx);
     const { replay } = (await ctx.hooks!.precheck(tx)) ?? {};
     if (replay) {
       if (replay.targetPath !== pet.path) throw new PetFeedingError('conflict');
@@ -1116,7 +1343,7 @@ export async function createPetAs(db: Firestore, householdId: string, input: Cre
     const [existing, pets] = await Promise.all([tx.get(pet), tx.get(pet.parent)]);
     if (existing.exists) throw new PetFeedingError('conflict');
     if (duplicatePetName(fields.name, pets.docs.map((entry) => ({ id: entry.id, name: entry.get('name') as unknown })), pet.id)) return { status: 'refused', reason: 'duplicate-name' };
-    const data = newPetDocument(fields, '', { uid: actor.uid, name: authorName(ctx), timeZone }, ctx.now, FieldValue.serverTimestamp());
+    const data = newPetDocument(fields, input.photoUrl ?? '', { uid: actor.uid, name: authorName(ctx), timeZone }, ctx.now, FieldValue.serverTimestamp());
     tx.create(pet, data);
     const result: PetPinResult = { status: 'saved', petId: pet.id };
     ctx.hooks!.finalize(tx, { targetPath: pet.path, summary: { result }, targetName: fields.name });
