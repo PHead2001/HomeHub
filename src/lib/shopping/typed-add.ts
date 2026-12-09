@@ -4,6 +4,7 @@
  */
 import { MAX_ITEM_QUANTITY, MAX_QUICK_ADD_ITEMS, itemNameKey, normalizeItemName } from './items';
 import type { AddEntry, SaveTarget } from './add-items';
+import type { ItemUndo } from '@/lib/dashboard/quick-add-undo';
 import type { AddedItem } from '@/lib/server/shopping-item-operations';
 
 /** One entry of a typed add, as the server's add takes it (`parseAddEntries`). */
@@ -63,7 +64,29 @@ export function entryResults(entries: readonly AddEntry[], items: readonly Added
  */
 export function saveTargetOf(result: AddedItem | null): SaveTarget | null {
   if (!result) return null;
-  return result.created ? { itemId: result.itemId, merged: false } : { itemId: result.itemId, merged: true, editStamp: result.mergeStamp ?? null };
+  return result.created
+    ? { itemId: result.itemId, merged: false, quantity: result.quantity }
+    // The increase the server applied: capped at the quantity ceiling, so never what was asked.
+    : { itemId: result.itemId, merged: true, editStamp: result.mergeStamp ?? null, quantity: Math.max(0, result.after - result.before) };
+}
+
+/**
+ * The command palette's Undo requests (QA-9, `ItemUndo`) for the items an add saved (pure): one per
+ * item, however many entries went into it, taking back what the add put on it as a whole (the
+ * target's `quantity`, else `fallback`, the entry's asked quantity, for a target without one);
+ * an item the add did not raise (0 at the quantity ceiling) gets none.
+ */
+export function undoRequestsOf(targets: ReadonlyArray<{ target: SaveTarget | null; fallback: number }>): ItemUndo[] {
+  const seen = new Set<string>();
+  const requests: ItemUndo[] = [];
+  for (const { target, fallback } of targets) {
+    if (!target || seen.has(target.itemId)) continue;
+    seen.add(target.itemId);
+    const quantity = target.quantity ?? fallback;
+    if (!(quantity > 0)) continue;
+    requests.push({ itemId: target.itemId, merged: target.merged, quantity, ...(target.merged ? { editStamp: target.editStamp ?? null } : {}) });
+  }
+  return requests;
 }
 
 /**

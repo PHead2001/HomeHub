@@ -42,7 +42,7 @@ import { loggerName } from '@/lib/pets/care';
 import type { FoodType, PortionUnit } from '@/lib/pets/types';
 import type { QuickAddEntry } from '@/lib/shopping/items';
 import { addEntriesThroughServer } from '@/lib/shopping/personal-item-ops';
-import { addBatches, foldAddEntries } from '@/lib/shopping/typed-add';
+import { addBatches, foldAddEntries, undoRequestsOf } from '@/lib/shopping/typed-add';
 import type { EntryOutcome } from '@/lib/shopping/add-items';
 import { shoppingAddOutcome, type ShoppingAddOutcome } from '@/lib/dashboard/quick-add';
 import { requestAssignmentNotice } from '@/lib/chores/complete-client';
@@ -107,24 +107,29 @@ export async function addShoppingItems(
     return result?.merged ? { ...entry, name: result.name } : entry;
   }) };
   // A late confirmation carries where it was saved (`saveTarget`), so it gets Undo too (QA-9),
-  // for the folded entry's whole quantity.
+  // for what the add put on each item (`undoRequestsOf`).
   const settled = Promise.all(foldedOutcomes.map(async (entryOutcome, group) => {
     if (entryOutcome.state !== 'sending' && entryOutcome.state !== 'uncertain') return null;
     if ((await entryOutcome.settled) === 'failed') return { failed: entriesOf(group) };
     const target = await (entryOutcome.saveTarget ?? Promise.resolve(null));
-    return target ? { undo: { ...target, quantity: entryOutcome.entry.quantity }, mergedName: target.merged ? entryOutcome.name : null } : {};
+    return target ? { target, fallback: entryOutcome.entry.quantity, mergedName: target.merged ? entryOutcome.name : null } : {};
   })).then((late): LateShoppingSettlement => ({
     failed: late.flatMap((entry) => (entry && 'failed' in entry && entry.failed ? entry.failed : [])),
-    undo: late.flatMap((entry) => (entry && 'undo' in entry && entry.undo ? [entry.undo] : [])),
+    undo: undoRequestsOf(late.flatMap((entry) => (entry && 'target' in entry && entry.target ? [{ target: entry.target, fallback: entry.fallback }] : []))),
     mergedNames: late.flatMap((entry) => (entry && 'mergedName' in entry && entry.mergedName ? [entry.mergedName] : [])),
   }));
-  // Only entries the server confirmed can be taken back (QA-9); queued ones cannot.
+  // Only entries the server confirmed can be taken back (QA-9); queued ones cannot. Each item once,
+  // for what the add put on it as a whole: a merge capped at the quantity ceiling takes back only
+  // the increase the server applied, and one that raised nothing offers no Undo for it.
   const confirmed = foldedOutcomes.filter((entry) => entry.state === 'saved' && entry.itemId);
-  const undo = confirmed.map((entry) => ({ itemId: entry.itemId as string, merged: entry.merged, quantity: entry.entry.quantity, ...(entry.merged ? { editStamp: entry.editStamp ?? null } : {}) }));
+  const undo = undoRequestsOf(await Promise.all(confirmed.map(async (entry) => ({
+    target: (await (entry.saveTarget ?? Promise.resolve(null))) ?? { itemId: entry.itemId as string, merged: entry.merged, editStamp: entry.editStamp ?? null },
+    fallback: entry.entry.quantity,
+  }))));
   // "Already on the list" (QA-9): entries merged into a still-needed item.
   const mergedNames = confirmed.filter((entry) => entry.merged).map((entry) => entry.name);
   // Who the Undo takes back when the save also holds entries only stored on this device.
-  const undoNames = confirmed.map((entry) => entry.name);
+  const undoNames = confirmed.filter((entry) => undo.some((request) => request.itemId === entry.itemId)).map((entry) => entry.name);
   return { ...outcome, settled, undo, undoNames, mergedNames };
 }
 

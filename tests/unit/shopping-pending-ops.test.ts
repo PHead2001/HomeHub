@@ -15,7 +15,7 @@ import {
   type PendingItemOp,
   type TrackedOp,
 } from '../../src/lib/shopping/pending-ops';
-import { addBatches, entryResults, foldAddEntries, saveTargetOf, typedEntriesOf } from '../../src/lib/shopping/typed-add';
+import { addBatches, entryResults, foldAddEntries, saveTargetOf, typedEntriesOf, undoRequestsOf } from '../../src/lib/shopping/typed-add';
 import { parseAddEntries, parseAddEntriesIndexed } from '../../src/lib/shopping/add-entries';
 import { itemIntentOf, retryAfterTargetChanged, settledOf } from '../../src/lib/shopping/item-intents';
 import { readFileSync } from 'node:fs';
@@ -425,11 +425,11 @@ describe('Codex review of #358 (second round)', () => {
 // as the Shopping page, and the palette keeps its own Undo (QA-9) from the server's answer.
 describe('the command palette and the share target add through the server', () => {
   test('where an entry went, as the palette\'s Undo takes it: a created item, or a merge with the version the add read', () => {
-    assert.deepEqual(saveTargetOf({ itemId: 'oat-milk-x1', name: 'Oat milk', quantity: 1, created: true, category: 'Dairy' }), { itemId: 'oat-milk-x1', merged: false });
+    assert.deepEqual(saveTargetOf({ itemId: 'oat-milk-x1', name: 'Oat milk', quantity: 1, created: true, category: 'Dairy' }), { itemId: 'oat-milk-x1', merged: false, quantity: 1 });
     assert.deepEqual(saveTargetOf({ itemId: 'milk', name: 'Milk', quantity: 2, created: false, before: 1, after: 3, mergeStamp: '1763542800.123000000||t1' }),
-      { itemId: 'milk', merged: true, editStamp: '1763542800.123000000||t1' });
+      { itemId: 'milk', merged: true, editStamp: '1763542800.123000000||t1', quantity: 2 });
     // An item that was never edited, restored or ticked has no stamp: the Undo compares null.
-    assert.deepEqual(saveTargetOf({ itemId: 'milk', name: 'Milk', quantity: 1, created: false, before: 1, after: 2 }), { itemId: 'milk', merged: true, editStamp: null });
+    assert.deepEqual(saveTargetOf({ itemId: 'milk', name: 'Milk', quantity: 1, created: false, before: 1, after: 2 }), { itemId: 'milk', merged: true, editStamp: null, quantity: 1 });
     assert.equal(saveTargetOf(null), null);
   });
 
@@ -511,12 +511,41 @@ describe('Codex review of #363 (second round): each entry\'s item comes from the
     ];
     assert.deepEqual(entryResults(entries, items, ['egg', 'banana']).map((result) => result?.itemId), ['egg', 'banana']);
     assert.deepEqual(entryResults(entries, items, ['egg', 'banana']).map((result) => saveTargetOf(result)), [
-      { itemId: 'egg', merged: true, editStamp: null }, { itemId: 'banana', merged: true, editStamp: null },
+      { itemId: 'egg', merged: true, editStamp: null, quantity: 1 }, { itemId: 'banana', merged: true, editStamp: null, quantity: 1 },
     ]);
     // An older stored answer without them is still matched by name (and a count that does not match is not trusted).
     assert.deepEqual(entryResults(entries, items, ['egg']).map((result) => result?.itemId), ['egg', 'egg']);
     const ops = readFileSync(new URL('../../src/lib/shopping/personal-item-ops.ts', import.meta.url), 'utf8');
     assert.match(ops, /entryResults\(entries, answer\.data\.items, answer\.data\.entryItemIds\)/);
     assert.match(ops, /entryResults\(entries, final\.data\.items, final\.data\.entryItemIds\)/);
+  });
+});
+
+describe('Codex review of #363 (fourth round): the palette Undo takes back what the add put on', () => {
+  test('a merge capped at the quantity ceiling takes back only the increase applied; one that raised nothing offers no Undo', () => {
+    const capped = saveTargetOf({ itemId: 'rice', name: 'Rice', quantity: 2, created: false, before: 99_999, after: 100_000 });
+    assert.deepEqual(capped, { itemId: 'rice', merged: true, editStamp: null, quantity: 1 });
+    const full = saveTargetOf({ itemId: 'salt', name: 'Salt', quantity: 3, created: false, before: 100_000, after: 100_000 });
+    assert.equal(full?.quantity, 0);
+    assert.deepEqual(undoRequestsOf([{ target: capped, fallback: 2 }, { target: full, fallback: 3 }]), [{ itemId: 'rice', merged: true, quantity: 1, editStamp: null }]);
+  });
+
+  test('one request per item, however many entries went into it, for the item\'s whole increase', () => {
+    const merged = saveTargetOf({ itemId: 'milk', name: 'Milk', quantity: 3, created: false, before: 1, after: 4, mergeStamp: 's1' });
+    const created = saveTargetOf({ itemId: 'tea-1', name: 'Tea', quantity: 2, created: true, category: 'Drinks' });
+    assert.deepEqual(undoRequestsOf([{ target: merged, fallback: 1 }, { target: merged, fallback: 2 }, { target: created, fallback: 2 }, { target: null, fallback: 1 }]), [
+      { itemId: 'milk', merged: true, quantity: 3, editStamp: 's1' },
+      { itemId: 'tea-1', merged: false, quantity: 2 },
+    ]);
+    // A target without the server's amount falls back to the entry's.
+    assert.deepEqual(undoRequestsOf([{ target: { itemId: 'egg', merged: false }, fallback: 4 }]), [{ itemId: 'egg', merged: false, quantity: 4 }]);
+  });
+
+  test('the palette builds its immediate and late Undo with undoRequestsOf, never from the asked quantity', () => {
+    const palette = readFileSync(new URL('../../src/components/command/quick-add-actions.ts', import.meta.url), 'utf8');
+    assert.match(palette, /const undo = undoRequestsOf\(/);
+    assert.match(palette, /undo: undoRequestsOf\(late\.flatMap/);
+    assert.doesNotMatch(palette, /quantity: entry\.entry\.quantity/);
+    assert.doesNotMatch(palette, /quantity: entryOutcome\.entry\.quantity/);
   });
 });

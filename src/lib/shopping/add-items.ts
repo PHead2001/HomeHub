@@ -81,7 +81,15 @@ export type EntryOutcome = {
 };
 
 /** Where a saved entry ended up; a merge carries the item's edit stamp as the merge read it. */
-export type SaveTarget = { itemId: string; merged: boolean; editStamp?: string | null };
+export type SaveTarget = {
+  itemId: string; merged: boolean; editStamp?: string | null;
+  /**
+   * What the add put on the item as a whole, when the server says (its answer): a created item's
+   * quantity, or a merge's `after - before` (less than asked at the quantity ceiling, 0 when the
+   * item was already there). The command palette's Undo takes back exactly this.
+   */
+  quantity?: number;
+};
 
 export type CategorizationReport = {
   /** Names sent to the model (0 when nothing needed it, offline, or no AI). */

@@ -9,6 +9,7 @@ import { deviceOperationContext, personalOperationContext } from '../../src/lib/
 import { personalLedger, personalOpRef } from '../../src/lib/server/personal-ops';
 import { undoQuickAddItemsOnServer } from '../../src/lib/server/quick-add-undo';
 import { mergeStampOf } from '../../src/lib/dashboard/quick-add-undo';
+import { saveTargetOf, undoRequestsOf } from '../../src/lib/shopping/typed-add';
 import { addShoppingItemsAs, tickShoppingItemAs, type AddResult, type ItemEditResult, type RemoveResult, type ShoppingUndoResult, type TickResult, type UntickResult } from '../../src/lib/server/shopping-item-operations';
 import {
   emptyPantryBatchesAs,
@@ -387,6 +388,22 @@ for (const surface of [personal, device]) {
       ] });
       assert.deepEqual(undo, { undone: 3, kept: [] });
       assert.deepEqual([(await item('egg').get()).get('quantity'), (await item('banana').get()).get('quantity'), (await itemsNamed('Rye')).length], [5, 5, 0]);
+    });
+
+    test('a merge at the quantity ceiling answers the increase it applied, and the palette\'s Undo of it restores the earlier quantity (Codex review of #363)', async () => {
+      await seedItem('rice', { name: 'Rice', nameKey: 'rice', quantity: 99_999 });
+      await seedItem('salt', { name: 'Salt', nameKey: 'salt', quantity: 100_000 });
+      const result = await surface.add(sam, opId(), { entries: [{ name: 'Rice', quantity: 2 }, { name: 'Salt', quantity: 3 }] });
+      assert.ok(result.status === 'added');
+      const [rice, salt] = result.entryItemIds!.map((id) => result.items.find((entry) => entry.itemId === id)!);
+      assert.ok(!rice.created && !salt.created);
+      assert.deepEqual([rice.before, rice.after, salt.before, salt.after], [99_999, 100_000, 100_000, 100_000]);
+      assert.equal((await item('rice').get()).get('quantity'), 100_000);
+      // What the palette sends: the applied increase (1), and nothing for an item it did not raise.
+      const requests = undoRequestsOf([{ target: saveTargetOf(rice), fallback: 2 }, { target: saveTargetOf(salt), fallback: 3 }]);
+      assert.deepEqual(requests, [{ itemId: 'rice', merged: true, quantity: 1, editStamp: null }]);
+      assert.deepEqual(await undoQuickAddItemsOnServer(adminDb, { householdId: H, uid: sam.uid, listId: LIST, items: requests }), { undone: 1, kept: [] });
+      assert.deepEqual([(await item('rice').get()).get('quantity'), (await item('salt').get()).get('quantity')], [99_999, 100_000]);
     });
 
     test('explicit merge: into the chosen needed item, several entries into it are one change; Undo restores it', async () => {
