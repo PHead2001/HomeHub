@@ -114,6 +114,17 @@ export function waitingWriteCopy(durable: boolean | undefined, stored: { title: 
   return durable === false ? { title: 'Waiting to send', description: `${subject} ${KEEP_PAGE_OPEN}` } : stored;
 }
 
+/**
+ * A course or legacy-card write that is waiting (no answer within the queue's wait, or behind a
+ * retrying entry): nothing has changed yet and the server may still refuse it, so the toast
+ * says it is waiting and what follows once it is applied, never that the schedule or its
+ * reminders already changed (Codex review of PR 365). `null` when it was applied.
+ */
+export function waitingCourseCopy(outcome: { status: string; durable?: boolean }, subject: string, effect: string): { title: string; description: string } | null {
+  if (outcome.status !== 'queued') return null;
+  return waitingWriteCopy(outcome.durable, { title: 'Waiting to send', description: `${subject} is waiting to send. ${effect}` }, `${subject} is waiting to send.`);
+}
+
 /** An Undo's outcome on this device: done, stored on this device, or held by this page only. */
 export type UndoPressOutcome = 'saved' | 'queued' | 'waiting';
 

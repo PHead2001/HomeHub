@@ -21,6 +21,8 @@ import { diffDays } from '../../../functions/src/shared/calendar';
 import { dayLabel, scheduleSummary, type CourseView, type LegacyGroup } from '@/lib/pets/medication-course';
 import { mayMedication } from '@/lib/pets/medication-permissions';
 import { finishLegacy, mergeLegacy } from '@/lib/pets/medication-operation';
+import { waitingCourseCopy } from '@/lib/pets/personal-writes';
+import type { PetsRecordOutcome } from '@/lib/pets/personal-records';
 import { medicationRefusal } from './give-dose-dialog';
 import { useNow } from './use-now';
 import { useBackCloses } from '@/hooks/use-back-closes';
@@ -57,12 +59,12 @@ export function LegacyMedicationCard({
   const due = parseLocalDate(group.dueDay);
   const days = diffDays(group.dueDay, petDay(now, timeZone));
 
-  const run = async (action: () => Promise<unknown>, done: string, failed: string) => {
+  const run = async (action: () => Promise<PetsRecordOutcome>, done: string, waitingSubject: string, failed: string) => {
     if (busy) return;
     setBusy(true);
     try {
-      await action();
-      toast({ title: done });
+      const outcome = await action();
+      toast(waitingCourseCopy(outcome, waitingSubject, 'Its reminders keep going until HomeHub confirms it.') ?? { title: done });
     } catch (error) {
       const refusal = medicationRefusal(error);
       if (refusal) toast({ variant: 'destructive', title: failed, description: refusal });
@@ -121,6 +123,7 @@ export function LegacyMedicationCard({
               onClick={() => void run(
                 () => mergeLegacy({ householdId: householdId!, petId, key: group.key, courseId: mergeInto, user: user! }),
                 `${group.name || group.key} merged into ${active.find((course) => course.id === mergeInto)?.name ?? 'the course'}`,
+                `Merging ${group.name || group.key}`,
                 "Couldn't merge",
               )}
             >
@@ -141,6 +144,7 @@ export function LegacyMedicationCard({
               onClick={() => householdId && user && void run(
                 () => finishLegacy({ householdId, petId, key: group.key, name: group.name, dosage: group.dosage, user }),
                 `${group.name || group.key} finished`,
+                `Finishing ${group.name || group.key}`,
                 "Couldn't finish it",
               )}
             >

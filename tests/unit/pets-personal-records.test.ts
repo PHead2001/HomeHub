@@ -7,6 +7,7 @@ import {
   pendingNotes,
   pendingOneOffDoseLogs,
   pendingWeights,
+  waitingCourseCopy,
   withNoteChanges,
   withoutDeleted,
   type QueuedPetsWrite,
@@ -168,5 +169,30 @@ describe('no Pets screen writes Firestore or Storage itself (EH-23)', () => {
       return found.flatMap((match) => match[1].split(',').map((name) => name.trim().replace(/^type\s+/, '')).filter((name) => /^run[A-Z]/.test(name)).map((name) => `${path}: ${name}`));
     });
     assert.deepEqual(importers, []);
+  });
+});
+
+describe('course and legacy-card writes that are waiting (Codex review of PR 365)', () => {
+  test('a waiting course write says it is waiting and what follows, never that it changed', () => {
+    assert.equal(waitingCourseCopy({ status: 'saved' }, 'Gabapentin', 'x'), null);
+    assert.equal(waitingCourseCopy({ status: 'already' }, 'Gabapentin', 'x'), null);
+    const stored = waitingCourseCopy({ status: 'queued', durable: true }, 'Finishing Gabapentin', 'Its reminders stop once HomeHub confirms it.')!;
+    assert.equal(stored.title, 'Waiting to send');
+    assert.equal(stored.description, 'Finishing Gabapentin is waiting to send. Its reminders stop once HomeHub confirms it.');
+    const held = waitingCourseCopy({ status: 'queued', durable: false }, 'Finishing Gabapentin', 'x')!;
+    assert.match(held.description, /^Finishing Gabapentin is waiting to send\. Keep this page open/);
+  });
+
+  test('every course and legacy-card caller reads the outcome before announcing a change', () => {
+    const form = read('src/components/pets/course-form-dialog.tsx');
+    assert.match(form, /const outcome = await confirmLegacy\(/);
+    assert.match(form, /const outcome = await saveCourse\(/);
+    assert.equal(form.match(/waitingCourseCopy\(outcome,/g)?.length, 2);
+    const dose = read('src/components/pets/give-dose-dialog.tsx');
+    assert.match(dose, /const finished = await finishCourse\([\s\S]*?waitingCourseCopy\(finished,[\s\S]*?if \(waiting\) \{[\s\S]*?return true;[\s\S]*?const \{ dismiss \} = toast\(/, 'no "finished" and no Undo while waiting');
+    assert.match(dose, /const resumed = await resumeCourse\([\s\S]*?waitingCourseCopy\(resumed,/);
+    const legacy = read('src/components/pets/legacy-medication-card.tsx');
+    assert.match(legacy, /const outcome = await action\(\);\s*toast\(waitingCourseCopy\(outcome,/);
+    assert.match(legacy, /action: \(\) => Promise<PetsRecordOutcome>/);
   });
 });
