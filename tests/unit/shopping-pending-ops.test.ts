@@ -16,7 +16,7 @@ import {
   type TrackedOp,
 } from '../../src/lib/shopping/pending-ops';
 import { addBatches, entryResults, foldAddEntries, saveTargetOf, typedEntriesOf } from '../../src/lib/shopping/typed-add';
-import { parseAddEntries } from '../../src/lib/shopping/add-entries';
+import { parseAddEntries, parseAddEntriesIndexed } from '../../src/lib/shopping/add-entries';
 import { itemIntentOf, retryAfterTargetChanged, settledOf } from '../../src/lib/shopping/item-intents';
 import { readFileSync } from 'node:fs';
 import { createScannerIntent, SCANNER_UNDO_OF, isShoppingAddKind } from '../../src/lib/scanner/personal-queue';
@@ -492,5 +492,31 @@ describe('Codex review of #363: the palette submission as the server takes it', 
     assert.match(palette, /const \{ folded, groupOf \} = foldAddEntries\(items\);[\s\S]*?for \(const batch of addBatches\(folded\)\) \{[\s\S]*?entries: batch,[\s\S]*?opId: crypto\.randomUUID\(\)/);
     assert.match(palette, /const confirmed = foldedOutcomes\.filter/);
     assert.match(palette, /const outcomes = items\.map\(\(_, index\) => foldedOutcomes\[groupOf\[index\]\]\)/);
+  });
+});
+
+describe('Codex review of #363 (second round): each entry\'s item comes from the server', () => {
+  test('the server parses each submitted entry to the entry it became', () => {
+    const parsed = parseAddEntriesIndexed([{ name: 'Eggs', quantity: 1 }, { name: 'Milk', quantity: 1, forceNew: true }, { name: 'eggs', quantity: 2 }, { name: 'Bananas', quantity: 1 }]);
+    assert.deepEqual(parsed?.entries.map((entry) => [entry.name, entry.quantity]), [['Eggs', 3], ['Milk', 1], ['Bananas', 1]]);
+    assert.deepEqual(parsed?.entryOf, [0, 1, 0, 2]);
+    assert.equal(parseAddEntriesIndexed([]), null);
+  });
+
+  test('an automatic match under another name ("Eggs" raising "Egg") gets its own item, not the first merge', () => {
+    const entries = [{ name: 'Eggs', quantity: 1 }, { name: 'Bananas', quantity: 1 }];
+    const items = [
+      { itemId: 'egg', name: 'Egg', quantity: 1, created: false as const, before: 5, after: 6 },
+      { itemId: 'banana', name: 'Banana', quantity: 1, created: false as const, before: 5, after: 6 },
+    ];
+    assert.deepEqual(entryResults(entries, items, ['egg', 'banana']).map((result) => result?.itemId), ['egg', 'banana']);
+    assert.deepEqual(entryResults(entries, items, ['egg', 'banana']).map((result) => saveTargetOf(result)), [
+      { itemId: 'egg', merged: true, editStamp: null }, { itemId: 'banana', merged: true, editStamp: null },
+    ]);
+    // An older stored answer without them is still matched by name (and a count that does not match is not trusted).
+    assert.deepEqual(entryResults(entries, items, ['egg']).map((result) => result?.itemId), ['egg', 'egg']);
+    const ops = readFileSync(new URL('../../src/lib/shopping/personal-item-ops.ts', import.meta.url), 'utf8');
+    assert.match(ops, /entryResults\(entries, answer\.data\.items, answer\.data\.entryItemIds\)/);
+    assert.match(ops, /entryResults\(entries, final\.data\.items, final\.data\.entryItemIds\)/);
   });
 });

@@ -372,6 +372,23 @@ for (const surface of [personal, device]) {
       assert.equal((await itemsNamed('Rye bread')).length, 0);
     });
 
+    test('the answer names the item of each entry sent, also when the automatic match raises a differently named item (Codex review of #363)', async () => {
+      await seedItem('egg', { name: 'Egg', nameKey: 'egg', quantity: 5 });
+      await seedItem('banana', { name: 'Banana', nameKey: 'banana', quantity: 5 });
+      const result = await surface.add(sam, opId(), { entries: [{ name: 'Eggs', quantity: 1 }, { name: 'Bananas', quantity: 1 }, { name: 'Rye', quantity: 1 }, { name: 'rye', quantity: 2 }] });
+      assert.ok(result.status === 'added');
+      const rye = result.items.find((entry) => entry.created)!;
+      assert.deepEqual(result.entryItemIds, ['egg', 'banana', rye.itemId, rye.itemId]);
+      // The palette's Undo built from them puts both quantities back and removes the new item.
+      const undo = await undoQuickAddItemsOnServer(adminDb, { householdId: H, uid: sam.uid, listId: LIST, items: [
+        { itemId: 'egg', merged: true, quantity: 1, editStamp: null },
+        { itemId: 'banana', merged: true, quantity: 1, editStamp: null },
+        { itemId: rye.itemId, merged: false, quantity: 3 },
+      ] });
+      assert.deepEqual(undo, { undone: 3, kept: [] });
+      assert.deepEqual([(await item('egg').get()).get('quantity'), (await item('banana').get()).get('quantity'), (await itemsNamed('Rye')).length], [5, 5, 0]);
+    });
+
     test('explicit merge: into the chosen needed item, several entries into it are one change; Undo restores it', async () => {
       await seedItem('semi', { name: 'Semi-skimmed milk', nameKey: 'semi-skimmed milk' });
       await seedItem('milk');

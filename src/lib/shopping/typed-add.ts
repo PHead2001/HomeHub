@@ -22,10 +22,17 @@ export function typedEntriesOf(entries: readonly AddEntry[]): TypedAddEntry[] {
 }
 
 /**
- * Where each entry went, from the server's answer: a created item of the same name, else the
- * item it raised (the chosen one, or the one of its name).
+ * Where each entry went, from the server's answer: the item the server names for it
+ * (`entryItemIds`, one per entry sent). Without them (an answer stored before they existed): a
+ * created item of the same name, else the item it raised (the chosen one, or the one of its name).
  */
-export function entryResults(entries: readonly AddEntry[], items: readonly AddedItem[]): Array<AddedItem | null> {
+export function entryResults(entries: readonly AddEntry[], items: readonly AddedItem[], entryItemIds?: readonly string[]): Array<AddedItem | null> {
+  // The server names the item of each entry (`entryItemIds`): no guessing by name, so an entry
+  // the automatic match folded into a differently named item ("Eggs" raising "Egg") gets that item.
+  if (entryItemIds && entryItemIds.length === entries.length) {
+    return entryItemIds.map((itemId) => items.find((item) => item.itemId === itemId) ?? null);
+  }
+  // An answer stored before the server named them (a replay of an older add): matched by name.
   const used = new Set<string>();
   const merges = items.filter((item) => !item.created);
   const createdFor = (entry: AddEntry) => {

@@ -156,7 +156,7 @@ export async function addEntriesThroughServer(input: {
       return final;
     });
     // Held by this page only: where each entry went comes with the answer (`final`), for a late Undo.
-    const late = answer.final?.then((final) => (final.state === 'saved' && final.data.status === 'added' ? entryResults(entries, final.data.items) : null), () => null);
+    const late = answer.final?.then((final) => (final.state === 'saved' && final.data.status === 'added' ? entryResults(entries, final.data.items, final.data.entryItemIds) : null), () => null);
     return {
       outcomes: entries.map((entry, index): EntryOutcome => ({
         entry, name: entry.name, merged: false, state, category: input.selectedCategory || 'Other', settled,
@@ -169,7 +169,7 @@ export async function addEntriesThroughServer(input: {
     const message = answer.data.status === 'gone' ? 'This list was deleted.' : 'The item it was meant for changed. Add it again.';
     return { outcomes: failedAll(new TypedAddError(message)), categorization: noCategorization };
   }
-  const results = entryResults(entries, answer.data.items);
+  const results = entryResults(entries, answer.data.items, answer.data.entryItemIds);
   const outcomes = entries.map((entry, index): EntryOutcome => {
     const result = results[index];
     return {
