@@ -344,8 +344,10 @@ test.describe('verification finding regressions', () => {
     await expect(page.getByRole('checkbox', { name: /Manual category item/ })).toBeVisible();
 
     // Server actions POST to the page URL, which now carries the open list (/shopping?list=...).
+    // The add itself is a server action too (EH-23, its intent says `categorize: 'later'`): it
+    // goes through, and only the categorization that follows fails.
     await page.route((url) => url.pathname === '/shopping', async (route) => {
-      if (route.request().method() === 'POST') await route.abort('failed');
+      if (route.request().method() === 'POST' && !(route.request().postData() ?? '').includes('"categorize":"later"')) await route.abort('failed');
       else await route.continue();
     });
     await page.getByRole('button', { name: 'Add Item' }).click();
@@ -354,8 +356,10 @@ test.describe('verification finding regressions', () => {
     await dialog.getByRole('button', { name: 'Add to List' }).click();
     await expect(page.getByRole('checkbox', { name: /Fallback category item/ })).toBeVisible();
 
-    const fallbackDocs = await household.collection('shopping-lists').doc('weekly-groceries').collection('items')
-      .where('name', '==', 'Fallback category item').get();
+    const fallbackItems = household.collection('shopping-lists').doc('weekly-groceries').collection('items')
+      .where('name', '==', 'Fallback category item');
+    await expect.poll(async () => (await fallbackItems.get()).size).toBe(1);
+    const fallbackDocs = await fallbackItems.get();
     expect(fallbackDocs.size).toBe(1);
     expect(fallbackDocs.docs[0].data().category).toBe('Other');
   });

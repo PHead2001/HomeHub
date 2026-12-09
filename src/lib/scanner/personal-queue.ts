@@ -3,7 +3,8 @@
 // (src/lib/devices/offline-queue.ts), with the same rules:
 //
 // - Every scanner write (a shopping add, a pantry Used up or Restock, a library save, the scan
-//   card's Put in pantry, Add to list and library correction, and their Undo) is written to IndexedDB (`homehub-personal`, store `queue`) before it is
+//   card's Put in pantry, Add to list and library correction, the Shopping page's typed adds, ticks, Not
+//   bought, item edits and removes (EH-23), and their Undo) is written to IndexedDB (`homehub-personal`, store `queue`) before it is
 //   sent, so a scan made offline, or one whose answer never came, survives a reload. Its
 //   intent is immutable: the account, household, operation and payload never change; only
 //   the send fields (attempts, state, last error, next attempt) do.
@@ -43,11 +44,21 @@ export type ScannerCapability =
   | 'library.save'
   | 'card.pantry'
   | 'card.list'
-  | 'library.update';
+  | 'library.update'
+  // The Shopping page's own writes on a phone (EH-23): a typed or quick add (`list.add`,
+  // recorded as `shopping.add`), a tick and its Undo, Not bought, an item edit, Remove and its Undo.
+  | 'list.add'
+  | 'shopping.tick'
+  | 'shopping.tick.undo'
+  | 'shopping.untick'
+  | 'shopping.editItem'
+  | 'shopping.remove'
+  | 'shopping.remove.undo';
 
 const CAPABILITIES: ReadonlySet<string> = new Set<ScannerCapability>([
   'shopping.add', 'shopping.add.undo', 'pantry.useUp', 'pantry.useUp.undo', 'pantry.restock', 'pantry.restock.undo', 'library.save',
   'card.pantry', 'card.list', 'library.update',
+  'list.add', 'shopping.tick', 'shopping.tick.undo', 'shopping.untick', 'shopping.editItem', 'shopping.remove', 'shopping.remove.undo',
 ]);
 
 /** The Undo of each undoable scanner operation (a card kind's is its server operation's Undo). */
@@ -57,10 +68,13 @@ export const SCANNER_UNDO_OF: Readonly<Partial<Record<ScannerCapability, Scanner
   'pantry.restock': 'pantry.restock.undo',
   'card.pantry': 'pantry.restock.undo',
   'card.list': 'shopping.add.undo',
+  'list.add': 'shopping.add.undo',
+  'shopping.tick': 'shopping.tick.undo',
+  'shopping.remove': 'shopping.remove.undo',
 };
 
-/** The kinds whose server operation is a shopping add (a scan add, or the card's Add to list). */
-export const isShoppingAddKind = (capability: ScannerCapability): boolean => capability === 'shopping.add' || capability === 'card.list';
+/** The kinds whose server operation is a shopping add (a scan add, the card's Add to list, or a typed add). */
+export const isShoppingAddKind = (capability: ScannerCapability): boolean => capability === 'shopping.add' || capability === 'card.list' || capability === 'list.add';
 
 export type QueueSendState = 'pending' | 'inflight' | 'uncertain';
 
@@ -76,6 +90,11 @@ export type QueuedScannerIntent = {
   readonly capability: ScannerCapability;
   /** Operation-specific payload, validated by the server. */
   readonly intent: Readonly<Record<string, unknown>>;
+  /**
+   * What only this device needs about the entry, never sent (EH-23): the item's name for a
+   * late notice, an Undo's target for the pending overlay after a reload. Absent on older entries.
+   */
+  readonly meta?: Readonly<Record<string, unknown>>;
   /** Device clock, ISO. */
   readonly createdAt: string;
   attempts: number;
@@ -127,6 +146,8 @@ export type NewScannerIntent = {
   householdId: string;
   capability: ScannerCapability;
   intent?: Record<string, unknown>;
+  /** Kept on this device only (`QueuedScannerIntent.meta`). */
+  meta?: Record<string, unknown>;
 };
 
 /** A new entry with a frozen copy of its intent. Throws on a malformed entry (a programming error). */
@@ -144,6 +165,7 @@ export function createScannerIntent(input: NewScannerIntent, now: Date): QueuedS
     householdId: input.householdId,
     capability: input.capability,
     intent: deepFreeze(structuredClone(input.intent ?? {})),
+    ...(input.meta ? { meta: deepFreeze(structuredClone(input.meta)) } : {}),
     createdAt: now.toISOString(),
     attempts: 0,
     sendState: 'pending',
@@ -385,6 +407,13 @@ const ACTION_WORDS: Record<ScannerCapability, string> = {
   'card.pantry': 'a Put in pantry',
   'card.list': 'an addition to the shopping list',
   'library.update': 'a library correction',
+  'list.add': 'an addition to the shopping list',
+  'shopping.tick': 'a tick',
+  'shopping.tick.undo': 'an Undo of a tick',
+  'shopping.untick': 'a Not bought',
+  'shopping.editItem': 'an item edit',
+  'shopping.remove': 'a removal from the list',
+  'shopping.remove.undo': 'an Undo of a removal',
 };
 
 /** The one plain notice for scanner changes refused when they synced. */

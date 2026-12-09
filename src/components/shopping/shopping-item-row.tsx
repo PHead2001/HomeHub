@@ -6,13 +6,14 @@ import { shownPhoto } from '@/lib/shopping/row-photo';
 import { forwardRef, memo, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import Image from 'next/image';
 import { motion, useMotionValue, useTransform, type PanInfo } from 'motion/react';
-import { Check, ChevronRight, ExternalLink } from 'lucide-react';
+import { Check, ChevronRight, CloudUpload, ExternalLink } from 'lucide-react';
 import { PeekCard } from '@/components/dashboard/peek-card';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import type { ShoppingListItem } from '@/lib/types';
 import { normalizeSourceUrl } from '@/lib/shopping-items';
 import { cn } from '@/lib/utils';
+import { isPendingRow } from '@/lib/shopping/pending-ops';
 import { DURATION, EASE } from '@/lib/motion';
 import { useTabActive } from './tab-activity';
 import { useCoarsePointer } from './use-coarse-pointer';
@@ -88,9 +89,13 @@ type RowProps = {
  * the touch check is one shared listener, `useCoarsePointer`).
  */
 export const ShoppingItemRow = memo(forwardRef<HTMLDivElement, RowProps>(function ShoppingItemRow(
-  { item, canToggle, canOpenEditor, onToggle, onEdit, attribution, enterDelay, photoUrl, trip = false },
+  { item, canToggle: canTick, canOpenEditor: canOpen, onToggle, onEdit, attribution, enterDelay, photoUrl, trip = false },
   ref,
 ) {
+  // A new row not on the server yet (EH-23) cannot be ticked or edited until it is.
+  const pendingRow = isPendingRow(item);
+  const canToggle = canTick && !pendingRow;
+  const canOpenEditor = canOpen && !pendingRow;
   const photo = photoUrl === undefined ? item.imageUrl || null : photoUrl;
   // A photo that fails to load (e.g. its object was deleted) is hidden, never shown broken.
   const [failedPhoto, setFailedPhoto] = useState<string | null>(null);
@@ -159,6 +164,12 @@ export const ShoppingItemRow = memo(forwardRef<HTMLDivElement, RowProps>(functio
         )}
       </span>
       {attribution && <span className="block text-xs text-muted-foreground" data-testid="item-attribution">{attribution}</span>}
+      {item.pendingSync && (
+        // Honest pending state (EH-23): this person's change is shown, not yet on the server.
+        <span className="flex items-center gap-1 text-xs text-muted-foreground" data-testid="item-pending-sync">
+          <CloudUpload className="h-3 w-3" aria-hidden /> Not synced yet
+        </span>
+      )}
       <NutritionChips chips={chips} className="mt-0.5" />
     </span>
   );
@@ -181,7 +192,9 @@ export const ShoppingItemRow = memo(forwardRef<HTMLDivElement, RowProps>(functio
       ref={ref}
       initial={enterDelay !== undefined ? { opacity: 0, y: 6 } : purchased ? { opacity: 0, y: -8 } : false}
       animate={{ opacity: 1, y: 0, transition: { duration: DURATION.ui, ease: EASE.standard, delay: enterDelay ?? 0 } }}
-      exit={{ opacity: 0, pointerEvents: 'none', transition: { duration: 0.12, delay: DURATION.micro, ease: EASE.exit } }}
+      // A pending new row leaves at once: the server's row that replaces it (another key) is
+      // already there, and two copies must never show together.
+      exit={pendingRow ? undefined : { opacity: 0, pointerEvents: 'none', transition: { duration: 0.12, delay: DURATION.micro, ease: EASE.exit } }}
       className="relative overflow-hidden rounded-md"
       data-testid={`shopping-item-${item.id}`}
       data-row-id={item.id}
@@ -207,10 +220,11 @@ export const ShoppingItemRow = memo(forwardRef<HTMLDivElement, RowProps>(functio
         onDragEnd={swipeEnabled ? handleDragEnd : undefined}
         className="relative flex items-center gap-1 rounded-md bg-card transition-colors hover:bg-secondary"
       >
-        {canToggle ? (
+        {/* A pending new row keeps its checkbox, disabled until the server's item arrives. */}
+        {canTick ? (
           <label
             htmlFor={checkboxId}
-            className={cn(rowTarget, 'cursor-pointer select-none')}
+            className={cn(rowTarget, pendingRow ? 'select-none' : 'cursor-pointer select-none')}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={clearPress}
@@ -223,6 +237,7 @@ export const ShoppingItemRow = memo(forwardRef<HTMLDivElement, RowProps>(functio
             <Checkbox
               id={checkboxId}
               checked={purchased}
+              disabled={pendingRow}
               onCheckedChange={() => onToggle(item)}
               className="h-6 w-6 rounded-full"
             />

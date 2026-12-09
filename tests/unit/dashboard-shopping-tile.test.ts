@@ -124,19 +124,21 @@ describe('dashboard Shopping tick states follow the live list (HP-33d)', () => {
 describe('HP-33c: one tick operation, two callers', () => {
   const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 
-  test('the dashboard tile ticks and undoes through the shared operation, never by writing itself', () => {
+  // EH-23: the one tick is the server's `shopping.tick`, sent through the personal queue
+  // (personal-item-ops.ts); neither caller writes the item itself.
+  test('the dashboard tile ticks and undoes through the shared server operation, never by writing itself', () => {
     const source = read('src/components/dashboard/shopping-tick.tsx');
-    assert.match(source, /tickShoppingItem\(shoppingTickIO/);
-    assert.match(source, /undoShoppingTick\(shoppingTickIO/);
+    assert.match(source, /tickItem\(\{ uid, householdId \}, \{ listId: item\.listId, itemId: item\.id, name: item\.name \}, opId\)/);
+    assert.match(source, /undoTickItem\(\{ uid, householdId \}, opId\)/);
     assert.match(source, /group: 'shopping-tick'/);
     assert.match(source, /duration: UNDO_WINDOW_MS/);
-    assert.doesNotMatch(source, /firebase\/firestore|updateDoc\(|tickUpdate\(/, 'no second tick writer');
+    assert.doesNotMatch(source, /firebase\/firestore|updateDoc\(|tickUpdate\(|tickShoppingItem\(/, 'no second tick writer');
   });
 
-  test('the Shopping page ticks and undoes through the same operation', () => {
+  test('the Shopping page ticks and undoes through the same server operation', () => {
     const source = read('src/components/shopping-list-client.tsx');
-    assert.match(source, /tickShoppingItem\(shoppingTickIO/);
-    assert.match(source, /undoShoppingTick\(shoppingTickIO/);
-    assert.doesNotMatch(source, /\btickUpdate\(|\bundoTickUpdate\(/, 'no second tick writer');
+    assert.match(source, /tickItem\(session, itemRef, opId\)/);
+    assert.match(source, /runUndo\(entry, undoTickItem,/);
+    assert.doesNotMatch(source, /\btickUpdate\(|\bundoTickUpdate\(|\buntickUpdate\(|tickShoppingItem\(shoppingTickIO|undoShoppingTick\(/, 'no second tick writer');
   });
 });

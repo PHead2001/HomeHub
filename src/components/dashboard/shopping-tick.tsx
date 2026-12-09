@@ -1,15 +1,17 @@
 'use client';
 
 /**
- * HP-33c / HP-36b: tick a needed item from the dashboard's Shopping tile with Shopping's
- * shared tick (`tickShoppingItem` in `src/lib/shopping/tick.ts`, the same operation the
- * Shopping page's rows call): the reader's uid as the buyer, the server's time, a fresh
- * `purchaseOpId`, never over a purchase the live list already shows, queued offline with
- * the same honest status, and a 10 s Undo through the shared Undo (`undoShoppingTick`,
- * refused with "Changed by someone else — not undone" when someone ticked it again).
+ * HP-33c / HP-36b: tick a needed item from the dashboard's Shopping tile with the same server
+ * operation the Shopping page's rows send (`shopping.tick` through the personal offline queue,
+ * src/lib/shopping/personal-item-ops.ts; audit 3 EH-23): the reader as the buyer, the server's
+ * time, this tap's opId as `purchaseOpId`, never over a purchase someone made first (the
+ * server answers `already`), queued on this device when offline with the same honest status,
+ * and a 10 s Undo (`shopping.tick.undo`, refused with "Changed by someone else — not undone"
+ * when the item changed since).
  *
- * The rows come from the dashboard's live listeners, which show a tick at once (offline
- * too), so a ticked row leaves the tile by itself; a failed tick comes back with Retry.
+ * The row shows "saving" until the server (or the queue on this device) has the tick, then
+ * done; the dashboard's live listeners drop it once the server's write arrives. A refused
+ * tick comes back with Retry.
  * Focus after a keyboard tick (SH-26a) is the dashboard's shared rule for one-tap
  * actions (`ActionButton` and `focus-after-action.ts`).
  *
@@ -26,8 +28,10 @@ import { useToast } from '@/hooks/use-toast';
 import { playFeedback } from '@/lib/feedback';
 import { UNDO_WINDOW_MS } from '@/lib/undo-window';
 import { offlineTickNote } from '@/lib/shopping/save-status';
-import { notUndoneNotice, reportFailure, tickShoppingItem, undoShoppingTick } from '@/lib/shopping/tick';
+import { notUndoneNotice } from '@/lib/shopping/tick';
 import { shoppingTickIO } from '@/lib/shopping/tick-firestore';
+import { tickItem, undoTickItem } from '@/lib/shopping/personal-item-ops';
+import { scannerRefusalCopy, scannerUndoCopy } from '@/lib/scanner/copy';
 import type { ShoppingTileItem } from '@/lib/dashboard/facts';
 import { shoppingRowKey, TICK_DONE_STATES, type TickRowState } from '@/lib/dashboard/shopping-tile';
 import { cn } from '@/lib/utils';
@@ -58,20 +62,24 @@ export function useShoppingTick(liveKeys?: readonly string[]) {
   }, [liveKey]);
 
   const undo = useCallback(async (item: ShoppingTileItem, opId: string) => {
-    if (!householdId) return;
-    // The dashboard lists only needed items, so it cannot tell a newer purchase: the
-    // rules decide (accepted only while this tick's purchaseOpId stands).
-    const started = undoShoppingTick(shoppingTickIO, { path: { householdId, listId: item.listId, itemId: item.id }, opId, known: undefined });
-    if (started.status === 'already') return;
-    if (started.status === 'refused') {
-      toast(notUndoneNotice(item.name)!);
+    if (!uid || !householdId) return;
+    // The dashboard lists only needed items, so it cannot tell a newer purchase: the server
+    // decides (only while this tick is still this person's purchase).
+    const answer = await undoTickItem({ uid, householdId }, opId).catch(() => null);
+    if (!answer) {
+      toast({ variant: 'destructive', title: `Could not undo ${item.name}`, description: scannerRefusalCopy('failed') });
       return;
     }
-    const state = await reportFailure(started.track(), (error) => {
-      toast(notUndoneNotice(item.name, error) ?? { variant: 'destructive', title: `Could not undo ${item.name}` });
-    });
-    if (state !== 'failed') set(shoppingRowKey(item), null);
-  }, [householdId, set, toast]);
+    if (answer.state === 'removed') shoppingTickIO.settleLocal?.({ householdId, listId: item.listId, itemId: item.id }, opId, 'refused');
+    if (answer.state === 'refused') {
+      if (answer.code === 'changed_since' || answer.code === 'not_undoable') toast(notUndoneNotice(item.name)!);
+      else if (answer.code !== 'already_undone') toast({ variant: 'destructive', title: `Could not undo ${item.name}`, description: scannerRefusalCopy(answer.code) });
+      return;
+    }
+    const copy = scannerUndoCopy(answer);
+    if (copy) toast(copy);
+    set(shoppingRowKey(item), null);
+  }, [householdId, uid, set, toast]);
 
   const tick = useCallback(async (item: ShoppingTileItem) => {
     const key = shoppingRowKey(item);
@@ -99,12 +107,7 @@ export function useShoppingTick(liveKeys?: readonly string[]) {
     }
     if (!householdId || !uid || busy.current.has(key)) return;
     // The live list lists needed items only: a row no longer in it was ticked or removed elsewhere.
-    const started = tickShoppingItem(shoppingTickIO, {
-      path: { householdId, listId: item.listId, itemId: item.id },
-      uid,
-      current: live.current.has(key) ? { status: 'needed' } : null,
-    });
-    if (started.status !== 'ticked') {
+    if (!live.current.has(key)) {
       set(key, null);
       toast({ title: 'Already changed', description: `${item.name} was ticked or removed on another device.` });
       return;
@@ -112,32 +115,63 @@ export function useShoppingTick(liveKeys?: readonly string[]) {
     busy.current.add(key);
     set(key, 'saving');
     playFeedback('complete');
+    const path = { householdId, listId: item.listId, itemId: item.id };
+    const opId = crypto.randomUUID();
+    shoppingTickIO.recordLocal?.(path, opId);
     try {
-      let note: string | undefined;
-      if (started.offline && !offlineNoted.current) {
-        offlineNoted.current = true;
-        note = offlineTickNote(await started.storedLocally());
+      const answer = await tickItem({ uid, householdId }, { listId: item.listId, itemId: item.id, name: item.name }, opId).catch(() => null);
+      if (!answer || answer.state === 'refused') {
+        shoppingTickIO.settleLocal?.(path, opId, 'refused');
+        set(key, 'failed');
+        toast({ variant: 'destructive', title: `Could not tick ${item.name}`, description: `It is still on the list. ${scannerRefusalCopy(answer?.state === 'refused' ? answer.code : 'failed')}` });
+        return;
       }
-      // The Undo is offered at once, as on the Shopping page; a refusal (now or after a
-      // late answer) withdraws it, says so and brings the row back with Retry.
+      if (answer.state === 'saved') {
+        shoppingTickIO.settleLocal?.(path, opId, 'acknowledged');
+        if (answer.data.status !== 'ticked') {
+          set(key, null);
+          toast({ title: 'Already changed', description: `${item.name} was ticked or removed on another device.` });
+          return;
+        }
+      }
+      let note: string | undefined;
+      if (answer.state === 'queued' && !offlineNoted.current) {
+        offlineNoted.current = true;
+        note = offlineTickNote(answer.durable);
+      }
+      // The Undo, as on the Shopping page.
       const handle = toast({
         group: 'shopping-tick',
         title: `${item.name} is in the cart`,
         description: note,
         duration: UNDO_WINDOW_MS,
         action: (
-          <ToastAction altText={`Undo ticking ${item.name}`} onClick={() => { handle.dismiss(); void undo(item, started.opId); }}>
+          <ToastAction altText={`Undo ticking ${item.name}`} onClick={() => { handle.dismiss(); void undo(item, opId); }}>
             Undo
           </ToastAction>
         ),
       });
-      const state = await reportFailure(started.track(), () => {
-        handle.dismiss();
-        set(key, 'failed');
-        toast({ variant: 'destructive', title: `Could not tick ${item.name}`, description: 'It is still on the list. Try again.' });
-      });
-      // Done until the row leaves; not if it was un-ticked elsewhere before this answer.
-      if (state !== 'failed') settle(key);
+      // Done until the row leaves.
+      settle(key);
+      if (answer.state === 'queued') {
+        // Refused when a sync on this page sends it (the item stays needed, so the row never
+        // leaves): the row's Tick works again, as after an immediate refusal.
+        void answer.later?.then((late) => {
+          if (late.state === 'refused') {
+            shoppingTickIO.settleLocal?.(path, opId, 'refused');
+            handle.dismiss();
+            set(key, 'failed');
+            toast({ variant: 'destructive', title: `Could not tick ${item.name}`, description: `It is still on the list. ${scannerRefusalCopy(late.code)}` });
+            return;
+          }
+          if (late.state !== 'saved') return;
+          shoppingTickIO.settleLocal?.(path, opId, 'acknowledged');
+          if (late.data.status !== 'ticked') {
+            handle.dismiss();
+            set(key, null);
+          }
+        });
+      }
     } finally {
       busy.current.delete(key);
     }

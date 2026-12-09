@@ -387,6 +387,15 @@ describe("overview: this device's own ticks survive a reload (SH-28c)", () => {
     assert.equal(syncLocalTicks(storage, 'other', 'weekly', items, now), false);
   });
 
+  test('a tick still in the personal queue (no snapshot shows it) is kept past the grace (EH-23, Codex #358)', () => {
+    const storage = memory();
+    recordLocalTick(storage, 'house', 'weekly', 'queued', now - 10 * 60_000, 'a');
+    recordLocalTick(storage, 'house', 'weekly', 'lost', now - 10 * 60_000, 'b');
+    const items = [{ status: 'needed' as const, purchaseOpId: undefined, purchasedAt: null }];
+    assert.equal(syncLocalTicks(storage, 'house', 'weekly', items, now, new Set(['queued'])), true);
+    assert.deepEqual([...readLocalTicks(storage, 'house', 'weekly', now).opIds], ['queued']);
+  });
+
   test('bounded per list: past the cap the oldest acknowledged ticks go first', () => {
     const storage = memory();
     recordLocalTick(storage, 'house', 'weekly', 'pending-old', now - 1000);
