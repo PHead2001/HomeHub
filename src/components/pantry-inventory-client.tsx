@@ -11,8 +11,17 @@ import { pantryItemUnitCategories } from '@/lib/types';
 import { useAuth } from '@/hooks/use-auth';
 import { auth } from '@/lib/firebase';
 import { isBrowserOffline } from '@/lib/firestore-offline';
-import { daysUntilDay, EXPIRY_CHIPS, MAX_PACKAGE_SIZE, PANTRY_NAME_MAX, USED_UP_UNDO_MS, batchAmountLabel, editPackagesLimit, planAddOne, stepPackages, PantryChangeRefused, dayFromPicker, expiryFromChip, findPantryMergeTarget, groupPantryBatches, isCountUnit, pantryBatchFields, pickerDateForDay, readPantryBatch, repairEditError, repairEditPrefill, usableRecipeItems, usedUpOutcome, packageChangeToast, EMPTY_BATCH_GRACE_MS, type PantryBatch, type RecipeStockItem, type PantryBatchInput, type PantryProduct } from '@/lib/shopping/pantry-batches';
-import { addToGroceryList, changePackagesTogether, createGroceriesList, readShoppingLists, deleteBatches, deleteEmptyBatchIfIdle, moveBatches, saveBatch } from '@/lib/shopping/pantry-batch-writes';
+import { daysUntilDay, EXPIRY_CHIPS, MAX_PACKAGE_SIZE, PANTRY_NAME_MAX, USED_UP_UNDO_MS, BATCH_GONE_MESSAGE, CHANGED_ELSEWHERE_MESSAGE, NOTHING_LEFT_MESSAGE, STILL_SAVING_MESSAGE, batchAmountLabel, editPackagesLimit, planAddOne, stepPackages, PantryChangeRefused, dayFromPicker, expiryFromChip, groupPantryBatches, isCountUnit, pantryBatchFields, pickerDateForDay, readPantryBatch, repairEditError, repairEditPrefill, usableRecipeItems, usedUpOutcome, packageChangeToast, EMPTY_BATCH_GRACE_MS, type PantryBatch, type RecipeStockItem, type PantryBatchInput, type PantryProduct } from '@/lib/shopping/pantry-batches';
+import { addToGroceryList, changePackagesTogether, createGroceriesList, readShoppingLists, deleteEmptyBatchIfIdle } from '@/lib/shopping/pantry-batch-writes';
+import {
+  PANTRY_BATCHES_PER_OP, addOneToBatch, addPantryStock, deleteBatchesFor, editPantryBatch, inParts, moveBatchesTo, outOfBatches, takeOneFromBatch, undoCountChange,
+  type CountCapability,
+} from '@/lib/shopping/personal-pantry-ops';
+import { addBaselineOf, overlayBatches, type CountChange } from '@/lib/shopping/pantry-pending-ops';
+import { usePendingPantryOps } from './shopping/use-pending-pantry-ops';
+import { undoKey } from '@/lib/scanner/personal-queue';
+import { KEEP_PAGE_OPEN, scannerRefusalCopy, scannerUndoCopy, storedOnDevice } from '@/lib/scanner/copy';
+import type { PersonalScanRefusal } from '@/lib/scanner/refusals';
 import { categorizationNotice } from '@/lib/shopping/save-status';
 import { expiryStateForDays, productPhotoFor } from '@/lib/shopping/pantry';
 import { recipeProductKeys } from '@/lib/shopping/recipe';
@@ -904,7 +913,16 @@ export function PantryInventoryClient({
   const loading = pantryState.status === 'loading';
   // Pantry v2: every document is read as a batch (legacy documents derive their
   // values); a tile groups a name's batches on one shelf; empty batches are hidden.
-  const batches = useMemo(() => items.map((item) => readPantryBatch(item.id, item, timeZone)), [items, timeZone]);
+  const liveBatches = useMemo(() => items.map((item) => readPantryBatch(item.id, item, timeZone)), [items, timeZone]);
+  // EH-23: this person's writes still on their way to the server, laid over the live pantry
+  // (pantry-pending-ops.ts), so every tap shows at once and is marked until the listener has it.
+  const session = useMemo(() => (uid && householdId ? { uid, householdId } : null), [uid, householdId]);
+  const pendingOps = usePendingPantryOps({ uid, householdId }, liveBatches, !loading);
+  const batches = useMemo(() => overlayBatches(liveBatches, pendingOps.ops), [liveBatches, pendingOps.ops]);
+  const batchesRef = useRef(batches);
+  useEffect(() => {
+    batchesRef.current = batches;
+  }, [batches]);
   const products = useMemo(() => groupPantryBatches(batches), [batches]);
   const visibleBatches = useMemo(() => products.flatMap((product) => product.batches), [products]);
   // SH-27e / SH-31a: recipes get only usable stock (packages left, not expired), soonest expiry first.
@@ -987,7 +1005,8 @@ export function PantryInventoryClient({
   // it the empty batch just stays hidden.
   useEffect(() => {
     if (!householdId || !canDelete) return;
-    const timers = batches
+    // The live batches only: a change still pending here is not the server's (EH-23).
+    const timers = liveBatches
       // A batch that needs repair is not empty stock and is never cleaned up.
       .filter((batch) => batch.packages <= 0 && !batch.needsRepair)
       .map((batch) => {
@@ -999,7 +1018,7 @@ export function PantryInventoryClient({
         }, wait);
       });
     return () => timers.forEach((timer) => window.clearTimeout(timer));
-  }, [batches, householdId, canDelete, timeZone]);
+  }, [liveBatches, householdId, canDelete, timeZone]);
 
 
   const photos = useMemo(() => Object.fromEntries(products.map(product => [product.key, productPhotoFor(product, libraryPhotos)])), [products, libraryPhotos]);
@@ -1092,47 +1111,144 @@ export function PantryInventoryClient({
     }
   }, [householdId, toastError, addToList]);
 
+  // EH-23: the page's writes go through the server operations a wall tablet's Pantry view runs,
+  // queued in this person's durable offline queue (personal-pantry-ops.ts). Each shows at once
+  // through the pending overlay (marked "Not synced yet") and is answered honestly: saved, saved
+  // on this device (sent when the connection is back), or refused. Batches in the older shape
+  // and ones that need repair keep the page's own transaction under the pantry rules (below).
+  const toastAnswer = useCallback((answer: { state: 'queued'; durable: boolean }, title: string, description: string) => {
+    toast({ title, description: storedOnDevice(answer) ? `${description} It is saved on this device and syncs when you are back online.` : `${description} ${KEEP_PAGE_OPEN}` });
+  }, [toast]);
+
+  const refusedToast = useCallback((code: PersonalScanRefusal, title = 'Not changed') => {
+    toast({ variant: 'destructive', title, description: scannerRefusalCopy(code) });
+  }, [toast]);
+
+  /** A live batch's id: never a pending row's (the server has not created it yet). */
+  const realIds = (ids: readonly string[]) => ids.filter((id) => liveBatches.some((batch) => batch.id === id));
+
   const handleSaveItem = async (data: PantryItemFormValues, id?: string): Promise<boolean> => {
-    if (!householdId || !uid) return false;
+    if (!session) return false;
     const input = formToBatchInput(data);
     const fields = pantryBatchFields(input);
     if (!id && fields.packages === 0) {
       toast({ variant: 'destructive', title: 'Nothing to add', description: 'Add at least one package.' });
       return false;
     }
-    // Adding stock that matches a batch exactly (name, shelf, size, unit, expiry) adds to it,
-    // once saveBatch has re-checked that batch online; otherwise it becomes a separate batch.
-    const mergeInto = id ? undefined : findPantryMergeTarget(batches, fields);
-    try {
-      const saved = await saveBatch(householdId, input, uid, { editId: id, mergeInto, timeZone }, (error) => toastError(error, `Could not sync ${fields.name}`));
-      toast({
-        title: saved.outcome === 'queued' ? 'Saved offline' : 'Item Saved',
-        description: saved.merged
-          ? `${pluralize(fields.packages, 'package')} added to ${fields.name}.`
-          : `${fields.name} has been saved to your inventory.`,
-      });
-      return true;
-    } catch (error) {
+    const opId = crypto.randomUUID();
+    const onFailure = (error: unknown) => {
+      pendingOps.drop(opId);
       toastError(error, 'Could not save the item');
-      return false;
+    };
+    if (id) {
+      const live = liveBatches.find((batch) => batch.id === id);
+      if (!live) {
+        toast({ variant: 'destructive', title: 'Not saved', description: batches.some((batch) => batch.id === id && batch.pendingRow) ? STILL_SAVING_MESSAGE : BATCH_GONE_MESSAGE });
+        return false;
+      }
+      const baseUpdatedAtMs = live.updatedAtMs;
+      pendingOps.track({ kind: 'edit', key: opId, itemId: id, input, baseUpdatedAtMs });
+      void editPantryBatch(session, { itemId: id, batch: input, baseUpdatedAtMs }, opId).then((answer) => {
+        if (answer.state === 'refused') {
+          pendingOps.drop(opId);
+          refusedToast(answer.code, 'Not saved');
+        } else if (answer.state === 'queued') {
+          pendingOps.settle(opId, 'queued');
+          toastAnswer(answer, 'Saved offline', `${fields.name}.`);
+        } else if (answer.data.status !== 'saved') {
+          pendingOps.drop(opId);
+          toast({ variant: 'destructive', title: 'Not saved', description: BATCH_GONE_MESSAGE });
+        } else {
+          pendingOps.settle(opId, 'saved');
+          toast({ title: 'Item Saved', description: `${answer.data.name} has been saved to your inventory.` });
+        }
+      }, onFailure);
+      return true;
+    }
+    // Adding stock that matches a batch exactly (name, shelf, size, unit, expiry) adds to it: the
+    // server finds that batch in its own transaction (also when a queued add syncs later).
+    const baseline = addBaselineOf(liveBatches, input);
+    pendingOps.track({ kind: 'add', key: opId, input, baseline });
+    void addPantryStock(session, input, baseline, opId).then((answer) => {
+      if (answer.state === 'refused') {
+        pendingOps.drop(opId);
+        refusedToast(answer.code, 'Not saved');
+      } else if (answer.state === 'queued') {
+        pendingOps.settle(opId, 'queued');
+        toastAnswer(answer, 'Saved offline', `${fields.name}.`);
+      } else {
+        pendingOps.settle(opId, 'saved', { itemIds: answer.data.itemIds });
+        toast({
+          title: 'Item Saved',
+          description: answer.data.merged
+            ? `${pluralize(answer.data.packages, 'package')} added to ${answer.data.name}.`
+            : `${answer.data.name} has been saved to your inventory.`,
+        });
+      }
+    }, onFailure);
+    return true;
+  };
+
+  const moveItem = (product: PantryProduct, location: PantryItemLocation) => {
+    if (!session || product.location === location) return;
+    const ids = realIds(product.batches.map((batch) => batch.id));
+    // The tile moves at once (the overlay); a refused move moves it back.
+    for (const itemIds of inParts(ids, PANTRY_BATCHES_PER_OP)) {
+      const opId = crypto.randomUUID();
+      pendingOps.track({ kind: 'move', key: opId, itemIds, location });
+      void moveBatchesTo(session, { name: product.name, itemIds, location }, opId).then((answer) => {
+        if (answer.state === 'refused') {
+          pendingOps.drop(opId);
+          refusedToast(answer.code, `Could not move ${product.name}`);
+        } else if (answer.state === 'queued') {
+          pendingOps.settle(opId, 'queued');
+        } else if (answer.data.status === 'gone') {
+          pendingOps.drop(opId);
+        } else {
+          pendingOps.settle(opId, 'saved');
+        }
+      }, (error) => {
+        pendingOps.drop(opId);
+        toastError(error, `Could not move ${product.name}`);
+      });
     }
   };
 
-  const moveItem = async (product: PantryProduct, location: PantryItemLocation) => {
-    if (!householdId || !uid || product.location === location) return;
-    // The listener moves the tile at once; a rejected write moves it back.
-    const onError = (error: unknown) => toastError(error, `Could not move ${product.name}`);
-    try {
-      await moveBatches(householdId, product.batches, location, uid, onError);
-    } catch (error) {
-      onError(error);
+  /** Removes the batches for good (shopping.delete), in parts the server accepts; the answer of them all. */
+  const deleteThrough = async (name: string, ids: readonly string[]): Promise<'saved' | 'queued' | 'failed'> => {
+    if (!session) return 'failed';
+    let outcome: 'saved' | 'queued' = 'saved';
+    for (const itemIds of inParts(realIds(ids), PANTRY_BATCHES_PER_OP)) {
+      const opId = crypto.randomUUID();
+      pendingOps.track({ kind: 'delete', key: opId, itemIds });
+      let answer: Awaited<ReturnType<typeof deleteBatchesFor>>;
+      try {
+        answer = await deleteBatchesFor(session, { name, itemIds }, opId);
+      } catch (error) {
+        pendingOps.drop(opId);
+        toastError(error, 'Could not delete the item');
+        return 'failed';
+      }
+      if (answer.state === 'refused') {
+        pendingOps.drop(opId);
+        refusedToast(answer.code, 'Not deleted');
+        return 'failed';
+      }
+      if (answer.state === 'queued') {
+        pendingOps.settle(opId, 'queued');
+        outcome = 'queued';
+      } else {
+        pendingOps.settle(opId, 'saved');
+      }
     }
+    return outcome;
   };
 
-  // Undo (10 s, SH-29c) adds back exactly the packages the tap removed, as
-  // increment(+n): after the tap every batch is in the v2 shape. It exists only
-  // for a tap the server acknowledged, so the +n never outlives a refused -n.
-  const undoChanges = useCallback(async (name: string, changes: PackageChange[], token: number) => {
+  // The page's own transaction under the pantry rules, for batches the server operations leave
+  // to it (in the older shape: upgraded online only; needing repair: refused). Undo (10 s,
+  // SH-29c) adds back exactly the packages the tap removed, as increment(+n), only for a change
+  // the server acknowledged.
+  const undoClientChanges = useCallback(async (name: string, changes: PackageChange[], token: number) => {
     if (!householdId || !uid) return;
     setAskAdd((current) => (current?.token === token ? null : current));
     const onError = (error: unknown) => toastError(error, `Could not undo ${name}`);
@@ -1154,12 +1270,7 @@ export function PantryInventoryClient({
     toastError(error, fallback);
   }, [toast, toastError]);
 
-  // Every change of one tap commits in one write batch (all or nothing); the Undo
-  // is offered only once the server has acknowledged it (never for a write queued
-  // offline: packageChangeToast), and the zero prompt once it is saved or queued.
-  // A prompt whose write is still pending when the tab is hidden is dropped
-  // (promptRequestRef).
-  const applyChanges = async (name: string, changes: PackageChange[], reachedZero: boolean, title: string, description: string) => {
+  const applyClientChanges = async (name: string, changes: PackageChange[], reachedZero: boolean, title: string, description: string) => {
     if (!householdId || !uid || changes.length === 0) return;
     const onError = (error: unknown) => reportChangeError(error, `Could not update ${name}`);
     const request = promptRequestRef.current;
@@ -1172,9 +1283,6 @@ export function PantryInventoryClient({
       return;
     }
     const token = ++askTokenRef.current;
-    // Undo only for a write the server acknowledged; a queued offline write gets no Undo
-    // (a queued +n could apply even though the queued -n is refused on reconnect).
-    // Undo also needs to fit the 10,000 per batch (an older count above it emptied at once does not).
     const shown = packageChangeToast(outcome, title, description);
     if (shown.offerUndo && undoable) {
       const handle = toast({
@@ -1182,7 +1290,7 @@ export function PantryInventoryClient({
         description: shown.description,
         duration: USED_UP_UNDO_MS,
         action: (
-          <ToastAction altText={`Undo: ${title}`} onClick={() => { handle.dismiss(); void undoChanges(name, changes, token); }}>
+          <ToastAction altText={`Undo: ${title}`} onClick={() => { handle.dismiss(); void undoClientChanges(name, changes, token); }}>
             Undo
           </ToastAction>
         ),
@@ -1193,11 +1301,108 @@ export function PantryInventoryClient({
     if (reachedZero && request === promptRequestRef.current) setAskAdd({ name, token });
   };
 
+  /** Whether a change must stay on the page's own transaction (an older batch, or one needing repair). */
+  const clientOnly = (changes: readonly PackageChange[]) => changes.some(({ batch }) => batch.legacy || batch.needsRepair);
+
+  // The Undo of a server count change (SH-29c, EH-23): the server takes the packages back only
+  // while nothing changed the batches since (compare-and-revert); never sent yet, it is simply
+  // removed from this device. Its own bases are the counts shown now.
+  const undoServerChanges = useCallback(async (kind: CountCapability, sent: Array<{ opId: string; changes: CountChange[] }>, name: string, token: number) => {
+    if (!session) return;
+    setAskAdd((current) => (current?.token === token ? null : current));
+    const shown = new Map(batchesRef.current.map((batch) => [batch.id, batch.packages]));
+    for (const { opId, changes } of sent) {
+      const back = changes.map((change) => ({ itemId: change.itemId, delta: -change.delta, base: shown.get(change.itemId) ?? change.base + change.delta }));
+      const key = undoKey(opId);
+      pendingOps.track({ kind: 'count', key, changes: back, reverses: opId });
+      const answer = await undoCountChange(session, kind, opId, { name, changes: back }).catch(() => null);
+      if (!answer) {
+        pendingOps.drop(key);
+        toast({ variant: 'destructive', title: 'Not undone', description: scannerRefusalCopy('failed') });
+        continue;
+      }
+      if (answer.state === 'removed') {
+        // Never sent: nothing reached the server, so both leave the screen.
+        pendingOps.drop(key);
+        pendingOps.drop(opId);
+        continue;
+      }
+      if (answer.state === 'refused' || (answer.state === 'saved' && answer.data.status !== 'undone')) pendingOps.drop(key);
+      else pendingOps.settle(key, answer.state === 'saved' ? 'saved' : 'queued');
+      const copy = scannerUndoCopy(answer);
+      if (copy) toast({ ...copy, ...(answer.state === 'refused' ? { variant: 'destructive' as const } : {}) });
+    }
+  }, [session, pendingOps, toast]);
+
+  /**
+   * A count change through the server, in parts the server accepts (one opId each). Undo is
+   * offered for a change the server applied and for one waiting on this device (its Undo is
+   * the server's compare-and-revert, or a removal if it was never sent). The zero prompt follows
+   * a saved or queued change. A prompt whose answer is still pending when the tab is hidden is
+   * dropped (promptRequestRef).
+   */
+  const applyServerChanges = async (kind: CountCapability, name: string, changes: PackageChange[], reachedZero: boolean, title: string, description: string, quiet = false) => {
+    if (!session || changes.length === 0) return;
+    const request = promptRequestRef.current;
+    const parts = inParts(changes.map(({ batch, delta }): CountChange => ({ itemId: batch.id, delta, base: batch.packages })), PANTRY_BATCHES_PER_OP);
+    const sent: Array<{ opId: string; changes: CountChange[] }> = [];
+    let queued: { state: 'queued'; durable: boolean } | null = null;
+    for (const part of parts) {
+      const opId = crypto.randomUUID();
+      pendingOps.track({ kind: 'count', key: opId, changes: part });
+      const answer = await (kind === 'pantry.useOne' ? takeOneFromBatch(session, { name, change: part[0] }, opId)
+        : kind === 'pantry.addOne' ? addOneToBatch(session, { name, change: part[0] }, opId)
+          : outOfBatches(session, { name, changes: part }, opId)).catch(() => null);
+      if (!answer || answer.state === 'refused') {
+        pendingOps.drop(opId);
+        refusedToast(answer ? answer.code : 'failed');
+        break;
+      }
+      if (answer.state === 'queued') {
+        pendingOps.settle(opId, 'queued');
+        queued = answer;
+      } else {
+        const status = answer.data.status;
+        if (status !== 'used' && status !== 'restocked' && status !== 'emptied') {
+          pendingOps.drop(opId);
+          toast({ variant: 'destructive', title: 'Not changed', description: status === 'gone' ? BATCH_GONE_MESSAGE : status === 'not_stocked' ? NOTHING_LEFT_MESSAGE : CHANGED_ELSEWHERE_MESSAGE });
+          break;
+        }
+        pendingOps.settle(opId, 'saved');
+      }
+      sent.push({ opId, changes: part });
+    }
+    if (sent.length === 0 || quiet) return;
+    const token = ++askTokenRef.current;
+    const shown = packageChangeToast(queued ? (storedOnDevice(queued) ? 'queued' : 'page') : 'saved', title, description);
+    const handle = toast({
+      title: shown.title,
+      description: shown.description,
+      duration: USED_UP_UNDO_MS,
+      action: (
+        <ToastAction altText={`Undo: ${title}`} onClick={() => { handle.dismiss(); void undoServerChanges(kind, sent, name, token); }}>
+          Undo
+        </ToastAction>
+      ),
+    });
+    if (reachedZero && request === promptRequestRef.current) setAskAdd({ name, token });
+  };
+
+  const applyChanges = (kind: CountCapability, name: string, changes: PackageChange[], reachedZero: boolean, title: string, description: string) => {
+    if (changes.some(({ batch }) => batch.pendingRow)) {
+      toast({ title: 'Still saving', description: STILL_SAVING_MESSAGE });
+      return;
+    }
+    if (clientOnly(changes)) void applyClientChanges(name, changes, reachedZero, title, description);
+    else void applyServerChanges(kind, name, changes, reachedZero, title, description);
+  };
+
   // SH-22a / SH-29a: one package from the soonest-expiring batch, never 1 g of a measured amount.
   const takeOne = (product: PantryProduct) => {
     const outcome = usedUpOutcome(product);
     if (!outcome) return;
-    void applyChanges(
+    applyChanges(
+      'pantry.useOne',
       product.name,
       [{ batch: outcome.batch, delta: -1 }],
       outcome.askAddToList,
@@ -1208,7 +1413,8 @@ export function PantryInventoryClient({
 
   // SH-29: "Out of this" uses every package up, then asks "Add to list?".
   const outOfThis = (product: PantryProduct) => {
-    void applyChanges(
+    applyChanges(
+      'pantry.outOf',
       product.name,
       product.batches.filter((batch) => batch.packages > 0).map((batch) => ({ batch, delta: -batch.packages })),
       true,
@@ -1218,53 +1424,65 @@ export function PantryInventoryClient({
   };
 
   // SH-22b's counterpart: one more package of the soonest batch; when that batch
-  // is full (10,000), a same-key batch with room or a new overflow batch (`planAddOne`).
+  // is full (10,000), a same-key batch with room or a new overflow batch (`planAddOne`),
+  // which the server's add finds or creates in its own transaction. No toast, as before.
   const addOne = (product: PantryProduct) => {
-    const plan = planAddOne(product.batches);
-    if (!householdId || !uid || !plan) return;
+    const plan = planAddOne(product.batches.filter((batch) => !batch.pendingRow));
+    if (!householdId || !uid || !session || !plan) return;
     const onError = (error: unknown) => reportChangeError(error, `Could not update ${product.name}`);
     if (plan.kind === 'increment') {
-      changePackagesTogether(householdId, [{ batch: plan.batch, delta: 1 }], uid, onError, timeZone).catch(onError);
-    } else {
-      saveBatch(householdId, plan.input, uid, { mergeInto: plan.full, timeZone }, onError).catch(onError);
+      if (clientOnly([{ batch: plan.batch, delta: 1 }])) {
+        changePackagesTogether(householdId, [{ batch: plan.batch, delta: 1 }], uid, onError, timeZone).catch(onError);
+      } else {
+        void applyServerChanges('pantry.addOne', product.name, [{ batch: plan.batch, delta: 1 }], false, '', '', true);
+      }
+      return;
     }
+    const opId = crypto.randomUUID();
+    const baseline = addBaselineOf(liveBatches, plan.input);
+    pendingOps.track({ kind: 'add', key: opId, input: plan.input, baseline });
+    void addPantryStock(session, plan.input, baseline, opId).then((answer) => {
+      if (answer.state === 'refused') {
+        pendingOps.drop(opId);
+        refusedToast(answer.code);
+      } else if (answer.state === 'queued') {
+        pendingOps.settle(opId, 'queued');
+      } else {
+        pendingOps.settle(opId, 'saved', { itemIds: answer.data.itemIds });
+      }
+    }, (error) => {
+      pendingOps.drop(opId);
+      onError(error);
+    });
   };
 
   const handleDeleteItem = async () => {
-    if (!itemToDelete || !householdId) return;
-    try {
-      await deleteBatches(householdId, itemToDelete.ids);
-      toast({ title: "Item Deleted", description: `${itemToDelete.name} removed from pantry.` });
-      setItemToDelete(null);
-    } catch (error) {
-      toastError(error, 'Could not delete the item');
-    }
+    if (!itemToDelete) return;
+    const target = itemToDelete;
+    setItemToDelete(null);
+    const outcome = await deleteThrough(target.name, target.ids);
+    if (outcome === 'saved') toast({ title: 'Item Deleted', description: `${target.name} removed from pantry.` });
+    else if (outcome === 'queued') toast({ title: 'Deleted on this device', description: `${target.name} is removed from the pantry when you are back online.` });
   };
 
   const handleBulkDelete = async () => {
-    if (!householdId || selectedItems.length === 0) return;
-    try {
-        await deleteBatches(householdId, selectedItems);
-        toast({ title: 'Items Deleted', description: `${pluralize(selectedItems.length, 'item')} removed.` });
-        setSelectedItems([]);
-    } catch (error) {
-        toastError(error, 'Could not delete the selected items');
-    } finally {
-        setIsBulkDeleteAlertOpen(false);
-    }
+    if (selectedItems.length === 0) return;
+    const ids = selectedItems;
+    setIsBulkDeleteAlertOpen(false);
+    const outcome = await deleteThrough(pluralize(ids.length, 'item'), ids);
+    if (outcome === 'failed') return;
+    setSelectedItems([]);
+    toast(outcome === 'saved'
+      ? { title: 'Items Deleted', description: `${pluralize(ids.length, 'item')} removed.` }
+      : { title: 'Deleted on this device', description: `${pluralize(ids.length, 'item')} are removed when you are back online.` });
   };
 
   const handleDeleteAndAddToList = async () => {
-    if (!itemToDelete || !householdId) return;
-    const originalItemName = itemToDelete.name;
-    try {
-      await deleteBatches(householdId, itemToDelete.ids);
-    } catch (error) {
-      toastError(error, 'Could not delete the item');
-      return;
-    }
+    if (!itemToDelete) return;
+    const target = itemToDelete;
     setItemToDelete(null);
-    await putOnList(originalItemName);
+    if (await deleteThrough(target.name, target.ids) === 'failed') return;
+    await putOnList(target.name);
   };
 
   const openEditDialog = (batch: PantryBatch) => {
@@ -1526,6 +1744,7 @@ export function PantryInventoryClient({
                                             <div className="min-w-0 flex-1">
                                                 <p className="break-words text-sm font-medium">{item.name}</p>
                                                 <p className="mt-1 text-xs text-muted-foreground">{batchAmountLabel(item)}</p>
+                                                {item.pendingSync && <p className="text-xs text-muted-foreground" data-testid="pantry-pending-sync">Not synced yet</p>}
                                                 <p className="text-xs text-muted-foreground">Expires: {formatExpiry(item)}</p>
                                             </div>
                                             <div className="flex shrink-0 items-center">
@@ -1578,7 +1797,10 @@ export function PantryInventoryClient({
                                                           />
                                                       </TableCell>
                                                     )}
-                                                    <TableCell className="font-medium p-2">{item.name}</TableCell>
+                                                    <TableCell className="font-medium p-2">
+                                                      {item.name}
+                                                      {item.pendingSync && <span className="block text-xs font-normal text-muted-foreground" data-testid="pantry-pending-sync">Not synced yet</span>}
+                                                    </TableCell>
                                                     <TableCell className="text-center p-2">{batchAmountLabel(item)}</TableCell>
                                                     <TableCell className="p-2">{formatExpiry(item)}</TableCell>
                                                     {(canEdit || canDelete) && (

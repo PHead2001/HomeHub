@@ -22,6 +22,7 @@ import type { PantryItemLocation, PantryItemUnit } from '@/lib/types';
 import { pantryItemUnitCategories } from '../types';
 import { itemNameKey } from './items';
 import { storedPackageText } from './scan';
+import { KEEP_PAGE_OPEN } from '../scanner/copy';
 import { eligibleGroceryLists, resolveGroceryDestination } from './destination';
 import type { SaveState } from './save-status';
 
@@ -72,6 +73,13 @@ export type PantryBatch = {
   needsRepair: boolean;
   /** The stored amount of a `needsRepair` batch (its legacy `quantity`), else null. */
   repairAmount: number | null;
+  /**
+   * Shown by this page's pending overlay (EH-23, pantry-pending-ops.ts): this person's change is
+   * laid over the batch and not on the server yet. `pendingRow`: a batch an add made that the
+   * server has not created yet (its id is not a Firestore id; it cannot be changed yet).
+   */
+  pendingSync?: true;
+  pendingRow?: true;
   /** Last write time in ms, or null when unknown (pending server timestamp, legacy document). */
   updatedAtMs: number | null;
 };
@@ -375,20 +383,23 @@ export type PackageChangeToast = {
 };
 
 /**
- * The toast after a "used one" / "Out of this" write (SH-29c). Undo is offered
- * only when the server acknowledged the write (`'saved'`). A write queued
- * offline cannot be cancelled, and an Undo queued after it is an independent
- * increment: on reconnect the server can refuse the decrement (the count was
- * already 0) yet accept the Undo's +1, creating a package nobody added. So an
- * offline change says honestly that it is saved on this device and offers no
- * Undo; "+1" corrects a mistaken tap once it has synced.
+ * The toast after a "used one" / "Out of this" change (SH-29c, EH-23). Since the
+ * page sends these to the server operations through the person's offline queue,
+ * Undo is offered for every one: applied (`'saved'`), waiting on this device
+ * (`'queued'`) or held by this page only (`'page'`, a browser without
+ * IndexedDB). It is safe offline because the Undo is no independent increment: a
+ * change never sent is removed from the queue, and a sent one is taken back by the
+ * server's compare-and-revert Undo only while the batch still holds what that
+ * change left (a refused or changed one is not undone, and says so). The page's
+ * own transaction for an older batch answers only `'saved'`.
  */
-export function packageChangeToast(outcome: 'saved' | 'queued', title: string, description: string): PackageChangeToast {
+export function packageChangeToast(outcome: 'saved' | 'queued' | 'page', title: string, description: string): PackageChangeToast {
   if (outcome === 'saved') return { title, description, offerUndo: true };
+  if (outcome === 'page') return { title: 'Waiting to send', description: `${title}. ${description} ${KEEP_PAGE_OPEN}`, offerUndo: true };
   return {
     title: 'Saved on this device',
-    description: `${title}. ${description} It syncs when you are back online; Undo is not available for offline changes.`,
-    offerUndo: false,
+    description: `${title}. ${description} It syncs when you are back online; Undo takes it back if nothing changed meanwhile.`,
+    offerUndo: true,
   };
 }
 
@@ -783,6 +794,10 @@ export const LEGACY_OFFLINE_MESSAGE = 'Connect to update this older item.';
 export const NEEDS_REPAIR_MESSAGE = 'This item\'s amount is too large for one package. Edit it to fix the size first.';
 export const NOTHING_LEFT_MESSAGE = 'There is nothing left of this item to use.';
 export const BATCH_GONE_MESSAGE = 'This item was removed on another device.';
+/** A change sent to the server against a batch someone changed meanwhile (the server left it to the page). */
+export const CHANGED_ELSEWHERE_MESSAGE = 'This item changed on another device. Try again.';
+/** A change aimed at stock this page added that the server has not created yet. */
+export const STILL_SAVING_MESSAGE = 'This item is still being saved. Try again in a moment.';
 
 /** How many packages of a split legacy count the document itself keeps: the remainder, so undoing a "used one" still fits. */
 const keptByDocument = (total: number) => (total <= 0 ? 0 : ((total - 1) % MAX_PACKAGES) + 1);

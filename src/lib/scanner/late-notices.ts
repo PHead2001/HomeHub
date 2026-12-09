@@ -32,6 +32,29 @@ export function lateAnswerNotice(entry: Pick<QueuedScannerIntent, 'capability' |
     case 'card.pantry':
       if (answer.status === 'needs_phone') return `Your Put in pantry of ${name} was not applied: change that batch on the Pantry page.`;
       return null;
+    // The Pantry page (EH-23): a change made against a batch that changed before it synced.
+    case 'pantry.useOne':
+      if (answer.status === 'not_stocked') return `Your Used one of ${name} synced, but there was none left.`;
+      if (answer.status === 'needs_phone') return `Your Used one of ${name} was not applied: change it again on the Pantry page.`;
+      return null;
+    case 'pantry.addOne':
+      if (answer.status === 'gone') return `Your One more of ${name} was not applied: it was removed before it synced.`;
+      if (answer.status === 'needs_phone') return `Your One more of ${name} was not applied: change it again on the Pantry page.`;
+      return null;
+    case 'pantry.outOf':
+      if (answer.status === 'not_stocked') return `Your Out of this of ${name} synced, but there was none left.`;
+      if (answer.status === 'needs_phone') return `Your Out of this of ${name} was not applied: change it again on the Pantry page.`;
+      return null;
+    case 'pantry.edit':
+      if (answer.status === 'gone') return `Your edit of ${name} was not saved: it was removed before it synced.`;
+      if (answer.status === 'needs_phone') return `Your edit of ${name} was not saved: edit it again on the Pantry page.`;
+      return null;
+    case 'pantry.move':
+      if (answer.status === 'gone') return `Your move of ${name} was not applied: it was removed before it synced.`;
+      return null;
+    case 'shopping.clear':
+      if (answer.status === 'gone') return 'Your Clear purchased was not applied: that list was removed before it synced.';
+      return null;
     case 'library.update':
       if (answer.status === 'gone') return `Your correction was not saved: ${name} was removed from the library before it synced.`;
       return null;

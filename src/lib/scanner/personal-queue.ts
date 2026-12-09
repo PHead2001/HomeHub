@@ -4,7 +4,8 @@
 //
 // - Every scanner write (a shopping add, a pantry Used up or Restock, a library save, the scan
 //   card's Put in pantry, Add to list and library correction, the Shopping page's typed adds, ticks, Not
-//   bought, item edits and removes (EH-23), and their Undo) is written to IndexedDB (`homehub-personal`, store `queue`) before it is
+//   bought, item edits, removes and Clear purchased, the Pantry page's Used one, One more, Out of
+//   this, adds, edits, moves and deletes (EH-23), and their Undo) is written to IndexedDB (`homehub-personal`, store `queue`) before it is
 //   sent, so a scan made offline, or one whose answer never came, survives a reload. Its
 //   intent is immutable: the account, household, operation and payload never change; only
 //   the send fields (attempts, state, last error, next attempt) do.
@@ -53,12 +54,26 @@ export type ScannerCapability =
   | 'shopping.untick'
   | 'shopping.editItem'
   | 'shopping.remove'
-  | 'shopping.remove.undo';
+  | 'shopping.remove.undo'
+  // The Pantry page's own writes on a phone (EH-23): Used one and One more on the batch the page
+  // chose (`pantry.useOne` / `pantry.addOne`, recorded as pantry.useUp / pantry.restock, whose
+  // Undo they share), Out of this and its Undo, the Add Item form, an edit, a move and a delete;
+  // and the Shopping page's Clear purchased.
+  | 'pantry.useOne'
+  | 'pantry.addOne'
+  | 'pantry.outOf'
+  | 'pantry.outOf.undo'
+  | 'pantry.add'
+  | 'pantry.edit'
+  | 'pantry.move'
+  | 'pantry.delete'
+  | 'shopping.clear';
 
 const CAPABILITIES: ReadonlySet<string> = new Set<ScannerCapability>([
   'shopping.add', 'shopping.add.undo', 'pantry.useUp', 'pantry.useUp.undo', 'pantry.restock', 'pantry.restock.undo', 'library.save',
   'card.pantry', 'card.list', 'library.update',
   'list.add', 'shopping.tick', 'shopping.tick.undo', 'shopping.untick', 'shopping.editItem', 'shopping.remove', 'shopping.remove.undo',
+  'pantry.useOne', 'pantry.addOne', 'pantry.outOf', 'pantry.outOf.undo', 'pantry.add', 'pantry.edit', 'pantry.move', 'pantry.delete', 'shopping.clear',
 ]);
 
 /** The Undo of each undoable scanner operation (a card kind's is its server operation's Undo). */
@@ -71,6 +86,9 @@ export const SCANNER_UNDO_OF: Readonly<Partial<Record<ScannerCapability, Scanner
   'list.add': 'shopping.add.undo',
   'shopping.tick': 'shopping.tick.undo',
   'shopping.remove': 'shopping.remove.undo',
+  'pantry.useOne': 'pantry.useUp.undo',
+  'pantry.addOne': 'pantry.restock.undo',
+  'pantry.outOf': 'pantry.outOf.undo',
 };
 
 /** The kinds whose server operation is a shopping add (a scan add, the card's Add to list, or a typed add). */
@@ -414,6 +432,15 @@ const ACTION_WORDS: Record<ScannerCapability, string> = {
   'shopping.editItem': 'an item edit',
   'shopping.remove': 'a removal from the list',
   'shopping.remove.undo': 'an Undo of a removal',
+  'pantry.useOne': 'a Used one',
+  'pantry.addOne': 'a One more',
+  'pantry.outOf': 'an Out of this',
+  'pantry.outOf.undo': 'an Undo of an Out of this',
+  'pantry.add': 'an addition to the pantry',
+  'pantry.edit': 'a pantry edit',
+  'pantry.move': 'a pantry move',
+  'pantry.delete': 'a pantry delete',
+  'shopping.clear': 'a Clear purchased',
 };
 
 /** The one plain notice for scanner changes refused when they synced. */

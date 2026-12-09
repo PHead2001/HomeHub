@@ -86,7 +86,7 @@ import { useOnTabDeactivate } from './shopping/tab-activity';
 import { deleteShoppingList } from '@/app/shopping/actions';
 import { listTint } from '@/lib/shopping/list-style';
 import { offerEmptyListDelete } from '@/lib/shopping/trip-plan';
-import { deleteStillPurchasedItems } from '@/lib/shopping/item-transactions';
+import { CLEAR_ITEMS_PER_OP, clearPurchased, inParts } from '@/lib/shopping/personal-pantry-ops';
 import type { ShoppingListItem, ShoppingList, BarcodeLibraryItem, PantryItem } from '@/lib/types';
 import { BarcodeScanner } from './barcode-scanner';
 import { ListCard } from './shopping/list-card';
@@ -1430,13 +1430,26 @@ export function ShoppingListClient({
       toast({ title: 'You are offline', description: 'Clear purchased items once you are back online.' });
       return;
     }
-    try {
-      const deleted = await deleteStillPurchasedItems(householdId, list.id, ids);
-      toast({ title: deleted.length === ids.length ? 'Purchased items cleared' : `${pluralize(deleted.length, 'item')} cleared`, description: deleted.length === ids.length ? undefined : 'Items changed by someone else meanwhile were left on the list.' });
-      await afterCleared(list);
-    } catch (error) {
-      toastError(error, 'Could not clear purchased items');
+    if (!uid) return;
+    // EH-23: through the server operation (`shopping.clear`, shopping.delete), in parts it
+    // accepts; it deletes only the ids still purchased in its own transaction.
+    const deleted: string[] = [];
+    let waiting = false;
+    for (const itemIds of inParts(ids, CLEAR_ITEMS_PER_OP)) {
+      const answer = await clearPurchased({ uid, householdId }, { listId: list.id, itemIds }, crypto.randomUUID()).catch(() => null);
+      if (!answer || answer.state === 'refused') {
+        toast({ variant: 'destructive', title: 'Could not clear purchased items', description: scannerRefusalCopy(answer ? answer.code : 'failed') });
+        return;
+      }
+      if (answer.state === 'queued') waiting = true;
+      else deleted.push(...answer.data.deleted);
     }
+    if (waiting) {
+      toast({ title: 'Still clearing…', description: 'HomeHub has not answered yet. The purchased items are cleared once it does.' });
+      return;
+    }
+    toast({ title: deleted.length === ids.length ? 'Purchased items cleared' : `${pluralize(deleted.length, 'item')} cleared`, description: deleted.length === ids.length ? undefined : 'Items changed by someone else meanwhile were left on the list.' });
+    await afterCleared(list);
   };
 
   // After a confirmed clear (the listener drops the deleted rows): "empty" is

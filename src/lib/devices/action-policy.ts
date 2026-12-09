@@ -245,6 +245,8 @@ export const DEVICE_ACTION_POLICY = {
   'shopping.putAway': faceStarLive('shopping', SHOP_EDIT),
   'shopping.putAway.undo': faceStarLive('shopping', SHOP_EDIT, { actorRule: 'original-actor' }),
   'shopping.usedUp': notOnTablets('shopping'),
+  // The personal Shopping page's Clear purchased (EH-23): a person's server operation only.
+  'shopping.clear': notOnTablets('shopping'),
   // The pantry from the kitchen tablet's scan (BL-20, BL-21): Used up and Restock with their
   // Undo, face once proven, with the permission the pantry rules ask of a phone.
   'pantry.useUp': faceStar('shopping', SHOP_EDIT),
@@ -263,6 +265,8 @@ export const DEVICE_ACTION_POLICY = {
   'pantry.edit': pin('shopping', SHOP_EDIT),
   'pantry.move': pin('shopping', SHOP_EDIT),
   'pantry.delete': pin('shopping', ['shopping.delete']),
+  // The personal Pantry page's Add Item form (EH-23): a person's server operation only.
+  'pantry.add': notOnTablets('shopping'),
   'shopping.scan': notOnTablets('shopping'),
   // Saving a scanned product to the household library (audit 3 EH-23): the shared operation
   // a phone's "Save to library" runs. It has no Undo (create-only), so it is PIN level; no

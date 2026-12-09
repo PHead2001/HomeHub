@@ -10,6 +10,7 @@ import { assertQueuedFresh, personalLedger } from '@/lib/server/personal-ops';
 import type { DeviceCapability } from '@/lib/devices/action-policy';
 import {
   addShoppingItemsAs,
+  clearPurchasedItemsAs,
   editShoppingItemAs,
   removeShoppingItemAs,
   tickShoppingItemAs,
@@ -21,6 +22,7 @@ import {
   untickShoppingItemAs,
   type AddExtras,
   type AddResult,
+  type ClearResult,
   type ItemEditInput,
   type ItemEditResult,
   type RemoveResult,
@@ -30,12 +32,15 @@ import {
 } from '@/lib/server/shopping-item-operations';
 import {
   addOneToBatchAs,
+  addPantryStockAs,
   deletePantryBatchesAs,
   editPantryBatchAs,
   emptyPantryBatchesAs,
   movePantryBatchesAs,
   undoPantryEmptyAs,
   takeOneFromBatchAs,
+  type PantryAddInput,
+  type PantryAddResult,
   type PantryBatchRestockResult,
   type PantryBatchesResult,
   type PantryBatchTarget,
@@ -107,7 +112,9 @@ export class PersonalScanError extends Error {
 type Authorized = { ctx: OperationContext & { undo?: OperationUndoContext['undo'] }; householdId: string };
 
 /** The permission each personal capability needs (the pantry rules' own: a delete needs shopping.delete); every other one shopping.edit. */
-const PERMISSION_OF: Partial<Record<DeviceCapability, 'shopping.edit' | 'shopping.delete'>> = { 'pantry.delete': 'shopping.delete', 'shopping.remove': 'shopping.delete' };
+const PERMISSION_OF: Partial<Record<DeviceCapability, 'shopping.edit' | 'shopping.delete'>> = {
+  'pantry.delete': 'shopping.delete', 'shopping.remove': 'shopping.delete', 'shopping.clear': 'shopping.delete',
+};
 
 const authorize = async (capability: DeviceCapability, input: PersonalScanRequest, options: PersonalScanOptions): Promise<Authorized> => {
   if (!input || typeof input !== 'object' || exceedsPayloadBudget(input, PERSONAL_REQUEST_MAX_BYTES)) throw new OperationError('invalid');
@@ -228,8 +235,9 @@ export async function updateLibraryProductForMember(input: PersonalScanRequest &
 /*
  * The pantry actions on a chosen batch (SH3-1, SH3-9), the personal side of the wall tablet's
  * Pantry view: the same operations, so a person and a tablet behave the same (proven side by
- * side in tests/server/scanner-ops-parity.test.ts). The phone's Pantry page still writes through
- * the client SDK under the pantry rules; these are the shared operations' personal callers.
+ * side in tests/server/scanner-ops-parity.test.ts). The phone's Pantry page writes through these
+ * (EH-23; src/lib/shopping/personal-pantry-ops.ts), queued like scans, plus the Add Item form's
+ * `pantry.add` and the edit form's full `pantry.edit`, which only a person sends.
  */
 
 /** Used one on a chosen batch (recorded as `pantry.useUp`; its Undo is `undoPantryTakeForMember`). */
@@ -268,7 +276,10 @@ export async function undoPantryDiscardForMember(input: PersonalScanRequest, opt
   return plain(await undoPantryEmptyAs(adminDb, householdId, undoContextOf(ctx)));
 }
 
-/** `pantry.edit`: a correction to one batch's name, count or expiry. No Undo. */
+/**
+ * `pantry.edit`: a correction to one batch's name, count or expiry, or (the Pantry page's edit
+ * form) a full edit with its shelf, unit, package size and barcode. No Undo.
+ */
 export async function editPantryBatchForMember(input: PersonalScanRequest & PantryEditInput, options: PersonalScanOptions = {}): Promise<PantryEditResult> {
   const { ctx, householdId } = await authorize('pantry.edit', input, options);
   return plain(await editPantryBatchAs(adminDb, householdId, {
@@ -276,6 +287,19 @@ export async function editPantryBatchForMember(input: PersonalScanRequest & Pant
     ...(input.name !== undefined ? { name: input.name } : {}),
     ...(input.packages !== undefined ? { packages: input.packages } : {}),
     ...(input.expiryDate !== undefined ? { expiryDate: input.expiryDate } : {}),
+    ...(input.location !== undefined ? { location: input.location } : {}),
+    ...(input.unit !== undefined ? { unit: input.unit } : {}),
+    ...(input.packageSize !== undefined ? { packageSize: input.packageSize } : {}),
+    ...(input.barcode !== undefined ? { barcode: input.barcode } : {}),
+  }, ctx));
+}
+
+/** `pantry.add` (the Add Item form): stock merged into the matching batch or a new one. No Undo. */
+export async function addPantryStockForMember(input: PersonalScanRequest & PantryAddInput, options: PersonalScanOptions = {}): Promise<PantryAddResult> {
+  const { ctx, householdId } = await authorize('pantry.add', input, options);
+  return plain(await addPantryStockAs(adminDb, householdId, {
+    name: input.name, location: input.location, unit: input.unit, packages: input.packages,
+    packageSize: input.packageSize, expiryDate: input.expiryDate, barcode: input.barcode,
   }, ctx));
 }
 
@@ -355,4 +379,10 @@ export async function removeShoppingItemForMember(input: PersonalScanRequest & I
 export async function undoShoppingRemoveForMember(input: PersonalScanRequest, options: PersonalScanOptions = {}): Promise<ShoppingUndoResult> {
   const { ctx, householdId } = await authorize('shopping.remove.undo', input, options);
   return plain(await undoShoppingRemoveAs(adminDb, householdId, undoContextOf(ctx)));
+}
+
+/** `shopping.clear` (shopping.delete): the confirmed purchased items still purchased, deleted. No Undo. */
+export async function clearPurchasedItemsForMember(input: PersonalScanRequest & { listId: unknown; itemIds: unknown }, options: PersonalScanOptions = {}): Promise<ClearResult> {
+  const { ctx, householdId } = await authorize('shopping.clear', input, options);
+  return plain(await clearPurchasedItemsAs(adminDb, householdId, { listId: input.listId, itemIds: input.itemIds }, ctx));
 }

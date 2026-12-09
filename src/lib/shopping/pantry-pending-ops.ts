@@ -1,0 +1,252 @@
+/**
+ * The Pantry page's own writes still on their way to the server (audit 3 EH-23), laid over the
+ * live pantry so a tap shows at once. A phone's Used one, One more, Out of this, Add Item, edits,
+ * moves, deletes and their Undo go through the personal offline queue to the operations a wall
+ * tablet runs (src/lib/shopping/personal-pantry-ops.ts); Firestore's own latency compensation no
+ * longer shows them early, so this overlay does, and marks each touched batch `pendingSync`
+ * (honest: "not on the server yet") until the live listener shows the server's write.
+ *
+ * Pantry documents carry no opId, so a change is recognised by what it was made against:
+ * - a count change (Used one, One more, Out of this and their Undo) names each batch's count
+ *   when it was made (`base`, the count as shown then, this page's earlier pending changes
+ *   included) and applies only while the batch, as laid over so far, still holds that count. Once
+ *   the listener shows the server's write the count differs and it is not applied again (never
+ *   counted twice); a later change made on top of it still applies on top of the server's count.
+ * - a move applies while the batch is elsewhere; a delete hides the batches; an edit applies
+ *   while the batch's last write is the one it was made against (`baseUpdatedAtMs`).
+ * - an add shows a pending batch until the server's batches are in the listener (`itemIds`,
+ *   once answered) or, without the answer, a new batch of that product appeared or one of its
+ *   batches grew (`baseline`).
+ * An op leaves the overlay when it was refused (at once), when the listener shows it, or
+ * `ANSWERED_GRACE_MS` after it left the queue without either. After a reload the ops are
+ * rebuilt from the queue (`pantryOpFromQueued`: the bases were kept on this device, `meta`).
+ * Pure; unit tested in tests/unit/pantry-pending-ops.test.ts.
+ */
+import { ANSWERED_GRACE_MS } from './pending-ops';
+import { itemNameKey } from './items';
+import { clampPantryName, pantryBatchFields, type PantryBatch, type PantryBatchInput } from './pantry-batches';
+
+export { ANSWERED_GRACE_MS };
+
+export type CountChange = { itemId: string; delta: number; base: number };
+
+export type PantryPendingOp =
+  /** `reverses`: the key of the count change this Undo takes back. */
+  | { kind: 'count'; key: string; changes: CountChange[]; reverses?: string }
+  | { kind: 'move'; key: string; itemIds: string[]; location: PantryBatch['location'] }
+  | { kind: 'delete'; key: string; itemIds: string[] }
+  | { kind: 'edit'; key: string; itemId: string; input: PantryBatchInput; baseUpdatedAtMs: number | null }
+  /** `baseline`: the product's batches (id and count) when it was made; `itemIds`: the server's answer. */
+  | { kind: 'add'; key: string; input: PantryBatchInput; baseline?: AddBaseline; itemIds?: string[] };
+
+export type AddBaseline = Array<{ id: string; packages: number }>;
+
+export type TrackedPantryOp = { op: PantryPendingOp; phase: 'storing' | 'queued' | 'answered'; answeredAt?: number };
+
+/** The id of a pending new batch (never a Firestore id). */
+export const pendingBatchId = (key: string): string => `pending-${key}`;
+
+const productKeyOf = (input: Pick<PantryBatchInput, 'name' | 'location'>) => `${itemNameKey(clampPantryName(input.name))}|${input.location}`;
+const batchProductKey = (batch: Pick<PantryBatch, 'nameKey' | 'location'>) => `${batch.nameKey}|${batch.location}`;
+
+/** The baseline of an add made now: the live batches of its product (never this page's pending rows). */
+export const addBaselineOf = (batches: readonly PantryBatch[], input: Pick<PantryBatchInput, 'name' | 'location'>): AddBaseline => {
+  const key = productKeyOf(input);
+  return batches.filter((batch) => !batch.pendingRow && batchProductKey(batch) === key).map((batch) => ({ id: batch.id, packages: batch.packages }));
+};
+
+const mark = (batch: PantryBatch, patch: Partial<PantryBatch>): PantryBatch => ({ ...batch, ...patch, pendingSync: true });
+
+/** Whether the live batches show `op` (or can never show it: its batches are gone). */
+export function pantryOpShown(op: PantryPendingOp, batches: readonly PantryBatch[]): boolean {
+  const byId = new Map(batches.map((batch) => [batch.id, batch]));
+  switch (op.kind) {
+    case 'count':
+      return op.changes.every(({ itemId, base }) => {
+        const batch = byId.get(itemId);
+        return !batch || batch.packages !== base;
+      });
+    case 'move':
+      return op.itemIds.every((id) => {
+        const batch = byId.get(id);
+        return !batch || batch.location === op.location;
+      });
+    case 'delete':
+      return op.itemIds.every((id) => !byId.has(id));
+    case 'edit': {
+      const batch = byId.get(op.itemId);
+      return !batch || batch.updatedAtMs !== op.baseUpdatedAtMs;
+    }
+    case 'add': {
+      if (op.itemIds) return op.itemIds.every((id) => byId.has(id));
+      if (!op.baseline) return false;
+      const before = new Map(op.baseline.map((entry) => [entry.id, entry.packages]));
+      const key = productKeyOf(op.input);
+      return batches.some((batch) => !batch.pendingRow && batchProductKey(batch) === key
+        && (!before.has(batch.id) || batch.packages > (before.get(batch.id) ?? 0)));
+    }
+  }
+}
+
+/** `batches` with `op` applied, each change only while it still applies (see the header). */
+function applyPantryOp(batches: PantryBatch[], op: PantryPendingOp, now: Date): PantryBatch[] {
+  switch (op.kind) {
+    case 'count': {
+      const changes = new Map(op.changes.map((change) => [change.itemId, change]));
+      return batches.map((batch) => {
+        const change = changes.get(batch.id);
+        if (!change || batch.packages !== change.base) return batch;
+        return mark(batch, { packages: Math.max(0, batch.packages + change.delta) });
+      });
+    }
+    case 'move':
+      return batches.map((batch) => (op.itemIds.includes(batch.id) && batch.location !== op.location ? mark(batch, { location: op.location }) : batch));
+    case 'delete':
+      return batches.filter((batch) => !op.itemIds.includes(batch.id));
+    case 'edit':
+      return batches.map((batch) => {
+        if (batch.id !== op.itemId || batch.updatedAtMs !== op.baseUpdatedAtMs) return batch;
+        const fields = pantryBatchFields({ ...op.input, packages: Math.min(op.input.packages, 10_000) });
+        return mark(batch, {
+          name: fields.name, nameKey: fields.nameKey, location: fields.location, unit: fields.unit, packages: fields.packages,
+          packageSize: fields.packageSize, expiryDate: fields.expiryDate, legacy: false, needsRepair: false, repairAmount: null,
+        });
+      });
+    case 'add': {
+      const fields = pantryBatchFields(op.input);
+      return [...batches, {
+        id: pendingBatchId(op.key), name: fields.name, nameKey: fields.nameKey, location: fields.location, unit: fields.unit,
+        packages: fields.packages, packageSize: fields.packageSize, expiryDate: fields.expiryDate, barcode: fields.barcode ?? null,
+        packageText: null, legacy: false, needsRepair: false, repairAmount: null, updatedAtMs: now.getTime(), pendingSync: true, pendingRow: true,
+      } as PantryBatch];
+    }
+  }
+}
+
+const targetsOf = (op: PantryPendingOp): string[] => {
+  switch (op.kind) {
+    case 'count':
+      return op.changes.map((change) => change.itemId);
+    case 'move':
+    case 'delete':
+      return op.itemIds;
+    case 'edit':
+      return [op.itemId];
+    case 'add':
+      return [];
+  }
+};
+
+/**
+ * The live batches with this page's pending ops laid over them, oldest first. An op the
+ * listener already shows is skipped, except after an earlier op on the same batch still pending
+ * (the listener's copy is from before both). A count change and its Undo both still unapplied
+ * cancel out.
+ */
+export function overlayBatches(batches: readonly PantryBatch[], ops: readonly TrackedPantryOp[], now: Date = new Date()): PantryBatch[] {
+  const waiting = new Set<string>();
+  const pending = ops.map(({ op }) => op).filter((op) => {
+    const targets = targetsOf(op);
+    if (pantryOpShown(op, batches) && !targets.some((id) => waiting.has(id))) return false;
+    targets.forEach((id) => waiting.add(id));
+    return true;
+  });
+  const unapplied = new Set(pending.map((op) => op.key));
+  const reversed = new Set(pending.flatMap((op) => (op.kind === 'count' && op.reverses && unapplied.has(op.reverses) ? [op.reverses, op.key] : [])));
+  let next = [...batches];
+  for (const op of pending) {
+    if (reversed.has(op.key)) continue;
+    next = applyPantryOp(next, op, now);
+  }
+  return next;
+}
+
+/**
+ * The ops still to show after a queue read: in the queue, `queued`; one that left it is
+ * `answered` from now and leaves once the listener shows it or after `ANSWERED_GRACE_MS`.
+ * Ops of the queue this page has not seen yet (a reload, another tab) are added.
+ */
+export function reconcilePantryOps(ops: readonly TrackedPantryOp[], queued: readonly PantryPendingOp[], nowMs: number, live?: readonly PantryBatch[]): TrackedPantryOp[] {
+  const inQueue = new Map(queued.map((op) => [op.key, op]));
+  const next: TrackedPantryOp[] = [];
+  const seen = new Set<string>();
+  const held = new Set<string>();
+  for (const tracked of ops) {
+    seen.add(tracked.op.key);
+    const targets = targetsOf(tracked.op);
+    if (inQueue.has(tracked.op.key) || tracked.phase === 'storing') {
+      next.push(inQueue.has(tracked.op.key) ? { op: tracked.op, phase: 'queued' } : tracked);
+      targets.forEach((id) => held.add(id));
+      continue;
+    }
+    const answeredAt = tracked.phase === 'answered' && tracked.answeredAt !== undefined ? tracked.answeredAt : nowMs;
+    if (nowMs - answeredAt >= ANSWERED_GRACE_MS) continue;
+    if (live && pantryOpShown(tracked.op, live) && !targets.some((id) => held.has(id))) continue;
+    next.push({ op: tracked.op, phase: 'answered', answeredAt });
+    targets.forEach((id) => held.add(id));
+  }
+  for (const op of queued) if (!seen.has(op.key)) next.push({ op, phase: 'queued' });
+  return next;
+}
+
+type QueuedLike = { opId: string; serverOpId: string; kind: 'action' | 'undo'; capability: string; intent: Readonly<Record<string, unknown>>; meta?: Readonly<Record<string, unknown>> };
+
+const ids = (value: unknown): string[] | null => (Array.isArray(value) && value.every((id) => typeof id === 'string') ? value as string[] : null);
+const changesOf = (value: unknown): CountChange[] | null => {
+  if (!Array.isArray(value)) return null;
+  const changes = (value as Array<Record<string, unknown>>).filter((entry) => typeof entry?.itemId === 'string' && typeof entry.delta === 'number' && typeof entry.base === 'number');
+  return changes.length === value.length && changes.length > 0 ? changes as CountChange[] : null;
+};
+const inputOf = (value: Readonly<Record<string, unknown>>): PantryBatchInput | null => {
+  if (typeof value.name !== 'string' || typeof value.location !== 'string' || typeof value.unit !== 'string' || typeof value.packages !== 'number') return null;
+  return {
+    name: value.name, location: value.location as PantryBatchInput['location'], unit: value.unit as PantryBatchInput['unit'], packages: value.packages,
+    packageSize: typeof value.packageSize === 'number' ? value.packageSize : null,
+    expiryDate: typeof value.expiryDate === 'string' ? value.expiryDate : null,
+    barcode: typeof value.barcode === 'string' ? value.barcode : null,
+  };
+};
+
+/**
+ * The overlay op of a queued Pantry page entry (another kind: null). A count change's bases and
+ * an edit's base were kept on this device (`meta`); an entry without them (an older one) shows
+ * nothing, as the listener has it.
+ */
+export function pantryOpFromQueued(entry: QueuedLike): PantryPendingOp | null {
+  const meta = entry.meta ?? {};
+  const key = entry.opId;
+  switch (entry.capability) {
+    case 'pantry.useOne':
+    case 'pantry.addOne':
+    case 'pantry.outOf':
+    case 'pantry.useUp.undo':
+    case 'pantry.restock.undo':
+    case 'pantry.outOf.undo': {
+      const changes = changesOf(meta.changes);
+      if (!changes) return null;
+      return { kind: 'count', key, changes, ...(entry.kind === 'undo' ? { reverses: entry.serverOpId } : {}) };
+    }
+    case 'pantry.move': {
+      const itemIds = ids(entry.intent.itemIds);
+      const location = entry.intent.location;
+      return itemIds && (location === 'Pantry' || location === 'Fridge' || location === 'Freezer') ? { kind: 'move', key, itemIds, location } : null;
+    }
+    case 'pantry.delete': {
+      const itemIds = ids(entry.intent.itemIds);
+      return itemIds ? { kind: 'delete', key, itemIds } : null;
+    }
+    case 'pantry.edit': {
+      const input = inputOf(entry.intent);
+      if (!input || typeof entry.intent.itemId !== 'string' || !('baseUpdatedAtMs' in meta)) return null;
+      return { kind: 'edit', key, itemId: entry.intent.itemId, input, baseUpdatedAtMs: typeof meta.baseUpdatedAtMs === 'number' ? meta.baseUpdatedAtMs : null };
+    }
+    case 'pantry.add': {
+      const input = inputOf(entry.intent);
+      if (!input) return null;
+      const baseline = Array.isArray(meta.baseline) ? meta.baseline as AddBaseline : undefined;
+      return { kind: 'add', key, input, ...(baseline ? { baseline } : {}) };
+    }
+    default:
+      return null;
+  }
+}
