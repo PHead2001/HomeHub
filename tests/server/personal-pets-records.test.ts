@@ -408,6 +408,21 @@ describe('Add pet and Edit pet (the whole form) with the photo a phone uploaded'
     assert.equal(dropped.status, 'refused');
     assert.equal((await pet(petId).get()).get('mealPlan').slots.length, 2);
   });
+
+  test('a confirmed plan takes effect on the household day, not the UTC date: 10:30 pm in Chicago is still 1 August', async () => {
+    // 03:30 UTC on 2 August is 22:30 on 1 August in the household's time zone (America/Chicago).
+    const lateEvening = { clock: () => new Date('2026-08-02T03:30:00.000Z') };
+    const petId = newPetId();
+    assert.equal((await createPetForMember({ ...as(editor), petId, values: petValues({ name: 'Evening' }) }, lateEvening)).status, 'saved');
+    assert.equal((await pet(petId).get()).get('mealPlan').effectiveFrom, '2026-08-01');
+
+    await seedPet('edit-evening', { name: 'Pixel', foodSchedule: 'One can morning and evening', feedingsPerDay: 2, portionAmount: 1, portionUnit: 'Cans' });
+    const values = petValues({ name: 'Pixel', foodSchedule: 'One can morning and evening' });
+    assert.equal((await editPetForMember({ ...as(editor), petId: 'edit-evening', values }, lateEvening)).status, 'saved');
+    const stored = (await pet('edit-evening').get()).data()!;
+    assert.equal(stored.mealPlan.effectiveFrom, '2026-08-01');
+    assert.deepEqual(stored.mealPlanHistory, [{ until: '2026-08-01', perDay: 2 }]);
+  });
 });
 
 describe('HH-03: a permission revoked or a member removed after authorization, before the write, writes nothing', () => {
