@@ -392,6 +392,22 @@ describe('Add pet and Edit pet (the whole form) with the photo a phone uploaded'
     assert.equal(await exists(second), false);
     assert.equal(storagePathOfUrl(firstUrl, bucket().name), first);
   });
+
+  test('edit: unchanged values are exempt from newer rules (a legacy name over 40 characters stays editable); a confirmed plan keeps a meal time', async () => {
+    const legacyName = 'Sir Reginald Fluffington the Third of Maple Street';
+    await seedPet('edit-legacy', { name: legacyName, type: 'Small mammal', foodSchedule: '1 scoop twice a week', feedingsPerDay: null, portionAmount: null, portionUnit: null });
+    const legacyValues = { ...EMPTY_PET_FORM, name: legacyName, type: 'Small mammal', foodSchedule: '1 scoop twice a week', feedingsPerDay: '1', portionUnit: 'Scoops', weightUnit: 'kg' };
+    assert.equal((await editPetForMember({ ...as(editor), petId: 'edit-legacy', values: legacyValues })).status, 'saved');
+    assert.equal((await pet('edit-legacy').get()).get('feedingsPerDay'), 1);
+    const renamed = await editPetForMember({ ...as(editor), petId: 'edit-legacy', values: { ...legacyValues, name: `${legacyName}!` } });
+    assert.equal(renamed.status, 'refused', 'a new name is held to the rule');
+
+    const petId = newPetId();
+    await createPetForMember({ ...as(editor), petId, values: petValues({ name: 'Planned' }) });
+    const dropped = await editPetForMember({ ...as(editor), petId, values: petValues({ name: 'Planned', meals: [] }) });
+    assert.equal(dropped.status, 'refused');
+    assert.equal((await pet(petId).get()).get('mealPlan').slots.length, 2);
+  });
 });
 
 describe('HH-03: a permission revoked or a member removed after authorization, before the write, writes nothing', () => {

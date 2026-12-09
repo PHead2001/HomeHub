@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { adminDb, adminStorageBucket } from '@/lib/server/firebase-admin';
+import { serverNow } from '@/lib/server/clock';
 import { exceedsPayloadBudget } from '@/lib/payload-budget';
 import { authorizeMember, type IdTokenVerifier } from '@/lib/server/auth';
 import { personalOperationContext, type OperationContext, type OperationUndoContext } from '@/lib/server/operation-context';
@@ -84,6 +85,13 @@ export type PersonalPetsRequest = {
  * check and a dose's window are judged against the server times Firestore stamps.
  */
 export type PersonalPetsOptions = { clock?: () => Date; verify?: IdTokenVerifier };
+
+/**
+ * Add pet and the Edit pet form decide only a calendar day (the day a confirmed meal plan takes
+ * effect), never against a Firestore stamp: they read the one server clock tests may pin
+ * (`serverNow`, EH-15), so against the emulator the day is the suite's pinned instant's.
+ */
+const calendarClock = (options: PersonalPetsOptions): PersonalPetsOptions => ({ ...options, clock: options.clock ?? (() => serverNow()) });
 
 /** The request names another account than the one signed in: never applied. */
 export class PersonalPetsError extends Error {
@@ -333,7 +341,7 @@ const ownPhotoUrl = (value: unknown, householdId: string, petId: unknown): strin
 
 /** `pets.pet.create`: the Add pet form under the dialog's id, with the photo it uploaded first. */
 export const createPetForMember = (input: PersonalPetsRequest & { petId: unknown; values: unknown; photoUrl?: unknown }, options: PersonalPetsOptions = {}): Promise<PetPinResult> =>
-  pin('pets.pet.create', input, options, (ctx, h) => createPetAs(adminDb, h, { petId: input.petId, values: input.values, photoUrl: ownPhotoUrl(input.photoUrl, h, input.petId) }, ctx));
+  pin('pets.pet.create', input, calendarClock(options), (ctx, h) => createPetAs(adminDb, h, { petId: input.petId, values: input.values, photoUrl: ownPhotoUrl(input.photoUrl, h, input.petId) }, ctx));
 
 /**
  * `pets.profile.edit`: the whole Edit pet form (`editPetFormAs`). `photoUrl`: a new photo
@@ -341,7 +349,7 @@ export const createPetForMember = (input: PersonalPetsRequest & { petId: unknown
  * the replaced photo is deleted when it is the pet's own (as a tablet's photo change).
  */
 export async function editPetForMember(input: PersonalPetsRequest & { petId: unknown; values: unknown; photoUrl?: unknown }, options: PersonalPetsOptions = {}): Promise<PetPinResult> {
-  const outcome = await pin('pets.profile.edit', input, options, (ctx, h) =>
+  const outcome = await pin('pets.profile.edit', input, calendarClock(options), (ctx, h) =>
     editPetFormAs(adminDb, h, { petId: input.petId, values: input.values, photoUrl: input.photoUrl === undefined || input.photoUrl === null ? null : ownPhotoUrl(input.photoUrl, h, input.petId) }, ctx)
       .then(async (result) => {
         if (result.replacedPhotoUrl && typeof input.petId === 'string') await deleteReplacedPhoto(h, input.petId, result.replacedPhotoUrl, adminStorageBucket());

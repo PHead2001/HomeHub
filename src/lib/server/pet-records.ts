@@ -46,9 +46,9 @@ import { mayMedication } from '@/lib/pets/medication-permissions';
 import { checkFeedCorrection, mayCorrectFeedTime, planFeedCorrection, planFeedDelete, type StateLog } from '@/lib/pets/feed-plan';
 import { FEEDING_STATE_ID, householdDay, householdDayStart, readFeedingState } from '@/lib/pets/feed-decision';
 import { feedStateDocument } from '@/lib/pets/feed-documents';
-import { confirmMealPlan, slotsFromDraft, validateMealDraft, type MealSlotDraft } from '@/lib/pets/meal-plan';
+import { confirmMealPlan, readMealPlan, slotsFromDraft, validateMealDraft, type MealSlotDraft } from '@/lib/pets/meal-plan';
 import { duplicatePetName, isPetId } from '@/lib/pets/profile';
-import { hasDraftErrors, petFieldsFromForm, validatePetDraft, type PetDraftErrors, type PetFormState } from '@/lib/pets/pet-draft';
+import { hasDraftErrors, petFieldsFromForm, petFormFromProfile, validatePetDraft, type PetDraftErrors, type PetFormState } from '@/lib/pets/pet-draft';
 import { newPetDocument } from '@/lib/pets/new-pet';
 import { PET_SPECIES, PORTION_UNITS, type PetProfile, type PortionUnit } from '@/lib/pets/types';
 import { isLedgerEntry, undoPlan, type OperationContext, type OperationUndoContext } from '@/lib/server/operation-context';
@@ -1188,12 +1188,15 @@ export function editProfileAs(db: Firestore, householdId: string, input: Profile
  */
 export async function editPetFormAs(db: Firestore, householdId: string, input: { petId: unknown; values: unknown; photoUrl: string | null }, ctx: DeviceCtx): Promise<{ result: PetPinResult; replacedPhotoUrl: string | null }> {
   const values = petFormValuesOf(input?.values);
-  const errors = validatePetDraft(values);
-  if (hasDraftErrors(errors)) return { result: { status: 'refused', reason: 'invalid', errors: draftErrorMap(errors) }, replacedPhotoUrl: null };
   let replacedPhotoUrl: string | null = null;
   const result = await pinPetAction(db, householdId, input.petId, ctx, (pet) => pet, async (tx, { pet, petSnap, timeZone, actor, now }) => {
     if (actor.permissions['pets.editProfiles'] !== true) throw new OperationError('forbidden');
     const stored = (petSnap.data() ?? {}) as PetProfile;
+    // The form's own checks against the stored pet, as the Edit dialog runs them: unchanged
+    // values are exempt from rules added after the pet was created (a legacy name over 40
+    // characters stays editable), and a confirmed meal plan keeps at least one meal time.
+    const errors = validatePetDraft(values, [], petFormFromProfile({ ...stored, id: pet.id }), Boolean(readMealPlan(stored)));
+    if (hasDraftErrors(errors)) return refused('invalid', draftErrorMap(errors));
     const fields = petFieldsFromForm(values, stored);
     if (fields.name.trim().toLocaleLowerCase('en-US') !== String(stored.name ?? '').trim().toLocaleLowerCase('en-US')) {
       const pets = await tx.get(pet.parent);
