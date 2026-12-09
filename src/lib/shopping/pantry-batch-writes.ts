@@ -23,9 +23,7 @@ import { DEFAULT_SHOPPING_CATEGORIES, normalizeStoredCategories } from '@/lib/sh
 import type { ShoppingList } from '@/lib/types';
 import { slugify } from '@/lib/utils';
 import type { ActiveTarget, CategorizationReport } from './add-items';
-import { addEntriesThroughServer } from './personal-item-ops';
 import { MAX_QUICK_ADD_ITEMS } from './items';
-import { inParts } from './pantry-pending-ops';
 import { mergeCategorizationReports, type SaveState, type SettledState } from './save-status';
 import {
   BATCH_GONE_MESSAGE, PantryChangeRefused, decidePantryMerge, editResolvesPackage, isCountUnit, packageChangeRoute, pantryBatchFields, planLegacyUpgrade,
@@ -310,6 +308,9 @@ export async function addAllToGroceryList({
   const categories = (categoriesSnapshot?.exists() ? normalizeStoredCategories(categoriesSnapshot.data()) : null) ?? DEFAULT_SHOPPING_CATEGORIES;
   // The server takes at most MAX_QUICK_ADD_ITEMS entries per add, and a recipe may miss up to
   // RECIPE_NEEDED_MAX: each part is its own queued `list.add` (own opId), answered in order.
+  // Loaded on use: this module is also imported by first-load pages (the scan station reads the
+  // lists through it) that never add to a list from the pantry (CI first-load budgets).
+  const [{ addEntriesThroughServer }, { inParts }] = await Promise.all([import('./personal-item-ops'), import('./pantry-pending-ops')]);
   const outcomes: Awaited<ReturnType<typeof addEntriesThroughServer>>['outcomes'] = [];
   const reports: Promise<CategorizationReport>[] = [];
   for (const part of inParts(entries, MAX_QUICK_ADD_ITEMS)) {
