@@ -189,6 +189,7 @@ test.describe('shopping trip', () => {
 
   test('a quick-add the server cannot answer is kept on this device, shown pending, and saved once when it can', async ({ page }, testInfo) => {
     desktopOnly(testInfo);
+    test.setTimeout(150_000);
     const mergeName = 'E2E fail merge';
     const freshName = 'E2E fresh item';
     await Promise.all([deleteWhere(groceryItems, mergeName), deleteWhere(groceryItems, freshName)]);
@@ -212,11 +213,12 @@ test.describe('shopping trip', () => {
       await expect(page.getByTestId('shopping-item-e2e-fail-merge').getByTestId('item-pending-sync')).toBeVisible();
       expect((await target.get()).data()?.quantity).toBe(1);
 
-      // Back online: sent once, nothing added twice.
+      // Back online: sent once, nothing added twice. The failed sends left a backoff (5 s,
+      // 10 s, 20 s …) and the outbox retries every 15 s, so the resend may take a while.
       await page.unroute(serverAction, failActions);
       await page.context().setOffline(true);
       await page.context().setOffline(false);
-      await expect.poll(async () => (await target.get()).data()?.quantity, { timeout: 30_000 }).toBe(2);
+      await expect.poll(async () => (await target.get()).data()?.quantity, { timeout: 60_000 }).toBe(2);
       await expect.poll(async () => (await groceryItems.where('name', '==', freshName).get()).size).toBe(1);
       await expect(page.getByTestId('item-pending-sync')).toHaveCount(0, { timeout: 15_000 });
       expect((await target.get()).data()?.quantity).toBe(2);
