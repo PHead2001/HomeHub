@@ -306,8 +306,10 @@ export function createSliderEdit(initial: number) {
  * sender: brightness 70 waiting, then warmth 4000, sends both). Resolves when the value pushed (or
  * a later one that replaced it) has been sent. `cancel` drops the waiting value: the tablet calls
  * it before a switch on or off, so an older slider value never turns a device back on after it.
+ * `close` drops the waiting value and ignores every later one: the view calls it when it closes,
+ * so a sender left behind never starts another command.
  */
-export function createLatestSender<T>(send: (value: T) => Promise<void>, merge?: (waiting: T, next: T) => T): ((value: T) => Promise<void>) & { cancel: () => void } {
+export function createLatestSender<T>(send: (value: T) => Promise<void>, merge?: (waiting: T, next: T) => T): ((value: T) => Promise<void>) & { cancel: () => void; close: () => void } {
   let inflight: Promise<void> | null = null;
   let waiting: { value: T } | null = null;
   const drain = async (): Promise<void> => {
@@ -322,12 +324,17 @@ export function createLatestSender<T>(send: (value: T) => Promise<void>, merge?:
     }
     inflight = null;
   };
+  let closed = false;
   const push = (value: T) => {
+    if (closed) return inflight ?? Promise.resolve();
     waiting = { value: waiting && merge ? merge(waiting.value, value) : value };
     if (!inflight) inflight = drain();
     return inflight;
   };
-  return Object.assign(push, { cancel: () => { waiting = null; } });
+  return Object.assign(push, {
+    cancel: () => { waiting = null; },
+    close: () => { closed = true; waiting = null; },
+  });
 }
 
 /**

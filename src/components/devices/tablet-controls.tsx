@@ -255,7 +255,10 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
   }, [clearDraft, clearPending, isNewest, refresh]);
 
   const serialize = useMemo(() => createKeyedSerializer(), []);
+  // False once the view has closed: a command still queued behind another never starts.
+  const mounted = useRef(true);
   const send = useCallback(async (control: RoomControl, desired: 'on' | 'off', settingsIn?: ControlSettings) => {
+    if (!mounted.current) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       toast({ description: 'Room controls need a connection. Nothing was sent.' });
       clearDraft(control.entityId);
@@ -268,7 +271,7 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
     let answer: RoomCommandResult | null = null;
     let noAnswer = false;
     // One command per device at a time, in the order made (a quick on then off arrives as on, off).
-    const outcome = await serialize(control.entityId, (keep) => runAction({
+    const outcome = await serialize(control.entityId, (keep) => (!mounted.current ? Promise.resolve({ ok: false as const }) : runAction({
       capability: control.kind === 'scene' ? 'controls.scene' : 'controls.switch',
       label: control.kind === 'scene' ? `Activate ${control.name}` : `${control.name} ${desired === 'on' ? 'on' : 'off'}`,
       execute: async (actor) => {
@@ -296,7 +299,7 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
         }
         return reply;
       },
-    }));
+    })));
     if (!outcome.ok) {
       // Refused, or nobody chosen: nothing was sent; the last read shows again.
       clearPending(control.entityId, startedAt);
@@ -326,17 +329,31 @@ export function TabletRoomControlsView({ section }: { section: (props: { title: 
 
   // One coalescing sender per control for slider values (only the latest waits while one is out).
   const senders = useRef(new Map<string, ReturnType<typeof createLatestSender<ControlSettings>>>());
+  const sendRef = useRef(send);
+  useEffect(() => { sendRef.current = send; }, [send]);
+  // Leaving Room controls drops every waiting slider value and starts no further command: a later
+  // visit has its own senders, and a value left behind here must never follow its newer switch.
+  useEffect(() => {
+    mounted.current = true;
+    const open = senders.current;
+    return () => {
+      mounted.current = false;
+      for (const sender of open.values()) sender.close();
+      open.clear();
+    };
+  }, []);
   const sliderSend = useCallback((control: RoomControl, settingsIn: ControlSettings) => {
     let sender = senders.current.get(control.entityId);
     if (!sender) {
+      // Through sendRef: the latest send (and so the latest runAction, roster and permissions), never the first render's.
       sender = createLatestSender<ControlSettings>((value) => {
         const current = viewRef.current?.connected ? viewRef.current.controls.find((item) => item.entityId === control.entityId) : undefined;
-        return send(current ?? control, 'on', value);
+        return sendRef.current(current ?? control, 'on', value);
       }, (waiting, next) => ({ ...waiting, ...next }));
       senders.current.set(control.entityId, sender);
     }
     void sender(settingsIn);
-  }, [send]);
+  }, []);
 
   const controls = useMemo(() => (view?.connected ? view.controls : []), [view]);
   const room = view?.connected ? view.room : null;

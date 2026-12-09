@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import type { HomeAssistantEntitySummary } from '../../src/lib/automation/entities';
 import { controlService, fanFeatures, lightFeatures, settingsFit } from '../../src/lib/automation/controls';
@@ -363,6 +364,34 @@ describe('AU3-6: pending, sent and confirmed on the tablet', () => {
     assert.equal(reads, CONFIRM_DELAYS_MS.length);
     const confirmed = await confirmCommand(onCommand, { ...io(), read: async () => ({ controls: [main], fetchedAt: 2_000 }) });
     assert.equal(confirmed.verdict, 'confirmed');
+  });
+
+  it('close drops the waiting value and ignores later ones: a closed view starts nothing (Codex review of #360)', async () => {
+    const sent: number[] = [];
+    let release: () => void = () => undefined;
+    const sender = createLatestSender<number>(async (value) => {
+      sent.push(value);
+      if (sent.length === 1) await new Promise<void>((resolve) => { release = resolve; });
+    });
+    const first = sender(10);
+    void sender(20);
+    sender.close();
+    release();
+    await first;
+    await sender(30);
+    assert.deepEqual(sent, [10], 'neither the waiting 20 nor a later 30 is sent');
+  });
+
+  it('the Room controls view closes its senders on leaving and sends through the latest handler (Codex review of #360)', () => {
+    const source = readFileSync('src/components/devices/tablet-controls.tsx', 'utf8').replace(/\r\n/g, '\n');
+    // A slider's sender calls the latest send (its runAction, roster and permissions), never the first render's.
+    assert.ok(source.includes("return sendRef.current(current ?? control, 'on', value);"));
+    assert.ok(source.includes('useEffect(() => { sendRef.current = send; }, [send]);'));
+    assert.ok(!/createLatestSender<ControlSettings>\(\(value\) => \{[^}]*\bsend\(/.test(source), 'no sender keeps a send of its own');
+    // Leaving closes every sender, and a command queued behind another never starts once closed.
+    assert.ok(source.includes('for (const sender of open.values()) sender.close();'));
+    assert.ok(source.includes('    if (!mounted.current) return;\n'));
+    assert.ok(source.includes('(!mounted.current ? Promise.resolve({ ok: false as const }) : runAction({'));
   });
 
   it('a failed send never stops the next value', async () => {
