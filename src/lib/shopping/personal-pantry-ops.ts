@@ -71,6 +71,8 @@ export function addPantryStock(session: ScannerSession, input: PantryBatchInput,
     intent: {
       name: input.name, location: input.location, unit: input.unit, packages: input.packages,
       packageSize: input.packageSize, expiryDate: input.expiryDate, ...(input.barcode ? { barcode: input.barcode } : {}),
+      // One more's overflow batch is the same stock as the full one: its unresolved package goes too.
+      ...(input.packageText ? { packageText: input.packageText } : {}),
     },
     meta: { name: input.name, baseline: baseline.map((entry) => ({ ...entry })) },
     opId,

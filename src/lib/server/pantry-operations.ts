@@ -909,6 +909,8 @@ export type PantryAddInput = {
   packageSize?: unknown;
   expiryDate?: unknown;
   barcode?: unknown;
+  /** An unresolved package as written (1 to 80 characters, never with a `packageSize`): One more's overflow of such a batch. */
+  packageText?: unknown;
 };
 
 export type PantryAddResult = {
@@ -928,14 +930,19 @@ const addInputOf = (input: PantryAddInput | null | undefined): PantryBatchInput 
   if (typeof input?.unit !== 'string' || !ALL_UNITS.includes(input.unit)) throw new PantryOperationError();
   const packages = input.packages;
   if (typeof packages !== 'number' || !Number.isInteger(packages) || packages < 1 || packages > MAX_PACKAGES) throw new PantryOperationError();
+  const packageSize = formSizeOf(input.unit, input.packageSize);
+  const textGiven = input.packageText !== undefined && input.packageText !== null;
+  const packageText = textGiven ? storedPackageText(input.packageText) : null;
+  if (textGiven && (!packageText || packageSize !== null)) throw new PantryOperationError();
   return {
     name,
     location: input.location as PantryItemLocation,
     unit: input.unit as PantryItemUnit,
     packages,
-    packageSize: formSizeOf(input.unit, input.packageSize),
+    packageSize,
     expiryDate: input.expiryDate === undefined ? null : expiryOf(input.expiryDate),
     barcode: formBarcodeOf(input.barcode),
+    ...(packageText ? { packageText } : {}),
   };
 };
 

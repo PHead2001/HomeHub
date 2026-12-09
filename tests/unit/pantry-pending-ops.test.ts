@@ -5,6 +5,7 @@ import {
   ANSWERED_GRACE_MS,
   addBaselineOf,
   inParts,
+  stillSavingAmong,
   overlayBatches,
   pantryOpFromQueued,
   pantryOpShown,
@@ -126,6 +127,30 @@ describe('reconciling with the queue', () => {
   test('bulk actions are sent in parts the server accepts', () => {
     assert.deepEqual(inParts([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
     assert.deepEqual(inParts([], 50), []);
+  });
+});
+
+describe('Codex review of #364', () => {
+  test('a pending add\'s row cannot be deleted: the delete is refused, not reported as done', () => {
+    const input = { name: 'Beans', location: 'Pantry' as const, unit: 'cans' as const, packages: 2, packageSize: null, expiryDate: null, barcode: null };
+    const live = [batch('a', 1)];
+    const shown = overlayBatches(live, [tracked({ kind: 'add', key: 'n', input, baseline: addBaselineOf(live, input) })]);
+    assert.deepEqual(stillSavingAmong(['a', pendingBatchId('n')], shown), [pendingBatchId('n')]);
+    assert.deepEqual(stillSavingAmong(['a', 'gone-meanwhile'], shown), []);
+    const client = readFileSync('src/components/pantry-inventory-client.tsx', 'utf8');
+    const del = client.slice(client.indexOf('const deleteThrough'), client.indexOf('let outcome', client.indexOf('const deleteThrough')));
+    assert.match(del, /if \(stillSavingAmong\(ids, batchesRef\.current\)\.length > 0\) \{\s*toast\(\{ variant: 'destructive', title: 'Not deleted', description: STILL_SAVING_MESSAGE \}\);\s*return 'failed';/);
+  });
+
+  test('One more\'s overflow keeps an unresolved package: in the intent, the pending row and after a reload', () => {
+    const input = { name: 'Cups', location: 'Pantry' as const, unit: 'items' as const, packages: 1, packageSize: null, expiryDate: null, barcode: null, packageText: '100 cups' };
+    const shown = overlayBatches([], [tracked({ kind: 'add', key: 'n', input, baseline: [] })]);
+    assert.equal(shown[0].packageText, '100 cups');
+    const entry = { opId: 'n', serverOpId: 'n', kind: 'action' as const, capability: 'pantry.add', intent: { ...input }, meta: { name: 'Cups', baseline: [] } };
+    const op = pantryOpFromQueued(entry);
+    assert.equal(op?.kind === 'add' && op.input.packageText, '100 cups');
+    const ops = readFileSync('src/lib/shopping/personal-pantry-ops.ts', 'utf8');
+    assert.match(ops, /\.\.\.\(input\.packageText \? \{ packageText: input\.packageText \} : \{\}\)/);
   });
 });
 

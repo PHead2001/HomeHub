@@ -299,7 +299,7 @@ export async function addPantryStockForMember(input: PersonalScanRequest & Pantr
   const { ctx, householdId } = await authorize('pantry.add', input, options);
   return plain(await addPantryStockAs(adminDb, householdId, {
     name: input.name, location: input.location, unit: input.unit, packages: input.packages,
-    packageSize: input.packageSize, expiryDate: input.expiryDate, barcode: input.barcode,
+    packageSize: input.packageSize, expiryDate: input.expiryDate, barcode: input.barcode, packageText: input.packageText,
   }, ctx));
 }
 

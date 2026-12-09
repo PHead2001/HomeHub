@@ -17,7 +17,7 @@ import {
   PANTRY_BATCHES_PER_OP, addOneToBatch, addPantryStock, deleteBatchesFor, editPantryBatch, inParts, moveBatchesTo, outOfBatches, takeOneFromBatch, undoCountChange,
   type CountCapability,
 } from '@/lib/shopping/personal-pantry-ops';
-import { addBaselineOf, overlayBatches, type CountChange } from '@/lib/shopping/pantry-pending-ops';
+import { addBaselineOf, overlayBatches, stillSavingAmong, type CountChange } from '@/lib/shopping/pantry-pending-ops';
 import { usePendingPantryOps } from './shopping/use-pending-pantry-ops';
 import { undoKey } from '@/lib/scanner/personal-queue';
 import { KEEP_PAGE_OPEN, scannerRefusalCopy, scannerUndoCopy, storedOnDevice } from '@/lib/scanner/copy';
@@ -1217,6 +1217,12 @@ export function PantryInventoryClient({
   /** Removes the batches for good (shopping.delete), in parts the server accepts; the answer of them all. */
   const deleteThrough = async (name: string, ids: readonly string[]): Promise<'saved' | 'queued' | 'failed'> => {
     if (!session) return 'failed';
+    // An add not yet saved (its pending row) cannot be deleted yet: deleting only the rest would
+    // say "Deleted" while the queued add still creates the stock later (Codex review, PR 364).
+    if (stillSavingAmong(ids, batchesRef.current).length > 0) {
+      toast({ variant: 'destructive', title: 'Not deleted', description: STILL_SAVING_MESSAGE });
+      return 'failed';
+    }
     let outcome: 'saved' | 'queued' = 'saved';
     for (const itemIds of inParts(realIds(ids), PANTRY_BATCHES_PER_OP)) {
       const opId = crypto.randomUUID();

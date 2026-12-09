@@ -57,6 +57,10 @@ const productKeyOf = (input: Pick<PantryBatchInput, 'name' | 'location'>) => `${
 const batchProductKey = (batch: Pick<PantryBatch, 'nameKey' | 'location'>) => `${batch.nameKey}|${batch.location}`;
 
 /** The baseline of an add made now: the live batches of its product (never this page's pending rows). */
+/** The ids among `ids` that are adds not yet saved (pending rows): they cannot be deleted until the server has them. */
+export const stillSavingAmong = (ids: readonly string[], shown: readonly PantryBatch[]): string[] =>
+  ids.filter((id) => shown.some((batch) => batch.id === id && batch.pendingRow));
+
 export const addBaselineOf = (batches: readonly PantryBatch[], input: Pick<PantryBatchInput, 'name' | 'location'>): AddBaseline => {
   const key = productKeyOf(input);
   return batches.filter((batch) => !batch.pendingRow && batchProductKey(batch) === key).map((batch) => ({ id: batch.id, packages: batch.packages }));
@@ -124,7 +128,7 @@ function applyPantryOp(batches: PantryBatch[], op: PantryPendingOp, now: Date): 
       return [...batches, {
         id: pendingBatchId(op.key), name: fields.name, nameKey: fields.nameKey, location: fields.location, unit: fields.unit,
         packages: fields.packages, packageSize: fields.packageSize, expiryDate: fields.expiryDate, barcode: fields.barcode ?? null,
-        packageText: null, legacy: false, needsRepair: false, repairAmount: null, updatedAtMs: now.getTime(), pendingSync: true, pendingRow: true,
+        packageText: fields.packageText ?? null, legacy: false, needsRepair: false, repairAmount: null, updatedAtMs: now.getTime(), pendingSync: true, pendingRow: true,
       } as PantryBatch];
     }
   }
@@ -211,6 +215,7 @@ const inputOf = (value: Readonly<Record<string, unknown>>): PantryBatchInput | n
     packageSize: typeof value.packageSize === 'number' ? value.packageSize : null,
     expiryDate: typeof value.expiryDate === 'string' ? value.expiryDate : null,
     barcode: typeof value.barcode === 'string' ? value.barcode : null,
+    ...(typeof value.packageText === 'string' ? { packageText: value.packageText } : {}),
   };
 };
 

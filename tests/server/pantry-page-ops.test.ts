@@ -100,6 +100,22 @@ describe('pantry.add (the Add Item form)', () => {
     assert.deepEqual((await pantry().doc('old').get()).data(), { name: 'Beans', quantity: 4, unit: 'cans', location: 'Pantry' });
   });
 
+  test('an unresolved package (One more\'s overflow) stays the same stock: kept, merged only into the same text (Codex review of #364)', async () => {
+    await seedBatch('plain', { name: 'Cups', nameKey: 'cups', unit: 'items', packages: 2, quantity: 2 });
+    await seedBatch('full', { name: 'Cups', nameKey: 'cups', unit: 'items', packages: 10_000, quantity: 10_000, packageText: '100 cups', packageUnresolved: true });
+    const result = await addPantryStockForMember({ ...request(sam, opId()), ...form({ name: 'Cups', unit: 'items', packages: 1, packageText: '100 cups' }) }, options());
+    assert.equal(result.merged, false, 'never into the plain batch, and the one with that text is full');
+    const created = (await pantry().doc(result.itemIds[0]).get()).data()!;
+    assert.equal(created.packageText, '100 cups');
+    assert.equal(created.packageUnresolved, true);
+    assert.equal((await pantry().doc('plain').get()).get('packages'), 2);
+    const again = await addPantryStockForMember({ ...request(sam, opId()), ...form({ name: 'Cups', unit: 'items', packages: 1, packageText: '100 cups' }) }, options());
+    assert.deepEqual([again.merged, again.itemIds], [true, [result.itemIds[0]]]);
+    await refusedWith(addPantryStockForMember({ ...request(sam, opId()), ...form({ unit: 'g', packageSize: 100, packageText: '100 cups' }) }, options()), 'invalid');
+    await refusedWith(addPantryStockForMember({ ...request(sam, opId()), ...form({ packageText: 'x'.repeat(81) }) }, options()), 'invalid');
+    await refusedWith(addPantryStockForMember({ ...request(sam, opId()), ...form({ packageText: '   ' }) }, options()), 'invalid');
+  });
+
   test('refused out of shape, and without shopping.edit', async () => {
     await refusedWith(addPantryStockForMember({ ...request(sam, opId()), ...form({ packages: 0 }) }, options()), 'invalid');
     await refusedWith(addPantryStockForMember({ ...request(sam, opId()), ...form({ packages: 10_001 }) }, options()), 'invalid');

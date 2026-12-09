@@ -151,7 +151,7 @@ export async function deletePantryBatchesAction(input: Request & Batches) {
 }
 
 export async function addPantryStockAction(input: Request & {
-  name: string; location: string; unit: string; packages: number; packageSize?: number | null; expiryDate?: string | null; barcode?: string | null;
+  name: string; location: string; unit: string; packages: number; packageSize?: number | null; expiryDate?: string | null; barcode?: string | null; packageText?: string | null;
 }) {
   return run('addPantryStock', 'Pantry add', () => addPantryStockForMember(input));
 }
