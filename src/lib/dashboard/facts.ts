@@ -29,7 +29,8 @@ import {
 import { reminderBadgeLabel, reminderDueDetail } from '../maintenance/reminder-copy';
 import { reminderGroupKey, remindersByUrgency } from '../maintenance/reminder-groups';
 import { diffDays, localDay, safeTimeZone, toDay } from '../../../functions/src/shared/calendar';
-import { householdDayZone, householdToday } from '../household-day';
+// household-zone, not household-day (which adds a React hook): keeps this module importable from server code and server tests.
+import { householdDayZone, householdToday } from '../household-zone';
 import { normalizeRecurrence, type RecurrenceInput } from '../../../functions/src/shared/recurrence';
 import { OPEN_WINDOW_DAYS, choreSeriesKey, laterOccurrenceIds } from '../chores/series';
 import { choreHistory } from '../chores/detail';

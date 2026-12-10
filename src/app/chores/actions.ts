@@ -60,7 +60,7 @@ type ChoreActionContext = { idToken: string; householdId: string };
 
 const runChoreAction = async <T>(
   context: ChoreActionContext,
-  task: (user: AuthorizedHouseholdUser & { displayName?: string }) => Promise<T>,
+  task: (user: AuthorizedHouseholdUser) => Promise<T>,
 ): Promise<ChoreActionResult<T>> => {
   try {
     const user = await authorizeHouseholdAction({ idToken: context?.idToken, householdId: context?.householdId }, 'chores.complete');

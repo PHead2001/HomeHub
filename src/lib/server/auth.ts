@@ -80,6 +80,19 @@ export type AuthorizedMember = MemberAuthority & {
   recheck: MemberRecheck;
   /** `recheck` (without `alsoRequire`), answering the authority it read in the transaction. */
   recheckAuthority: (tx: FirebaseFirestore.Transaction) => Promise<MemberAuthority>;
+  /**
+   * The membership record's `displayName` as stored (null when it is not a string), from the
+   * read this authorization already made (audit 3 EH-16): callers name the actor from it instead
+   * of reading the member document again. Not normalised: each caller applies its own rule
+   * (`publicDisplayName`, or null / '' when absent). Never an authority.
+   */
+  displayName: string | null;
+  /**
+   * The household document's `timeZone` as stored (null when unset or not a string), from the
+   * same read (EH-16), so a request reads the household once. Callers resolve it with
+   * `safeTimeZone` / `householdDayZone` as before.
+   */
+  timeZone: string | null;
 };
 
 /**
@@ -125,7 +138,18 @@ export const authorizeMember = async (
   // decide a record's rules on the member's current permissions, such as Pets' author windows).
   const recheckAuthority = async (tx: FirebaseFirestore.Transaction): Promise<MemberAuthority> =>
     grantedAuthority(person.uid, (await tx.get(memberRef)).data(), permission);
-  return { uid: person.uid, email: person.email, householdId, ...authority, recheck, recheckAuthority };
+  const displayName = memberSnapshot.get('displayName');
+  const timeZone = householdSnapshot.get('timeZone');
+  return {
+    uid: person.uid,
+    email: person.email,
+    householdId,
+    ...authority,
+    recheck,
+    recheckAuthority,
+    displayName: typeof displayName === 'string' ? displayName : null,
+    timeZone: typeof timeZone === 'string' ? timeZone : null,
+  };
 };
 
 /** The authority a membership record grants, refusing when it lacks `permission`. */

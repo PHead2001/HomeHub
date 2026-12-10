@@ -44,7 +44,7 @@ The app uses Firebase for authentication, Firestore data, Storage files, Cloud F
 ## Tech Stack
 
 - Next.js 16 App Router
-- React 18 and TypeScript
+- React 19 and TypeScript
 - Tailwind CSS and shadcn-style UI components
 - Firebase Auth, Firestore, Storage, Cloud Functions, Cloud Messaging, and App Hosting
 - Genkit with the OpenAI compatibility provider
