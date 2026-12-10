@@ -21,8 +21,8 @@ import { clock, house, opId, pairTablet, tokenGeneration, type Tablet } from './
 
 const H = 'dev-ai-house';
 const owner: Person = { uid: 'dai-owner', email: 'dai.owner@example.test', displayName: 'Olive', role: 'owner' };
-// One person per test that asks AI: the per-person burst guard (10 a minute) is in memory and real-time.
-const people: Person[] = Array.from({ length: 14 }, (_, index) => ({ uid: `dai-m${index}`, email: `dai.m${index}@example.test`, displayName: `Member ${index}`, role: 'member' as const }));
+// One person per call of someone() (the file uses more than 16): the per-person burst guard (10 a minute) is in memory and real-time.
+const people: Person[] = Array.from({ length: 24 }, (_, index) => ({ uid: `dai-m${index}`, email: `dai.m${index}@example.test`, displayName: `Member ${index}`, role: 'member' as const }));
 const noEdit: Person = { uid: 'dai-noedit', email: 'dai.noedit@example.test', displayName: 'Nell', role: 'member', permissions: { 'shopping.edit': false } };
 const LIST = 'groceries';
 const created = new Set<string>();
@@ -100,8 +100,8 @@ describe('AI aisle sorting for a tablet add (ai.categorize, OD-5 level 1)', () =
 
   test('familiar names (a keyword, an aisle remembered on the list, a needed item) never ask AI', async () => {
     const who = someone();
-    await list().collection('items').doc('jam').set({ name: 'Quince jam', nameKey: 'quince jam', quantity: 1, category: 'Pantry', categorySource: 'manual', status: 'purchased', addedByUid: owner.uid });
-    const { aiSort } = await add(who.uid, ['bread', 'Quince jam']);
+    await list().collection('items').doc('jam').set({ name: 'Quince paste', nameKey: 'quince paste', quantity: 1, category: 'Pantry', categorySource: 'manual', status: 'purchased', addedByUid: owner.uid });
+    const { aiSort } = await add(who.uid, ['bread', 'Quince paste']);
     assert.equal(aiSort, undefined);
     assert.equal((await usage('user', who.uid)).exists, false);
     assert.equal((await usage('tablet', H)).exists, false);
@@ -186,24 +186,25 @@ describe('quota, cap and burst: AI unavailable is an answer, the item is still s
 
   test('concurrent tablet adds by different people under a cap of 2: two sorted, one told the cap is reached', async () => {
     const three = [someone(), someone(), someone()];
-    const answers = await Promise.all(three.map((who, index) => add(who.uid, [`Rare spice ${index}`], {}, { aiLimits: { user: 10, household: 10, tablets: 2 } })));
-    const reasons = answers.map((answer) => (answer.aiSort?.status === 'unavailable' ? answer.aiSort.reason : 'used')).sort();
-    assert.deepEqual(reasons, ['tablet_cap', 'used', 'used']);
+    const answers = await Promise.all(three.map((who, index) => add(who.uid, [`Rare zedoary ${index}`], {}, { aiLimits: { user: 10, household: 10, tablets: 2 } })));
+    // Every name is unfamiliar (no keyword), so each add asks AI: two are sorted, one is told the cap is reached.
+    const outcomes = answers.map((answer) => (answer.aiSort?.status === 'unavailable' ? answer.aiSort.reason : answer.aiSort?.status ?? 'no AI asked')).sort();
+    assert.deepEqual(outcomes, ['tablet_cap', 'used', 'used']);
     assert.equal(await countOf('tablet', H), 2);
-    for (let index = 0; index < 3; index += 1) assert.equal((await itemsNamed(`Rare spice ${index}`)).length, 1, 'every item is saved');
+    for (let index = 0; index < 3; index += 1) assert.equal((await itemsNamed(`Rare zedoary ${index}`)).length, 1, 'every item is saved');
   });
 
   test("one person's second add while their first is still sorting is told AI is busy (never a second call at once)", async () => {
     const who = someone();
     let release: () => void = () => undefined;
     const slow = (input: { itemNames: string[] }) => new Promise<{ categories: string[] }>((resolve) => { release = () => resolve({ categories: input.itemNames.map(() => 'Pantry') }); });
-    const first = add(who.uid, ['Long pepper'], {}, { categorize: slow });
+    const first = add(who.uid, ['Kala namak'], {}, { categorize: slow });
     await new Promise((resolve) => setTimeout(resolve, 300));
     const second = await add(who.uid, ['Grains of paradise'], {});
     assert.deepEqual(second.aiSort, { status: 'unavailable', reason: 'busy' });
     release();
     assert.deepEqual((await first).aiSort, { status: 'used' });
-    assert.equal((await itemsNamed('Long pepper'))[0].get('category'), 'Pantry');
+    assert.equal((await itemsNamed('Kala namak'))[0].get('category'), 'Pantry');
   });
 
   test('a provider that does not answer in time saves the item under Other (unavailable)', async () => {
