@@ -18,7 +18,7 @@ import { CAMERA_CODES } from '../e2e/fake-camera-codes';
 const decode = (luma: Uint8Array) => {
   const reader = new MultiFormatReader();
   reader.setHints(new Map([[DecodeHintType.POSSIBLE_FORMATS, SCAN_FORMATS.map((name) => BarcodeFormat[name])]]));
-  return reader.decode(new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(luma, FRAME_WIDTH, FRAME_HEIGHT))));
+  return reader.decode(new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(new Uint8ClampedArray(luma.buffer, luma.byteOffset, luma.length), FRAME_WIDTH, FRAME_HEIGHT))));
 };
 
 describe('fake camera barcodes', () => {
