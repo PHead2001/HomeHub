@@ -50,9 +50,19 @@ describe('stats/streak-days', () => {
     const now = new Date('2026-11-05T15:00:00Z');
     const options = { today: '2026-11-05', timeZone: ZONE, missed: [] };
     const full = computeChoreStats(chores, members, now, options);
-    const bounded = computeChoreStats([], members, now, { ...options, closed: doc });
+    // Every chore here is inside the live window, so the window's own chores count them.
+    const bounded = computeChoreStats(chores, members, now, { ...options, closed: doc });
     assert.deepEqual(bounded.members.map((m) => [m.uid, m.streak]), full.members.map((m) => [m.uid, m.streak]));
     assert.equal(full.members.find((m) => m.uid === 'kid')!.streak, 4);
+    // Nine days on, those days are before the window: the document alone carries them.
+    await run('2026-11-14T15:00:00Z');
+    const later = readStreakDaysDoc((await summary().get()).data())!;
+    const laterNow = new Date('2026-11-14T15:00:00Z');
+    const laterOptions = { today: '2026-11-14', timeZone: ZONE, missed: [] };
+    const laterFull = computeChoreStats(chores, members, laterNow, laterOptions);
+    const laterBounded = computeChoreStats([], members, laterNow, { ...laterOptions, closed: later });
+    assert.deepEqual(laterBounded.members.map((m) => [m.uid, m.streak]), laterFull.members.map((m) => [m.uid, m.streak]));
+    assert.equal(laterBounded.members.find((m) => m.uid === 'kid')!.streak, 4);
   });
 
   test('is rewritten only when something changed, and never for a household being deleted', async () => {
