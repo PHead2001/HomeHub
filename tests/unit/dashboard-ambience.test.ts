@@ -143,6 +143,9 @@ describe('golden roof (H29)', () => {
     assert.match(dashboard, /facts\.completedChores !== undefined && isGoldenRoof\(facts\.completedChores\)/);
     assert.doesNotMatch(dashboard, /getCountFromServer/, 'no one-time count per page load');
     const hook = readFileSync(resolve(process.cwd(), 'src/lib/dashboard/use-dashboard-data.ts'), 'utf8');
-    assert.match(hook, /'streaks\.completed', STREAKS_FAILURE, query\(base\('chores'\), where\('isCompleted', '==', true\)\)/);
+    // PF-5: a live count from upkeep's maintained total plus the live window's completions,
+    // and every retained completion while that document is missing or stale.
+    assert.match(hook, /stats', STREAK_DAYS_DOC_ID\), \{ includeMetadataChanges: true \}/);
+    assert.match(hook, /watchQuery\(fullId, STREAKS_FAILURE, query\(base\('chores'\), where\('isCompleted', '==', true\)\)/);
   });
 });

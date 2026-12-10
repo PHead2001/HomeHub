@@ -37,6 +37,9 @@ import {
   MISSED_DOC_ID, awaitingPhotoReview, effectiveDueDay, missedDayExpired,
   readMissedEntries, withMissedEntries, type MissedEntry,
 } from "./shared/missed";
+import {
+  STREAK_DAYS_DOC_ID, buildStreakDaysDoc, type StreakChore,
+} from "./shared/streak-days";
 import {generatedOccurrence} from "./shared/occurrence-chore";
 import {
   occurrenceNumber, rotationAnchor, rotationOf, rotationTurn,
@@ -615,6 +618,22 @@ export const runHouseholdReminders = async (
   });
   if (weekStatus === "stopped") return result;
 
+  // PF-5: the dashboard's maintained chore statistics (stats/streak-days):
+  // the closed days' fair-streak counts, completion total and each repeating
+  // chore's last completion, so the dashboard reads only recent chores live.
+  // Rewritten only when something changed. Chores this run purged no longer
+  // count; expired ones stay in the list (their occurrence key keeps the new
+  // missed entry from counting twice).
+  const purgedPaths = new Set(choreOps.flatMap((op) =>
+    op.kind === "purge" ? [op.ref.path] : []));
+  const streakStatus = await writeStreakDays(db, house, {
+    today, timeZone, now, ts,
+    chores: choresSnap.docs.filter((d) => !purgedPaths.has(d.ref.path))
+      .map((d) => ({id: d.id, ...d.data()})),
+    members: members.map((m) => ({uid: m.uid, email: m.email})),
+  });
+  if (streakStatus === "stopped") return result;
+
   // Returns false when the household disappeared or started deleting,
   // otherwise what was written.
   // `refreshCopy`: an open reminder whose title, message or link no longer
@@ -974,6 +993,60 @@ export const runHouseholdReminders = async (
     if (status === "resolved") result.resolvedNotifications++;
   }
   return result;
+};
+
+/**
+ * JSON with object keys sorted, so a stored map compares equal to a newly
+ * built one whatever order Firestore returns its keys in.
+ * @param {unknown} value A plain value.
+ * @return {string} Canonical JSON.
+ */
+const canonicalJson = (value: unknown): string => JSON.stringify(value,
+  (_key, item) => item && typeof item === "object" && !Array.isArray(item) ?
+    Object.fromEntries(Object.entries(item as Record<string, unknown>)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : item);
+
+export type StreakDaysInput = {
+  today: string;
+  timeZone: string;
+  now: Date;
+  ts: (d: Date) => Timestamp;
+  chores: Array<Record<string, unknown>>;
+  members: Array<{uid: string; email?: string | null}>;
+};
+
+/**
+ * Writes stats/streak-days (PF-5, functions/src/shared/streak-days.ts) when
+ * its content changed: the expired missed days are read after this run's
+ * own expiries, and the household is re-read in the same transaction (the
+ * deletion freeze).
+ * @param {Db} db Firestore (Admin SDK).
+ * @param {DocumentReference} house Household document.
+ * @param {StreakDaysInput} input Today, zone, chores and members.
+ * @return {Promise<string>} "written", "kept" or "stopped".
+ */
+export const writeStreakDays = async (
+  db: Db,
+  house: DocumentReference,
+  input: StreakDaysInput,
+): Promise<"written" | "kept" | "stopped"> => {
+  const stats = house.collection("stats");
+  const missed = readMissedEntries((await stats.doc(MISSED_DOC_ID).get())
+    .data());
+  const fields = buildStreakDaysDoc(
+    input.chores as StreakChore[], input.members, missed,
+    (instant) => localDay(instant, input.timeZone), input.today);
+  const ref = stats.doc(STREAK_DAYS_DOC_ID);
+  return db.runTransaction(async (tx) => {
+    const [home, existing] = await tx.getAll(house, ref);
+    if (!home.exists || home.get("deletingAt")) return "stopped" as const;
+    const stored = {...existing.data()};
+    delete stored.updatedAt;
+    if (existing.exists &&
+      canonicalJson(stored) === canonicalJson(fields)) return "kept" as const;
+    tx.set(ref, {...fields, updatedAt: input.ts(input.now)});
+    return "written" as const;
+  });
 };
 
 /** Closed-week snapshots older than this many weeks are deleted. */

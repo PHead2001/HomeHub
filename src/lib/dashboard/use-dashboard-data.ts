@@ -9,16 +9,20 @@
  * - Context and day are separate (HP-4). The store belongs to household + member +
  *   view permissions; a change there starts from nothing (GOAL-lastgood). The
  *   household's day (`useHouseholdToday`, D-6) is not part of it: at household
- *   midnight only the day-scoped queries (today's chores, today's completions, the
- *   notification window) subscribe again, and their old values stay until the
+ *   midnight only the day-scoped queries (the live chore window, the streak inputs,
+ *   the notification window) subscribe again, and their old values stay until the
  *   new snapshots answer, so nothing blanks.
+ * - Bounded reads and the kept session (PF-5): chores and completions of the last
+ *   `STREAK_LIVE_DAYS` days plus upkeep's `stats/streak-days`, never the whole history
+ *   unless that document is missing or stale; the store and listeners live in a
+ *   `dashboard-session.ts` session that outlives the page for a while.
  * - Every listener is resilient (HP-5, `resilient-listener.ts`): an error retries with
  *   backoff and on `online` / visible, and `retry()` retries now.
  * - Each section is loading | ready | stale | unauthorized | failed (GOAL-states,
  *   `dashboard-store.ts`). Failed and unauthorized sections are listed in
  *   `facts.unavailable`; stale ones keep their last data.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import {
   collection,
   doc,
@@ -33,7 +37,7 @@ import {
   type QuerySnapshot,
   Timestamp,
 } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+import { auth, db } from '@/lib/firebase';
 import { householdCollectionQuery } from '@/lib/household/listed-members';
 import { useDashboardScope } from './dashboard-scope';
 import { TABLET_DENIED_RECOVERY_MS } from '@/lib/devices/tablet-listener';
@@ -45,19 +49,21 @@ import { SECTION_LIMITS, type DashboardFacts, type RawDoc } from './facts';
 import { assembleDashboardFacts, BIRTHDAYS_FAILURE, feedingFailureKey, LEADERBOARD_FAILURE, STREAKS_FAILURE, type DashboardRaw } from './assemble';
 import { leaderboardEnabledFrom } from './streaks';
 import { MISSED_DOC_ID, readMissedEntries } from '../../../functions/src/shared/missed';
+import { STREAK_DAYS_DOC_ID, STREAK_LIVE_DAYS, readStreakDaysDoc, streakDaysCover } from '../../../functions/src/shared/streak-days';
+import { addDays } from '../../../functions/src/shared/calendar';
 import { deviceStorage, readHouseOutline, readHouseSnapshot, writeHouseSnapshot, type HouseOutlineRoom } from './house-snapshot';
 import type { ChoreFacts } from './facts';
-import { resilientListener, type ResilientHandle } from './resilient-listener';
+import { resilientListener } from './resilient-listener';
+import { acquireDashboardSession, dashboardSession, dashboardSessionStore, dropIdleDashboardSessions, releaseDashboardSession, subscribeDashboardSession } from './dashboard-session';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   applyAnswer,
   applyError,
-  createListenerSet,
   emptyStore,
   forgetListeners,
   sectionStates,
   unavailableGroups,
   withFeedingHints,
-  type DashboardStore,
   type ListenerSpec,
   type SectionState,
 } from './dashboard-store';
@@ -68,6 +74,9 @@ const MIN_TIMESTAMP = Timestamp.fromMillis(-62135596800000);
 const RECENT_FEEDINGS = 12;
 
 const docs = (snapshot: QuerySnapshot<DocumentData>): RawDoc[] => snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+
+/** Epoch ms of a Firestore Timestamp (or anything with `toMillis`); -Infinity otherwise. */
+const stampMillis = (value: unknown): number => (value && typeof (value as { toMillis?: unknown }).toMillis === 'function' ? (value as { toMillis: () => number }).toMillis() : -Infinity);
 
 /**
  * The current time, refreshed every `intervalMs` so "today" and "fed 2h ago" stay true,
@@ -120,10 +129,16 @@ const PLAN = [
   { id: 'chores.rooms', group: 'chores', access: 'chores', scope: 'context' },
   { id: 'chores.templates', group: 'chores', access: 'chores', scope: 'context' },
   { id: 'chores.open', group: 'chores', access: 'chores', scope: 'context' },
+  // PF-5: the live window (the last STREAK_LIVE_DAYS days and today): chores due in it,
+  // and completions in it. Today's chores and completions are read from these.
   { id: 'chores.today', group: 'chores', access: 'chores', scope: 'day' },
   { id: 'chores.doneServer', group: 'chores', access: 'chores', scope: 'day' },
   { id: 'chores.doneLegacy', group: 'chores', access: 'chores', scope: 'day' },
-  { id: 'streaks.completed', group: STREAKS_FAILURE, access: 'chores', scope: 'context' },
+  // Streaks: upkeep's maintained closed days (stats/streak-days) and older chores without a
+  // day-string due date in the window; the full history only while that document is missing
+  // or stale (a nested `streaks.completed`).
+  { id: 'streaks.days', group: STREAKS_FAILURE, access: 'chores', scope: 'day' },
+  { id: 'streaks.dueLegacy', group: STREAKS_FAILURE, access: 'chores', scope: 'day' },
   { id: 'streaks.members', group: STREAKS_FAILURE, access: 'chores', scope: 'context' },
   { id: 'streaks.missed', group: STREAKS_FAILURE, access: 'chores', scope: 'context' },
   { id: 'leaderboard', group: LEADERBOARD_FAILURE, access: 'chores', scope: 'context' },
@@ -172,6 +187,19 @@ export type DashboardData = {
   houseOutline: HouseOutlineRoom[] | null;
 };
 
+/** PF-5: a sign-out or another account drops the lingering dashboard session (watched once). */
+let signedInUid: string | null | undefined;
+let watchingAuth = false;
+function watchSignOut() {
+  if (watchingAuth) return;
+  watchingAuth = true;
+  onAuthStateChanged(auth, (user) => {
+    const next = user?.uid ?? null;
+    if (signedInUid !== undefined && next !== signedInUid) dropIdleDashboardSessions();
+    signedInUid = next;
+  });
+}
+
 export function useDashboardData(enabled = true, options: { sections?: boolean } = {}): DashboardData {
   const wantSections = Boolean(options.sections);
   // A person by default; a registered wall tablet provides its own scope (dashboard-scope.tsx).
@@ -185,7 +213,6 @@ export function useDashboardData(enabled = true, options: { sections?: boolean }
   const today = useHouseholdToday(zone);
   const now = useNow(60_000, today);
   const offline = useOffline();
-  const [store, setStore] = useState<DashboardStore>(() => emptyStore(''));
 
   const canChores = Boolean(permissions['chores.view']);
   const canShopping = Boolean(permissions['shopping.view']);
@@ -206,26 +233,28 @@ export function useDashboardData(enabled = true, options: { sections?: boolean }
     'pets.view': canPets, 'automation.view': canAutomation,
   } as Record<string, boolean>)[permission] === true, [canChores, canShopping, canMaintenance, canPets, canAutomation]);
 
-  const running = useRef<{ context: string; set: ReturnType<typeof createListenerSet>; handles: Set<ResilientHandle> } | null>(null);
-
-  // One listener set per context; a context change stops everything and the store starts empty.
+  // PF-5: the store and listeners live in a session per context (`dashboard-session.ts`) that
+  // outlives this component for a while, so a return to Home shows its data at once and
+  // resubscribes nothing. A context change starts from an empty store.
+  const store = useSyncExternalStore(
+    useCallback((notify: () => void) => subscribeDashboardSession(context, notify), [context]),
+    () => dashboardSessionStore(context),
+    () => dashboardSessionStore(context),
+  );
   useEffect(() => {
     if (!householdId) return;
-    const entry = { context, set: createListenerSet(), handles: new Set<ResilientHandle>() };
-    running.current = entry;
-    return () => {
-      entry.set.stopAll();
-      entry.handles.forEach((handle) => handle.stop());
-      entry.handles.clear();
-      if (running.current === entry) running.current = null;
-    };
+    watchSignOut();
+    const session = acquireDashboardSession(context);
+    return () => releaseDashboardSession(session);
   }, [context, householdId]);
 
-  // Sync the listeners: context-scoped specs keep running; day-scoped specs restart when the day changes.
+  // Sync the listeners: context-scoped specs keep running; day-scoped specs restart when the
+  // day changes (also after a return to a session that lingered past midnight).
   useEffect(() => {
-    const entry = running.current;
-    if (!householdId || !entry || entry.context !== context) return;
+    const entry = householdId ? dashboardSession(context) : null;
+    if (!householdId || !entry) return;
     const { handles } = entry;
+    const setStore = entry.update;
     const base = (...path: string[]) => collection(db, 'households', householdId, ...path);
 
     const watch = <T,>(
@@ -274,21 +303,67 @@ export function useDashboardData(enabled = true, options: { sections?: boolean }
 
     const dayStart = householdDayStart(zone, today);
     const dayStartIso = dayStart.toISOString();
+    // PF-5: the live window's first day and its household midnight.
+    const windowStart = addDays(today, -STREAK_LIVE_DAYS);
+    const windowStartAt = householdDayStart(zone, windowStart);
 
     const starters: Record<PlanId, () => () => void> = {
       'chores.rooms': () => watchQuery('chores.rooms', 'chores', query(base('rooms')), (s, r) => ({ ...r, rooms: docs(s) })),
       // Templates tell which series repeat, so missed instances fold as on the Chores page.
       'chores.templates': () => watchQuery('chores.templates', 'chores', query(base('chore-templates')), (s, r) => ({ ...r, templates: docs(s) })),
       'chores.open': () => watchQuery('chores.open', 'chores', query(base('chores'), where('isCompleted', '==', false)), (s, r) => ({ ...r, openChores: docs(s) })),
-      'chores.today': () => watchQuery('chores.today', 'chores', query(base('chores'), where('originalDueDate', '==', today)), (s, r) => ({ ...r, todayChores: docs(s) })),
-      // Today's completions, by the same pair of timestamps as `completionInstant`: the
-      // server stamp (authoritative, a Timestamp) and the legacy client string, both from
-      // the household's midnight. Single-field range queries (automatic indexes); a
-      // document missing one field is found by the other query.
-      'chores.doneServer': () => watchQuery('chores.doneServer', 'chores', query(base('chores'), where('completedAtServer', '>=', Timestamp.fromDate(dayStart))), (s, r) => ({ ...r, doneTodayServer: docs(s) })),
-      'chores.doneLegacy': () => watchQuery('chores.doneLegacy', 'chores', query(base('chores'), where('completedAt', '>=', dayStartIso)), (s, r) => ({ ...r, doneToday: docs(s) })),
-      // Streaks (H22/H06): every retained completion and the approved members, as the Chores page reads them.
-      'streaks.completed': () => watchQuery('streaks.completed', STREAKS_FAILURE, query(base('chores'), where('isCompleted', '==', true)), (s, r) => ({ ...r, completedChores: docs(s) })),
+      // Chores due in the live window (`originalDueDate` from its first day through today);
+      // today's are those due today, exactly what `originalDueDate == today` returned.
+      'chores.today': () => watchQuery('chores.today', 'chores', query(base('chores'), where('originalDueDate', '>=', windowStart), where('originalDueDate', '<=', today)), (s, r) => {
+        const recent = docs(s);
+        return { ...r, recentDue: recent, todayChores: recent.filter((chore) => chore.originalDueDate === today) };
+      }),
+      // Completions in the live window, by the same pair of timestamps as `completionInstant`:
+      // the server stamp (authoritative, a Timestamp) and the legacy client string, both from
+      // the window's first household midnight. Today's are those from today's midnight, the
+      // same comparison the earlier today-only queries made. Single-field range queries
+      // (automatic indexes); a document missing one field is found by the other query.
+      'chores.doneServer': () => watchQuery('chores.doneServer', 'chores', query(base('chores'), where('completedAtServer', '>=', Timestamp.fromDate(windowStartAt))), (s, r) => {
+        const recent = docs(s);
+        return { ...r, recentDoneServer: recent, doneTodayServer: recent.filter((chore) => stampMillis(chore.completedAtServer) >= dayStart.getTime()) };
+      }),
+      'chores.doneLegacy': () => watchQuery('chores.doneLegacy', 'chores', query(base('chores'), where('completedAt', '>=', windowStartAt.toISOString())), (s, r) => {
+        const recent = docs(s);
+        return { ...r, recentDoneLegacy: recent, doneToday: recent.filter((chore) => typeof chore.completedAt === 'string' && chore.completedAt >= dayStartIso) };
+      }),
+      // PF-5: older chores whose due date is only an instant (`dueDate`, no `originalDueDate`)
+      // in the window; the bounds are a day wider each side (an ISO instant's UTC date can
+      // differ from the household day) and the day is checked where it is used.
+      'streaks.dueLegacy': () => watchQuery('streaks.dueLegacy', STREAKS_FAILURE, query(base('chores'), where('dueDate', '>=', addDays(windowStart, -1)), where('dueDate', '<=', `${addDays(today, 1)}\uf8ff`)), (s, r) => ({ ...r, recentDueLegacy: docs(s) })),
+      // PF-5: upkeep's maintained closed days. While it is missing or does not reach the live
+      // window (upkeep has not run since the window began), the full history is read instead,
+      // exactly as before (`streaks.completed`: every retained completion).
+      'streaks.days': () => {
+        const fullId = 'streaks.completed';
+        let stopFull: (() => void) | null = null;
+        const stopDays = watch<DocumentSnapshot<DocumentData>>(
+          'streaks.days',
+          STREAKS_FAILURE,
+          (next, error) => onSnapshot(doc(db, 'households', householdId, 'stats', STREAK_DAYS_DOC_ID), { includeMetadataChanges: true }, next, error),
+          (snapshot) => snapshot.metadata.fromCache,
+          (snapshot, r) => ({ ...r, streakDays: snapshot.exists() ? readStreakDaysDoc(snapshot.data()) : null }),
+          (snapshot) => {
+            const summary = snapshot.exists() ? readStreakDaysDoc(snapshot.data()) : null;
+            const covered = Boolean(summary && streakDaysCover(summary, today));
+            if (covered && stopFull) {
+              stopFull();
+              stopFull = null;
+              setStore((state) => forgetListeners(state, context, [fullId], (raw) => ({ ...raw, completedChores: undefined })));
+            } else if (!covered && !stopFull) {
+              stopFull = watchQuery(fullId, STREAKS_FAILURE, query(base('chores'), where('isCompleted', '==', true)), (s, r) => ({ ...r, completedChores: docs(s) }));
+            }
+          },
+        );
+        return () => {
+          stopDays();
+          stopFull?.();
+        };
+      },
       'streaks.members': () => watchQuery('streaks.members', STREAKS_FAILURE, householdCollectionQuery(base('members')), (s, r) => ({ ...r, members: docs(s) })),
       // The same query as streaks.members (the SDK shares one watch); kept apart so the greeting needs no Chores access.
       'birthdays.members': () => watchQuery('birthdays.members', BIRTHDAYS_FAILURE, householdCollectionQuery(base('members')), (s, r) => ({ ...r, birthdayMembers: docs(s) })),
@@ -409,8 +484,8 @@ export function useDashboardData(enabled = true, options: { sections?: boolean }
   }, [context, today, zone]);
 
   const retry = useCallback(() => {
-    running.current?.handles.forEach((handle) => handle.retryNow());
-  }, []);
+    dashboardSession(context)?.handles.forEach((handle) => handle.retryNow());
+  }, [context]);
 
   // Last-good data only within this context: another context's store is never shown.
   const current = useMemo(() => (store.context === context ? store : emptyStore(context)), [store, context]);

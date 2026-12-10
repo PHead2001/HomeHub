@@ -85,6 +85,8 @@ const SECTION_DOCS: Array<{ section: 'chores' | 'shopping' | 'pets' | 'maintenan
   { section: 'chores', path: ['chore-templates', 't1'] },
   { section: 'chores', path: ['rooms', 'r1'] },
   { section: 'chores', path: ['stats', 'chores-2026'] },
+  // PF-5: the dashboard's maintained streak days.
+  { section: 'chores', path: ['stats', 'streak-days'] },
   { section: 'shopping', path: ['shopping-lists', 'l1'] },
   { section: 'shopping', path: ['shopping-lists', 'l1', 'items', 'i1'] },
   { section: 'shopping', path: ['shopping-lists', 'l1', 'config', 'categories'] },

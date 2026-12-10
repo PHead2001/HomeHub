@@ -5,17 +5,21 @@ import { BASE, save, stats, newContext, newPage, metrics, diffMetrics, READY_FN,
 
 // A paired wall tablet (headless, 1263x818, touch): relaunch, sections, quick add, idle and
 // ambient cost, ambient wake, and heap and event-listener counts across ambient cycles (PF-9).
+// Usage: node scripts/perf/phase-tablet.mjs [ownerUid] [tag]; with household B's owner uid it pairs
+// a tablet to the large household (seed-large.mjs, PF-5).
 const db = getFirestore(getApps()[0] || initializeApp({ projectId: 'demo-homehub-e2e' }));
-const HH = 'the-foxy-residence-e2e';
+const ownerUid = process.argv[2];
+const tag = process.argv[3] || 'tablet';
+const HH = ownerUid ? 'the-otter-residence-e2e' : 'the-foxy-residence-e2e';
 const browser = await chromium.launch(launchOptions());
 const R = { pair: null, relaunch: [], relaunchNoCache: [], sections: {}, more: {}, quickAdd: [], morePopover: [], idleHome: null, ambient: [], idleAmbient: null, heap: [], errors: [] };
 const SHELL = '[data-testid="tablet-shell"]';
 const waitChange = (prev) => new Promise(res => { const t0 = performance.now(); let stable = 0, last = ''; const f = () => { const el = document.querySelector('[data-testid="tablet-shell"]'); const txt = el ? el.innerText : ''; const now = performance.now(); const busy = el && el.querySelector('.animate-pulse,[aria-busy="true"]'); if (txt !== prev && !busy && txt.length > 50) { if (txt === last) { if (!stable) stable = now; if (now - stable >= 100) return res({ ready: stable, t: now }); } else stable = 0; } last = txt; if (now - t0 > 15000) return res({ ready: now, timedOut: true }); requestAnimationFrame(f); }; f(); });
 try {
-  const owner = await login(browser, 'desktop');
+  const owner = await login(browser, 'desktop', ownerUid);
   const octx = await newContext(browser, 'desktop', { storageState: owner }); const op = await octx.newPage();
   await op.goto(BASE + '/household?tab=devices'); await op.getByRole('button', { name: 'Add a wall tablet' }).click({ timeout: 60000 });
-  await op.getByLabel('Tablet name').fill('Perf tablet'); await op.getByLabel('Room').fill('Kitchen'); await op.getByRole('button', { name: 'Create code' }).click();
+  await op.getByLabel('Tablet name').fill('Perf tablet'); await op.locator('#new-device-room').fill('Kitchen'); await op.getByRole('button', { name: 'Create code' }).click();
   const codeEl = op.getByTestId('device-code-value'); await codeEl.waitFor({ timeout: 30000 }); await op.waitForTimeout(500);
   const code = (await codeEl.textContent()).trim(); await octx.close();
   const tctx = await newContext(browser, 'tablet');
@@ -72,7 +76,7 @@ try {
 } catch (e) { R.errors.push('fatal: ' + String(e).slice(0, 300)); }
 await browser.close();
 const S = { pair: R.pair, relaunch: { home: stats(R.relaunch.map(x => x.homeReady)), lcp: stats(R.relaunch.map(x => x.lcp)), cls: R.relaunch.map(x => x.cls), scriptKB: stats(R.relaunch.map(x => x.scriptKB)), listen: stats(R.relaunch.map(x => x.listen)), commits: stats(R.relaunch.map(x => x.commits)), timeouts: R.relaunch.filter(x => x.timedOut).length }, relaunchNoCache: { home: stats(R.relaunchNoCache.map(x => x.homeReady)), timeouts: R.relaunchNoCache.filter(x => x.timedOut).length, scriptKB: stats(R.relaunchNoCache.map(x => x.scriptKB)), longTaskMs: stats(R.relaunchNoCache.map(x => x.longTaskMs)) }, sections: Object.fromEntries(Object.entries({ ...R.sections, ...R.more }).map(([k, v]) => [k, { firstMs: v[0]?.ms, firstScriptKB: v[0]?.scriptKB, warm: stats(v.slice(1).map(x => x.ms)), commits: stats(v.slice(1).map(x => x.commits)), longTaskMs: stats(v.map(x => x.longTaskMs)), listen: stats(v.slice(1).map(x => x.listen)), timeouts: v.filter(x => x.timedOut).length }])), morePopover: stats(R.morePopover), quickAdd: stats(R.quickAdd), idleHome: R.idleHome, idleAmbient: R.idleAmbient, ambient: R.ambient, heap: R.heap, errors: R.errors };
-save('T-tablet', R); save('T-tablet-summary', S); console.log(JSON.stringify(S));
+save('T-' + tag, R); save('T-' + tag + '-summary', S); console.log(JSON.stringify(S));
 
 // A phase that could not complete, or a relaunch whose home view never became ready, fails the run
 // (its JSON keeps the diagnostics and the timed-out samples).
