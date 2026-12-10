@@ -70,7 +70,7 @@ try {
   if (phases.includes('tablet')) await phase('phase-tablet.mjs');
   if (phases.includes('offline')) await phase('phase-offline.mjs', 'phone');
   if (phases.includes('sync')) await phase('phase-sync.mjs');
-  if (phases.includes('large')) { await phase('seed-large.mjs'); await phase('phase-personal.mjs', 'desktop', 'e2e-household-b-owner-uid', 'large-desktop'); await phase('phase-personal.mjs', 'phone', 'e2e-household-b-owner-uid', 'large-phone'); }
+  if (phases.includes('large')) { await phase('seed-large.mjs'); await phase('phase-personal.mjs', 'desktop', 'e2e-household-b-owner-uid', 'large-desktop'); await phase('phase-personal.mjs', 'phone', 'e2e-household-b-owner-uid', 'large-phone'); await phase('phase-tablet.mjs', 'e2e-household-b-owner-uid', 'large-tablet'); }
   const summaries = Object.fromEntries(readdirSync(out).filter((f) => f.endsWith('-summary.json')).map((f) => [f.replace('-summary.json', ''), JSON.parse(readFileSync(resolve(out, f), 'utf8'))]));
   writeFileSync(resolve(out, 'summary.json'), JSON.stringify(summaries, null, 1));
   const baselinePath = resolve('docs/perf/baseline-2026-12-02.json');

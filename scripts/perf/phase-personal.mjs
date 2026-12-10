@@ -52,7 +52,7 @@ try {
       const down = await page.evaluate(() => window.__perf.lastDown);
       const p = await page.evaluate(() => ({ commits: window.__perf.commits, lt: window.__perf.longTasks }));
       const m1 = await metrics(s.cdp);
-      (R.nav[path] ||= []).push({ round, mode, visible: Math.round(r.visible - down), ready: Math.round(r.ready - down), timedOut: r.timedOut, busy: r.busy, commits: p.commits, longTaskMs: p.lt.reduce((a, x) => a + x[1], 0), scriptKB: Math.round(s.net.scriptBytes / 1024), listenTargets: s.net.addTargets, fsKB: Math.round(s.net.fsBytes / 1024), m: diffMetrics(m0, m1) });
+      (R.nav[path] ||= []).push({ round, mode, visible: Math.round(r.visible - down), ready: Math.round(r.ready - down), timedOut: r.timedOut, busy: r.busy, onPath: r.onPath, text: r.text, at: Date.now(), commits: p.commits, longTaskMs: p.lt.reduce((a, x) => a + x[1], 0), scriptKB: Math.round(s.net.scriptBytes / 1024), listenTargets: s.net.addTargets, fsKB: Math.round(s.net.fsBytes / 1024), m: diffMetrics(m0, m1) });
       await page.waitForTimeout(400);
     } catch (e) { R.errors.push('nav ' + path + ': ' + String(e).slice(0, 160)); }
   }
