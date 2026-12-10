@@ -167,6 +167,16 @@ export function nextShellDeadline(state: ShellState, timers: ShellTimers): numbe
   return candidates.length > 0 ? Math.min(...candidates) : null;
 }
 
+/**
+ * Whether `next` differs from `previous` only by a later `lastInputAt`: a tap within an idle
+ * period, which changes nothing on screen. The shell keeps such a state without rendering it
+ * (EH-8); only the idle deadline depends on it, and that timer catches up when it fires.
+ */
+export const onlyIdleRestarted = (previous: ShellState, next: ShellState): boolean =>
+  previous !== next && next.lastInputAt >= previous.lastInputAt &&
+  (Object.keys(next) as Array<keyof ShellState>).every((key) => key === 'lastInputAt' || next[key] === previous[key]) &&
+  Object.keys(previous).length === Object.keys(next).length;
+
 /** The person acting right now, if any: a PIN unlock wins over face memory. */
 export const currentActor = (state: ShellState): { memberUid: string; level: 'face' | 'pin' } | null => {
   if (state.pin) return { memberUid: state.pin.memberUid, level: 'pin' };

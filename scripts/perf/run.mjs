@@ -4,7 +4,7 @@
 // compared to docs/perf/baseline-2026-12-02.json. Local or a dedicated runner only: wall-clock
 // numbers on shared CI machines are too noisy to gate on (19.7.4).
 //
-//   npm run perf -- [--skip-build] [--headed] [--phases personal,taps,tablet,offline,sync,large]
+//   npm run perf -- [--skip-build] [--headed] [--phases personal,taps,tablet,renders,offline,sync,large]
 //
 // Needs Java 21 for the emulators (JAVA_HOME or PATH) and Playwright's Chromium.
 import { spawn, spawnSync } from 'node:child_process';
@@ -16,7 +16,7 @@ import { e2eEnvironment } from '../e2e/environment.mjs';
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
 const option = (name, fallback) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : fallback; };
-const phases = option('--phases', 'personal,taps,tablet,offline,sync,large').split(',');
+const phases = option('--phases', 'personal,taps,tablet,renders,offline,sync,large').split(',');
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 const out = resolve('perf-results', stamp);
 mkdirSync(out, { recursive: true });
@@ -68,6 +68,7 @@ try {
   if (phases.includes('personal')) { await phase('phase-personal.mjs', 'desktop'); await phase('phase-personal.mjs', 'phone'); }
   if (phases.includes('taps')) { await phase('phase-taps.mjs', 'desktop'); await phase('phase-taps.mjs', 'phone'); }
   if (phases.includes('tablet')) await phase('phase-tablet.mjs');
+  if (phases.includes('renders')) await phase('phase-renders.mjs');
   if (phases.includes('offline')) await phase('phase-offline.mjs', 'phone');
   if (phases.includes('sync')) await phase('phase-sync.mjs');
   if (phases.includes('large')) { await phase('seed-large.mjs'); await phase('phase-personal.mjs', 'desktop', 'e2e-household-b-owner-uid', 'large-desktop'); await phase('phase-personal.mjs', 'phone', 'e2e-household-b-owner-uid', 'large-phone'); }

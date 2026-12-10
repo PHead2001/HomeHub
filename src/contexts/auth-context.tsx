@@ -22,7 +22,7 @@ import {
   type User as FirebaseAuthUser,
   GoogleAuthProvider,
 } from 'firebase/auth';
-import { useToast } from '@/hooks/use-toast';
+import { toast } from '@/hooks/use-toast';
 import { auth, firebaseEmulatorMode } from '@/lib/firebase-app';
 import { getMemberPermissions } from '@/lib/permissions';
 import { accessUntilMs, guestPassEnded } from '@/lib/guest-pass';
@@ -299,7 +299,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Storage blocked: load on demand as usual.
     }
   }, []);
-  const { toast } = useToast();
 
   const fetchOrCreateUserProfile = useCallback(async (firebaseUser: FirebaseAuthUser, googleProfileData?: GoogleProfileData): Promise<User | null> => {
     if (!firebaseUser.email) {
@@ -369,7 +368,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     toast({ title: "Welcome!", description: "Your new account has been created." });
     return created;
 
-  }, [toast]);
+  }, []);
 
   // --- Live membership (SL-3) ---------------------------------------------------------
   // One listener per document for the whole app: the profile, the person's own membership
@@ -556,7 +555,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const notice = membershipChangeNotice(lastSettled.current, next);
     lastSettled.current = next;
     if (notice) toast(notice);
-  }, [membership.uid, toast, view.member?.role, view.phase, watchedHouseholdId]);
+  }, [membership.uid, view.member?.role, view.phase, watchedHouseholdId]);
 
   // Heal drift between the profile and the public member data (name, photo), once per change.
   const memberShown = view.phase === 'member' || view.phase === 'pending';
@@ -711,7 +710,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
 
     return () => unsubscribeAuth();
-  }, [fetchOrCreateUserProfile, publishProfile, switchPrincipal, toast]);
+  }, [fetchOrCreateUserProfile, publishProfile, switchPrincipal]);
 
 
   const signInWithGoogle = useCallback(async (): Promise<void> => {
@@ -750,7 +749,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
         setLoading(false);
     }
-  }, [fetchOrCreateUserProfile, publishProfile, toast]);
+  }, [fetchOrCreateUserProfile, publishProfile]);
 
   const logoutInFlight = useRef(false);
   // PR-10: shown while a sign-out flushes (up to about 3 s), so a button can show progress.
@@ -811,7 +810,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setSigningOut(false);
       }
     }
-  },[toast]);
+  },[]);
 
   // PR-21: consumers keep one stable `updateUser`; it reads the latest profile from a ref.
   const currentUserRef = useRef<User | null>(null);
@@ -849,7 +848,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
         if (!silent) setLoading(false);
     }
-  }, [toast]);
+  }, []);
 
   const retryProfileLoad = useCallback(async () => {
     const firebaseUser = auth.currentUser;
@@ -915,7 +914,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           description: friendlyError(error),
         });
     }
-  }, [currentUser, toast]);
+  }, [currentUser]);
 
   const joinHousehold = useCallback(async (code: string) => {
     const firebaseUser = auth.currentUser;
@@ -953,7 +952,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       toast({ variant: 'destructive', title: 'Could not join', description: 'We could not reach HomeHub. Check your connection and try again.' });
       return false;
     }
-  }, [currentUser, toast]);
+  }, [currentUser]);
 
   // This person left or deleted the household here: no notice; its data leaves the device.
   const resetHouseholdState = useCallback(() => {
@@ -990,7 +989,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       toast({ variant: 'destructive', title: 'Could not leave', description: 'We could not reach HomeHub. Try again.' });
       return false;
     }
-  }, [currentUser?.householdId, currentMember?.role, household?.name, resetHouseholdState, toast]);
+  }, [currentUser?.householdId, currentMember?.role, household?.name, resetHouseholdState]);
 
   const deleteHousehold = useCallback(async (confirmName: string) => {
     const firebaseUser = auth.currentUser;
@@ -1016,7 +1015,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       toast({ variant: 'destructive', title: 'Could not delete', description: 'We could not reach HomeHub. Try again.' });
       return false;
     }
-  }, [currentUser?.householdId, household, resetHouseholdState, toast]);
+  }, [currentUser?.householdId, household, resetHouseholdState]);
 
   // Stable identity while the values are the same: consumers list permissions in effect
   // and callback dependencies, and a membership snapshot that changes nothing else
@@ -1026,7 +1025,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const permissions = useMemo(() => computedPermissions, [permissionsKey]);
 
-  const value = {
+  // EH-8: one value object per change, so the 90-odd `useAuth` readers re-render only when
+  // something in it changed, not on every render of this provider.
+  const serverClockOffsetMs = passClock.settled ? passClock.offsetMs : 0;
+  const membershipEnded = view.ended;
+  const value = useMemo<AuthContextType>(() => ({
     principal,
     currentUser,
     household,
@@ -1041,8 +1044,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     retryHouseholdLoad,
     guestPassMember,
     guestPassEnded: guestPassHasEnded,
-    serverClockOffsetMs: passClock.settled ? passClock.offsetMs : 0,
-    membershipEnded: view.ended,
+    serverClockOffsetMs,
+    membershipEnded,
     dismissMembershipEnded,
     signInWithGoogle,
     logout,
@@ -1052,7 +1055,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     joinHousehold,
     leaveHousehold,
     deleteHousehold,
-  };
+  }), [
+    principal, currentUser, household, currentMember, permissions, loading, householdLoading, profileConfirmed,
+    profileLoadFailed, retryProfileLoad, householdLoadFailed, retryHouseholdLoad, guestPassMember, guestPassHasEnded,
+    serverClockOffsetMs, membershipEnded, dismissMembershipEnded, signInWithGoogle, logout, signingOut, updateUser,
+    createHousehold, joinHousehold, leaveHousehold, deleteHousehold,
+  ]);
 
   return (
     <AuthContext.Provider value={value}>

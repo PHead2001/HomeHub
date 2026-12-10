@@ -47,7 +47,7 @@ import { tabletListener, TABLET_DENIED_RECOVERY_MS } from '@/lib/devices/tablet-
 import { setPetListenerRecovery } from '@/lib/pets/live-listener';
 import type { DocumentSnapshot, QuerySnapshot } from 'firebase/firestore';
 import { forgetTabletMarker, markTabletBrowser } from '@/lib/devices/former-tablet';
-import { readQuietHours, isQuietAt } from '@/lib/devices/quiet-hours';
+import { readQuietHours } from '@/lib/devices/quiet-hours';
 import { readWeekStartsOn } from '@/lib/chores/week-start';
 import { readPointsPinPolicy, policyOf, requiredLevel, deviceRefusalResponse, noTabletPinMessage, type DeviceRefusal } from '@/lib/devices/action-policy';
 import { rosterFrom, nextPassEndAt, serverClockOffsetMs, isOwnerOrAdmin, personMayUse, type RosterDoc, type RosterPerson } from '@/lib/devices/roster';
@@ -55,6 +55,7 @@ import {
   currentActor,
   initialShellState,
   nextShellDeadline,
+  onlyIdleRestarted,
   shellReducer,
   shellTimersFrom,
   type ShellEvent,
@@ -70,7 +71,6 @@ import { watchKeepAwake, type WakeLockApi } from '@/lib/devices/wake-lock';
 import { isShellBusy, subscribeShellBusy, whileBusy } from '@/lib/shell/busy';
 import { browserBackStack } from '@/lib/shell/back-stack';
 import { useShellBusy } from '@/hooks/use-shell-busy';
-import { useMinuteClock } from '@/hooks/use-minute-clock';
 import { DashboardScopeProvider, type DashboardScope } from '@/lib/dashboard/dashboard-scope';
 import { useDashboardData } from '@/lib/dashboard/use-dashboard-data';
 import { setDeviceWeather } from '@/lib/dashboard/use-weather';
@@ -93,7 +93,7 @@ import { TabletTopBar } from './tablet-top-bar';
 import { TabletView as TabletViewContent } from './tablet-views';
 import { WhoIsHereDialog } from './who-is-here';
 import { PinPadDialog } from './pin-pad';
-import { AmbientScreen, NightDim } from './tablet-overlays';
+import { AmbientScreen, QuietHoursDim } from './tablet-overlays';
 import { canSend, useDeviceActions } from './use-device-actions';
 import { FeedAgainPrompt } from './feed-again-prompt';
 import { createPromptQueue } from '@/lib/devices/prompt-queue';
@@ -553,9 +553,13 @@ function TabletFrame(props: {
   }, []);
 
   const apply = useCallback((event: ShellEvent) => {
-    const { state, effects } = shellReducer(shellRef.current, event, timersRef.current);
+    const previous = shellRef.current;
+    const { state, effects } = shellReducer(previous, event, timersRef.current);
     shellRef.current = state;
-    setShell(state);
+    // EH-8: a tap that only restarts the idle period re-renders nothing. The deadline timer,
+    // armed from the last rendered state, fires early, finds nothing due and renders this
+    // state once, which re-arms it from the new idle period.
+    if (!onlyIdleRestarted(previous, state)) setShell(state);
     for (const effect of effects) {
       if (effect.kind === 'end-pin-session') {
         void idToken().then((token) => endPinSessionAction({ idToken: token, householdId, pinSessionId: effect.sessionId })).catch(() => undefined);
@@ -822,13 +826,13 @@ function TabletFrame(props: {
     return watch.stop;
   }, []);
 
-  // HP3-1: one clock for the top bar, the ambient screen and quiet hours, turning over on
-  // the minute boundary like every other clock (`useMinuteClock`). HP-17: a screen that
-  // wakes, or a page shown again, re-reads the time at once.
-  const now = useMinuteClock();
-  const quiet = isQuietAt(household.quietHours, household.timeZone, now);
-
-  const value: TabletContextValue = {
+  const switchPersonNow = useCallback(() => void switchPerson(), [switchPerson]);
+  const openSettings = useCallback(() => setSettingsOpen(true), []);
+  const openQuickAdd = useCallback(() => setQuickAddOpen(true), []);
+  const prompting = prompt !== null || unlocking > 0;
+  // EH-8: one value object per change, so the tablet's readers re-render only when something
+  // in it changed.
+  const value = useMemo<TabletContextValue>(() => ({
     householdId,
     deviceId,
     generation,
@@ -839,21 +843,24 @@ function TabletFrame(props: {
     noticesComplete,
     data,
     shell,
-    prompting: prompt !== null || unlocking > 0,
+    prompting,
     view,
     navigate,
     goStart,
     done,
-    switchPerson: () => void switchPerson(),
+    switchPerson: switchPersonNow,
     runAction,
     requestAdmin,
     idToken,
     endSession,
     runExit,
-    openSettings: () => setSettingsOpen(true),
-    openQuickAdd: () => setQuickAddOpen(true),
+    openSettings,
+    openQuickAdd,
     person,
-  };
+  }), [
+    householdId, deviceId, generation, settings, household, roster, notices, noticesComplete, data, shell, prompting, view,
+    navigate, goStart, done, switchPersonNow, runAction, requestAdmin, idToken, endSession, runExit, openSettings, openQuickAdd, person,
+  ]);
 
   const resting = !currentActor(shell) && !prompt && !settingsOpen && !quickAddOpen;
 
@@ -866,7 +873,7 @@ function TabletFrame(props: {
       >
         <TabletRail />
         <div className="flex min-w-0 flex-1 flex-col">
-          <TabletTopBar now={now} />
+          <TabletTopBar />
           {/* Section views keep a scroll clearance at their end (D2): the last controls can always be scrolled above the bottom-right toasts. Home has no controls there and must not scroll. */}
           <main id="tablet-main" className={view.kind === 'home' ? 'min-h-0 flex-1 overflow-y-auto overscroll-contain' : 'min-h-0 flex-1 overflow-y-auto overscroll-contain pb-40'} data-testid="tablet-main">
             <TabletViewContent />
@@ -893,8 +900,11 @@ function TabletFrame(props: {
       )}
       {settingsOpen && <TabletSettingsDialog onClose={() => setSettingsOpen(false)} />}
       {quickAddOpen && <TabletQuickAdd onClose={() => setQuickAddOpen(false)} />}
-      {shell.ambient && <AmbientScreen now={now} onWake={() => apply({ type: 'input', now: Date.now() })} />}
-      {quiet && <NightDim />}
+      {/* HP3-1: one minute clock (`useMinuteClock`) for the top bar, the ambient screen and quiet
+          hours, read where the time shows, so a turnover re-renders only those (EH-8). HP-17: a
+          screen that wakes, or a page shown again, re-reads the time at once. */}
+      {shell.ambient && <AmbientScreen onWake={() => apply({ type: 'input', now: Date.now() })} />}
+      <QuietHoursDim quietHours={household.quietHours} timeZone={household.timeZone} />
       <TabletUpdateWatcher resting={resting} idleAfterMs={settings.idle.homeAfterSec * 1000} />
     </TabletContext.Provider>
   );

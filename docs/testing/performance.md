@@ -15,7 +15,7 @@ Budgets are the 2026-12-02 baseline plus 5%. Raising one needs a reason in the P
 
 ## The lab harness (`npm run perf`)
 
-`npm run perf -- [--skip-build] [--headed] [--phases personal,taps,tablet,offline,sync,large]`
+`npm run perf -- [--skip-build] [--headed] [--phases personal,taps,tablet,renders,offline,sync,large]`
 
 `scripts/perf/run.mjs` builds for production, starts the Firebase emulators and `next start` on `127.0.0.1:9002`, seeds the e2e household plus `scripts/perf/seed-base.mjs`, runs the phases, and writes `perf-results/<stamp>/` (git-ignored) with a summary compared against `docs/perf/baseline-2026-12-02.json`.
 
@@ -24,6 +24,7 @@ Budgets are the 2026-12-02 baseline plus 5%. Raising one needs a reason in the P
 | personal | `phase-personal.mjs` | Signed-out landing (LCP, CLS); cold and warm signed-in launch (session restored, dashboard usable, long tasks, script bytes, Firestore listen targets, React commits); warm module navigation; dialog opens; idle cost. Desktop (no CPU throttle, 20 ms / 30 Mbps) and phone (Pixel 7, 4× CPU, 40 ms / 10 Mbps, the OD-8 reference). |
 | taps | `phase-taps.mjs` | First visual change, interaction duration and commit time, measured apart: shopping ticks (direct writes) and chore completions (server action). A write that is not observed in Firestore within 5 s is recorded as an error and fails the phase (the sample is kept). |
 | tablet | `phase-tablet.mjs` | A paired tablet (1263×818, touch, 2× CPU): relaunch, warm and uncached (the uncached samples clear the HTTP cache and the `/api/sw` service worker's Cache Storage and registration, keeping the pairing; a relaunch whose home view isn't ready within 20 s is kept as a timed-out sample and fails the phase), quick add, idle and ambient cost, ambient wake, heap and event listeners across ambient cycles. |
+| renders | `phase-renders.mjs` | Components rendered per interaction (audit 3 EH-8), and how many of them read the Auth or tablet shell context: desktop dashboard idle and shopping ticks with their Undo toast; on a paired tablet, idle, a plain tap, the minute turnover, a section switch and a shopping tick with its Undo toast. Counted by the harness's React DevTools hook (`lib.mjs`) the way DevTools does: a subtree is walked only where its children changed, and a component counts when it mounted or did work. React commits alone can't show this: one toast is one commit however far it spreads. |
 | offline | `phase-offline.mjs` | Relaunch while offline; an in-session offline tick and its replay on reconnect. |
 | sync | `phase-sync.mjs` | An Admin write's time to appear on desktop, phone and a tablet. |
 | large | `seed-large.mjs`, `phase-personal.mjs` | The same on a household with about 11,700 more documents (PF-5). |

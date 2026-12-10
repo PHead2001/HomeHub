@@ -6,6 +6,7 @@ import {
   currentActor,
   initialShellState,
   nextShellDeadline,
+  onlyIdleRestarted,
   shellReducer,
   shellTimersFrom,
   settingsLayer,
@@ -431,5 +432,43 @@ describe('Tablet settings step aside for the "Who is here?" picker and the PIN p
   it('the admin settings form stays (its draft survives); the PIN pad it asks for mounts above it', () => {
     assert.equal(settingsLayer({ admin: true, confirming: false, prompting: true }), 'admin');
     assert.equal(settingsLayer({ admin: true, confirming: false, prompting: false }), 'admin');
+  });
+});
+
+describe('EH-8: a tap within an idle period is kept without a render', () => {
+  it('only a later lastInputAt counts; waking, a new person or the same state do not', () => {
+    const start = initialShellState(T0);
+    const tap = shellReducer(start, { type: 'input', now: T0 + 30_000 }, timers).state;
+    assert.equal(onlyIdleRestarted(start, tap), true);
+    assert.equal(onlyIdleRestarted(tap, tap), false);
+    const ambient = run([{ type: 'tick', now: T0 + 600_000, busy: false }]).state;
+    assert.equal(ambient.ambient, true);
+    assert.equal(onlyIdleRestarted(ambient, shellReducer(ambient, { type: 'input', now: T0 + 601_000 }, timers).state), false);
+    const picked = shellReducer(start, { type: 'pick', memberUid: 'mia', now: T0 + 1_000 }, timers).state;
+    assert.equal(onlyIdleRestarted(start, picked), false);
+  });
+
+  it('the deadline armed from the rendered state catches up: the idle return comes from the last tap, not earlier', () => {
+    // The shell's protocol: `latest` is shellRef, `rendered` is what React last rendered.
+    let rendered = initialShellState(T0);
+    let latest = rendered;
+    const apply = (event: ShellEvent) => {
+      const { state, effects } = shellReducer(latest, event, timers);
+      const skip = onlyIdleRestarted(latest, state);
+      latest = state;
+      if (!skip) rendered = state;
+      return effects.map((effect) => effect.kind);
+    };
+    apply({ type: 'input', now: T0 + 100_000 });
+    assert.equal(rendered.lastInputAt, T0, 'the tap did not render');
+    // The timer from the rendered state fires at T0 + 120 s: nothing is due yet.
+    const early = nextShellDeadline(rendered, timers)!;
+    assert.equal(early, T0 + 120_000);
+    assert.deepEqual(apply({ type: 'tick', now: early + 50, busy: false }), []);
+    assert.equal(rendered.lastInputAt, T0 + 100_000, 'the tick rendered the kept state');
+    // Re-armed from the tap: the idle return comes 120 s after it.
+    const next = nextShellDeadline(rendered, timers)!;
+    assert.equal(next, T0 + 220_000);
+    assert.deepEqual(apply({ type: 'tick', now: next + 50, busy: false }), ['go-start-page']);
   });
 });
