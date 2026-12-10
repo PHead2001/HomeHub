@@ -63,6 +63,15 @@ export type TrackedOp = { op: PendingItemOp; phase: 'storing' | 'queued' | 'answ
 export const ANSWERED_GRACE_MS = 5_000;
 
 /** The id of a pending new row (never a Firestore id: such rows cannot be ticked or edited yet). */
+/**
+ * Whether a row still renders while AnimatePresence holds it after it left the list (`present`
+ * false): an item's row does, for its exit animation; a pending new row never does, since the
+ * server's row that replaces it (another key) is already there and two copies must never show
+ * together, not even for the frame before the exit completes.
+ */
+export const rendersWhileLeaving = (item: Pick<ShoppingListItem, 'pendingRow'>, present: boolean): boolean =>
+  present || !isPendingRow(item);
+
 export const pendingRowId = (key: string, index: number): string => `pending-${key}-${index}`;
 /**
  * A row this page made for an add not on the server yet (its own marker: a real item's id can
