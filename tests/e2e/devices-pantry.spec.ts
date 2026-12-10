@@ -173,11 +173,11 @@ test('Cook something by the Use soon chips and the Pantry view\'s What can I coo
   await expect.poll(async () => (await itemsNamed('salt')).map((doc) => doc.get('addedByUid')), { timeout: 15_000 }).toEqual([OWNER_UID]);
   await expect(page.getByTestId('tablet-recipe-needed').filter({ hasText: 'salt' })).toContainText('On the list');
   expect((await itemsNamed('salt')).map((doc) => doc.get('quantity'))).toEqual([1]);
-  // Undone, the ingredient is off the list and its Add button comes back (Codex #376). The click
-  // is dispatched on the toast's Undo so the recipe stays open, as it does when a queued add is
-  // dropped at sync (a real tap outside the dialog also closes it).
-  await undoFor(page, /salt/i).dispatchEvent('click');
+  // A tap on the toast's Undo keeps the recipe open (a toast is not an outside tap), the
+  // ingredient is off the list and its Add button comes back (Codex #376).
+  await undoFor(page, /salt/i).click();
   await expect.poll(async () => (await itemsNamed('salt')).length, { timeout: 15_000 }).toBe(0);
+  await expect(page.getByTestId('tablet-recipe-card')).toBeVisible();
   await expect(page.getByTestId('tablet-recipe-needed').filter({ hasText: 'salt' }).getByTestId('tablet-recipe-add')).toBeEnabled();
   await expect(page.getByTestId('tablet-recipe-needed').filter({ hasText: 'salt' })).not.toContainText('On the list');
   // Back closes the recipe and stays on the page (Codex #376).

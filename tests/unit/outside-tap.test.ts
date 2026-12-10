@@ -17,6 +17,11 @@ test('a tap inside another open dialog is not', () => {
   assert.equal(tapBelongsToAnotherLayer(node(true, true)), true);
 });
 
+test('a tap on the wall tablet\'s toasts (Undo, close) is not, so undoing never closes the dialog underneath', () => {
+  const inToasts = { isConnected: true, closest: (selector: string) => (selector.split(',').map((part) => part.trim()).includes('[data-tablet-toasts]') ? {} : null) };
+  assert.equal(tapBelongsToAnotherLayer(inToasts), true);
+});
+
 test('no usable target is never read as an outside tap', () => {
   assert.equal(tapBelongsToAnotherLayer(null), true);
   assert.equal(tapBelongsToAnotherLayer(undefined), true);
