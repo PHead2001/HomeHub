@@ -19,7 +19,7 @@ try {
   const owner = await login(browser, 'desktop', ownerUid);
   const octx = await newContext(browser, 'desktop', { storageState: owner }); const op = await octx.newPage();
   await op.goto(BASE + '/household?tab=devices'); await op.getByRole('button', { name: 'Add a wall tablet' }).click({ timeout: 60000 });
-  await op.getByLabel('Tablet name').fill('Perf tablet'); await op.getByLabel('Room').fill('Kitchen'); await op.getByRole('button', { name: 'Create code' }).click();
+  await op.getByLabel('Tablet name').fill('Perf tablet'); await op.locator('#new-device-room').fill('Kitchen'); await op.getByRole('button', { name: 'Create code' }).click();
   const codeEl = op.getByTestId('device-code-value'); await codeEl.waitFor({ timeout: 30000 }); await op.waitForTimeout(500);
   const code = (await codeEl.textContent()).trim(); await octx.close();
   const tctx = await newContext(browser, 'tablet');
