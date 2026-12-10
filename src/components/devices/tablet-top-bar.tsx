@@ -16,6 +16,7 @@ import { currentActor } from '@/lib/devices/shell-state';
 import { NOTICES_PATH } from '@/lib/devices/start-page';
 import { useOfflineSince } from '@/lib/devices/offline-since';
 import { pinnedAnnouncement } from '@/lib/house-announcements';
+import { useMinuteClock } from '@/hooks/use-minute-clock';
 import { useTablet } from './tablet-context';
 
 export const clockLabel = (now: Date, timeZone: string) =>
@@ -23,7 +24,8 @@ export const clockLabel = (now: Date, timeZone: string) =>
 export const dateLabel = (now: Date, timeZone: string) =>
   new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric', timeZone: safeTimeZone(timeZone) }).format(now);
 
-export function TabletTopBar({ now }: { now: Date }) {
+export function TabletTopBar() {
+  const now = useMinuteClock();
   const { settings, household, shell, person, done, switchPerson, notices, navigate, openSettings } = useTablet();
   const weather = useLiveWeather();
   const zone = household?.timeZone ?? 'America/Chicago';

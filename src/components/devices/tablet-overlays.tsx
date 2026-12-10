@@ -25,13 +25,16 @@ import { ambientNextUp, ambientPetPosition, ambientPets, type AmbientPet } from 
 import { LOGO_EAVE_NODES, LOGO_HUB_NODE, LOGO_ROOF_PATH, LOGO_STROKE_WIDTH, LOGO_VIEWBOX, LOGO_WALLS_PATH } from '@/components/brand/logo-artwork';
 import { Cat, Dog, PawPrint } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useMinuteClock } from '@/hooks/use-minute-clock';
+import { isQuietAt } from '@/lib/devices/quiet-hours';
 import { useTablet } from './tablet-context';
 import { clockLabel, dateLabel } from './tablet-top-bar';
 
 /** Drift positions (percent offsets), one step a minute. */
 const DRIFT = [[0, 0], [6, -4], [-5, 5], [4, 6], [-6, -3], [3, -6], [-3, 3]] as const;
 
-export function AmbientScreen({ now, onWake }: { now: Date; onWake: () => void }) {
+export function AmbientScreen({ onWake }: { onWake: () => void }) {
+  const now = useMinuteClock();
   const { household, settings, data, notices } = useTablet();
   const alerts = ambientAlerts(data.facts, settings.sections, notices.length);
   const pets = ambientPets(data.facts, settings.sections);
@@ -114,4 +117,10 @@ function AmbientHouse({ pets, step, reduced }: { pets: AmbientPet[]; step: numbe
 
 export function NightDim() {
   return <div aria-hidden data-testid="tablet-night-dim" className="pointer-events-none fixed inset-0 z-[95] bg-black/60" />;
+}
+
+/** The night dimming while the household's quiet hours run; its own minute clock (EH-8). */
+export function QuietHoursDim({ quietHours, timeZone }: { quietHours: Parameters<typeof isQuietAt>[0]; timeZone: Parameters<typeof isQuietAt>[1] }) {
+  const now = useMinuteClock();
+  return isQuietAt(quietHours, timeZone, now) ? <NightDim /> : null;
 }

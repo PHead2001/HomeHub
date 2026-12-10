@@ -151,9 +151,17 @@ describe('CH3-3: the leaderboard ribbon', () => {
 describe('HP3-1: one clock on the wall tablet', () => {
   it('the top bar and the subtitle share the minute-boundary clock', () => {
     const shell = read('src/components/devices/tablet-shell.tsx');
-    assert.match(shell, /const now = useMinuteClock\(\);/);
     assert.doesNotMatch(shell, /30_000/);
+    // EH-8: read where the time shows (the top bar, ambient, quiet hours), not in the shell.
+    assert.doesNotMatch(shell, /useMinuteClock\(\)/);
+    assert.match(read('src/components/devices/tablet-top-bar.tsx'), /const now = useMinuteClock\(\);/);
+    const overlays = read('src/components/devices/tablet-overlays.tsx');
+    assert.equal(overlays.match(/const now = useMinuteClock\(\);/g)?.length, 2);
     assert.match(read('src/components/dashboard/dashboard-subtitle.tsx'), /from '@\/hooks\/use-minute-clock'/);
+    // One timer for every caller.
+    const clock = read('src/hooks/use-minute-clock.ts');
+    assert.equal(clock.match(/setTimeout\(/g)?.length, 1);
+    assert.doesNotMatch(clock, /setInterval/);
   });
 
   it('on a tablet the subtitle is the household name alone', () => {

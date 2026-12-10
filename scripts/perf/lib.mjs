@@ -17,8 +17,28 @@ export const PROFILES = {
   tablet: { ctx: { viewport: { width: 1263, height: 818 }, hasTouch: true, isMobile: false, userAgent: 'Mozilla/5.0 (Linux; Android 14; HHTablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', colorScheme: 'dark' }, cpu: 2, net: { latency: 20, down: 30e6 / 8, up: 15e6 / 8 } },
 };
 export const INIT = () => {
-  window.__perf = { commits: 0, longTasks: [], events: [], lcp: 0, cls: 0, fcp: 0, lastDown: 0, lastDownEpoch: 0 };
-  window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = { renderers: new Map(), supportsFiber: true, isDisabled: false, inject(r) { const id = this.renderers.size + 1; this.renderers.set(id, r); return id; }, onCommitFiberRoot() { window.__perf.commits++; }, onCommitFiberUnmount() {}, onPostCommitFiberRoot() {}, onScheduleFiberRoot() {}, checkDCE() {} };
+  window.__perf = { commits: 0, renders: 0, authRenders: 0, tabletRenders: 0, longTasks: [], events: [], lcp: 0, cls: 0, fcp: 0, lastDown: 0, lastDownEpoch: 0 };
+  // Components rendered per commit (audit 3 EH-8), counted the way React DevTools does: a subtree
+  // is walked only where its children changed (an untouched subtree keeps its old fibers and their
+  // old flags), and a fiber rendered when it mounted or has PerformedWork (1). authRenders and
+  // tabletRenders count the rendered components that read the Auth or tablet shell context.
+  const COMPONENT = new Set([0, 1, 11, 15]); // function, class, forwardRef, simple memo
+  const reads = (fiber, test) => { for (let d = fiber.dependencies && fiber.dependencies.firstContext; d; d = d.next) if (test(d.memoizedValue)) return true; return false; };
+  const isAuth = (v) => !!v && typeof v === 'object' && 'signInWithGoogle' in v;
+  const isTablet = (v) => !!v && typeof v === 'object' && 'runAction' in v && 'openQuickAdd' in v;
+  const countRenders = (root) => {
+    const P = window.__perf; const top = root.current; if (!top) return;
+    const stack = top.alternate && top.child === top.alternate.child ? [] : [[top.child, !top.alternate]];
+    while (stack.length) {
+      const [first, mountedAbove] = stack.pop();
+      for (let f = first; f; f = f.sibling) {
+        const mounted = mountedAbove || !f.alternate;
+        if (COMPONENT.has(f.tag) && (mounted || (f.flags & 1))) { P.renders++; if (reads(f, isAuth)) P.authRenders++; if (reads(f, isTablet)) P.tabletRenders++; }
+        if (f.child && (mounted || f.child !== f.alternate.child)) stack.push([f.child, mounted]);
+      }
+    }
+  };
+  window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = { renderers: new Map(), supportsFiber: true, isDisabled: false, inject(r) { const id = this.renderers.size + 1; this.renderers.set(id, r); return id; }, onCommitFiberRoot(_id, root) { window.__perf.commits++; try { countRenders(root); } catch { /* a React internals change: renders stop counting, commits do not */ } }, onCommitFiberUnmount() {}, onPostCommitFiberRoot() {}, onScheduleFiberRoot() {}, checkDCE() {} };
   try { new PerformanceObserver(l => { for (const e of l.getEntries()) window.__perf.longTasks.push([Math.round(e.startTime), Math.round(e.duration)]); }).observe({ type: 'longtask', buffered: true }); } catch {}
   try { new PerformanceObserver(l => { for (const e of l.getEntries()) window.__perf.lcp = e.startTime; }).observe({ type: 'largest-contentful-paint', buffered: true }); } catch {}
   try { new PerformanceObserver(l => { for (const e of l.getEntries()) if (!e.hadRecentInput) { window.__perf.cls += e.value; (window.__perf.shifts ||= []).push({ v: +e.value.toFixed(3), t: Math.round(e.startTime), src: (e.sources || []).map(s => { const n = s.node; if (!n || !n.tagName) return '?'; return n.tagName.toLowerCase() + (n.getAttribute('data-testid') ? '[' + n.getAttribute('data-testid') + ']' : '') + (n.className && typeof n.className === 'string' ? '.' + n.className.split(' ').slice(0, 3).join('.') : '') + ' ' + JSON.stringify({ y0: Math.round(s.previousRect.y), y1: Math.round(s.currentRect.y), h0: Math.round(s.previousRect.height), h1: Math.round(s.currentRect.height) }); }) }); } }).observe({ type: 'layout-shift', buffered: true }); } catch {}
