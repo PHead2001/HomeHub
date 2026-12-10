@@ -11,7 +11,7 @@ import { drawFrame, drawQrFrame, fakeCameraArgs, FAKE_CAMERA_FPS, writeY4m } fro
 // sent. Signed out, as the setup screen is. A real tablet camera is a manual test.
 const CODE = 'ZZZZ-ZZZZ-ZZ';
 const SETUP_LINK = `http://127.0.0.1:9002/setup#code=${CODE}`;
-const VIDEO = join(tmpdir(), `homehub-e2e-fake-camera-qr-${process.pid}.y4m`);
+const VIDEO = join(tmpdir(), 'homehub-e2e-fake-camera-setup-qr.y4m');
 {
   const qr = drawQrFrame(qrModules(SETUP_LINK));
   const blank = drawFrame(null);

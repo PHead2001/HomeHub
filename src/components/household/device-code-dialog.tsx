@@ -15,6 +15,7 @@ import { copyText } from '@/lib/utils';
 import { DEVICE_CODE_TTL_MINUTES, deviceCodeInstructions, deviceSetupUrl } from '@/lib/devices/device-codes';
 import { relativeTime } from '@/components/household/household-model';
 import { loadZxing } from '@/lib/barcode/zxing-loader';
+import { loadWhenOnline } from '@/lib/load-when-online';
 
 // The code an owner or admin just created, as a QR (the setup link, code in the URL
 // fragment) and as text, with live status from its `deviceCodes/{code}` document: the
@@ -40,9 +41,10 @@ function QrCode({ value }: { value: string }) {
     const host = container.current;
     if (!host) return;
     // The QR writer (`@zxing/library`) loads only once this dialog shows a code (EH-7); the
-    // box keeps its size meanwhile, and the code itself is shown as text below.
+    // box keeps its size meanwhile, and the code itself is shown as text below. Offline, it
+    // loads when the connection is back.
     let cancelled = false;
-    void loadZxing().then(({ BrowserQRCodeSvgWriter }) => {
+    void loadWhenOnline(loadZxing).then(({ BrowserQRCodeSvgWriter }) => {
       if (cancelled) return;
       const svg = new BrowserQRCodeSvgWriter().write(value, 240, 240);
       svg.setAttribute('role', 'img');

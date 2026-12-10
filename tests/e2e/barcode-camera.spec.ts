@@ -14,7 +14,8 @@ import { CAMERA_CODES } from './fake-camera-codes';
 // The video loops: each barcode for 2 s, then 1 s of blank paper.
 const SHOW_S = 2;
 const BLANK_S = 1;
-const VIDEO = join(tmpdir(), `homehub-e2e-fake-camera-${process.pid}.y4m`);
+// One fixed file, rewritten by each process that loads this spec (the same bytes every time).
+const VIDEO = join(tmpdir(), 'homehub-e2e-fake-camera-barcodes.y4m');
 {
   const frames: Uint8Array[] = [];
   for (const { format, text } of CAMERA_CODES) {
