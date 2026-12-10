@@ -1,20 +1,20 @@
 {
-  "note": "First-load JavaScript per page, gzipped KB. Calibrated 2026-12-02 from the audit 3 baseline (19.1) plus 5%. Raise only with a reason in the PR; lower after a change that shrinks a page. Ratcheted 2026-12-02 after #284 (OpenAI SDK out of Shopping and Library): those three pages are now their measured size plus 5%.",
+  "note": "First-load JavaScript per page, gzipped KB. Calibrated 2026-12-02 from the audit 3 baseline (19.1) plus 5%. Raise only with a reason in the PR; lower after a change that shrinks a page. Ratcheted 2026-12-02 after #284 (OpenAI SDK out of Shopping and Library): those three pages are now their measured size plus 5%. Ratcheted 2026-12-10 after EH-7 (the barcode library loads only when a scanner or QR dialog opens): Household, Library, Library scan, Maintenance and Setup are their measured size plus 5%; Shopping is 800 (measured 767; plus 5% would be 805).",
   "firstLoadKB": {
     "/": 353,
     "/automation": 608,
     "/calendar": 665,
     "/chores": 735,
-    "/household": 770,
+    "/household": 677,
     "/join": 348,
-    "/library": 887,
-    "/library/scan": 797,
-    "/maintenance": 868,
+    "/library": 673,
+    "/library/scan": 610,
+    "/maintenance": 769,
     "/notifications": 625,
     "/offline": 345,
     "/pets": 732,
     "/profile": 633,
-    "/setup": 464,
-    "/shopping": 1014
+    "/setup": 365,
+    "/shopping": 800
   }
 }

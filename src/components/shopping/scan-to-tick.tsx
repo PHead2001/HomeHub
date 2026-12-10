@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { useToast } from '@/hooks/use-toast';
 import { matchByBarcode, scanTickDecision, type ScanTickDecision } from '@/lib/shopping/scan-tick';
 import type { ShoppingListItem } from '@/lib/types';
-import { BarcodeScanner } from '../barcode-scanner';
+import { BarcodeScanner, preloadScannerProps } from '../barcode-scanner';
 import { useListScanCard } from '../barcode/use-list-scan-card';
 import { useOnTabDeactivate } from './tab-activity';
 import { useAuth } from '@/hooks/use-auth';
@@ -124,7 +124,7 @@ export function ScanToTick({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       {showTrigger && (
-        <Button type="button" variant="outline" className="w-full sm:w-auto [@media(pointer:coarse)]:min-h-12" onClick={() => setOpen(true)}>
+        <Button type="button" variant="outline" className="w-full sm:w-auto [@media(pointer:coarse)]:min-h-12" onClick={() => setOpen(true)} {...preloadScannerProps}>
           <ScanLine className="mr-2" aria-hidden /> Scan to tick
         </Button>
       )}

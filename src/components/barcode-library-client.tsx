@@ -20,7 +20,7 @@ import { PlusCircle, ScanBarcode, ScanLine, Loader2, Search } from 'lucide-react
 import Link from 'next/link';
 import type { BarcodeLibraryItem } from '@/lib/types';
 import { Skeleton } from './ui/skeleton';
-import { BarcodeScanner } from './barcode-scanner';
+import { BarcodeScanner, preloadScannerProps } from './barcode-scanner';
 import { ImageUpload } from './image-upload';
 import { EmptyState } from './empty-state';
 import { FieldError } from './field-error';
@@ -226,7 +226,7 @@ function LibraryItemDialog({
                         />
                       </FormControl>
                       {!itemToEdit && (
-                        <Button type="button" variant="outline" size="icon" aria-label="Scan product barcode" className="h-11 w-11 shrink-0 [@media(pointer:coarse)]:h-12 [@media(pointer:coarse)]:w-12" onClick={() => setIsScannerOpen(true)}>
+                        <Button type="button" variant="outline" size="icon" aria-label="Scan product barcode" className="h-11 w-11 shrink-0 [@media(pointer:coarse)]:h-12 [@media(pointer:coarse)]:w-12" onClick={() => setIsScannerOpen(true)} {...preloadScannerProps}>
                           <ScanBarcode aria-hidden />
                         </Button>
                       )}

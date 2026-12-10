@@ -9,9 +9,11 @@
  *   record names (front by default, WT-4) instead.
  * - `facingMode` is never `exact`: a device with one camera still opens it
  *   (an exact constraint would fail with OverconstrainedError).
- * - Only retail product formats are decoded (EAN-13, EAN-8, UPC-A, UPC-E and
- *   Code 128), and a decoded text that is not 6 to 32 digits (a QR URL, a
- *   lettered Code 128) is refused before any lookup.
+ * - Only retail product formats are asked for (EAN-13, EAN-8, UPC-A, UPC-E and
+ *   Code 128; @zxing/library's UPC-E reader never returns a result, so a UPC-E
+ *   is typed: tests/unit/fake-camera-barcodes.test.ts), and a decoded text that
+ *   is not 6 to 32 digits (a QR URL, a lettered Code 128) is refused before any
+ *   lookup.
  */
 
 export type CameraFacing = 'environment' | 'user';
@@ -48,7 +50,7 @@ export function fallbackAfterCameraError(choice: CameraChoice, kind: string): Ca
   return choice.deviceId && (kind === 'no-camera' || kind === 'camera-busy') ? { deviceId: null, facing: choice.facing } : null;
 }
 
-/** Constraints for react-zxing: a chosen device, else a preferred (never exact) facing. */
+/** Camera constraints for the decoder (`useZxing`): a chosen device, else a preferred (never exact) facing. */
 export function cameraConstraints(choice: CameraChoice): MediaStreamConstraints {
   if (choice.deviceId) return { video: { deviceId: { exact: choice.deviceId } }, audio: false };
   return { video: { facingMode: choice.facing }, audio: false };
