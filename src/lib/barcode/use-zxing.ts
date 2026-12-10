@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import type { BrowserMultiFormatReader, Result } from '@zxing/library';
 import { loadZxing } from './zxing-loader';
 
@@ -11,6 +11,8 @@ import { loadZxing } from './zxing-loader';
  * mounts (`loadZxing`). Behaviour is react-zxing 2.1's: the video element gets the
  * stream for `constraints`, frames are decoded every 300 ms, a change of constraints
  * restarts the camera, and the torch turns on through the track and off by restarting it.
+ * Every replaced stream (a switched camera, the torch turned off, a closed scanner) clears
+ * the torch state, so the light control describes the camera that is open now.
  * A scanner closed before the library arrived never opens the camera; errors from a
  * start that was superseded are dropped.
  */
@@ -29,6 +31,26 @@ export type ZxingOptions = {
 
 const TIME_BETWEEN_DECODING_ATTEMPTS = 300;
 
+/** The light control's state: whether the open camera has a torch (null until it plays) and whether it is lit. */
+export type TorchState = { available: boolean | null; on: boolean };
+export type TorchAction =
+  | { type: 'started'; available: boolean }
+  | { type: 'lit' }
+  | { type: 'stream-replaced' };
+export const TORCH_IDLE: TorchState = { available: null, on: false };
+
+/** A new stream starts unlit; only a camera with a torch can be lit. */
+export function torchReducer(state: TorchState, action: TorchAction): TorchState {
+  switch (action.type) {
+    case 'started':
+      return { available: action.available, on: false };
+    case 'lit':
+      return state.available ? { ...state, on: true } : state;
+    case 'stream-replaced':
+      return state.available === null && !state.on ? state : TORCH_IDLE;
+  }
+}
+
 export function useZxing({ constraints, formats, onDecodeResult, onError }: ZxingOptions) {
   const ref = useRef<HTMLVideoElement>(null);
   const resultRef = useRef(onDecodeResult);
@@ -42,8 +64,8 @@ export function useZxing({ constraints, formats, onDecodeResult, onError }: Zxin
   const formatsKey = formats?.join(',') ?? '';
   const [generation, setGeneration] = useState(0);
   const trackRef = useRef<MediaStreamTrack | null>(null);
-  const [torchAvailable, setTorchAvailable] = useState<boolean | null>(null);
-  const [torchOn, setTorchOn] = useState(false);
+  const [torch, dispatchTorch] = useReducer(torchReducer, TORCH_IDLE);
+  const torchAvailable = torch.available;
 
   useEffect(() => {
     const video = ref.current;
@@ -74,11 +96,14 @@ export function useZxing({ constraints, formats, onDecodeResult, onError }: Zxin
       const track = (video.srcObject as MediaStream | null)?.getVideoTracks?.()[0];
       if (!track) return;
       trackRef.current = track;
-      setTorchAvailable(typeof track.getCapabilities === 'function' ? (track.getCapabilities() as { torch?: unknown }).torch !== undefined : false);
+      dispatchTorch({ type: 'started', available: typeof track.getCapabilities === 'function' ? (track.getCapabilities() as { torch?: unknown }).torch !== undefined : false });
     })();
     return () => {
       cancelled = true;
       reader?.reset();
+      // The stream is replaced (or closed): its torch goes with it.
+      trackRef.current = null;
+      dispatchTorch({ type: 'stream-replaced' });
     };
   }, [constraintsKey, formatsKey, generation]);
 
@@ -86,17 +111,17 @@ export function useZxing({ constraints, formats, onDecodeResult, onError }: Zxin
     const track = trackRef.current;
     if (!track || !torchAvailable) return;
     await track.applyConstraints({ advanced: [{ torch: true } as MediaTrackConstraintSet] });
-    setTorchOn(true);
+    // A camera switched while the light was being turned on: the new stream is unlit.
+    if (trackRef.current === track) dispatchTorch({ type: 'lit' });
   }, [torchAvailable]);
 
   // A track's torch cannot be turned off through constraints on every browser: restart the stream.
   const off = useCallback(async () => {
     if (!trackRef.current || !torchAvailable) return;
     trackRef.current = null;
-    setTorchAvailable(null);
-    setTorchOn(false);
+    dispatchTorch({ type: 'stream-replaced' });
     setGeneration((value) => value + 1);
   }, [torchAvailable]);
 
-  return { ref, torch: { isAvailable: torchAvailable, isOn: torchOn, on, off } };
+  return { ref, torch: { isAvailable: torchAvailable, isOn: torch.on, on, off } };
 }

@@ -114,4 +114,36 @@ test.describe('scanner with a camera (fake camera)', () => {
       await field.fill('000000000404');
     }
   });
+
+  test('offline at the first open: "Camera did not start" with typed entry, and Retry starts the camera once back online', async ({ page, context }, testInfo) => {
+    desktopOnly(testInfo);
+    test.setTimeout(LOOP_MS * 2 + 30_000);
+    await page.goto('/library?add=000000000404');
+    const dialog = page.getByRole('dialog', { name: 'Add New Library Item' });
+    const field = dialog.getByLabel('Barcode (UPC)');
+    await expect(field).toHaveValue('000000000404');
+    // The barcode library has never been fetched in this browser: offline, its download fails.
+    await context.setOffline(true);
+    await dialog.getByRole('button', { name: 'Scan product barcode' }).click();
+    const scanner = page.getByRole('dialog', { name: 'Scan Barcode' });
+    const problem = scanner.getByTestId('scanner-camera-error');
+    await expect(problem).toContainText('Camera did not start', { timeout: 15_000 });
+    await expect(problem).toContainText('type the barcode number instead');
+    // Typed entry is offered (focused) and works without the library.
+    const typed = scanner.getByLabel('Barcode number');
+    await expect(typed).toBeFocused();
+    await typed.fill('4006381333931');
+    await scanner.getByRole('button', { name: 'Use barcode' }).click();
+    await expect(scanner).toHaveCount(0);
+    await expect(field).toHaveValue('4006381333931');
+
+    // Still offline, opened again: the same message; back online, Retry downloads and starts the camera.
+    await dialog.getByRole('button', { name: 'Scan product barcode' }).click();
+    await expect(problem).toContainText('Camera did not start', { timeout: 15_000 });
+    await context.setOffline(false);
+    await scanner.getByRole('button', { name: 'Retry' }).click();
+    await expect(problem).toHaveCount(0);
+    await expect(scanner, 'the camera read a code after Retry').toHaveCount(0, { timeout: LOOP_MS + 15_000 });
+    expect(READABLE).toContain(await field.inputValue());
+  });
 });
