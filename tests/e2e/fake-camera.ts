@@ -4,8 +4,9 @@ import { writeFileSync } from 'node:fs';
 // (`--use-fake-device-for-media-stream --use-file-for-fake-video-capture=<file>`), so the
 // real decoder reads real frames: camera start-up, the formats it decodes and repeated scans
 // are tested end to end. The barcodes are drawn here from their published encodings (EAN-13,
-// EAN-8, UPC-A, UPC-E, Code 128 code set C); tests/unit/fake-camera-barcodes.test.ts decodes
-// every one with @zxing/library, so a drawing mistake fails there first. A real camera on the
+// EAN-8, UPC-A, UPC-E, Code 128 code set C), and QR codes from the app's own encoder
+// (src/lib/qr-code.ts); tests/unit/fake-camera-barcodes.test.ts decodes every one with
+// @zxing/library, so a drawing mistake fails there first. A real camera on the
 // wall tablet (focus, glare, a curved package) is not covered.
 
 const L = ['0001101', '0011001', '0010011', '0111101', '0100011', '0110001', '0101111', '0111011', '0110111', '0001011'];
@@ -73,6 +74,22 @@ export function drawFrame(modules: boolean[] | null, moduleWidth = 3): Uint8Arra
     for (let m = 0; m < modules.length; m += 1) {
       if (!modules[m]) continue;
       luma.fill(BLACK, y * FRAME_WIDTH + left + m * moduleWidth, y * FRAME_WIDTH + left + (m + 1) * moduleWidth);
+    }
+  }
+  return luma;
+}
+
+/** One grey frame with a QR code (`size` × `size` modules, row-major `dark`) in the middle, 4-module quiet zone. */
+export function drawQrFrame({ size, dark }: { size: number; dark: boolean[] }, moduleWidth = 5): Uint8Array {
+  const luma = new Uint8Array(FRAME_WIDTH * FRAME_HEIGHT).fill(WHITE);
+  const side = size * moduleWidth;
+  if (side + 8 * moduleWidth > FRAME_HEIGHT) throw new Error('QR code too big for the frame');
+  const left = Math.floor((FRAME_WIDTH - side) / 2);
+  const top = Math.floor((FRAME_HEIGHT - side) / 2);
+  for (let y = 0; y < side; y += 1) {
+    const row = Math.floor(y / moduleWidth);
+    for (let x = 0; x < size; x += 1) {
+      if (dark[row * size + x]) luma.fill(BLACK, (top + y) * FRAME_WIDTH + left + x * moduleWidth, (top + y) * FRAME_WIDTH + left + (x + 1) * moduleWidth);
     }
   }
   return luma;

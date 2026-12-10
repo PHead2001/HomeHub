@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { BarcodeFormat, BinaryBitmap, DecodeHintType, HybridBinarizer, MultiFormatReader, RGBLuminanceSource } from '@zxing/library';
 import { SCAN_FORMATS } from '../../src/lib/barcode/scanner-camera';
-import { barcodeModules, drawFrame, FRAME_HEIGHT, FRAME_WIDTH, type FakeBarcodeFormat } from '../e2e/fake-camera';
+import { qrModules } from '../../src/lib/qr-code';
+import { barcodeModules, drawFrame, drawQrFrame, FRAME_HEIGHT, FRAME_WIDTH, type FakeBarcodeFormat } from '../e2e/fake-camera';
 import { CAMERA_CODES } from '../e2e/fake-camera-codes';
 
 // The e2e fake camera (audit 3 EH-7, tests/e2e/barcode-camera.spec.ts) draws its barcodes
@@ -40,6 +41,15 @@ describe('fake camera barcodes', () => {
       assert.equal(result.getText(), reads);
     });
   }
+
+  test('the setup QR frame decodes to its link (devices-setup-camera.spec.ts)', () => {
+    const link = 'http://127.0.0.1:9002/setup#code=ZZZZ-ZZZZ-ZZ';
+    const luma = drawQrFrame(qrModules(link));
+    const reader = new MultiFormatReader();
+    const result = reader.decode(new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(new Uint8ClampedArray(luma.buffer, luma.byteOffset, luma.length), FRAME_WIDTH, FRAME_HEIGHT))));
+    assert.equal(BarcodeFormat[result.getBarcodeFormat()], 'QR_CODE');
+    assert.equal(result.getText(), link);
+  });
 
   test('blank paper decodes as nothing', () => {
     assert.throws(() => decode(drawFrame(null)));
