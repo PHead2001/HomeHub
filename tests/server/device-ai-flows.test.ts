@@ -21,7 +21,7 @@ import { clock, house, pairTablet, type Tablet } from './device-actor-helpers';
 
 const H = 'dev-aif-house';
 const owner: Person = { uid: 'aif-owner', email: 'aif.owner@example.test', displayName: 'Olive', role: 'owner' };
-const people: Person[] = Array.from({ length: 16 }, (_, index) => ({ uid: `aif-m${index}`, email: `aif.m${index}@example.test`, displayName: `Member ${index}`, role: 'member' as const }));
+const people: Person[] = Array.from({ length: 24 }, (_, index) => ({ uid: `aif-m${index}`, email: `aif.m${index}@example.test`, displayName: `Member ${index}`, role: 'member' as const }));
 const noView: Person = { uid: 'aif-noview', email: 'aif.noview@example.test', displayName: 'Nell', role: 'member', permissions: { 'shopping.view': false, 'household.view': false } };
 const noPets: Person = { uid: 'aif-nopets', email: 'aif.nopets@example.test', displayName: 'Pat', role: 'member', permissions: { 'pets.view': false } };
 const created = new Set<string>();
