@@ -97,3 +97,6 @@ const S = {
 };
 save('renders-summary', S);
 console.log(JSON.stringify(S, null, 1));
+
+// A phase that could not complete must fail the run (its JSON keeps the diagnostics).
+process.exit(R.errors.length > 0 ? 1 : 0);
