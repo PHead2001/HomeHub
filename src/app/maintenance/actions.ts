@@ -218,8 +218,8 @@ export async function deleteMaintenanceRecord(
       || !target.targetId || target.targetId.length > 1500 || target.targetId.includes('/')) {
       throw new MaintenanceOperationError('invalid');
     }
-    const member = await adminDb.collection('households').doc(user.householdId).collection('members').doc(user.uid).get();
-    const actor = { uid: user.uid, name: publicDisplayName(member.get('displayName')) };
+    // The member record's name, from authorization's read (EH-16: no second member read).
+    const actor = { uid: user.uid, name: publicDisplayName(user.displayName) };
     let afterBarrier = false;
     try {
       const outcome = await deleteMaintenanceRecordCascade(
