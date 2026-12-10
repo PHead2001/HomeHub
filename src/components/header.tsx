@@ -30,6 +30,7 @@ import { speechSupported, startVoiceSession } from './command/voice-session';
 import { ConnectionStatus } from './shell/connection-status';
 import { useSessionKnown } from '@/hooks/use-session-known';
 import { SignOutConfirmDialog } from './sign-out-confirm';
+import { IdleRoutePrefetch } from './shell/idle-route-prefetch';
 
 // The bell reads notifications from Firestore; it loads as its own chunk once a
 // signed-in member with notifications.view is known, so signed-out pages never
@@ -129,6 +130,8 @@ function HeaderNav({ links, pathname }: { links: NavLink[]; pathname: string }) 
           <Link
             key={link.href}
             href={link.href}
+            // PF-4: prefetched by IdleRoutePrefetch once the first screen is ready instead.
+            prefetch={false}
             aria-current={active ? 'page' : undefined}
             className={cn(NAV_LINK_CLASS, navLinkTone(active))}
           >
@@ -152,7 +155,7 @@ function HeaderNav({ links, pathname }: { links: NavLink[]; pathname: string }) 
               const active = isActiveRoute(pathname, link.href);
               return (
                 <DropdownMenuItem key={link.href} asChild className={cn(active && 'font-medium text-primary')}>
-                  <Link href={link.href} aria-current={active ? 'page' : undefined}>
+                  <Link href={link.href} prefetch={false} aria-current={active ? 'page' : undefined}>
                     {link.label}
                   </Link>
                 </DropdownMenuItem>
@@ -182,6 +185,8 @@ function HeaderNav({ links, pathname }: { links: NavLink[]; pathname: string }) 
 export function Header() {
   const { currentUser, currentMember, permissions, household } = useAuth();
   const automationInNav = automationInHeader({ connected: household?.homeAssistant?.connected === true, canManage: Boolean(permissions['automation.manage']) });
+  const navLinks = NAV_LINKS.filter((link) => permissions[link.permission] && (link.href !== '/automation' || automationInNav));
+  const prefetchHrefs = navLinks.length > 0 ? [...navLinks.map((link) => link.href), '/'] : [];
   // SL-6: Log out asks first; the dialog lives outside the menu (the menu unmounts on select).
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const pathname = usePathname() || '/';
@@ -195,13 +200,16 @@ export function Header() {
     // data-site-header: kept out of the page crossfade during route view transitions.
     <header data-site-header className="surface-glass sticky top-0 z-50 w-full border-b border-border-subtle">
       <div className="container mx-auto flex h-14 items-center px-4">
-        <Link href="/" aria-label="HomeHub home" className="mr-4 flex min-h-[var(--target-min)] shrink-0 items-center gap-2 rounded-md lg:mr-6">
+        <Link href="/" prefetch={false} aria-label="HomeHub home" className="mr-4 flex min-h-[var(--target-min)] shrink-0 items-center gap-2 rounded-md lg:mr-6">
           <Logo size={24} animated />
           {/* Phones with 115%/130% text show the mark only, so the buttons and avatar fit
               (the link keeps its "HomeHub home" name). */}
           <span className="header-wordmark font-headline text-xl font-bold">HomeHub</span>
         </Link>
-        <HeaderNav links={NAV_LINKS.filter((link) => permissions[link.permission] && (link.href !== '/automation' || automationInNav))} pathname={pathname} />
+        <HeaderNav links={navLinks} pathname={pathname} />
+        {/* PF-4: the header's modules (the routes opened next most often) and the dashboard,
+            prefetched in idle moments once the first screen is ready. */}
+        <IdleRoutePrefetch hrefs={prefetchHrefs} />
         <div className="ml-auto flex shrink-0 items-center justify-end gap-2 pl-2">
             {currentUser ? (
               <>

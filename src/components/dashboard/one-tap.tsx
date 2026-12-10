@@ -267,7 +267,7 @@ export function HouseholdChores({ work, total, canComplete, done }: { work: Chor
         })}
       </ul>
       {more > 0 && (
-        <Link href="/chores" className={cn(styles.hitSlop, styles.wideHide, 'self-start text-xs text-muted-foreground hover:text-foreground')} data-testid="household-chores-more">
+        <Link prefetch={false} href="/chores" className={cn(styles.hitSlop, styles.wideHide, 'self-start text-xs text-muted-foreground hover:text-foreground')} data-testid="household-chores-more">
           +{more} more today
         </Link>
       )}

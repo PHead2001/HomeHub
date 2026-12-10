@@ -66,7 +66,7 @@ export function HomeStatusCard({ data, now }: { data: Connected; now: Date }) {
   const { status } = data;
   const warn = status.warnings.length > 0;
   return (
-    <Link
+    <Link prefetch={false}
       href="/automation"
       data-testid="home-status-card"
       className={cn('flex min-h-[var(--target-min)] items-start gap-3 rounded-xl border bg-card px-3 py-2 text-sm transition-ui hover:bg-accent', warn && 'border-warning')}
