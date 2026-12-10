@@ -19,9 +19,13 @@ const authFn = () => new Promise(res => { const f = () => { const b = [...docume
 async function launch(ctx, label) {
   const s = await newPage(ctx, kind); const m0 = await metrics(s.cdp).catch(() => null);
   await s.page.goto(BASE + '/', { timeout: 60000, waitUntil: 'commit' });
-  // Script transferred before the dashboard is usable (PF-4: prefetching must wait until then).
-  let readyScriptBytes = 0;
-  const [ready, auth] = await Promise.all([s.page.evaluate(READY_FN, { path: '/', minText: 300 }).then((r) => { readyScriptBytes = s.net.scriptBytes; return r; }), s.page.evaluate(authFn)]);
+  const [ready, auth] = await Promise.all([s.page.evaluate(READY_FN, { path: '/', minText: 300 }), s.page.evaluate(authFn)]);
+  // Script transferred before the dashboard was usable (PF-4: prefetching must wait until then):
+  // the page's own resource timings, cut at the reported readiness time (READY_FN resolves after
+  // a stability window, and anything fetched in it came after the dashboard was ready).
+  const readyScriptBytes = await s.page.evaluate((at) => performance.getEntriesByType('resource')
+    .filter((e) => /\.js$/.test(new URL(e.name).pathname) && e.responseEnd <= at)
+    .reduce((sum, e) => sum + (e.transferSize || 0), 0), ready.ready);
   await s.page.waitForTimeout(1500);
   const p = await s.page.evaluate(() => ({ lcp: window.__perf.lcp, cls: window.__perf.cls, fcp: window.__perf.fcp, commits: window.__perf.commits, lt: window.__perf.longTasks, shifts: window.__perf.shifts }));
   const m1 = await metrics(s.cdp);
