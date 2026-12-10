@@ -227,8 +227,8 @@ export function describeEveryday(intent: EverydayIntent<unknown>): { title: stri
         : { title: `Log service: ${intent.words}`, detail: `Which one: ${intent.schedules.map((schedule) => `${schedule.name} (${schedule.ownerName})`).join(', ')}` };
     case 'pantry':
       return intent.products.length === 1
-        ? { title: intent.all ? `Out of ${intent.products[0].name}` : `Used one ${intent.products[0].name}`, detail: `Pantry · ${intent.products[0].totalPackages} left now` }
-        : { title: `${intent.all ? 'Out of' : 'Used one'} ${intent.words}`, detail: `Which one: ${intent.products.map((product) => product.name).join(', ')}` };
+        ? { title: intent.all ? `Out of ${intent.products[0].name}` : `Used one ${intent.products[0].name}`, detail: `${intent.products[0].location} · ${intent.products[0].totalPackages} left now` }
+        : { title: `${intent.all ? 'Out of' : 'Used one'} ${intent.words}`, detail: `Which one: ${intent.products.map((product) => `${product.name} (${product.location})`).join(', ')}` };
     case 'message':
       return { title: `Message the house: ${intent.message}`, detail: 'Everyone gets it in their notifications' };
   }

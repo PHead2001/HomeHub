@@ -917,6 +917,12 @@ describe('personal path only', () => {
     const again = await addShoppingItemsForMember({ ...personalRequest(sam, opId()), listId: LIST, entries: [{ name: 'Chicken', quantity: 1, size: 3, sizeUnit: 'LB' }] }, personalOptions());
     assert.ok(again.status === 'added');
     assert.deepEqual(await sizes(), [[2, 1], [3, 2]]);
+    // With the 2 lb item first on the list (ids in order), a 3 lb add still finds the 3 lb item (Codex 4866094668).
+    await seedItem('aa-beef-2lb', { name: 'Beef', nameKey: 'beef', size: 2, sizeUnit: 'lb' });
+    await seedItem('zz-beef-3lb', { name: 'Beef', nameKey: 'beef', size: 3, sizeUnit: 'lb' });
+    const beef = await addShoppingItemsForMember({ ...personalRequest(sam, opId()), listId: LIST, entries: [{ name: 'Beef', quantity: 1, size: 3, sizeUnit: 'lb' }] }, personalOptions());
+    assert.ok(beef.status === 'added');
+    assert.deepEqual((await itemsNamed('Beef')).map((doc) => [doc.id, doc.get('quantity')]), [['aa-beef-2lb', 1], ['zz-beef-3lb', 2]]);
     // An unsized needed item takes one size per add; another size in the same add is new.
     await seedItem('rice', { name: 'Rice', nameKey: 'rice' });
     const rice = await addShoppingItemsForMember({ ...personalRequest(sam, opId()), listId: LIST, entries: [{ name: 'Rice', quantity: 1, size: 1, sizeUnit: 'kg' }, { name: 'Rice', quantity: 1, size: 5, sizeUnit: 'kg' }] }, personalOptions());

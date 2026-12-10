@@ -4,7 +4,7 @@ import { parseEveryday, describeEveryday, type EverydayContext, type EverydaySch
 import { parseQuickAdd, readAmount, readMinutesAgo, type QuickAddContext, type QuickAddPet } from '../../src/lib/dashboard/quick-add';
 import { pantryExpiringAnswer, readCommand } from '../../src/lib/dashboard/command-reading';
 import { describeIntent, minutesAgoLabel } from '../../src/lib/dashboard/quick-add-preview';
-import { groupPantryBatches, type PantryBatch } from '../../src/lib/shopping/pantry-batches';
+import { groupPantryBatches, readPantryBatch, type PantryBatch } from '../../src/lib/shopping/pantry-batches';
 import { eachPet } from '../../src/lib/dashboard/everyday';
 import { everydaySchedules } from '../../src/lib/dashboard/everyday-schedules';
 import { completionUndoNotice } from '../../src/lib/maintenance/undo-notice';
@@ -328,5 +328,20 @@ describe('QA3-4 review (Codex on #368)', () => {
     assert.equal(completionUndoNotice({ status: 'superseded' }, 'Replace filter', '')?.undone, false);
     assert.equal(completionUndoNotice({ status: 'has_attachments' }, 'Replace filter', '')?.title, "Can't undo");
     assert.equal(completionUndoNotice({ status: 'already_undone' }, 'Replace filter', ''), null);
+  });
+});
+
+describe('QA3-4 review, second round (Codex on #368)', () => {
+  it('names the shelf when one product is stocked in two places (4866094687)', () => {
+    const pantry = groupPantryBatches([batch('f', 'Milk', 2, { location: 'Fridge' }), batch('z', 'Milk', 2, { location: 'Freezer' })]);
+    const read = parseEveryday('used a milk', context({ pantry }));
+    assert.ok(read?.kind === 'pantry');
+    assert.equal(read.products.length, 2);
+    assert.match(describeEveryday(read).detail, /Milk \(Fridge\).*Milk \(Freezer\)|Milk \(Freezer\).*Milk \(Fridge\)/);
+  });
+  it('reads a legacy expiry timestamp as the household day (4866094679)', () => {
+    const london = readPantryBatch('y', { name: 'Yogurt', quantity: 1, unit: 'items', location: 'Fridge', expiryDate: '2026-12-10T00:00:00.000Z' }, 'Europe/London');
+    assert.equal(london.expiryDate, '2026-12-10');
+    assert.equal(pantryExpiringAnswer([london], '2026-12-10', 3, 'Europe/London').title, '1 item expiring in the next 3 days');
   });
 });

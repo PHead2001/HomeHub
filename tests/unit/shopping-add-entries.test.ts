@@ -6,6 +6,14 @@ import { parseAddEntries } from '../../src/lib/shopping/add-entries';
 // tablet's `deviceAddEntries`): shared by a tablet's quick add and a personal scan.
 
 describe('the entries of an add (parseAddEntries, checked again by the server)', () => {
+  it('folds repeats of one name only within one package size (QA3-4 review)', () => {
+    const parsed = parseAddEntries([
+      { name: 'Chicken', quantity: 1, size: 2, sizeUnit: 'lb' }, { name: 'chicken', quantity: 1, size: 3, sizeUnit: 'lb' },
+      { name: 'Chicken', quantity: 2, size: 2, sizeUnit: 'lb' }, { name: 'Chicken', quantity: 1 },
+    ]);
+    assert.deepEqual(parsed?.map((entry) => [entry.quantity, entry.size ?? null]), [[3, 2], [1, 3], [1, null]]);
+  });
+
   it('keeps a confirmed merge\'s rememberAlias (SH3-4), only with mergeInto', () => {
     assert.deepEqual(parseAddEntries([{ name: 'milk', quantity: 1, mergeInto: 'item-1', rememberAlias: true }]), [
       { name: 'Milk', quantity: 1, mergeInto: 'item-1', rememberAlias: true },

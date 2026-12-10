@@ -239,15 +239,19 @@ export async function addShoppingItemsAs(
     /** The package size each merged item took in this add (QA3-4 review): another size is a new item. */
     const sizeOnItem = new Map<string, string>();
     for (const entry of entries) {
-      const automatic = entry.forceNew || entry.mergeInto !== undefined ? undefined : findMergeTarget(known, entry.name);
       // An automatic merge keeps package sizes apart ("2 lb chicken, 3 lb chicken"): a sized
-      // entry raises an item of its own size, or an unsized one no other size has raised here.
+      // entry raises an item of its own size, else an unsized one no other size has raised here.
+      // The candidates are filtered by size before the name match, so a 3 lb add finds the 3 lb
+      // item even when a 2 lb one comes first (QA3-4 review).
       const entrySize = sizeKeyOf(entry.size, entry.sizeUnit);
       const sizeFits = (item: { id: string; sizeKey: string }) => !entrySize
         || (item.sizeKey ? item.sizeKey === entrySize : (sizeOnItem.get(item.id) ?? entrySize) === entrySize);
+      const automatic = entry.forceNew || entry.mergeInto !== undefined ? undefined
+        : (entrySize ? findMergeTarget(known.filter((item) => item.sizeKey === entrySize), entry.name) : undefined)
+          ?? findMergeTarget(known.filter(sizeFits), entry.name);
       const target = entry.forceNew ? undefined
         : entry.mergeInto !== undefined ? known.find((item) => item.id === entry.mergeInto)
-          : automatic && sizeFits(automatic) ? automatic : undefined;
+          : automatic;
       if (target && entrySize && !target.sizeKey) sizeOnItem.set(target.id, entrySize);
       if (target && entry.rememberAlias && target.name && findMergeTarget(known, entry.name)?.id !== target.id) {
         const key = aliasToRemember(entry.name, target.name);

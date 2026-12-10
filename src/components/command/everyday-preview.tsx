@@ -105,7 +105,7 @@ export function EverydayPreview({
   const now = new Date();
   const choices: string[] = intent.kind === 'dose' ? intent.courses.map((course) => `${course.name} (${course.dosage})`)
     : intent.kind === 'service' ? intent.schedules.map((schedule) => `${schedule.name} · ${schedule.ownerName}`)
-      : intent.kind === 'pantry' ? intent.products.map((product) => `${product.name} · ${product.totalPackages} left`)
+      : intent.kind === 'pantry' ? intent.products.map((product) => `${product.name} · ${product.location} · ${product.totalPackages} left`)
         : [];
 
   // What Confirm will do, and why it cannot.
