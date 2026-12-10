@@ -91,6 +91,8 @@ import type { ScheduleCompletionTarget } from '@/lib/maintenance/schedules';
 import { groupPantryBatches } from '@/lib/shopping/pantry-batches';
 import { loggerName } from '@/lib/pets/care';
 import { EverydayPreview } from './everyday-preview';
+import { actionFocus, resultActions, type DueCourse, type ResultAction } from '@/lib/dashboard/result-actions';
+import { doseChoices, occurrenceLabel } from '@/lib/pets/medication-course';
 import { MAINTENANCE_LOGS_HREF, PANTRY_HREF, shoppingListHref } from '@/lib/dashboard/links';
 
 // The camera scanner loads only when the Scan button is pressed (QA-24).
@@ -333,6 +335,26 @@ export function CommandPalette({
     return read;
   }, [actionText, index.loading, index.pets, index.courses, index.schedules, index.pantry, permissions, messageBlocker]);
   const courseViews = useMemo(() => new Map((index.courses ?? []).map((course) => [course.id, course.view])), [index.courses]);
+  // Search results you can act on (QA3-5): what each action needs, from the index already read.
+  const resultContext = useMemo(() => {
+    const now = new Date();
+    const zone = household?.timeZone;
+    const courses: DueCourse[] | null = index.courses ? index.courses.map((course) => {
+      const prefill = doseChoices(course.view, now, zone).prefill;
+      return { id: course.id, petId: course.petId, name: course.name, dosage: course.dosage, due: prefill && !prefill.covered ? occurrenceLabel(prefill, now, zone) : null };
+    }) : null;
+    return {
+      pets: index.pets,
+      canLogPets: Boolean(permissions['pets.addLogs']),
+      courses: permissions['pets.addLogs'] ? courses : null,
+      schedules: permissions['maintenance.edit'] && permissions['maintenance.createLogs'] ? index.schedules : [],
+      pantry: index.pantry ? groupPantryBatches(index.pantry) : null,
+      canUsePantry: Boolean(permissions['shopping.edit']),
+      entries: index.entries,
+      today: householdToday(zone),
+      timeZone: zone,
+    };
+  }, [index.courses, index.pets, index.schedules, index.pantry, index.entries, permissions, household?.timeZone]);
 
   // No suggestion until the index (members, rooms, lists, pets, vehicles, assets)
   // has loaded: a sentence read against half the records could pick the wrong (or
@@ -671,6 +693,34 @@ export function CommandPalette({
         });
       }
     }
+    // A pet, an asset or vehicle, or a product as the best result offers what is likely next
+    // (QA3-5), under it; never for a question, a negation, an everyday sentence or a
+    // request the parser read (those have their own rows).
+    const plainSearch = reading.kind === 'action' && !everyday && !clauses && (!intent || (intent.kind === 'shopping' && !intent.explicit));
+    const focus = plainSearch && !index.loading ? actionFocus(found, search) : null;
+    const resultOptions: Option[] = focus ? resultActions(focus, resultContext).map((action: ResultAction<ScheduleCompletionTarget>) => {
+      const act = action.act;
+      const base = { id: `result-${action.id}`, group: `Actions for ${focus.label}`, label: action.label, detail: action.detail };
+      const pending = (next: EverydayIntent<ScheduleCompletionTarget>) => () => {
+        invalidateAi();
+        picks.record([focus.id]);
+        setEverydayPending(next);
+      };
+      switch (act.kind) {
+        case 'feed': {
+          const fed = quickContext ? parseQuickAdd(`fed ${act.pet.name}`, { ...quickContext, now: householdWallClock(household?.timeZone) }) : null;
+          const feeding = fed?.kind === 'feeding' && fed.pet.id === act.pet.id ? fed : null;
+          return { ...base, detail: feeding ? describeIntent(feeding, self).detail : undefined, icon: PawPrint, run: feeding ? previewOf(feeding) : () => navigate(focus.href) };
+        }
+        case 'dose': return { ...base, icon: PawPrint, run: pending({ kind: 'dose', pet: act.pet, courses: [act.course] }) };
+        case 'walk': return { ...base, icon: PawPrint, run: pending({ kind: 'care', pets: [act.pet], activity: 'Walk', notes: '' }) };
+        case 'service': return { ...base, icon: Wrench, run: pending({ kind: 'service', schedules: [act.schedule], mileage: null, words: act.schedule.name }) };
+        case 'pantry': return { ...base, icon: ShoppingCart, run: pending({ kind: 'pantry', products: [act.product], all: false, words: act.product.name }) };
+        case 'ask': return { ...base, icon: MessageCircleQuestion, run: () => { invalidateAi(); setText(act.text); } };
+        default: return { ...base, icon: groupIcons[focus.group], run: () => { picks.record([focus.id]); navigate(act.href); } };
+      }
+    }) : [];
+
     // Reading with AI uses a daily AI request, so Enter picks it first only when
     // nothing else matches; otherwise it is the last choice.
     const others = answers.length + quick.length + records.length + pageOptions.length + trailing.length;
@@ -683,8 +733,10 @@ export function CommandPalette({
       run: () => void readWithAi(),
     }] : [];
     // Group, then rank: each group's options stay together (QA-5).
-    return groupContiguous([...answers, ...quick, ...records, ...pageOptions, ...trailing, ...ai]);
-  }, [text, reading, sheet, permissions, index.entries, index.products, index.loading, index.choreSource, index.lists, index.unreadItemLists, index.aliases, intent, self, navigate, offerAi, readWithAi, invalidateAi, bareOffer, quickContext, picks, recentItems, clauses, assignable, currentUser, household?.timeZone, fedLines, everyday, index.pantry]);
+    // The actions sit right under their result's group.
+    const shown = focus ? [...records.filter((option) => option.group === focus.group), ...resultOptions, ...records.filter((option) => option.group !== focus.group)] : records;
+    return groupContiguous([...answers, ...quick, ...shown, ...pageOptions, ...trailing, ...ai]);
+  }, [text, reading, sheet, permissions, index.entries, index.products, index.loading, index.choreSource, index.lists, index.unreadItemLists, index.aliases, intent, self, navigate, offerAi, readWithAi, invalidateAi, bareOffer, quickContext, picks, recentItems, clauses, assignable, currentUser, household?.timeZone, fedLines, everyday, index.pantry, resultContext]);
 
   const active = Math.min(activeChoice, Math.max(0, options.length - 1));
 

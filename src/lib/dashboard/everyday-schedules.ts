@@ -20,7 +20,7 @@ export function everydaySchedules(assetRows: Row[] | null, vehicleRows: Row[] | 
     (row.schedules as HomeAssetSchedule[]).forEach((schedule, scheduleIndex) => {
       if (!schedule || typeof schedule !== 'object' || !isActionableAssetSchedule(schedule)) return;
       const name = str(schedule.scheduleName, 'Scheduled maintenance');
-      found.push({ key: scheduleKeyFor(asset.id, schedule, scheduleIndex, 'home_asset'), name, ownerName: str(asset.name, 'Home asset'), ownerWords: [str(asset.name), str(row.location), str(row.category)].filter(Boolean), target: { targetType: 'home_asset', asset, scheduleIndex, schedule } });
+      found.push({ key: scheduleKeyFor(asset.id, schedule, scheduleIndex, 'home_asset'), name, ownerName: str(asset.name, 'Home asset'), ownerId: `asset-${asset.id}`, ownerWords: [str(asset.name), str(row.location), str(row.category)].filter(Boolean), target: { targetType: 'home_asset', asset, scheduleIndex, schedule } });
     });
   }
   for (const row of vehicleRows) {
@@ -29,7 +29,7 @@ export function everydaySchedules(assetRows: Row[] | null, vehicleRows: Row[] | 
     (row.serviceSchedules as VehicleServiceSchedule[]).forEach((schedule, scheduleIndex) => {
       if (!schedule || typeof schedule !== 'object' || !isActionableVehicleSchedule(schedule)) return;
       const name = str(schedule.serviceName, 'Scheduled service');
-      found.push({ key: scheduleKeyFor(vehicle.id, schedule, scheduleIndex, 'vehicle'), name, ownerName: str(vehicle.nickname, 'Vehicle'), ownerWords: [str(vehicle.nickname), str(row.make), str(row.model), 'car', 'vehicle'].filter(Boolean), target: { targetType: 'vehicle', vehicle, scheduleIndex, schedule } });
+      found.push({ key: scheduleKeyFor(vehicle.id, schedule, scheduleIndex, 'vehicle'), name, ownerName: str(vehicle.nickname, 'Vehicle'), ownerId: `vehicle-${vehicle.id}`, ownerWords: [str(vehicle.nickname), str(row.make), str(row.model), 'car', 'vehicle'].filter(Boolean), target: { targetType: 'vehicle', vehicle, scheduleIndex, schedule } });
     });
   }
   return found;

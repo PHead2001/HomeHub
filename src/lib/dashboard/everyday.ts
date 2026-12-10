@@ -29,7 +29,11 @@ import type { PantryProduct } from '../shopping/pantry-batches';
 /** A medication course the palette read (active ones only). */
 export type EverydayCourse = { id: string; petId: string; name: string; dosage: string };
 /** A maintenance schedule the palette read, with the asset or vehicle it belongs to. */
-export type EverydaySchedule<T = unknown> = { key: string; name: string; ownerName: string; ownerWords: readonly string[]; target: T };
+export type EverydaySchedule<T = unknown> = {
+  key: string; name: string; ownerName: string; ownerWords: readonly string[]; target: T;
+  /** The owner's search entry id (`asset-…`, `vehicle-…`), so a search result offers its schedules (QA3-5). */
+  ownerId?: string;
+};
 
 export type EverydayContext<T = unknown> = {
   pets: readonly QuickAddPet[];

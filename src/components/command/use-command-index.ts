@@ -43,6 +43,8 @@ export type IndexEntry = {
   /** The row to outline once the page opens (`data-row-id`, QA-12). */
   hitId?: string;
   group: 'Chores' | 'Rooms' | 'Shopping' | 'Pantry' | 'Pets' | 'Maintenance';
+  /** An asset's or vehicle's specs as stored (brand, model, serial, notes), shown by its result actions (QA3-5). */
+  specs?: string;
 };
 
 export type CommandIndex = {
@@ -126,6 +128,12 @@ if (typeof window !== 'undefined') {
   window.addEventListener(HOUSEHOLD_FORGOTTEN_EVENT, () => { cache = null; });
 }
 const cached = (key: string | null) => (key && cache && cache.key === key && Date.now() - cache.at < CACHE_MS ? cache.value : null);
+
+/** An asset's or vehicle's stored specs as one line ("Carrier Comfort 16 · Use 16 x 25 filters."), or undefined. */
+const specsOf = (parts: unknown[]) => {
+  const line = parts.map((part) => str(part)).filter(Boolean).join(' · ');
+  return line ? (line.length > 160 ? `${line.slice(0, 157)}…` : line) : undefined;
+};
 
 /** At most this many pets' courses are read when the palette opens. */
 const MAX_COURSE_PETS = 20;
@@ -227,8 +235,8 @@ export function useCommandIndex(open: boolean): CommandIndex {
         ...listRows.map((list) => ({ id: `list-${list.id}`, label: str(list.name, 'Shopping list'), detail: 'List', href: shoppingListHref(list.id), group: 'Shopping' as const })),
         ...items.map(({ item, list }) => ({ id: `item-${list.id}-${item.id}`, label: str(item.name, 'Item'), detail: str(list.name), href: shoppingListHref(list.id), hitId: item.id, group: 'Shopping' as const })),
         ...(pets ? rows(pets).map((pet) => ({ id: `pet-${pet.id}`, label: str(pet.name, 'Pet'), detail: str(pet.type) || undefined, href: `/pets/${encodeURIComponent(pet.id)}`, group: 'Pets' as const })) : []),
-        ...(assets ? rows(assets).map((asset) => ({ id: `asset-${asset.id}`, label: str(asset.name, 'Home asset'), detail: str(asset.location) || 'Home asset', href: `/maintenance?asset=${encodeURIComponent(asset.id)}`, group: 'Maintenance' as const })) : []),
-        ...(vehicles ? rows(vehicles).map((vehicle) => ({ id: `vehicle-${vehicle.id}`, label: str(vehicle.nickname, 'Vehicle'), detail: [str(vehicle.year === undefined ? '' : String(vehicle.year)), str(vehicle.make), str(vehicle.model)].filter(Boolean).join(' ') || 'Vehicle', keywords: 'vehicle car', href: `/maintenance?vehicle=${encodeURIComponent(vehicle.id)}`, group: 'Maintenance' as const })) : []),
+        ...(assets ? rows(assets).map((asset) => ({ id: `asset-${asset.id}`, label: str(asset.name, 'Home asset'), detail: str(asset.location) || 'Home asset', href: `/maintenance?asset=${encodeURIComponent(asset.id)}`, group: 'Maintenance' as const, specs: specsOf([[str(asset.brand), str(asset.model)].filter(Boolean).join(' '), str(asset.serialNumber) ? `Serial ${str(asset.serialNumber)}` : '', asset.notes]) })) : []),
+        ...(vehicles ? rows(vehicles).map((vehicle) => ({ id: `vehicle-${vehicle.id}`, label: str(vehicle.nickname, 'Vehicle'), detail: [str(vehicle.year === undefined ? '' : String(vehicle.year)), str(vehicle.make), str(vehicle.model)].filter(Boolean).join(' ') || 'Vehicle', keywords: 'vehicle car', href: `/maintenance?vehicle=${encodeURIComponent(vehicle.id)}`, group: 'Maintenance' as const, specs: specsOf([[vehicle.year === undefined ? '' : String(vehicle.year), str(vehicle.make), str(vehicle.model), str(vehicle.trim)].filter(Boolean).join(' '), vehicle.notes]) })) : []),
       ];
 
       const value: Omit<CommandIndex, 'retry'> = {

@@ -90,6 +90,42 @@ test.describe('QA3-4: everyday sentences without AI', () => {
   });
 });
 
+test.describe('QA3-5: search results you can act on', () => {
+  test('a pet offers Feed, Log a walk, its last feeding and its profile', async ({ page }) => {
+    const { palette, input } = await openPalette(page);
+    await input.fill('pixel');
+    const actions = palette.getByRole('group', { name: 'Actions for Pixel' }).getByRole('option');
+    await expect(actions.first()).toHaveText(/^Feed Pixel/);
+    await expect(palette.getByRole('option', { name: /Log a walk for Pixel/ })).toBeVisible();
+    await expect(palette.getByRole('option', { name: /Open Pixel's profile/ })).toBeVisible();
+    // The pet's own row stays first; its actions come right under it.
+    await expect(palette.getByRole('option').first()).toHaveText(/Pixel/);
+    // Log a walk opens the same preview as "walked Pixel": nothing is written before Confirm.
+    await palette.getByRole('option', { name: /Log a walk for Pixel/ }).click();
+    await expect(palette.getByTestId('everyday-preview')).toContainText('Log a walk for Pixel');
+    await palette.getByRole('button', { name: 'Back' }).click();
+    // "When was Pixel last fed?" asks the palette's own feeding question.
+    await palette.getByRole('option', { name: /When was Pixel last fed\?/ }).click();
+    await expect(input).toHaveValue('When was Pixel last fed?');
+    await expect(palette.getByRole('group', { name: 'Answer' }).getByRole('option')).toHaveText(/^Pixel: /);
+  });
+
+  test('an asset offers its schedule and its specs; a pantry product its stock', async ({ page }) => {
+    const { palette, input } = await openPalette(page);
+    await input.fill('hvac');
+    const asset = palette.getByRole('group', { name: 'Actions for Main HVAC System' });
+    await expect(asset.getByRole('option', { name: /Mark done: Replace air filter/ })).toBeVisible();
+    await expect(asset.getByRole('option', { name: /Service history and specs/ })).toContainText('Use 16 x 25 filters.');
+    await asset.getByRole('option', { name: /Mark done: Replace air filter/ }).click();
+    await expect(palette.getByTestId('everyday-detail')).toContainText('moves the reminder to its next due date');
+    await palette.getByRole('button', { name: 'Back' }).click();
+
+    await input.fill('greek yogurt');
+    const product = palette.getByRole('group', { name: 'Actions for Greek yogurt' });
+    await expect(product.getByRole('option', { name: /Used one Greek yogurt/ })).toContainText('3 in the fridge');
+  });
+});
+
 test.describe('QA3-1: questions, requests and negations in quick add', () => {
   test('"whats due today" answers from the chores and never offers a chore', async ({ page }) => {
     const { palette, input } = await openPalette(page);
