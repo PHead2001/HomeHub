@@ -75,6 +75,13 @@ describe('QA3-4: care entries', () => {
       assert.equal(parseEveryday(text, context()), null, text);
     }
   });
+  it('never swallows a second action as notes', () => {
+    for (const text of ['walked Maple and add milk to groceries', 'walked Maple, fed Pixel', 'walked Maple and fed Pixel', 'walked Maple; then vacuum', 'used the last yogurt and add milk']) {
+      assert.equal(parseEveryday(text, context()), null, text);
+    }
+    // A list of pets or of parts is still one action.
+    assert.equal(parseEveryday('walked Maple and Oreo', context())?.kind, 'care');
+  });
   it('is no longer a grocery guess (it was one before QA3-4)', () => {
     assert.equal(parseQuickAdd('brushed Pixel', quickContext), null);
     assert.equal(parseQuickAdd('walked Maple', quickContext), null);
@@ -253,6 +260,11 @@ describe('QA3-4: a message to the house', () => {
     assert.equal(readCommand('Is dinner ready?', { members: [], pets, lists: [] }).kind, 'question');
     assert.equal(parseEveryday('is dinner ready', context()), null);
     assert.equal(parseEveryday('dinner is at 6', context()), null);
+  });
+  it('is never a grocery or chore guess for a member who may not send one', () => {
+    for (const text of ['Dinner is ready', 'tell everyone the car is here', 'gave Maple a bath']) {
+      assert.equal(parseQuickAdd(text, quickContext), null, text);
+    }
   });
 });
 

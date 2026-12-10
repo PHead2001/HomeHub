@@ -83,10 +83,10 @@ test.describe('QA3-4: everyday sentences without AI', () => {
     await expect(answer).toContainText('1 item expiring this week');
     await expect(answer).toContainText('Greek yogurt in 3 days');
 
-    // A dose with no course to match is left to search and the AI reader.
-    await input.fill('gave Pixel his flea dose');
-    await expect(palette.getByRole('option', { name: /with AI/ })).toHaveCount(1);
+    // A dose with no course to match prepares nothing: it is left to search and the AI reader.
+    await input.fill('gave Pixel his ear drops');
     await expect(palette.getByRole('option', { name: /^Give / })).toHaveCount(0);
+    await expect(palette.getByTestId('everyday-preview')).toHaveCount(0);
   });
 });
 

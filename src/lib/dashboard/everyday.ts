@@ -55,9 +55,16 @@ const words = (value: string) => value.toLowerCase().split(/[^\p{L}\p{N}]+/u).fi
 /** Reads one sentence (see the module comment). */
 export function parseEveryday<T>(input: string, context: EverydayContext<T>): EverydayIntent<T> | null {
   const text = collapse(input).replace(/[.!?]+$/, '');
-  if (text.length < 3 || text.length > 200) return null;
+  if (text.length < 3 || text.length > 200 || SECOND_CLAUSE.test(text)) return null;
   return readMessage(text) ?? readCare(text, context) ?? readDose(text, context) ?? readService(text, context) ?? readPantry(text, context);
 }
+
+/**
+ * A second action in the same sentence ("walked Maple and add milk", "walked Maple, fed
+ * Pixel", "…; then …"): every reading here is one action, so such a sentence is left to the
+ * multi-clause reader, search and the AI reader rather than losing its second half as notes.
+ */
+const SECOND_CLAUSE = new RegExp(String.raw`;|\bthen\b|(?:,|\band\b|&)\s*(?:(?:i|we)\s+)?(?:also\s+)?(?:add|buy|get|pick up|remind|feed|fed|walk|walked|brush|brushed|bathe|bathed|groom|groomed|give|gave|dose|dosed|medicated|use|used|finish|finished|ate|drank|replace|replaced|change|changed|clean|cleaned|service|serviced|tell|message|schedule|book|vacuum|take|took|mow|wash|washed)\b`, 'i');
 
 // --- care ---------------------------------------------------------------------------------
 
