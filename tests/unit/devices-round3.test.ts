@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it, mock } from 'node:test';
-import { tabletListener, TABLET_DENIED_RECOVERY_MS } from '../../src/lib/devices/tablet-listener';
+import { tabletListener } from '../../src/lib/devices/tablet-listener';
 import { initialNavigationState, navigationReducer } from '../../src/lib/devices/shell-state';
-import { resilientListener } from '../../src/lib/dashboard/resilient-listener';
+import { resilientListener, revalidationDelay } from '../../src/lib/live/live-listener';
 import { tabletApplication, type TabletApplication } from '../../src/lib/devices/tablet-settings-apply';
 import { defaultDeviceSettings } from '../../src/lib/devices/settings';
 import type { DeviceSettings } from '../../src/lib/devices/types';
@@ -19,31 +19,49 @@ const denied = { code: 'permission-denied' };
 const env = { random: () => 0.5 };
 
 describe('tablet listeners never stay abandoned (round 3 A)', () => {
-  it('denied, denied, denied, then recovers: the tablet subscribes again and receives data', () => {
+  it('denied, denied, denied, then the session check confirms the tablet: it subscribes again and receives data (EH-9)', async () => {
     mock.timers.enable({ apis: ['setTimeout'] });
     try {
       let attempts = 0;
       const received: string[] = [];
       let deniedCalls = 0;
+      let checks = 0;
       const handle = tabletListener<string>((next, error) => {
         attempts += 1;
         if (attempts <= 3) error(denied);
         else next(`snapshot ${attempts}`);
         return () => undefined;
-      }, { next: (value) => received.push(value), onDenied: () => { deniedCalls += 1; } }, env);
+      }, { next: (value) => received.push(value), onDenied: () => { deniedCalls += 1; }, revalidate: async () => { checks += 1; return true; } }, env);
       assert.equal(attempts, 1);
       mock.timers.tick(1000); // backoff 1 s
       assert.equal(attempts, 2);
       mock.timers.tick(2000); // backoff 2 s, third denial settles
       assert.equal(attempts, 3);
-      assert.equal(deniedCalls, 1, 'the caller is told (the shell then asks the server)');
+      assert.equal(deniedCalls, 1, 'the view is told');
+      assert.equal(checks, 1, 'the session is checked once, never a blind retry');
+      await Promise.resolve();
       assert.deepEqual(received, []);
-      mock.timers.tick(TABLET_DENIED_RECOVERY_MS - 1);
+      mock.timers.tick(revalidationDelay(1, env.random) - 1);
       assert.equal(attempts, 3);
       mock.timers.tick(1);
-      assert.equal(attempts, 4, 'subscribed again after the recovery delay');
+      assert.equal(attempts, 4, 'subscribed again only after the confirmed check and its delay');
       assert.deepEqual(received, ['snapshot 4']);
       handle.stop();
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  it('a removed tablet (the check answers false) never subscribes again', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      let attempts = 0;
+      tabletListener<string>((_next, error) => { attempts += 1; error(denied); return () => undefined; }, { next: () => undefined, revalidate: async () => false }, env);
+      mock.timers.tick(1000);
+      mock.timers.tick(2000);
+      await Promise.resolve();
+      mock.timers.tick(24 * 60 * 60_000);
+      assert.equal(attempts, 3);
     } finally {
       mock.timers.reset();
     }

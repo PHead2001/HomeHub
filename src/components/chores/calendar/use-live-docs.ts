@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { collection, onSnapshot, type QuerySnapshot } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
-import { resilientListener, type ResilientHandle } from '@/lib/dashboard/resilient-listener';
+import { resilientListener, type ResilientHandle } from '@/lib/live/live-listener';
 import type { LiveDoc } from '@/lib/chores/live';
 import { householdCollectionQuery } from '@/lib/household/listed-members';
 

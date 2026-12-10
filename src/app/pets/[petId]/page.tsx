@@ -8,8 +8,9 @@ import { ArrowLeft, CalendarDays, Edit, MoreVertical, NotebookPen, Pill, Sparkle
 import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { db } from '@/lib/firebase';
-import type { ResilientHandle } from '@/lib/dashboard/resilient-listener';
+import type { ResilientHandle } from '@/lib/live/live-listener';
 import { liveAnswer, liveFailure, liveNotice, petListenerKey, petSnapshotListener, staleNoticeText, type LiveState } from '@/lib/pets/live-listener';
+import { useLiveRecovery } from '@/lib/live/live-recovery';
 import { useSettledPetAccess } from '@/components/pets/pet-access';
 import { petTabFromParam, PET_TABS, type PetTab } from '@/lib/pets/care';
 import { feedingPlan, formatPortion, petPhotoMorphName } from '@/lib/pets/care';
@@ -100,11 +101,13 @@ export default function PetDetailPage({ params }: { params: Promise<{ petId: str
   const docKey = access ? petListenerKey(householdId ? `${householdId}/${petId}` : null, access) : null;
   const [loaded, setLoaded] = useState<LiveState<PetProfile>>({ key: null, value: null, loaded: false, failed: false });
   const petHandle = useRef<ResilientHandle | null>(null);
+  const revalidate = useLiveRecovery();
   useEffect(() => {
     if (!householdId || !docKey) return;
     const handle = petSnapshotListener<DocumentSnapshot>(
       (next, error) => onSnapshot(doc(db, 'households', householdId, 'pets', petId), { includeMetadataChanges: true }, next, error),
       {
+        revalidate,
         next: (snapshot) => {
           setLoaded(liveAnswer(docKey, snapshot.exists() ? ({ id: snapshot.id, ...snapshot.data() } as PetProfile) : null));
         },
@@ -122,7 +125,7 @@ export default function PetDetailPage({ params }: { params: Promise<{ petId: str
       handle.stop();
       if (petHandle.current === handle) petHandle.current = null;
     };
-  }, [householdId, petId, docKey]);
+  }, [householdId, petId, docKey, revalidate]);
 
   const ready = loaded.key === docKey;
   const petShown = ready && Boolean(loaded.value);

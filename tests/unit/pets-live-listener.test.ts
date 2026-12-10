@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
-import type { ListenerStatus } from '../../src/lib/dashboard/resilient-listener';
+import type { ListenerStatus } from '../../src/lib/live/live-listener';
 import { liveAnswer, liveFailure, liveNotice, petListenerKey, petSnapshotListener, settledPetAccess, staleNoticeText, unavailableText, type PetAccess } from '../../src/lib/pets/live-listener';
 
 type Snapshot = { metadata: { fromCache: boolean }; value: number };

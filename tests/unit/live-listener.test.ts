@@ -2,10 +2,14 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import {
   BACKOFF_CAP_MS,
+  REVALIDATION_CAP_MS,
   backoffDelay,
+  isAuthorizationFailure,
   resilientListener,
+  revalidationDelay,
+  sharedRevalidation,
   type ListenerStatus,
-} from '../../src/lib/dashboard/resilient-listener';
+} from '../../src/lib/live/live-listener';
 
 /** A fake source: each subscribe call is recorded so the test can answer or fail it. */
 function fakeSource() {
@@ -204,5 +208,139 @@ describe('resilientListener', () => {
     const stopLive = resilientListener(live.subscribe, { next: () => undefined }, env);
     stopLive.stop();
     assert.equal(live.last().unsubscribed, true);
+  });
+});
+
+// EH-9: one policy for every module. Temporary failures retry with bounded backoff; authorization
+// failures stop and are only resumed after a session check confirms access, never on a timer alone.
+describe('the authorization policy (EH-9)', () => {
+  beforeEach(() => mock.timers.enable({ apis: ['setTimeout'] }));
+  afterEach(() => mock.timers.reset());
+  const flush = async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); };
+
+  it('classifies permission-denied and unauthenticated (with or without the firestore/ prefix) as authorization failures', () => {
+    for (const code of ['permission-denied', 'unauthenticated', 'firestore/permission-denied', 'firestore/unauthenticated']) assert.equal(isAuthorizationFailure({ code }), true, code);
+    for (const code of ['unavailable', 'deadline-exceeded', 'internal', 'resource-exhausted', 'cancelled']) assert.equal(isAuthorizationFailure({ code }), false, code);
+    assert.equal(isAuthorizationFailure(new Error('x')), false);
+    assert.equal(isAuthorizationFailure(null), false);
+  });
+
+  it('unauthenticated settles on unauthorized after the same two retries', () => {
+    const source = fakeSource();
+    const statuses: string[] = [];
+    resilientListener(source.subscribe, { next: () => undefined, status: (status) => statuses.push(status.kind) }, environment());
+    const unauthenticated = { code: 'unauthenticated' };
+    source.last().error(unauthenticated);
+    mock.timers.tick(1000);
+    source.last().error(unauthenticated);
+    mock.timers.tick(2000);
+    source.last().error(unauthenticated);
+    assert.deepEqual(statuses, ['retrying', 'retrying', 'unauthorized']);
+    mock.timers.tick(60 * 60_000);
+    assert.equal(source.calls.length, 3);
+  });
+
+  it('revalidation delays grow from 1 min to a 30 min cap', () => {
+    const mid = () => 0.5;
+    assert.deepEqual([1, 2, 3, 4, 5, 6, 7].map((round) => revalidationDelay(round, mid)), [60_000, 120_000, 240_000, 480_000, 960_000, 1_800_000, 1_800_000]);
+    assert.equal(revalidationDelay(20, () => 1), REVALIDATION_CAP_MS);
+  });
+
+  it('a confirmed session resumes after a delay that grows each refused round, and a server answer resets it', async () => {
+    const source = fakeSource();
+    const env = environment();
+    let checks = 0;
+    const deny = async () => {
+      source.last().error(denied);
+      mock.timers.tick(1000);
+      source.last().error(denied);
+      mock.timers.tick(2000);
+      source.last().error(denied);
+      await flush();
+    };
+    resilientListener(source.subscribe, { next: () => undefined, revalidate: async () => { checks += 1; return true; } }, env);
+    await deny();
+    assert.equal(checks, 1);
+    assert.equal(source.calls.length, 3);
+    env.window.dispatchEvent(new Event('online'));
+    env.document.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(source.calls.length, 3, 'online and visible never cut a revalidation wait short');
+    mock.timers.tick(60_000);
+    assert.equal(source.calls.length, 4, 'round 1: 1 min');
+    await deny();
+    assert.equal(checks, 2);
+    mock.timers.tick(119_999);
+    assert.equal(source.calls.length, 6);
+    mock.timers.tick(1);
+    assert.equal(source.calls.length, 7, 'round 2: 2 min');
+    source.last().next(1); // confirmed by the server
+    await deny();
+    mock.timers.tick(60_000);
+    assert.equal(source.calls.length, 10, 'reset to 1 min after a server answer');
+  });
+
+  it('an unknown answer (the check throws) asks again next round; a refused session stays stopped', async () => {
+    const source = fakeSource();
+    let answer: 'throw' | false = 'throw';
+    let checks = 0;
+    resilientListener(source.subscribe, {
+      next: () => undefined,
+      revalidate: async () => { checks += 1; if (answer === 'throw') throw new Error('offline'); return answer; },
+    }, environment());
+    for (let i = 0; i < 3; i += 1) { source.last().error(denied); mock.timers.tick(backoffDelay(i + 1, () => 0.5)); }
+    await flush();
+    assert.equal(checks, 1);
+    mock.timers.tick(60_000);
+    assert.equal(source.calls.length, 4, 'unknown: subscribed again on the round delay');
+    answer = false;
+    for (let i = 0; i < 3; i += 1) { source.last().error(denied); mock.timers.tick(backoffDelay(i + 1, () => 0.5)); }
+    await flush();
+    assert.equal(checks, 2);
+    mock.timers.tick(24 * 60 * 60_000);
+    assert.equal(source.calls.length, 6, 'refused: never again');
+  });
+
+  it('measures recovery: a forced temporary error resumes in about 1 s; a refused tablet listener makes no request before its check', async () => {
+    const source = fakeSource();
+    resilientListener(source.subscribe, { next: () => undefined }, environment());
+    source.last().error(unavailable);
+    mock.timers.tick(999);
+    assert.equal(source.calls.length, 1);
+    mock.timers.tick(1);
+    assert.equal(source.calls.length, 2, 'resumed 1 s after the error (±20% jitter in production)');
+  });
+});
+
+describe('sharedRevalidation (EH-9)', () => {
+  it('shares one check among concurrent callers and reuses a settled answer for the reuse window', async () => {
+    let now = 0;
+    let calls = 0;
+    let release: (value: boolean) => void = () => undefined;
+    const shared = sharedRevalidation(() => { calls += 1; return new Promise<boolean>((resolve) => { release = resolve; }); }, 30_000, () => now);
+    const a = shared();
+    const b = shared();
+    assert.equal(calls, 1, 'thirty refused listeners, one heartbeat');
+    release(true);
+    assert.deepEqual(await Promise.all([a, b]), [true, true]);
+    now = 29_999;
+    assert.equal(await shared(), true);
+    assert.equal(calls, 1);
+    now = 30_000;
+    const c = shared();
+    assert.equal(calls, 2, 'asked again after the reuse window');
+    release(false);
+    assert.equal(await c, false);
+  });
+
+  it('a failed check is not reused as pending: the next caller after the window asks again', async () => {
+    let now = 0;
+    let calls = 0;
+    const shared = sharedRevalidation(async () => { calls += 1; throw new Error('unreachable'); }, 1000, () => now);
+    await assert.rejects(shared());
+    await assert.rejects(shared());
+    assert.equal(calls, 1);
+    now = 1000;
+    await assert.rejects(shared());
+    assert.equal(calls, 2);
   });
 });

@@ -12,7 +12,7 @@
  * - A refusal (`unauthorized`: access lost) clears the refused collection and shows nothing of
  *   any collection while it stands, so no stale protected record stays on screen, and the page
  *   shows its "not shared with you" state. It ends when the refused listener answers again: a
- *   tablet's listener subscribes again after a refusal (`recoverUnauthorizedAfterMs`, M8b), and
+ *   tablet's listener subscribes again once its session check confirms the tablet (`revalidate`, M8b, EH-9), and
  *   its answer clears the refusal; the other collections kept their latest answers meanwhile
  *   (not shown), so the view is whole again at once. Listeners recreated under the same key (a
  *   new `session`) start over, as before.

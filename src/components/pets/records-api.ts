@@ -5,6 +5,7 @@ import { collection, limit as limitTo, onSnapshot, orderBy, query, where, type Q
 import { db } from '@/lib/firebase';
 import { useSettledPetAccess } from './pet-access';
 import { petListenerKey, petSnapshotListener, type LiveFailure } from '@/lib/pets/live-listener';
+import { useLiveRecovery } from '@/lib/live/live-recovery';
 import { behaviourEntries, headlineNote, pinnedNotes, PINNED_NOTES_MAX, readNote, type PetNote } from '@/lib/pets/notes';
 import { readWeight, trendEntries, trendWindowStart, weightHistory, weightTrend, WEIGHT_TREND_POINTS, type WeightEntry, type WeightTrend, type WeightUnit } from '@/lib/pets/weights';
 import { NoteChangedError } from '@/lib/pets/record-transaction';
@@ -119,11 +120,13 @@ function useLiveDocs<T>(scope: string | null, max: number, build: (() => Query) 
   const base = access ? petListenerKey(scope, access) : null;
   const key = base ? `${base}#${max}` : null;
 
+  const revalidate = useLiveRecovery();
   useEffect(() => {
     if (!key || !build) return;
     const handle = petSnapshotListener<QuerySnapshot>(
       (next, error) => onSnapshot(build(), { includeMetadataChanges: true }, next, error),
       {
+        revalidate,
         next: (snapshot) => {
           setState({
             key,
@@ -144,7 +147,7 @@ function useLiveDocs<T>(scope: string | null, max: number, build: (() => Query) 
     return () => handle.stop();
     // `build` and `read` are derived from the key's parts; the key identifies the query.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [key, revalidate]);
 
   if (scope && !access) return { items: [], loading: true, error: null, hasMore: false, loadingMore: false };
   if (!key) return { items: [], loading: false, error: null, hasMore: false, loadingMore: false };

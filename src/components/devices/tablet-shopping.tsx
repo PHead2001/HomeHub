@@ -17,6 +17,7 @@ import type { DocumentReference, DocumentSnapshot, Query, QuerySnapshot } from '
 import { Input } from '@/components/ui/input';
 import { useUnsavedInput } from '@/hooks/use-shell-busy';
 import { tabletListener } from '@/lib/devices/tablet-listener';
+import { useLiveRecovery } from '@/lib/live/live-recovery';
 import { shoppingListsSection } from '@/lib/devices/tablet-sections';
 import {
   kitchenActivity,
@@ -82,6 +83,7 @@ function useTabletLive<V>(
 ): Live<V> | null {
   const [state, setState] = useState<Live<V> | null>(null);
   const latest = useRef({ target, read });
+  const revalidate = useLiveRecovery();
   useEffect(() => { latest.current = { target, read }; });
   useEffect(() => {
     if (!key) return;
@@ -98,13 +100,14 @@ function useTabletLive<V>(
         confirmed: (snapshot) => !snapshot.metadata.fromCache,
         next: (snapshot) => setState({ key, value: latest.current.read(snapshot), fromCache: snapshot.metadata.fromCache, failed: false }),
         onDenied: () => setState((previous) => ({ key, value: previous?.key === key ? previous.value : null, fromCache: true, failed: true })),
+        revalidate,
       }).stop;
     });
     return () => {
       stopped = true;
       stop?.();
     };
-  }, [key]);
+  }, [key, revalidate]);
   return state && state.key === key ? state : null;
 }
 

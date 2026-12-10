@@ -8,8 +8,9 @@ import { PlusCircle } from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { db } from '@/lib/firebase';
-import type { ResilientHandle } from '@/lib/dashboard/resilient-listener';
+import type { ResilientHandle } from '@/lib/live/live-listener';
 import { petListenerKey, petSnapshotListener, staleNoticeText } from '@/lib/pets/live-listener';
+import { useLiveRecovery } from '@/lib/live/live-recovery';
 import { useSettledPetAccess } from './pets/pet-access';
 import type { PetProfile } from '@/lib/pets/types';
 import { FEED_SHORTCUT_PARAM, petHref, quickFeedDecision, wantsQuickFeed } from '@/lib/pets/care';
@@ -171,11 +172,13 @@ export function PetsClient() {
   // Live pet list: edits from other members and devices appear without a refresh.
   // A resilient listener (PE-8g): a failed read resubscribes with bounded backoff
   // and on `online` / page visible; already loaded pets stay while it retries.
+  const revalidate = useLiveRecovery();
   useEffect(() => {
     if (!householdId || !listKey) return;
     const handle = petSnapshotListener<QuerySnapshot>(
       (next, error) => onSnapshot(collection(db, 'households', householdId, 'pets'), { includeMetadataChanges: true }, next, error),
       {
+        revalidate,
         next: (result) => {
           const next = result.docs.map((entry) => ({ id: entry.id, ...entry.data() }) as PetProfile);
           setSnapshot({ key: listKey, pets: next.sort((a, b) => a.name.localeCompare(b.name)), loaded: true, failed: false });
@@ -195,7 +198,7 @@ export function PetsClient() {
       if (listHandle.current === handle) listHandle.current = null;
     };
     // Recreated when the member or their pets.view changes: a refused list recovers when access returns.
-  }, [householdId, listKey]);
+  }, [householdId, listKey, revalidate]);
 
   const ready = snapshot.key === listKey && (snapshot.loaded || snapshot.failed !== false);
   const loading = Boolean(householdId) && !ready;

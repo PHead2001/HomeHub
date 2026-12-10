@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import { collection, onSnapshot, type QuerySnapshot } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { householdCollectionQuery } from '@/lib/household/listed-members';
-import { resilientListener, type ResilientHandle } from '@/lib/dashboard/resilient-listener';
+import { resilientListener, type ResilientHandle } from '@/lib/live/live-listener';
 import {
   CHORE_COLLECTIONS, choreLiveReducer, choreLiveStatus, initialChoreLiveState,
   type ChoreLiveState, type ChoreLiveStatus,
