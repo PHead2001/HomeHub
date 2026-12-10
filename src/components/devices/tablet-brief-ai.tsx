@@ -20,7 +20,7 @@ export default function TabletBriefAi({ onNarrative }: {
   /** The AI wording to show in the brief's place, or null for the plain brief. */
   onNarrative: (summary: string | null) => void;
 }) {
-  const { runAction, idToken, householdId, person } = useTablet();
+  const { runAction, idToken, householdId, person, shell } = useTablet();
   const [loading, setLoading] = useState(false);
   const [shown, setShown] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -67,6 +67,15 @@ export default function TabletBriefAi({ onNarrative }: {
     setNote(null);
     onNarrative(null);
   };
+  // The resting view stays up for days: the AI wording goes when the person is forgotten (Done,
+  // the idle return, ambient), so a morning's rewrite never stands in for the evening's brief.
+  const faceGone = !shell.face;
+  useEffect(() => {
+    // Follows the shell's face memory (external to this component): forgetting the person ends the rewrite.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (faceGone && (shown || note)) reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [faceGone]);
   const label = loading ? 'Rewriting the brief with AI' : 'Rewrite the brief with AI';
   return (
     <>

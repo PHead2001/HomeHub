@@ -31,7 +31,7 @@ export default function TabletRecipeDialog({ open, onOpenChange, list }: {
   /** The list missing ingredients go onto (Shopping's chosen list), or null when there is none. */
   list: KitchenList | null;
 }) {
-  const { runAction, idToken, householdId, person } = useTablet();
+  const { runAction, idToken, householdId, person, prompting } = useTablet();
   const [state, setState] = useState<State>({ kind: 'asking' });
   const [added, setAdded] = useState<ReadonlySet<string>>(new Set());
   const inFlight = useRef(false);
@@ -80,7 +80,9 @@ export default function TabletRecipeDialog({ open, onOpenChange, list }: {
   const answer = state.kind === 'answer' ? state.answer : null;
   const recipe = answer?.status === 'ok' ? answer.recipe : null;
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    // "Who's here?" or the PIN pad asked by this dialog's own request steps in front: the dialog
+    // steps aside meanwhile (its state stays) and comes back when the question is answered.
+    <Dialog open={open && !prompting} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[min(90vh,calc(var(--dialog-max-h)_-_var(--keyboard-inset,0px)))] max-w-3xl overflow-y-auto" data-testid="tablet-recipe">
         <DialogHeader>
           <DialogTitle className="text-2xl">{recipe ? recipe.recipeTitle : 'Cook something'}</DialogTitle>

@@ -43,18 +43,22 @@ export type DeviceAiFlowOptions = {
   /** Tests only: the model tasks. */
   generateRecipe?: typeof generateRecipeFlow;
   narrate?: typeof generateHomeOverviewNarrativeFlow;
+  /** Tests only: runs after the first gate check (a removal there must be seen inside the quota transaction). */
+  afterAuthorize?: () => Promise<void>;
 };
 
 const authorize = async (capability: DeviceCapability, input: DeviceAiRequest, options: DeviceAiFlowOptions): Promise<DeviceAuthority> => {
   if (!input || typeof input !== 'object' || exceedsPayloadBudget(input, DEVICE_REQUEST_MAX_BYTES)) throw new DeviceActionError('invalid_input');
   if (input.queued !== undefined) throw new DeviceActionError('invalid_input');
-  return authorizeDeviceAction({
+  const authority = await authorizeDeviceAction({
     idToken: input.idToken as string,
     householdId: input.householdId as string,
     capability,
     actorUid: typeof input.actorUid === 'string' ? input.actorUid : undefined,
     pinSessionId: typeof input.pinSessionId === 'string' ? input.pinSessionId : undefined,
   }, { clientAddress: options.clientAddress, clock: options.clock });
+  await options.afterAuthorize?.();
+  return authority;
 };
 
 /** The recipe flow needs at least this many usable stock lines. */

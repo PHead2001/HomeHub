@@ -291,6 +291,6 @@ describe('permissions and revocation (parity with a phone; HH-03, HH-04)', () =>
 
   test('ai.categorize on its own needs a person and the Shopping section', async () => {
     await refused(authorizeDeviceAction({ idToken: tablet.idToken, householdId: H, capability: 'ai.categorize' }, { clock: () => at }), 'actor_required');
-    await refused(authorizeDeviceAction({ idToken: tablet.idToken, householdId: H, capability: 'ai.recipe', actorUid: owner.uid }, { clock: () => at }), 'not_on_tablets');
+    await refused(authorizeDeviceAction({ idToken: tablet.idToken, householdId: H, capability: 'ai.barcode', actorUid: owner.uid }, { clock: () => at }), 'not_on_tablets');
   });
 });

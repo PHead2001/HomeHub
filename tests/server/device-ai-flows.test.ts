@@ -21,7 +21,7 @@ import { clock, house, pairTablet, type Tablet } from './device-actor-helpers';
 
 const H = 'dev-aif-house';
 const owner: Person = { uid: 'aif-owner', email: 'aif.owner@example.test', displayName: 'Olive', role: 'owner' };
-const people: Person[] = Array.from({ length: 10 }, (_, index) => ({ uid: `aif-m${index}`, email: `aif.m${index}@example.test`, displayName: `Member ${index}`, role: 'member' as const }));
+const people: Person[] = Array.from({ length: 16 }, (_, index) => ({ uid: `aif-m${index}`, email: `aif.m${index}@example.test`, displayName: `Member ${index}`, role: 'member' as const }));
 const noView: Person = { uid: 'aif-noview', email: 'aif.noview@example.test', displayName: 'Nell', role: 'member', permissions: { 'shopping.view': false, 'household.view': false } };
 const noPets: Person = { uid: 'aif-nopets', email: 'aif.nopets@example.test', displayName: 'Pat', role: 'member', permissions: { 'pets.view': false } };
 const created = new Set<string>();
@@ -154,6 +154,50 @@ describe('a recipe on the tablet (ai.recipe, OD-5 level 1)', () => {
     await refused(generateRecipeFromTablet(request(someone().uid, doomed), options()), 'device_revoked');
     assert.equal(await usageCount('tablet', H), 0);
   });
+});
+
+describe('revocation for both (HH-03, HH-04)', () => {
+  for (const [name, call] of [
+    ['ai.recipe', generateRecipeFromTablet],
+    ['ai.overview', rewriteBriefFromTablet],
+  ] as const) {
+    test(`${name}: a person removed after the first check is refused inside the quota transaction: never charged, the model never asked`, async () => {
+      const uid = `aif-gone-${name.slice(3)}`;
+      await house(H).collection('members').doc(uid).set({ uid, role: 'member', status: 'active', displayName: 'Gale', permissions: {} });
+      let asked = false;
+      const never = async () => { asked = true; throw new Error('never'); };
+      await refused(call(request(uid), options({
+        afterAuthorize: async () => { await house(H).collection('members').doc(uid).delete(); },
+        generateRecipe: never, narrate: never,
+      })), 'actor_not_member');
+      assert.equal(asked, false);
+      assert.equal(await usageCount('user', uid), 0);
+      assert.equal(await usageCount('tablet', H), 0);
+    });
+
+    test(`${name}: a tablet removed after the first check is never charged`, async () => {
+      const doomed = await pairTablet(H, owner, created, `Removed later ${name}`);
+      let asked = false;
+      const never = async () => { asked = true; throw new Error('never'); };
+      await refused(call(request(someone().uid, doomed), options({
+        afterAuthorize: async () => { await removeDevice(owner, { householdId: H, deviceId: doomed.deviceId }); },
+        generateRecipe: never, narrate: never,
+      })), 'device_revoked');
+      assert.equal(asked, false);
+      assert.equal(await usageCount('tablet', H), 0);
+    });
+
+    test(`${name}: a disabled tablet account, a personal token and a malformed token are refused before any AI`, async () => {
+      const who = someone();
+      const disabled = await pairTablet(H, owner, created, `Disabled ${name}`);
+      await adminAuth.updateUser(`device_${disabled.deviceId}`, { disabled: true });
+      await refused(call(request(who.uid, disabled), options()), 'device_revoked');
+      await refused(call(request(who.uid, { ...tablet, idToken: await personToken(owner) }), options()), 'not_a_device');
+      await refused(call(request(who.uid, { ...tablet, idToken: 'not-a-token' }), options()), 'unauthenticated');
+      assert.equal(await usageCount('tablet', H), 0);
+      await adminAuth.deleteUser(owner.uid).catch(() => undefined);
+    });
+  }
 });
 
 describe("the brief's rewrite on the tablet (ai.overview, OD-5 level 0)", () => {

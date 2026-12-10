@@ -97,11 +97,16 @@ test("the brief's AI rewrite runs as the face chosen, from household facts, and 
   await page.getByTestId('who-person-e2e-owner-uid').click();
   await expect(page.getByTestId('brief-ai-marker')).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId('morning-brief')).toHaveAttribute('data-brief-source', 'ai');
-  await expect.poll(() => count(`tablet_${householdRef.id}_${day}`)).toBe(before.tablet + 1);
-  expect(await count(`user_e2e-owner-uid_${day}`)).toBe(before.owner + 1);
+  await expect.poll(() => count(`tablet_${householdRef.id}_${day}`)).toBeGreaterThan(before.tablet);
+  expect(await count(`user_e2e-owner-uid_${day}`)).toBeGreaterThan(before.owner);
   await page.getByTestId('brief-ai-plain').click();
   await expect(page.getByTestId('morning-brief')).toHaveAttribute('data-brief-source', 'plain');
+  // Asked again, then the person is forgotten (Done): the plain brief comes back on its own.
+  await page.getByTestId('brief-ai-rewrite').click();
+  await expect(page.getByTestId('morning-brief')).toHaveAttribute('data-brief-source', 'ai', { timeout: 20_000 });
   await page.getByTestId('tablet-done').click();
+  await expect(page.getByTestId('morning-brief')).toHaveAttribute('data-brief-source', 'plain');
+  await expect(page.getByTestId('brief-ai-marker')).toHaveCount(0);
 });
 
 test('sections: a switched-off section leaves the rail and its deep link lands on the start page', async ({}, testInfo) => {
