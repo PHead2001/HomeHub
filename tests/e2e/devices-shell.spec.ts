@@ -1,4 +1,4 @@
-import { expect, test, type BrowserContext, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page, type Request, type TestInfo } from '@playwright/test';
 import {
   KID,
   OWNER_PIN,
@@ -107,6 +107,32 @@ test("the brief's AI rewrite runs as the face chosen, from household facts, and 
   await page.getByTestId('tablet-done').click();
   await expect(page.getByTestId('morning-brief')).toHaveAttribute('data-brief-source', 'plain');
   await expect(page.getByTestId('brief-ai-marker')).toHaveCount(0);
+  // Done while a rewrite is still on its way (Codex #376): the server actions are held until
+  // the person is forgotten, and the late answer then leaves the plain brief alone.
+  const held: Array<{ request: Request; release: () => void }> = [];
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    if (request.method() === 'POST' && request.headers()['next-action']) await new Promise<void>((release) => held.push({ request, release }));
+    await route.continue();
+  });
+  const charged = await count(`tablet_${householdRef.id}_${day}`);
+  await page.getByTestId('brief-ai-rewrite').click();
+  await promptReady(page, 'who-is-here');
+  await page.getByTestId('who-person-e2e-owner-uid').click();
+  await expect.poll(() => held.length).toBeGreaterThan(0);
+  await page.getByTestId('tablet-done').click();
+  // Nothing has reached the server yet: the rewrite is the request being held.
+  expect(await count(`tablet_${householdRef.id}_${day}`)).toBe(charged);
+  await page.unroute('**/*');
+  const answers = held.map(({ request }) => request.response());
+  for (const { release } of held) release();
+  await Promise.all(answers);
+  await expect.poll(() => count(`tablet_${householdRef.id}_${day}`)).toBeGreaterThan(charged);
+  await page.waitForTimeout(1_000);
+  await expect(page.getByTestId('morning-brief')).toHaveAttribute('data-brief-source', 'plain');
+  await expect(page.getByTestId('brief-ai-marker')).toHaveCount(0);
+  // The answered request credits the person again: forget them for the next journey.
+  if (await page.getByTestId('tablet-done').isVisible()) await page.getByTestId('tablet-done').click();
 });
 
 test('sections: a switched-off section leaves the rail and its deep link lands on the start page', async ({}, testInfo) => {

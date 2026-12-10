@@ -16,6 +16,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { generateRecipeFromTabletAction } from '@/app/devices/ai-actions';
 import { tabletAiUnavailableCopy, type TabletRecipeAnswer } from '@/lib/devices/tablet-ai';
 import type { KitchenList } from '@/lib/devices/tablet-shopping';
+import { formOpAfter } from '@/lib/devices/device-action-answers';
+import { useBackCloses } from '@/hooks/use-back-closes';
 import { useTablet } from './tablet-context';
 
 type State =
@@ -71,11 +73,35 @@ export default function TabletRecipeDialog({ open, onOpenChange, list }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  // One add per missing ingredient at a time (Codex #376): a second tap while it is on its way
+  // does nothing, and its opId is kept across retries until the add is applied or saved on the
+  // tablet (`formOpAfter`), so a retry after a lost answer replays on the server instead of
+  // raising the item's quantity a second time. Keyed by list and name (a list id has no "/").
+  const adding = useRef(new Set<string>());
+  const [pendingAdds, setPendingAdds] = useState<ReadonlySet<string>>(new Set());
+  const addOps = useRef(new Map<string, string>());
   const addMissing = async (name: string) => {
     if (!list) return;
-    const outcome = await runAction({ capability: 'shopping.add', label: `Add ${name}`, intent: { listId: list.id, entries: [{ name, quantity: 1 }] } });
-    if (outcome.ok || outcome.queued) setAdded((current) => new Set(current).add(name));
+    const key = `${list.id}/${name}`;
+    if (adding.current.has(key)) return;
+    adding.current.add(key);
+    setPendingAdds(new Set(adding.current));
+    const opId = addOps.current.get(key) ?? crypto.randomUUID();
+    addOps.current.set(key, opId);
+    try {
+      const outcome = await runAction({ capability: 'shopping.add', label: `Add ${name}`, opId, intent: { listId: list.id, entries: [{ name, quantity: 1 }] } });
+      if (formOpAfter(outcome) === 'renew') addOps.current.delete(key);
+      if (outcome.ok || outcome.queued) setAdded((current) => new Set(current).add(name));
+    } finally {
+      adding.current.delete(key);
+      setPendingAdds(new Set(adding.current));
+    }
   };
+
+  // Android Back closes the recipe (Codex #376), as it does the tablet's other dialogs. The entry
+  // is held while the dialog steps aside for "Who's here?" or the PIN pad, which open above it,
+  // so Back first cancels the question and then closes the recipe.
+  useBackCloses(open, () => onOpenChange(false));
 
   const answer = state.kind === 'answer' ? state.answer : null;
   const recipe = answer?.status === 'ok' ? answer.recipe : null;
@@ -122,7 +148,7 @@ export default function TabletRecipeDialog({ open, onOpenChange, list }: {
                       {list && (
                         <button
                           type="button"
-                          disabled={added.has(item.name)}
+                          disabled={added.has(item.name) || pendingAdds.has(`${list.id}/${item.name}`)}
                           onClick={() => void addMissing(item.name)}
                           className={`${BIG} border bg-card`}
                           data-testid="tablet-recipe-add"

@@ -167,12 +167,17 @@ test('Cook something by the Use soon chips and the Pantry view\'s What can I coo
   await expect(page.getByTestId('tablet-recipe')).not.toContainText('Yogurt');
   expect(await count(`user_${OWNER_UID}_${day}`)).toBeGreaterThan(before);
   expect(await count(`tablet_${householdRef.id}_${day}`)).toBeGreaterThanOrEqual(1);
-  // A missing ingredient goes onto the list by the ordinary add, credited to the same face.
-  await page.getByTestId('tablet-recipe-needed').filter({ hasText: 'salt' }).getByTestId('tablet-recipe-add').click();
+  // A missing ingredient goes onto the list by the ordinary add, credited to the same face; a
+  // double tap adds it once (Codex #376: one pending add per ingredient).
+  await page.getByTestId('tablet-recipe-needed').filter({ hasText: 'salt' }).getByTestId('tablet-recipe-add').dblclick();
   await expect.poll(async () => (await itemsNamed('salt')).map((doc) => doc.get('addedByUid')), { timeout: 15_000 }).toEqual([OWNER_UID]);
   await expect(page.getByTestId('tablet-recipe-needed').filter({ hasText: 'salt' })).toContainText('On the list');
-  await page.keyboard.press('Escape');
+  expect((await itemsNamed('salt')).map((doc) => doc.get('quantity'))).toEqual([1]);
+  // Back closes the recipe and stays on the page (Codex #376).
+  const path = new URL(page.url()).pathname;
+  await page.goBack();
   await expect(page.getByTestId('tablet-recipe')).toHaveCount(0);
+  expect(new URL(page.url()).pathname).toBe(path);
   for (const doc of await itemsNamed('salt')) await doc.ref.delete();
   // The Pantry view's "What can I cook?": the face is still remembered.
   await openPantry(page);

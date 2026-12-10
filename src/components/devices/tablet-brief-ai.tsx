@@ -69,11 +69,14 @@ export default function TabletBriefAi({ onNarrative }: {
   };
   // The resting view stays up for days: the AI wording goes when the person is forgotten (Done,
   // the idle return, ambient), so a morning's rewrite never stands in for the evening's brief.
+  // Forgetting also voids a rewrite still on its way (Codex #376): its late answer is dropped,
+  // whether or not anything was shown yet. (While "Who's here?" is asking nobody is chosen yet,
+  // but nothing changes then, so a first rewrite is never voided by its own question.)
   const faceGone = !shell.face;
   useEffect(() => {
     // Follows the shell's face memory (external to this component): forgetting the person ends the rewrite.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (faceGone && (shown || note)) reset();
+    if (faceGone) reset();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [faceGone]);
   const label = loading ? 'Rewriting the brief with AI' : 'Rewrite the brief with AI';
