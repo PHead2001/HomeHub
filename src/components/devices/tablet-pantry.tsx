@@ -45,6 +45,7 @@ import {
 import type { KitchenList } from '@/lib/devices/tablet-shopping';
 import type { PantryItemLocation } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { preloadScannerProps } from '@/lib/barcode/zxing-loader';
 import { useTablet } from './tablet-context';
 
 type Docs = ReadonlyArray<{ id: string } & Record<string, unknown>>;
@@ -446,7 +447,7 @@ export function TabletPantryView({ docs, failed, timeZone, today, list, focusIte
           {summaryChip('low', 'Running low', summary.runningLow, 'text-muted-foreground')}
           <div className="ml-auto flex gap-2">
             {onScan && (
-              <button type="button" onClick={onScan} className={cn(BIG, 'border bg-card')} data-testid="tablet-pantry-scan">
+              <button type="button" onClick={onScan} {...preloadScannerProps} className={cn(BIG, 'border bg-card')} data-testid="tablet-pantry-scan">
                 <ScanLine aria-hidden className="h-6 w-6" /> Scan product
               </button>
             )}

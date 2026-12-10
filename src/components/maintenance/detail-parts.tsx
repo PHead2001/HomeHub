@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import dynamic from 'next/dynamic';
 import { CalendarPlus, QrCode } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { maintenanceDeepLink, type LabelTarget } from '@/lib/maintenance/qr-label';
+import { maintenanceDeepLink, type LabelTarget } from '@/lib/maintenance/label-link';
 import { cn, stableSlugify } from '@/lib/utils';
 
 // The label (QR drawing and print rules) loads only when someone opens it (MA-31, MA-25).

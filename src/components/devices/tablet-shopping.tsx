@@ -39,7 +39,8 @@ import { PANTRY_HREF } from '@/lib/dashboard/links';
 import { useTablet } from './tablet-context';
 import { AskAddPrompt, PantryActionSheet, TabletPantryView, usePantryActions, type PantrySheetTarget } from './tablet-pantry';
 import { TabletCart, TabletItemSheet } from './tablet-cart';
-import { BarcodeScanner, type ScanSource } from '../barcode-scanner';
+import { BarcodeScanner, preloadScannerProps, type ScanSource } from '../barcode-scanner';
+import { preloadBarcodeScannerWhenIdle } from '@/lib/barcode/zxing-loader';
 import { ScanCard } from '../barcode/scan-card';
 import { localLibraryLookup, type LocalLibraryEntry } from '@/lib/barcode/library-fill';
 import { playFeedback } from '@/lib/feedback';
@@ -907,6 +908,9 @@ export function TabletShoppingView({ listId, pantry: pantryMode = false, focusIt
     return map;
   });
   const [scanning, setScanning] = useState(false);
+  // The kitchen tablet's Shopping and Pantry are where groceries get scanned: the decoder
+  // downloads once the screen is idle, so the first Scan opens at once (EH-7).
+  useEffect(() => preloadBarcodeScannerWhenIdle(), []);
   const listsReady = Boolean(lists?.value);
   const status = lists?.failed && !listsReady ? "This couldn't be loaded right now. It tries again on its own." : !listsReady || choice.waiting ? 'Loading…' : null;
   // The list chips (only with more than one list) and, always last, the Pantry (SH3-1).
@@ -995,6 +999,7 @@ export function TabletShoppingView({ listId, pantry: pantryMode = false, focusIt
                 <button
                   type="button"
                   onClick={() => setScanning(true)}
+                  {...preloadScannerProps}
                   className="inline-flex min-h-14 items-center gap-2 rounded-xl border bg-card px-5 text-lg font-medium"
                   data-testid="tablet-shopping-scan"
                 >

@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { BrowserQRCodeSvgWriter } from '@zxing/library';
 import { CheckCircle2, Copy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -15,6 +14,7 @@ import {
 import { copyText } from '@/lib/utils';
 import { DEVICE_CODE_TTL_MINUTES, deviceCodeInstructions, deviceSetupUrl } from '@/lib/devices/device-codes';
 import { relativeTime } from '@/components/household/household-model';
+import { loadZxing } from '@/lib/barcode/zxing-loader';
 
 // The code an owner or admin just created, as a QR (the setup link, code in the URL
 // fragment) and as text, with live status from its `deviceCodes/{code}` document: the
@@ -39,13 +39,22 @@ function QrCode({ value }: { value: string }) {
   useEffect(() => {
     const host = container.current;
     if (!host) return;
-    const svg = new BrowserQRCodeSvgWriter().write(value, 240, 240);
-    svg.setAttribute('role', 'img');
-    svg.setAttribute('aria-label', 'QR code with the tablet setup link');
-    svg.setAttribute('width', '100%');
-    svg.setAttribute('height', '100%');
-    host.replaceChildren(svg);
-    return () => host.replaceChildren();
+    // The QR writer (`@zxing/library`) loads only once this dialog shows a code (EH-7); the
+    // box keeps its size meanwhile, and the code itself is shown as text below.
+    let cancelled = false;
+    void loadZxing().then(({ BrowserQRCodeSvgWriter }) => {
+      if (cancelled) return;
+      const svg = new BrowserQRCodeSvgWriter().write(value, 240, 240);
+      svg.setAttribute('role', 'img');
+      svg.setAttribute('aria-label', 'QR code with the tablet setup link');
+      svg.setAttribute('width', '100%');
+      svg.setAttribute('height', '100%');
+      host.replaceChildren(svg);
+    }, () => undefined);
+    return () => {
+      cancelled = true;
+      host.replaceChildren();
+    };
   }, [value]);
   // Dark modules on white in every theme: scanners need the contrast.
   return <div ref={container} className="mx-auto aspect-square w-60 max-w-full rounded-md bg-white p-2 text-black" />;

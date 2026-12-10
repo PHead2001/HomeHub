@@ -168,7 +168,7 @@ Firestore rules require `shopping.view` to read lists, items and category config
 
 - Grocery categorization calls the shared authenticated, batched OpenAI flow (`categorizeGroceryItems`, one call and one quota unit per submission) only for new items whose name has no remembered or local category, and only online. Household item names are serialized as untrusted data under the centralized AI system instruction. Emulator E2E uses the deterministic provider and never calls OpenAI.
 - The dashboard overview reads list/item counts only after server verification of `shopping.view`; omitted permission means no Shopping query or overview section.
-- Barcode lookup checks the household library, then Open Food Facts; camera capture uses `react-zxing`.
+- Barcode lookup checks the household library, then Open Food Facts; camera capture uses `@zxing/library` through the Barcode Library's `useZxing`, downloaded only when a scanner opens or its Scan Barcode / Scan to tick control is about to be used (audit 3 EH-7; see [Barcode Library](../barcode-library/README.md)).
 - Live `onSnapshot` listeners (see Live data); the receipt preference, the usuals (newest 60) and, while Trips is open, the last ten trips are listeners too (`trip-live.ts`). Opening the put-away dialog reads the trips that credited its purchases once (`purchasesAlreadyPutAway`). The server actions are `deleteShoppingList`, `putAwayAndClear` and `undoTrip`; there are no shopping Cloud Functions or scheduled jobs.
 
 ## Cross-Module Dependencies

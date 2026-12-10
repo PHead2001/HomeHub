@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import Link from 'next/link';
 import { signInWithCustomToken } from 'firebase/auth';
-import { useZxing } from 'react-zxing';
 import { Camera, CameraOff, Loader2, MonitorSmartphone, SwitchCamera } from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
 import { auth } from '@/lib/firebase-app';
@@ -18,6 +17,8 @@ import { REDEEM_REFUSAL_COPY, codeFromScan, codeFromSetupFragment, normalizeDevi
 import { browserPushClearDeps, clearPushState } from '@/lib/devices/push-clear';
 import { keepPendingAfter, pendingFor, type PendingRedemption } from '@/lib/devices/setup-pending';
 import { scannerErrorCopy, scannerErrorKind, type ScannerErrorKind } from '@/lib/barcode/scanner-errors';
+import { useZxing } from '@/lib/barcode/use-zxing';
+import { preloadScannerProps } from '@/lib/barcode/zxing-loader';
 import { DEVICE_ENDED_KEY, endedNote } from '@/lib/devices/device-session';
 import { hasTabletMarker, recoverFormerTabletHere, shouldStripSetupFragment } from '@/lib/devices/former-tablet';
 
@@ -264,7 +265,7 @@ export function SetupScreen() {
             {scanning ? (
               <QrScanner onCode={onScan} onClose={() => setScanning(false)} />
             ) : (
-              <Button type="button" variant="outline" className="min-h-12 w-full" onClick={() => { setError(null); setScanning(true); }} disabled={busy}>
+              <Button type="button" variant="outline" className="min-h-12 w-full" onClick={() => { setError(null); setScanning(true); }} disabled={busy} {...preloadScannerProps}>
                 <Camera aria-hidden className="mr-2 h-4 w-4" /> Scan the QR code
               </Button>
             )}

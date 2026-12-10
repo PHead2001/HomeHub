@@ -88,7 +88,7 @@ import { listTint } from '@/lib/shopping/list-style';
 import { offerEmptyListDelete } from '@/lib/shopping/trip-plan';
 import { CLEAR_ITEMS_PER_OP, clearPurchased, inParts } from '@/lib/shopping/personal-pantry-ops';
 import type { ShoppingListItem, ShoppingList, BarcodeLibraryItem, PantryItem } from '@/lib/types';
-import { BarcodeScanner } from './barcode-scanner';
+import { BarcodeScanner, preloadScannerProps } from './barcode-scanner';
 import { ListCard } from './shopping/list-card';
 import { ListCardsSkeleton } from './shopping/shopping-skeletons';
 import { ListDialog, groceriesTemplateValues, type ListFormValues } from './shopping/list-dialog';
@@ -1782,7 +1782,7 @@ export function ShoppingListClient({
                                 <DialogFooter className="justify-between gap-2 sm:justify-between">
                                       <Dialog open={isScannerOpen} onOpenChange={setIsScannerOpen}>
                                         <DialogTrigger asChild>
-                                           <Button type="button" variant="outline"><ScanBarcode className="mr-2" aria-hidden /> Scan Barcode</Button>
+                                           <Button type="button" variant="outline" {...preloadScannerProps}><ScanBarcode className="mr-2" aria-hidden /> Scan Barcode</Button>
                                         </DialogTrigger>
                                         <DialogContent phoneSheet>
                                             <DialogHeader>
