@@ -111,18 +111,32 @@ test.describe('QA3-5: search results you can act on', () => {
   });
 
   test('an asset offers its schedule and its specs; a pantry product its stock', async ({ page }) => {
-    const { palette, input } = await openPalette(page);
-    await input.fill('hvac');
-    const asset = palette.getByRole('group', { name: 'Actions for Main HVAC System' });
-    await expect(asset.getByRole('option', { name: /Mark done: Replace air filter/ })).toBeVisible();
-    await expect(asset.getByRole('option', { name: /Service history and specs/ })).toContainText('Use 16 x 25 filters.');
-    await asset.getByRole('option', { name: /Mark done: Replace air filter/ }).click();
-    await expect(palette.getByTestId('everyday-detail')).toContainText('moves the reminder to its next due date');
-    await palette.getByRole('button', { name: 'Back' }).click();
+    // Its own records, so other specs' changes to the seeded ones never decide it.
+    const assetRef = household.collection('home-assets').doc('qa35-water-heater');
+    const batchRef = household.collection('pantry-inventory').doc('qa35-oat-yogurt');
+    await assetRef.set({
+      householdId: 'the-foxy-residence-e2e', name: 'Basement Water Heater', category: 'Plumbing', location: 'Basement', brand: 'Rheem', model: 'Performance 50',
+      status: 'active', notes: 'Drain valve takes a garden hose.',
+      schedules: [{ id: 'qa35-flush', mode: 'scheduled', scheduleName: 'Flush the tank', frequencyType: 'months', intervalValue: 12, nextDueDate: '2026-08-20' }],
+      createdAt: '2026-07-01T12:00:00.000Z', updatedAt: '2026-07-01T12:00:00.000Z',
+    });
+    await batchRef.set({ name: 'Oat yogurt', nameKey: 'oat yogurt', quantity: 2, packages: 2, packageSize: null, unit: 'items', location: 'Fridge', expiryDate: '2026-08-04' });
+    try {
+      const { palette, input } = await openPalette(page);
+      await input.fill('water heater');
+      const asset = palette.getByRole('group', { name: 'Actions for Basement Water Heater' });
+      await expect(asset.getByRole('option', { name: /Mark done: Flush the tank/ })).toBeVisible();
+      await expect(asset.getByRole('option', { name: /Service history and specs/ })).toContainText('Rheem Performance 50');
+      await asset.getByRole('option', { name: /Mark done: Flush the tank/ }).click();
+      await expect(palette.getByTestId('everyday-detail')).toContainText('moves the reminder to its next due date');
+      await palette.getByRole('button', { name: 'Back' }).click();
 
-    await input.fill('greek yogurt');
-    const product = palette.getByRole('group', { name: 'Actions for Greek yogurt' });
-    await expect(product.getByRole('option', { name: /Used one Greek yogurt/ })).toContainText('3 in the fridge');
+      await input.fill('oat yogurt');
+      const product = palette.getByRole('group', { name: 'Actions for Oat yogurt' });
+      await expect(product.getByRole('option', { name: /Used one Oat yogurt/ })).toContainText('2 in the fridge');
+    } finally {
+      await Promise.all([assetRef.delete(), batchRef.delete()]);
+    }
   });
 });
 
