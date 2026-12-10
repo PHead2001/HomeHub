@@ -43,8 +43,9 @@ import {
 } from '@/lib/devices/device-session';
 import { deleteDeviceDatabase } from '@/lib/devices/device-store';
 import { LISTED_MEMBER_ROLES } from '@/lib/household/listed-member-roles';
-import { tabletListener, TABLET_DENIED_RECOVERY_MS } from '@/lib/devices/tablet-listener';
-import { setPetListenerRecovery } from '@/lib/pets/live-listener';
+import { tabletListener } from '@/lib/devices/tablet-listener';
+import { sharedRevalidation } from '@/lib/live/live-listener';
+import { LiveRecoveryProvider } from '@/lib/live/live-recovery';
 import type { DocumentSnapshot, QuerySnapshot } from 'firebase/firestore';
 import { forgetTabletMarker, markTabletBrowser } from '@/lib/devices/former-tablet';
 import { readQuietHours, isQuietAt } from '@/lib/devices/quiet-hours';
@@ -253,25 +254,36 @@ function TabletRuntime({ householdId, deviceId, generation }: { householdId: str
 
   /**
    * A denied read means removal (section 13), but App Check or a token refresh can also
-   * deny a read for a moment. The server's verdict decides: the heartbeat answers
-   * `device_revoked` / `household_deleting` for a removed tablet; anything else keeps the
-   * session and the listeners start again later.
+   * deny a read for a moment. The server's verdict decides (EH-9): the heartbeat answers
+   * `device_revoked` / `household_deleting` for a removed tablet, which ends the session;
+   * a confirmed session lets the refused listeners subscribe again (on a growing delay,
+   * `revalidationDelay`). One check is shared by every listener under the shell
+   * (`sharedRevalidation`), so a burst of refusals makes one heartbeat request.
    */
-  const confirmDenied = useCallback(async () => {
-    try {
-      const user = auth.currentUser;
-      if (!user) return signal({ kind: 'signed-out' });
-      const result = await deviceHeartbeatAction({ idToken: await user.getIdToken(), householdId, appVersion: BUILD_ID });
-      if (!result.ok) signal({ kind: 'refusal', code: result.code });
-    } catch {
-      // Unreachable: try again later.
+  const checkSession = useCallback(async () => {
+    const user = auth.currentUser;
+    if (!user) {
+      signal({ kind: 'signed-out' });
+      return false;
     }
+    // A throw (unreachable) leaves the answer unknown: the listeners ask again next round.
+    const result = await deviceHeartbeatAction({ idToken: await user.getIdToken(), householdId, appVersion: BUILD_ID });
+    if (result.ok) return true;
+    signal({ kind: 'refusal', code: result.code });
+    throw new Error(`Tablet session check refused: ${result.code}`);
   }, [householdId, signal]);
+  // One shared check for the shell's lifetime; it always asks with the latest `checkSession`.
+  const [session] = useState(() => {
+    let check: () => Promise<boolean> = () => Promise.reject(new Error('Tablet session check not ready'));
+    return { revalidate: sharedRevalidation(() => check()), use: (next: () => Promise<boolean>) => { check = next; } };
+  });
+  useEffect(() => { session.use(checkSession); }, [session, checkSession]);
+  const revalidate = session.revalidate;
 
 
   // The tablet's own record, its household and the roster, from the server (SL-3b). Every
   // listener retries on its own (tabletListener); a settled denial of the record or the
-  // household asks the server whether the tablet was removed.
+  // household asks the server whether the tablet was removed (`revalidate`).
   useEffect(() => {
     if (endingSession) return;
     let stopped = false;
@@ -281,12 +293,11 @@ function TabletRuntime({ householdId, deviceId, generation }: { householdId: str
       const recordRef = doc(db, 'households', householdId, 'devices', deviceId);
       const householdRef = doc(db, 'households', householdId);
       const fromServer = (snapshot: { metadata: { fromCache: boolean } }) => !snapshot.metadata.fromCache;
-      const denied = () => { void confirmDenied(); };
       stops.current.push(tabletListener<DocumentSnapshot>(
         (next, error) => onSnapshot(recordRef, { includeMetadataChanges: true }, next, error),
         {
           confirmed: fromServer,
-          onDenied: denied,
+          revalidate,
           next: (snapshot) => {
             signal({ kind: 'record', fromCache: snapshot.metadata.fromCache, exists: snapshot.exists(), status: snapshot.get('status'), generation: snapshot.get('generation'), endedReason: snapshot.get('endedReason') });
             if (snapshot.exists() && snapshot.get('status') === 'active' && snapshot.get('generation') === generation) setSettings(readDeviceSettings(snapshot.data()));
@@ -297,7 +308,7 @@ function TabletRuntime({ householdId, deviceId, generation }: { householdId: str
         (next, error) => onSnapshot(householdRef, { includeMetadataChanges: true }, next, error),
         {
           confirmed: fromServer,
-          onDenied: denied,
+          revalidate,
           next: (snapshot) => {
             signal({ kind: 'household', fromCache: snapshot.metadata.fromCache, exists: snapshot.exists(), deleting: Boolean(snapshot.get('deletingAt')) });
             if (!snapshot.exists()) return;
@@ -317,6 +328,7 @@ function TabletRuntime({ householdId, deviceId, generation }: { householdId: str
         (next, error) => onSnapshot(fs.query(collection(db, 'households', householdId, 'members'), fs.where('role', 'in', [...LISTED_MEMBER_ROLES])), { includeMetadataChanges: true }, next, error),
         {
           confirmed: fromServer,
+          revalidate,
           next: (snapshot) => {
             const docs = snapshot.docs.map((d) => ({ id: d.id, data: d.data() }));
             memberDocsRef.current = docs;
@@ -330,7 +342,7 @@ function TabletRuntime({ householdId, deviceId, generation }: { householdId: str
       stopped = true;
       stopListeners();
     };
-  }, [confirmDenied, deviceId, generation, householdId, signal, stopListeners]);
+  }, [revalidate, deviceId, generation, householdId, signal, stopListeners]);
 
   // The six household-wide notification listeners (5.6): one per enabled source, each retrying on its own.
   const sectionsKey = settings ? JSON.stringify(settings.sections) : '';
@@ -355,6 +367,7 @@ function TabletRuntime({ householdId, deviceId, generation }: { householdId: str
           (next, error) => onSnapshot(q, { includeMetadataChanges: true }, next, error),
           {
             confirmed: (snapshot) => !snapshot.metadata.fromCache,
+            revalidate,
             next: (snapshot) => {
               const notices = snapshot.docs.map((d) => parseDeviceNotice(d.id, d.data(), Date.now())).filter((notice): notice is DeviceNotice => notice !== null);
               setNoticesByCategory((previous) => ({ ...previous, [category]: notices }));
@@ -370,7 +383,7 @@ function TabletRuntime({ householdId, deviceId, generation }: { householdId: str
     };
     // `sectionsKey` stands for settings.sections.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [householdId, sectionsKey]);
+  }, [householdId, sectionsKey, revalidate]);
 
   // Heartbeat: at start, when visible, on reconnect, every 5 minutes while visible.
   useEffect(() => {
@@ -442,6 +455,7 @@ function TabletRuntime({ householdId, deviceId, generation }: { householdId: str
   return (
     <AppearanceProvider>
       <ComfortSync settings={settings} />
+      <LiveRecoveryProvider revalidate={revalidate}>
       <DashboardScopeProvider value={scope}>
         <Suspense fallback={null}>
           <TabletFrame
@@ -458,6 +472,7 @@ function TabletRuntime({ householdId, deviceId, generation }: { householdId: str
           />
         </Suspense>
       </DashboardScopeProvider>
+      </LiveRecoveryProvider>
       <Toaster tablet />
       <UpdatedMoment tablet />
     </AppearanceProvider>
@@ -508,12 +523,6 @@ function TabletFrame(props: {
   const { householdId, deviceId, generation, settings, household, roster, notices, noticesComplete, endSession, runExit } = props;
   // Section views need the uncapped facts (never the dashboard's previews).
   const data = useDashboardData(true, { sections: true });
-  // The Pets readers the pet sheet shares with the personal app keep recovering a refused
-  // listener here, as the tablet's own listeners do (TABLET_DENIED_RECOVERY_MS).
-  useEffect(() => {
-    setPetListenerRecovery(TABLET_DENIED_RECOVERY_MS);
-    return () => setPetListenerRecovery(null);
-  }, []);
   const sectionFacts = data.sectionFacts ?? {};
   const router = useRouter();
   const pathname = usePathname();

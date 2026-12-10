@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { collection, onSnapshot, query, where, type DocumentData, type QuerySnapshot } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { petListenerKey, petSnapshotListener } from '@/lib/pets/live-listener';
+import { useLiveRecovery } from '@/lib/live/live-recovery';
 import { useSettledPetAccess } from './pet-access';
 import type { MedicationDue } from '@/lib/pets/care';
 import { medicationDues, pendingLegacyGroups, readCourse, takenLegacyKeys, withOfflineDoses, type CourseView, type LegacyGroup } from '@/lib/pets/medication-course';
@@ -25,11 +26,13 @@ export function useMedicationCourses(householdId: string | null | undefined, pet
   const key = access ? petListenerKey(householdId ? `${householdId}/${petId}` : null, access) : null;
   const [state, setState] = useState<{ key: string | null; courses: CourseView[]; error: unknown; failure?: LiveFailure }>({ key: null, courses: [], error: null });
 
+  const revalidate = useLiveRecovery();
   useEffect(() => {
     if (!key || !householdId) return;
     const handle = petSnapshotListener<QuerySnapshot>(
       (next, error) => onSnapshot(collection(db, 'households', householdId, 'pets', petId, 'medication-courses'), { includeMetadataChanges: true }, next, error),
       {
+        revalidate,
         next: (snapshot) => {
           const courses = snapshot.docs.flatMap((entry) => {
             // A pending server time (just finished or created here) reads as its local estimate.
@@ -46,7 +49,7 @@ export function useMedicationCourses(householdId: string | null | undefined, pet
       },
     );
     return () => handle.stop();
-  }, [key, householdId, petId]);
+  }, [key, householdId, petId, revalidate]);
 
   if (householdId && !access) return { courses: [], loading: true, error: null };
   if (!key) return { courses: [], loading: false, error: null };
@@ -63,11 +66,13 @@ export function useOfflineDoses(householdId: string | null | undefined, petId: s
   const key = access ? petListenerKey(householdId ? `${householdId}/${petId}` : null, access) : null;
   const [state, setState] = useState<{ key: string | null; logs: DocumentData[]; error: unknown; failure?: LiveFailure }>({ key: null, logs: [], error: null });
 
+  const revalidate = useLiveRecovery();
   useEffect(() => {
     if (!key || !householdId) return;
     const handle = petSnapshotListener<QuerySnapshot>(
       (next, error) => onSnapshot(query(collection(db, 'households', householdId, 'pets', petId, 'medication-logs'), where('repeat', '==', 'offline')), { includeMetadataChanges: true }, next, error),
       {
+        revalidate,
         next: (snapshot) => setState({ key, logs: snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() })), error: null }),
         status: (status) => {
           if (status.kind === 'live') return;
@@ -77,7 +82,7 @@ export function useOfflineDoses(householdId: string | null | undefined, petId: s
       },
     );
     return () => handle.stop();
-  }, [key, householdId, petId]);
+  }, [key, householdId, petId, revalidate]);
 
   if (householdId && !access) return { logs: [], loading: true, error: null };
   if (!key) return { logs: [], loading: false, error: null };

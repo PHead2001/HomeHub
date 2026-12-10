@@ -12,8 +12,10 @@
  *   midnight only the day-scoped queries (today's chores, today's completions, the
  *   notification window) subscribe again, and their old values stay until the
  *   new snapshots answer, so nothing blanks.
- * - Every listener is resilient (HP-5, `resilient-listener.ts`): an error retries with
- *   backoff and on `online` / visible, and `retry()` retries now.
+ * - Every listener is resilient (HP-5, EH-9, `src/lib/live/live-listener.ts`): a temporary
+ *   error retries with backoff and on `online` / visible, and `retry()` retries now; a
+ *   settled refusal stops, and on a wall tablet resumes only after the shell's session check
+ *   (`useLiveRecovery`) confirms the tablet.
  * - Each section is loading | ready | stale | unauthorized | failed (GOAL-states,
  *   `dashboard-store.ts`). Failed and unauthorized sections are listed in
  *   `facts.unavailable`; stale ones keep their last data.
@@ -36,7 +38,6 @@ import {
 import { db } from '@/lib/firebase';
 import { householdCollectionQuery } from '@/lib/household/listed-members';
 import { useDashboardScope } from './dashboard-scope';
-import { TABLET_DENIED_RECOVERY_MS } from '@/lib/devices/tablet-listener';
 import { householdDayStart, householdDayZone, useHouseholdToday } from '@/lib/household-day';
 import { deduplicateNotifications, parseNotificationDoc } from '@/lib/notifications';
 import { NOTIFICATION_WINDOW_DAYS } from './notification-display';
@@ -47,7 +48,8 @@ import { leaderboardEnabledFrom } from './streaks';
 import { MISSED_DOC_ID, readMissedEntries } from '../../../functions/src/shared/missed';
 import { deviceStorage, readHouseOutline, readHouseSnapshot, writeHouseSnapshot, type HouseOutlineRoom } from './house-snapshot';
 import type { ChoreFacts } from './facts';
-import { resilientListener, type ResilientHandle } from './resilient-listener';
+import { resilientListener, type ResilientHandle } from '@/lib/live/live-listener';
+import { useLiveRecovery } from '@/lib/live/live-recovery';
 import {
   applyAnswer,
   applyError,
@@ -177,7 +179,6 @@ export function useDashboardData(enabled = true, options: { sections?: boolean }
   // A person by default; a registered wall tablet provides its own scope (dashboard-scope.tsx).
   const scope = useDashboardScope();
   const { permissions } = scope;
-  const deviceScope = scope.kind === 'device';
   const zone = householdDayZone(scope.timeZone);
   const householdId = enabled ? scope.householdId : null;
   const uid = scope.uid;
@@ -185,6 +186,10 @@ export function useDashboardData(enabled = true, options: { sections?: boolean }
   const today = useHouseholdToday(zone);
   const now = useNow(60_000, today);
   const offline = useOffline();
+  // The wall tablet's shared session check (null for a person); read when a listener settles.
+  const recovery = useLiveRecovery();
+  const revalidate = useRef(recovery);
+  useEffect(() => { revalidate.current = recovery; });
   const [store, setStore] = useState<DashboardStore>(() => emptyStore(''));
 
   const canChores = Boolean(permissions['chores.view']);
@@ -246,9 +251,9 @@ export function useDashboardData(enabled = true, options: { sections?: boolean }
         },
         // Only a server answer resets the backoff and the permission-denied count.
         confirmed: (value) => !fromCache(value),
-        // A wall tablet never restarts by itself: a settled denial is retried every minute
-        // (its revocation flow ends a tablet that really lost access).
-        ...(deviceScope ? { recoverUnauthorizedAfterMs: TABLET_DENIED_RECOVERY_MS } : {}),
+        // A wall tablet never restarts by itself: after a settled denial its shell's shared
+        // session check decides; only a confirmed tablet subscribes again (EH-9).
+        ...(revalidate.current ? { revalidate: () => revalidate.current?.() ?? Promise.resolve(false) } : {}),
       });
       handles.add(handle);
       return () => {

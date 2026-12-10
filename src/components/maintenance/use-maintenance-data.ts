@@ -6,7 +6,7 @@ import { useEffect, useMemo, useReducer, useRef } from 'react';
 let lastSession = 0;
 import { collection, onSnapshot, orderBy, query, type QuerySnapshot } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
-import { resilientListener, type ResilientHandle } from '@/lib/dashboard/resilient-listener';
+import { resilientListener, type ResilientHandle, type Revalidate } from '@/lib/live/live-listener';
 import {
   MAINTENANCE_COLLECTIONS, MAINTENANCE_ORDER, initialLiveState, liveReducer, liveView, type MaintenanceLiveView,
 } from '@/lib/maintenance/live-data';
@@ -24,13 +24,14 @@ export function useMaintenanceLiveData(
   householdId: string | null | undefined,
   key: string | null,
   /**
-   * `recoverUnauthorizedAfterMs`: a registered wall tablet subscribes again this long after a
-   * settled refusal (`TABLET_DENIED_RECOVERY_MS`), as its other listeners do, instead of
-   * staying quiet (a section switched off and on again, M8b). Personal pages leave it unset.
+   * `revalidate`: a registered wall tablet's shared session check (`useLiveRecovery()`): after
+   * a settled refusal the listener subscribes again once the server confirms the tablet, as its
+   * other listeners do, instead of staying quiet (a section switched off and on again, M8b;
+   * EH-9). Personal pages leave it unset.
    */
-  options: { recoverUnauthorizedAfterMs?: number } = {},
+  options: { revalidate?: Revalidate | null } = {},
 ): MaintenanceLiveView & { retry: () => void } {
-  const recoverAfter = options.recoverUnauthorizedAfterMs;
+  const revalidate = options.revalidate ?? null;
   const [state, dispatch] = useReducer(liveReducer, key, (initialKey) => initialLiveState(initialKey));
   const handles = useRef<ResilientHandle[]>([]);
 
@@ -59,7 +60,7 @@ export function useMaintenanceLiveData(
             });
           },
           confirmed: (snapshot) => !snapshot.metadata.fromCache,
-          ...(recoverAfter !== undefined ? { recoverUnauthorizedAfterMs: recoverAfter } : {}),
+          ...(revalidate ? { revalidate } : {}),
           status: (status) => {
             if (status.kind === 'live') return;
             if (status.kind === 'retrying') console.warn(`Maintenance ${name} listener failed; retrying in ${status.delayMs} ms.`);
@@ -79,7 +80,7 @@ export function useMaintenanceLiveData(
       started.forEach((handle) => handle.stop());
       if (handles.current === started) handles.current = [];
     };
-  }, [householdId, key, recoverAfter]);
+  }, [householdId, key, revalidate]);
 
   const view = useMemo(() => liveView(state, key), [state, key]);
   const retry = useMemo(() => () => handles.current.forEach((handle) => handle.retryNow()), []);

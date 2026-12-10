@@ -20,9 +20,14 @@ describe('the tablet reads Pets through the personal readers (Codex 1, 3, 7, 8, 
     const access = read('src/components/pets/pet-access.ts');
     assert.match(access, /const tablet = useContext\(TabletContext\);/);
     assert.match(access, /uid: \`device_\$\{tablet\.deviceId\}:\$\{tablet\.generation\}\`, canView: tablet\.settings\.sections\.pets/);
-    // A refused Pets listener keeps recovering on a tablet, as its own listeners do.
-    assert.match(read('src/lib/pets/live-listener.ts'), /recoverUnauthorizedAfterMs: deviceRecoveryMs/);
-    assert.match(read('src/components/devices/tablet-shell.tsx'), /setPetListenerRecovery\(TABLET_DENIED_RECOVERY_MS\)/);
+    // A refused Pets listener recovers on a tablet as its own listeners do: through the shell's
+    // shared session check (EH-9), provided by context, never a module-global setting.
+    assert.match(read('src/lib/pets/live-listener.ts'), /\.\.\.\(revalidate \? \{ revalidate \} : \{\}\)/);
+    assert.doesNotMatch(read('src/lib/pets/live-listener.ts'), /^let /m);
+    assert.match(read('src/components/devices/tablet-shell.tsx'), /<LiveRecoveryProvider revalidate=\{revalidate\}>/);
+    for (const reader of ['src/components/pets/pet-log-api.ts', 'src/components/pets/records-api.ts', 'src/components/pets/medication-api.ts']) {
+      assert.match(read(reader), /const revalidate = useLiveRecovery\(\);/, reader);
+    }
   });
 
   it('1, 7, 8: medication comes from useMedicationState (offline doses, legacy countdowns) on the shared useNow clock, in the sheet and the board chips', () => {

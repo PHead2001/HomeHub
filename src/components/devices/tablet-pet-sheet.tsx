@@ -25,6 +25,7 @@ import { GiveDoseDialog } from '@/components/pets/give-dose-dialog';
 import { MedicationChips } from '@/components/pets/medication-chip';
 import { useUnsavedInput } from '@/hooks/use-shell-busy';
 import { tabletListener } from '@/lib/devices/tablet-listener';
+import { useLiveRecovery } from '@/lib/live/live-recovery';
 import {
   courseFormValues,
   legacyCourseFormValues,
@@ -69,6 +70,7 @@ const field = 'min-h-12 text-base';
 export function usePetDocument(householdId: string, petId: string) {
   const key = `${householdId}/${petId}`;
   const [state, setState] = useState<{ key: string; value: Record<string, unknown> | null; failed: boolean } | null>(null);
+  const revalidate = useLiveRecovery();
   useEffect(() => {
     let stop: (() => void) | null = null;
     let stopped = false;
@@ -81,6 +83,7 @@ export function usePetDocument(householdId: string, petId: string) {
           confirmed: (snapshot) => !snapshot.metadata.fromCache,
           next: (snapshot) => setState({ key, value: (snapshot.data() ?? null) as Record<string, unknown> | null, failed: false }),
           onDenied: () => setState((previous) => ({ key, value: previous?.key === key ? previous.value : null, failed: true })),
+          revalidate,
         },
       ).stop;
     });
@@ -88,7 +91,7 @@ export function usePetDocument(householdId: string, petId: string) {
       stopped = true;
       stop?.();
     };
-  }, [householdId, petId, key]);
+  }, [householdId, petId, key, revalidate]);
   return state && state.key === key ? state : null;
 }
 

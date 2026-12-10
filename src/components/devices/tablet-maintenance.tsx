@@ -36,7 +36,7 @@ import { householdDayZone, useHouseholdToday } from '@/lib/household-day';
 import { computeHomeHealth } from '@/lib/maintenance/health';
 import { needsDoing, needsDoingByRoom } from '@/lib/maintenance/needs-doing';
 import { findReminderSchedule, getAssetScheduleMode, getVehicleScheduleMode, quickCompletionValues, type ScheduleCompletionTarget } from '@/lib/maintenance/schedules';
-import { TABLET_DENIED_RECOVERY_MS } from '@/lib/devices/tablet-listener';
+import { useLiveRecovery } from '@/lib/live/live-recovery';
 import {
   assetDetails, completeIntentOf, deleteConfirmation, filterListEntry, isFilterSchedule, latestLogsOf, maintenanceRoomView, ownFileCount, needsMileageReading, reminderSubject,
   scheduleEditIntentOf, scheduleFacts, scheduleNameOf, snoozeIntentOf, vehicleDetails, type RoomChoice,
@@ -62,8 +62,10 @@ type LogTarget = { reminder: MaintenanceReminder | null; target: ScheduleComplet
 
 export function TabletMaintenanceView() {
   const { householdId, deviceId, generation, settings, household, runAction } = useTablet();
-  // The personal page's listeners, keyed by this tablet's session; a refusal recovers every minute.
-  const live = useMaintenanceLiveData(householdId, `device:${deviceId}:${generation}`, { recoverUnauthorizedAfterMs: TABLET_DENIED_RECOVERY_MS });
+  // The personal page's listeners, keyed by this tablet's session; a settled refusal resumes
+  // only after the shell's session check confirms the tablet (EH-9).
+  const revalidate = useLiveRecovery();
+  const live = useMaintenanceLiveData(householdId, `device:${deviceId}:${generation}`, { revalidate });
   const timeZone = householdDayZone(household?.timeZone);
   const today = useHouseholdToday(timeZone);
   const { assets, vehicles, logs, attachments } = live;

@@ -16,6 +16,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { petListenerKey, petSnapshotListener, type LiveFailure } from '@/lib/pets/live-listener';
+import { useLiveRecovery } from '@/lib/live/live-recovery';
 import { useSettledPetAccess } from './pet-access';
 import { mergeById, newestFirst, pendingWindowStart, toDate } from '@/lib/pets/care';
 import type { PetCareLog, PetFeedingLog, PetMedicationLog } from '@/lib/pets/types';
@@ -96,6 +97,7 @@ type UnionSpec = {
 function useLiveUnion({ key, householdId, petId, kind, mode, sinceMs, max }: UnionSpec) {
   const [state, setState] = useState<KeyedLogs<Record<string, unknown>[]>>(EMPTY_KEYED);
 
+  const revalidate = useLiveRecovery();
   useEffect(() => {
     if (!key || !householdId) return;
     const ref = petLogsCollection(householdId, petId, kind);
@@ -116,6 +118,7 @@ function useLiveUnion({ key, householdId, petId, kind, mode, sinceMs, max }: Uni
         // Metadata changes too: a cached answer that turns into a server answer is seen (only that resets the retries).
         (next, error) => onSnapshot(shape, { includeMetadataChanges: true }, next, error),
         {
+          revalidate,
           next: (snapshot) => {
             results[index] = snapshot.docs.map((entry) => normalizeEntry(kind, entry));
             errors[index] = null;
@@ -133,7 +136,7 @@ function useLiveUnion({ key, householdId, petId, kind, mode, sinceMs, max }: Uni
       ),
     );
     return () => handles.forEach((handle) => handle.stop());
-  }, [key, householdId, petId, kind, mode, sinceMs, max]);
+  }, [key, householdId, petId, kind, mode, sinceMs, max, revalidate]);
 
   return state;
 }

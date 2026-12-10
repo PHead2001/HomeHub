@@ -1,6 +1,6 @@
 /**
- * The Pets module's live Firestore listener (PE-8g): a `resilientListener` (the
- * HP-5 pattern of the dashboard) for snapshots, where only an answer confirmed
+ * The Pets module's live Firestore listener (PE-8g): an adapter on the one live-listener
+ * policy (`resilientListener`, EH-9) for snapshots, where only an answer confirmed
  * by the server (`!snapshot.metadata.fromCache`) counts as recovered. A cached
  * snapshot, which Firestore serves from the persistent cache before each
  * refused read, therefore never resets the backoff or the permission-denied
@@ -15,27 +15,25 @@ import {
   type ListenerStatus,
   type ResilientEnvironment,
   type ResilientHandle,
-} from '../dashboard/resilient-listener';
+  type Revalidate,
+} from '../live/live-listener';
 
 /**
- * On a registered wall tablet a refused Pets listener keeps trying (every minute, as the
- * tablet's own listeners do: a tablet never restarts by itself, and a real removal ends the
- * session through its revocation flow). Set by the tablet shell while it is mounted.
+ * `revalidate`: under a registered wall tablet's shell, its shared session check
+ * (`useLiveRecovery()`): a refused Pets listener resumes only after the server confirms the
+ * tablet, as the tablet's own listeners do (a tablet never restarts by itself, and a real
+ * removal ends the session through its revocation flow). A person passes none (null).
  */
-let deviceRecoveryMs: number | null = null;
-export function setPetListenerRecovery(ms: number | null): void {
-  deviceRecoveryMs = ms;
-}
-
 export function petSnapshotListener<T extends { metadata: { fromCache: boolean } }>(
   subscribe: (next: (value: T) => void, error: (error: unknown) => void) => () => void,
-  handlers: { next: (value: T) => void; status?: (status: ListenerStatus) => void },
+  handlers: { next: (value: T) => void; status?: (status: ListenerStatus) => void; revalidate?: Revalidate | null },
   environment?: ResilientEnvironment,
 ): ResilientHandle {
+  const { revalidate, ...rest } = handlers;
   return resilientListener<T>(subscribe, {
-    ...handlers,
+    ...rest,
     confirmed: (snapshot) => !snapshot.metadata.fromCache,
-    ...(deviceRecoveryMs !== null ? { recoverUnauthorizedAfterMs: deviceRecoveryMs } : {}),
+    ...(revalidate ? { revalidate } : {}),
   }, environment);
 }
 
