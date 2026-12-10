@@ -109,10 +109,13 @@ test("the brief's AI rewrite runs as the face chosen, from household facts, and 
   await expect(page.getByTestId('brief-ai-marker')).toHaveCount(0);
   // Done while a rewrite is still on its way (Codex #376): the server actions are held until
   // the person is forgotten, and the late answer then leaves the plain brief alone.
+  // Released before the route is removed: removing a route with a request still held lets
+  // Playwright continue it itself, and the handler's own continue then fails.
   const held: Array<{ request: Request; release: () => void }> = [];
+  let holding = true;
   await page.route('**/*', async (route) => {
     const request = route.request();
-    if (request.method() === 'POST' && request.headers()['next-action']) await new Promise<void>((release) => held.push({ request, release }));
+    if (holding && request.method() === 'POST' && request.headers()['next-action']) await new Promise<void>((release) => held.push({ request, release }));
     await route.continue();
   });
   const charged = await count(`tablet_${householdRef.id}_${day}`);
@@ -123,10 +126,11 @@ test("the brief's AI rewrite runs as the face chosen, from household facts, and 
   await page.getByTestId('tablet-done').click();
   // Nothing has reached the server yet: the rewrite is the request being held.
   expect(await count(`tablet_${householdRef.id}_${day}`)).toBe(charged);
-  await page.unroute('**/*');
+  holding = false;
   const answers = held.map(({ request }) => request.response());
   for (const { release } of held) release();
   await Promise.all(answers);
+  await page.unroute('**/*');
   await expect.poll(() => count(`tablet_${householdRef.id}_${day}`)).toBeGreaterThan(charged);
   await page.waitForTimeout(1_000);
   await expect(page.getByTestId('morning-brief')).toHaveAttribute('data-brief-source', 'plain');
