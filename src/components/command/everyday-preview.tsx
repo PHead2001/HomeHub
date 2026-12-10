@@ -22,7 +22,7 @@ import { useToast } from '@/hooks/use-toast';
 import { playFeedback } from '@/lib/feedback';
 import { friendlyError } from '@/lib/friendly-error';
 import { notifyDataChanged } from '@/lib/data-changed';
-import { describeEveryday, eachPet, type EverydayIntent } from '@/lib/dashboard/everyday';
+import { courseKey, describeEveryday, eachPet, type EverydayIntent } from '@/lib/dashboard/everyday';
 import { addCareEntry, undoCarePress, type CareEntryResult } from '@/lib/pets/care-operation';
 import { giveDose, MedicationActionError, undoDosePress } from '@/lib/pets/medication-operation';
 import { doseChoices, doseConfirmOf, doseRepeatReason, newDoseOpId, occurrenceId, occurrenceLabel, type CourseView, type DoseConfirm } from '@/lib/pets/medication-course';
@@ -113,7 +113,8 @@ export function EverydayPreview({
   let blocker: string | null = null;
   let link: { href: string; label: string } | null = null;
   if (intent.kind === 'dose') {
-    const course = courseViews.get(intent.courses[choice]?.id ?? '');
+    const listed = intent.courses[choice];
+    const course = listed ? courseViews.get(courseKey(listed.petId, listed.id)) : undefined;
     const prefill = course ? doseChoices(course, now, timeZone).prefill : null;
     if (!course || !prefill) {
       blocker = `No dose of this course is waiting to be recorded. Open ${intent.pet.name} to record one.`;
@@ -208,7 +209,7 @@ export function EverydayPreview({
 
   const saveDose = async (current: Extract<typeof intent, { kind: 'dose' }>) => {
     const picked = current.courses[choice];
-    const course = picked ? courseViews.get(picked.id) : undefined;
+    const course = picked ? courseViews.get(courseKey(picked.petId, picked.id)) : undefined;
     const at = new Date();
     const prefill = course ? doseChoices(course, at, timeZone).prefill : null;
     if (!course || !prefill) return fail('No dose of this course is waiting to be recorded.');

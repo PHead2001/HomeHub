@@ -5,7 +5,7 @@ import { parseQuickAdd, readAmount, readMinutesAgo, type QuickAddContext, type Q
 import { pantryExpiringAnswer, readCommand } from '../../src/lib/dashboard/command-reading';
 import { describeIntent, minutesAgoLabel } from '../../src/lib/dashboard/quick-add-preview';
 import { groupPantryBatches, readPantryBatch, type PantryBatch } from '../../src/lib/shopping/pantry-batches';
-import { eachPet } from '../../src/lib/dashboard/everyday';
+import { courseKey, eachPet } from '../../src/lib/dashboard/everyday';
 import { everydaySchedules } from '../../src/lib/dashboard/everyday-schedules';
 import { completionUndoNotice } from '../../src/lib/maintenance/undo-notice';
 
@@ -343,5 +343,25 @@ describe('QA3-4 review, second round (Codex on #368)', () => {
     const london = readPantryBatch('y', { name: 'Yogurt', quantity: 1, unit: 'items', location: 'Fridge', expiryDate: '2026-12-10T00:00:00.000Z' }, 'Europe/London');
     assert.equal(london.expiryDate, '2026-12-10');
     assert.equal(pantryExpiringAnswer([london], '2026-12-10', 3, 'Europe/London').title, '1 item expiring in the next 3 days');
+  });
+});
+
+describe('QA3-4 review, Codex on #369', () => {
+  it('never logs care for a pet the sentence excludes (4866190894)', () => {
+    for (const text of ['walked Maple, not Oreo', 'walked the dogs except Oreo', "walked Maple but didn't walk Oreo", 'walked Maple without Oreo']) {
+      assert.equal(parseEveryday(text, context()), null, text);
+    }
+  });
+  it('keeps to the shelf a sentence names (4866190905)', () => {
+    const pantry = groupPantryBatches([batch('f', 'Yogurt', 2, { location: 'Fridge' }), batch('z', 'Yogurt', 2, { location: 'Freezer' })]);
+    const fridge = parseEveryday('used the last yogurt from the fridge', context({ pantry }));
+    assert.ok(fridge?.kind === 'pantry');
+    assert.deepEqual(fridge.products.map((product) => product.location), ['Fridge']);
+    assert.equal(parseEveryday('used a yogurt from the pantry', context({ pantry })), null);
+    const either = parseEveryday('used a yogurt', context({ pantry }));
+    assert.equal(either?.kind === 'pantry' && either.products.length, 2);
+  });
+  it('keys a course by pet and course (4866190910)', () => {
+    assert.notEqual(courseKey('p-maple', 'legacy-flea'), courseKey('p-pixel', 'legacy-flea'));
   });
 });

@@ -86,7 +86,7 @@ import { VOICE_DISCLOSURE, voiceAutoPreview } from '@/lib/dashboard/voice';
 import { ChoreMode, FeedingMode, ItemMode, MessageMode } from './palette-modes';
 import { bareVerbOffer, feedingModeState, itemModeState, modeBlocker, MODE_COPY, MODE_PERMISSION, type PaletteMode } from '@/lib/dashboard/palette-mode';
 import { choreAnswer, choreWork, CHORES_UNREADABLE, pantryExpiringAnswer, readCommand, shoppingAnswer } from '@/lib/dashboard/command-reading';
-import { describeEveryday, parseEveryday, type EverydayIntent } from '@/lib/dashboard/everyday';
+import { courseKey, describeEveryday, parseEveryday, type EverydayIntent } from '@/lib/dashboard/everyday';
 import type { ScheduleCompletionTarget } from '@/lib/maintenance/schedules';
 import { groupPantryBatches } from '@/lib/shopping/pantry-batches';
 import { loggerName } from '@/lib/pets/care';
@@ -334,7 +334,8 @@ export function CommandPalette({
     if (read?.kind === 'message' && messageBlocker) return null;
     return read;
   }, [actionText, index.loading, index.pets, index.courses, index.schedules, index.pantry, permissions, messageBlocker]);
-  const courseViews = useMemo(() => new Map((index.courses ?? []).map((course) => [course.id, course.view])), [index.courses]);
+  // Keyed by pet and course: two pets' courses can share a document id (a confirmed legacy medication).
+  const courseViews = useMemo(() => new Map((index.courses ?? []).map((course) => [courseKey(course.petId, course.id), course.view])), [index.courses]);
   // Search results you can act on (QA3-5): what each action needs, from the index already read.
   const resultContext = useMemo(() => {
     const now = new Date();
