@@ -147,6 +147,41 @@ test('the Pantry chip opens three shelves, soonest expiry first, with the summar
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+
+test('Cook something by the Use soon chips and the Pantry view\'s What can I cook? make a recipe as the face chosen, from stock that has not expired (SH3-24, OD-5)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  await forget(page);
+  const day = new Date().toISOString().slice(0, 10);
+  const usage = householdRef.firestore.collection('aiUsage');
+  const count = async (id: string) => ((await usage.doc(id).get()).get('count') as number | undefined) ?? 0;
+  const before = await count(`user_${OWNER_UID}_${day}`);
+  await page.getByTestId('tablet-rail-shopping').click();
+  await expect(page.getByTestId('tablet-shopping-add-input')).toBeVisible({ timeout: 20_000 });
+  await page.getByTestId('tablet-shopping-cook').click();
+  await pick(page, OWNER_UID);
+  const card = page.getByTestId('tablet-recipe-card');
+  await expect(card).toBeVisible({ timeout: 20_000 });
+  // The server reads the pantry, soonest expiry first; the expired yogurt is left out.
+  await expect(page.getByTestId('tablet-recipe')).toContainText('E2E Pantry Milk and E2E Pantry Peas Skillet');
+  await expect(page.getByTestId('tablet-recipe')).not.toContainText('Yogurt');
+  expect(await count(`user_${OWNER_UID}_${day}`)).toBe(before + 1);
+  expect(await count(`tablet_${householdRef.id}_${day}`)).toBeGreaterThanOrEqual(1);
+  // A missing ingredient goes onto the list by the ordinary add, credited to the same face.
+  await page.getByTestId('tablet-recipe-needed').filter({ hasText: 'salt' }).getByTestId('tablet-recipe-add').click();
+  await expect.poll(async () => (await itemsNamed('salt')).map((doc) => doc.get('addedByUid')), { timeout: 15_000 }).toEqual([OWNER_UID]);
+  await expect(page.getByTestId('tablet-recipe-needed').filter({ hasText: 'salt' })).toContainText('On the list');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('tablet-recipe')).toHaveCount(0);
+  for (const doc of await itemsNamed('salt')) await doc.ref.delete();
+  // The Pantry view's "What can I cook?": the face is still remembered.
+  await openPantry(page);
+  await page.getByTestId('tablet-pantry-cook').click();
+  await expect(page.getByTestId('tablet-recipe-card')).toBeVisible({ timeout: 20_000 });
+  expect(await count(`user_${OWNER_UID}_${day}`)).toBe(before + 2);
+  await page.keyboard.press('Escape');
+  await forget(page);
+});
 test('Used one takes a package for the face chosen (no PIN); Undo puts it back', async ({}, testInfo) => {
   desktopOnly(testInfo);
   const page = tabletPage();

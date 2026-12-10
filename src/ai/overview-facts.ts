@@ -43,17 +43,25 @@ export const recentPetCareQueries = (pet: DocumentReference, since: Date): Query
   ]);
 };
 
+/** The reader of the overview's facts (a wall tablet passes the person chosen there, with the permissions it allows). */
+export type OverviewReader = Pick<AuthorizedHouseholdUser, 'uid' | 'email' | 'householdId' | 'permissions' | 'timeZone'>;
+
 /**
  * Aggregates the overview's exact facts for `user`. The household's time zone comes from
  * authorization's read (`user.timeZone`, EH-16), so the household document is not read again.
+ *
+ * `scope: 'household'` (a wall tablet's brief, audit 3 SH3-24, OD-5 level 0): household facts
+ * only, never the reader's own: chores are everyone's open chores, and the reader's
+ * notifications and the membership facts are left out whatever the permissions.
  */
-export const aggregateHomeOverviewFacts = async (user: AuthorizedHouseholdUser): Promise<{
+export const aggregateHomeOverviewFacts = async (user: OverviewReader, options: { scope?: 'member' | 'household' } = {}): Promise<{
   generatedAt: string;
   facts: HomeOverviewFacts;
 }> => {
   const now = getNow();
   const household = adminDb.collection('households').doc(user.householdId);
   const facts: HomeOverviewFacts = {};
+  const householdScope = options.scope === 'household';
 
   if (user.permissions['chores.view']) {
     const chores = docsData(await household.collection('chores').get());
@@ -62,7 +70,7 @@ export const aggregateHomeOverviewFacts = async (user: AuthorizedHouseholdUser):
     // pre-generated future days count once, overdue days each count.
     const zone = householdDayZone(user.timeZone);
     const today = householdToday(zone, now);
-    const mine = chores.filter(chore => isAssignedTo(chore as AssigneeRecord, { uid: user.uid, email: user.email }) && chore.isCompleted !== true) as unknown as ChoreRecord[];
+    const mine = chores.filter(chore => (householdScope || isAssignedTo(chore as AssigneeRecord, { uid: user.uid, email: user.email })) && chore.isCompleted !== true) as unknown as ChoreRecord[];
     const open = openThisWeek(mine, today).map(chore => ({ chore, due: choreDueKey(chore) }));
     const dated = open.filter(item => item.due !== '');
     facts.chores = {
@@ -119,7 +127,7 @@ export const aggregateHomeOverviewFacts = async (user: AuthorizedHouseholdUser):
     facts.pets = { totalPets: pets.size, recentCareEntries };
   }
 
-  if (user.permissions['notifications.view']) {
+  if (!householdScope && user.permissions['notifications.view']) {
     const notifications = docsData(await household.collection('notifications').get()).filter(notification => {
       const expires = toDate(notification.expiresAt);
       // `audience` when present ([uid] or ['*']), else the legacy targeting;
@@ -140,7 +148,7 @@ export const aggregateHomeOverviewFacts = async (user: AuthorizedHouseholdUser):
     };
   }
 
-  if (user.permissions['household.manageMembers']) {
+  if (!householdScope && user.permissions['household.manageMembers']) {
     const members = docsData(await household.collection('members').get());
     facts.household = {
       activeMembers: members.filter(member => member.status !== 'pending' && member.role !== 'newuser').length,

@@ -12,7 +12,8 @@
 // the tablet's read rules (the Shopping section switch); every write is a device action.
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
-import { Circle, Clock, MoreHorizontal, Plus, Refrigerator, ScanLine, ShoppingBasket, ShoppingCart, X } from 'lucide-react';
+import dynamic from 'next/dynamic';
+import { ChefHat, Circle, Clock, MoreHorizontal, Plus, Refrigerator, ScanLine, ShoppingBasket, ShoppingCart, X } from 'lucide-react';
 import type { DocumentReference, DocumentSnapshot, Query, QuerySnapshot } from 'firebase/firestore';
 import { Input } from '@/components/ui/input';
 import { useUnsavedInput } from '@/hooks/use-shell-busy';
@@ -64,6 +65,9 @@ import { base64Of } from '@/lib/images/base64';
 import { TABLET_PHOTO_MAX_BYTES, TABLET_PHOTO_MAX_EDGE, tabletPhotoSendable } from '@/lib/barcode/tablet-photo';
 import type { DeviceRefusal } from '@/lib/devices/action-policy';
 import type { TabletActor } from './tablet-context';
+
+// SH3-24: the recipe dialog, loaded only when someone asks for a recipe.
+const TabletRecipeDialog = dynamic(() => import('./tablet-recipe'), { ssr: false });
 
 /** How long the kitchen view waits for the lists' use before treating unheard lists as unused. */
 const KITCHEN_ACTIVITY_GRACE_MS = 3_000;
@@ -799,6 +803,8 @@ function KitchenScanPanel({ list, library, items, aliases, aisles, timeZone, onC
 export function TabletShoppingView({ listId, pantry: pantryMode = false, focusItemId }: { listId?: string; pantry?: boolean; focusItemId?: string }) {
   const { householdId, household, data, roster, runAction, navigate } = useTablet();
   const now = useMinuteClock();
+  // SH3-24: "Cook something" / "What can I cook?" (the recipe dialog loads only when opened).
+  const [cooking, setCooking] = useState(false);
   const timeZone = safeTimeZone(household?.timeZone ?? 'UTC');
 
   const lists = useTabletLive(`lists:${householdId}`, (fs, db) => fs.collection(db, 'households', householdId, 'shopping-lists'), (snapshot) => kitchenLists(docsOf(snapshot)));
@@ -981,7 +987,9 @@ export function TabletShoppingView({ listId, pantry: pantryMode = false, focusIt
           list={list}
           focusItemId={focusItemId}
           onScan={list && !scanning ? () => setScanning(true) : undefined}
+          onCook={() => setCooking(true)}
         />
+        {cooking && <TabletRecipeDialog open onOpenChange={setCooking} list={list} />}
       </section>
     );
   }
@@ -1041,9 +1049,15 @@ export function TabletShoppingView({ listId, pantry: pantryMode = false, focusIt
                     <button type="button" onClick={() => navigate(PANTRY_HREF)} className="min-h-12 rounded-full px-3 text-sm text-muted-foreground underline" data-testid="tablet-shopping-expiring-more">+{expiring.more} more</button>
                   </li>
                 )}
+                <li>
+                  <button type="button" onClick={() => setCooking(true)} className="inline-flex min-h-12 items-center gap-1.5 rounded-full border bg-card px-4 text-base font-medium" data-testid="tablet-shopping-cook">
+                    <ChefHat aria-hidden className="h-5 w-5" /> Cook something
+                  </button>
+                </li>
               </ul>
             )}
             <AskAddPrompt actions={pantryActions} list={list} />
+            {cooking && <TabletRecipeDialog open onOpenChange={setCooking} list={list} />}
           </div>
           {!liveItems ? (
             <p className="text-lg text-muted-foreground">{items?.failed ? "This list couldn't be loaded right now. It tries again on its own." : 'Loading…'}</p>

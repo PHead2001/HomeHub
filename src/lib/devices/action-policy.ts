@@ -142,6 +142,8 @@ const M_COMPLETE = ['maintenance.edit', 'maintenance.createLogs'] as const satis
 
 // Shopping: the permission the personal writes need (firestore.rules, shopping items).
 const SHOP_EDIT = ['shopping.edit'] as const satisfies readonly HouseholdPermission[];
+const SHOP_VIEW = ['shopping.view'] as const satisfies readonly HouseholdPermission[];
+const HOUSEHOLD_VIEW = ['household.view'] as const satisfies readonly HouseholdPermission[];
 
 /** Face-level once proven (`face*`); queueable. */
 const faceStar = (section: DeviceSection, permissions: readonly HouseholdPermission[], extra: Partial<DeviceCapabilityPolicy> = {}): DeviceCapabilityPolicy => ({
@@ -327,12 +329,17 @@ export const DEVICE_ACTION_POLICY = {
   // Aisle sorting for a tablet add (level 1): asked by the add itself (`sortWithAi`), with the
   // permission a phone's categorisation needs and never below the add's own level.
   'ai.categorize': { section: 'shopping', levelClass: 'face', permissions: SHOP_EDIT, ai: { trust: 1, underlying: 'shopping.add' } },
+  // A recipe from the pantry ("Cook something" by the Use soon chips, the Pantry view's "What
+  // can I cook?"; level 1, read and suggest): the permission a phone's recipe needs. Missing
+  // ingredients go onto the list by the ordinary `shopping.add`.
+  'ai.recipe': { section: 'shopping', levelClass: 'face', permissions: SHOP_VIEW, ai: { trust: 1 } },
+  // The household brief's AI rewrite (level 0, ambient: household facts only, never a person's
+  // own). Still asked by a face, because the request is charged to that person's quota.
+  'ai.overview': { section: 'home', levelClass: 'face', permissions: HOUSEHOLD_VIEW, ai: { trust: 0 } },
   // Not on tablets yet (each keeps its level for when it comes): the command palette's reader
-  // (level 2, prepare and confirm; QA3-7), the overview's rewrite (0), recipes (1), the
-  // personal lookup route (1; a tablet has barcode.lookup) and the maintenance summary (1).
+  // (level 2, prepare and confirm; QA3-7), the personal lookup route (1; a tablet has
+  // barcode.lookup) and the maintenance summary (1).
   'ai.parse': { ...notOnTablets('home'), ai: { trust: 2 } },
-  'ai.overview': { ...notOnTablets('home'), ai: { trust: 0 } },
-  'ai.recipe': { ...notOnTablets('shopping'), ai: { trust: 1 } },
   'ai.barcode': { ...notOnTablets('shopping'), ai: { trust: 1 } },
   'ai.maintenanceSummary': { ...notOnTablets('maintenance'), ai: { trust: 1 } },
 

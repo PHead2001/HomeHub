@@ -137,8 +137,8 @@ describe('policy table', () => {
       'shopping.untick', 'shopping.untick.undo', 'shopping.editItem', 'shopping.editItem.undo', 'shopping.remove', 'shopping.remove.undo', 'shopping.putAway', 'shopping.putAway.undo']);
     for (const capability of DEVICE_CAPABILITIES) {
       if (shoppingOnTablets.has(capability)) continue;
-      // SH3-24 (OD-5): AI aisle sorting is on tablets; every other AI capability is not yet.
-      if (capability === 'ai.categorize') continue;
+      // SH3-24 (OD-5): AI aisle sorting, recipes and the brief's rewrite are on tablets; the other AI capabilities are not yet.
+      if (capability === 'ai.categorize' || capability === 'ai.recipe' || capability === 'ai.overview') continue;
       if (/^(shopping|ai|household|automation)\./.test(capability)) assert.equal(policy(capability).levelClass, 'not_on_tablets', capability);
     }
     for (const capability of ['profile.edit', 'push.register', 'notifications.targeted', 'reminders.personal'] as const) {
@@ -380,6 +380,8 @@ describe('audit 3 HH-10: face selection is attribution, not authentication', () 
     // SH3-24 (owner decision OD-5): AI aisle sorting for a tablet add, trust level 1, never below
     // the add's own level (shopping.add, face once its Undo is proven).
     'ai.categorize',
+    'ai.overview',
+    'ai.recipe',
   ].sort();
 
   it('exactly the reviewed list is reachable with a face, for every role', () => {

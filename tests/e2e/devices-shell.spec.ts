@@ -61,8 +61,9 @@ test('resting view: the household brief, nothing personal, one screen at every m
   await expect(brief).toBeVisible({ timeout: 20_000 });
   await expect(brief).not.toContainText('Alex');
   await expect(brief).not.toContainText('needs you');
-  // No AI rewrite, no Home Wrapped download, no keyboard hints on a tablet (JC-28, D-T15).
-  await expect(page.getByTestId('brief-ai-rewrite')).toHaveCount(0);
+  // The brief's AI rewrite is offered (SH3-24, OD-5; loaded on the tablet only); no Home Wrapped
+  // download and no keyboard hints on a tablet (D-T15).
+  await expect(page.getByTestId('brief-ai-rewrite')).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId('dashboard-shortcuts-hint')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Home Wrapped/i })).toHaveCount(0);
   // Clock and room in the top bar.
@@ -74,13 +75,33 @@ test('resting view: the household brief, nothing personal, one screen at every m
     expect(overflow, `no scroll on the resting view at ${viewport.width}x${viewport.height}`).toBeLessThanOrEqual(1);
     expect(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeLessThanOrEqual(1);
     // 48 px touch targets on the rail, the Add button and the top bar.
-    for (const id of ['tablet-rail-home', 'tablet-rail-chores', 'tablet-rail-more', 'tablet-add', 'tablet-settings-button', 'tablet-notices-button']) {
+    for (const id of ['tablet-rail-home', 'tablet-rail-chores', 'tablet-rail-more', 'tablet-add', 'tablet-settings-button', 'tablet-notices-button', 'brief-ai-rewrite']) {
       const box = await page.getByTestId(id).boundingBox();
       expect(box, id).not.toBeNull();
       expect(Math.min(box!.width, box!.height), `${id} hit area`).toBeGreaterThanOrEqual(48);
     }
   }
   await page.setViewportSize(TABLET_VIEWPORTS[0]);
+});
+
+test("the brief's AI rewrite runs as the face chosen, from household facts, and is charged to them and the tablet cap (SH3-24, OD-5)", async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  const day = new Date().toISOString().slice(0, 10);
+  const usage = householdRef.firestore.collection('aiUsage');
+  const count = async (id: string) => ((await usage.doc(id).get()).get('count') as number | undefined) ?? 0;
+  const before = { tablet: await count(`tablet_${householdRef.id}_${day}`), owner: await count(`user_e2e-owner-uid_${day}`) };
+  await page.getByTestId('brief-ai-rewrite').click();
+  await expect(page.getByTestId('who-is-here')).toBeVisible();
+  await promptReady(page, 'who-is-here');
+  await page.getByTestId('who-person-e2e-owner-uid').click();
+  await expect(page.getByTestId('brief-ai-marker')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('morning-brief')).toHaveAttribute('data-brief-source', 'ai');
+  await expect.poll(() => count(`tablet_${householdRef.id}_${day}`)).toBe(before.tablet + 1);
+  expect(await count(`user_e2e-owner-uid_${day}`)).toBe(before.owner + 1);
+  await page.getByTestId('brief-ai-plain').click();
+  await expect(page.getByTestId('morning-brief')).toHaveAttribute('data-brief-source', 'plain');
+  await page.getByTestId('tablet-done').click();
 });
 
 test('sections: a switched-off section leaves the rail and its deep link lands on the start page', async ({}, testInfo) => {

@@ -41,7 +41,16 @@ describe('OD-5: every AI capability has a trust level in the device policy', () 
     assert.equal(policyOf('ai.categorize').levelClass, 'face');
     assert.deepEqual(policyOf('ai.categorize').permissions, ['shopping.edit'], 'the permission a phone\'s categorisation needs');
     assert.equal(policyOf('ai.categorize').section, 'shopping');
-    for (const capability of ['ai.parse', 'ai.overview', 'ai.recipe', 'ai.barcode', 'ai.maintenanceSummary'] as const) {
+    // Recipes (level 1): face, the permission a phone's recipe needs, the Shopping section.
+    assert.equal(policyOf('ai.recipe').levelClass, 'face');
+    assert.deepEqual(policyOf('ai.recipe').permissions, ['shopping.view']);
+    assert.equal(policyOf('ai.recipe').section, 'shopping');
+    // The brief's rewrite (level 0, household facts only): a face all the same, because the
+    // request is charged to that person; the permission a phone's overview needs.
+    assert.equal(policyOf('ai.overview').levelClass, 'face');
+    assert.deepEqual(policyOf('ai.overview').permissions, ['household.view']);
+    assert.equal(policyOf('ai.overview').section, 'home');
+    for (const capability of ['ai.parse', 'ai.barcode', 'ai.maintenanceSummary'] as const) {
       assert.equal(policyOf(capability).levelClass, 'not_on_tablets', capability);
     }
   });

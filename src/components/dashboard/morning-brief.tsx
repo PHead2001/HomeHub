@@ -15,6 +15,7 @@
  * counts and "Show plain brief"; the plain brief is always the default.
  */
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import dynamic from 'next/dynamic';
 import { Loader2, RotateCcw, Sparkles } from 'lucide-react';
 import { buildMorningBrief, type BriefPeek } from '@/lib/dashboard/brief';
 import { briefLabel, greeting } from '@/lib/dashboard/ambience';
@@ -26,6 +27,9 @@ import { cn } from '@/lib/utils';
 import { BriefAiDetails, useBriefRewrite } from '@/components/home-ai-overview';
 import { PeekFacts, PeekLink } from '@/components/ui/peek-link';
 import styles from './dashboard.module.css';
+
+// SH3-24: the tablet's AI rewrite, loaded only on a wall tablet's dashboard.
+const TabletBriefAi = dynamic(() => import('@/components/devices/tablet-brief-ai'), { ssr: false });
 
 const SEEN_KEY = 'homehub.dashboard.briefTyped';
 const MAX_TYPE_MS = 1200;
@@ -79,7 +83,7 @@ type BriefProps = {
   now: Date;
   today: string;
   timeZone?: string;
-  /** A wall tablet's household brief: household totals, no name, no AI rewrite (HP-3b, HP-21, JC-28). */
+  /** A wall tablet's household brief: household totals, no name; its AI rewrite runs as a chosen person (HP-3b, HP-21, SH3-24). */
   household?: boolean;
 };
 
@@ -153,12 +157,21 @@ function PlainBrief({ facts, name, now, today, timeZone, household }: BriefProps
   );
 }
 
-/** A wall tablet's brief: the deterministic household sentence only (the AI flows are not on tablets, JC-28). */
+/**
+ * A wall tablet's brief: the deterministic household sentence, and its AI rewrite as the person
+ * chosen in "Who's here?" (audit 3 SH3-24, OD-5 level 0; household facts only), loaded only here.
+ */
 function HouseholdBrief({ facts, now, today, timeZone }: BriefProps) {
+  const [aiSummary, setAiSummary] = useState<string | null>(null);
   return (
     <section aria-label={briefLabel(now, timeZone)} className="mb-6" data-testid="morning-brief-block">
-      <div className="flex items-start gap-2">
-        <PlainBrief facts={facts} name={null} now={now} today={today} timeZone={timeZone} household />
+      <div className="flex flex-wrap items-start gap-x-2">
+        {aiSummary ? (
+          <p className={cn(LINE_CLASS, 'min-w-0 flex-1')} data-testid="morning-brief" data-brief-source="ai">{aiSummary}</p>
+        ) : (
+          <PlainBrief facts={facts} name={null} now={now} today={today} timeZone={timeZone} household />
+        )}
+        <TabletBriefAi onNarrative={setAiSummary} />
       </div>
     </section>
   );

@@ -3,6 +3,10 @@
 // tablet's words for each. A tablet AI request is never a refusal of the action it belongs to:
 // the add is saved (under Other), and the tablet says why the AI did not help.
 
+import type { GenerateRecipeOutput } from '@/ai/tasks/generate-recipe';
+import type { HomeOverviewFacts, HomeOverviewNarrative } from '@/ai/overview-types';
+import type { RecipeStockItem } from '@/lib/shopping/pantry-batches';
+
 /**
  * Why AI did not answer on a tablet:
  * - `member_quota`: the person chosen in "Who's here?" used today's AI requests (shared with their phone);
@@ -37,6 +41,20 @@ export const tabletAiUnavailableCopy = (reason: TabletAiUnavailable, name?: stri
     default:
       return "AI isn't available right now.";
   }
+};
+
+/** A recipe on a tablet: the recipe and the stock it was made from, too little usable stock, or why AI did not answer. */
+export type TabletRecipeAnswer =
+  | { status: 'ok'; recipe: GenerateRecipeOutput; items: RecipeStockItem[] }
+  | { status: 'too_few' }
+  | { status: 'unavailable'; reason: TabletAiUnavailable };
+
+/** The brief's rewrite on a tablet: HomeHub's exact household facts, the model's wording when AI answered, and the outcome. */
+export type TabletBriefAnswer = {
+  generatedAt: string;
+  facts: HomeOverviewFacts;
+  narrative: HomeOverviewNarrative | null;
+  ai: TabletAiOutcome;
 };
 
 /** Reads a server answer's AI outcome (untrusted shape) back into a TabletAiOutcome, or null. */

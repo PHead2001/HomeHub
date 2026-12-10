@@ -17,11 +17,11 @@
 // The same action sheet opens from the list view's Use soon chips (SH3-9), with "Open in pantry".
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowRightLeft, LayoutGrid, List as ListIcon, Minus, MoreHorizontal, Pencil, Plus, ScanLine, Search, ShoppingCart, Trash2, X } from 'lucide-react';
+import { ArrowRightLeft, ChefHat, LayoutGrid, List as ListIcon, Minus, MoreHorizontal, Pencil, Plus, ScanLine, Search, ShoppingCart, Trash2, X } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { useUnsavedInput } from '@/hooks/use-shell-busy';
-import { batchAmountLabel, chooseUsedUpBatch, planAddOne, productSummary, type PantryBatch, type PantryProduct } from '@/lib/shopping/pantry-batches';
+import { batchAmountLabel, chooseUsedUpBatch, planAddOne, productSummary, usableRecipeItems, type PantryBatch, type PantryProduct } from '@/lib/shopping/pantry-batches';
 import { expiryLabelForDays } from '@/lib/shopping/pantry';
 import { browserStorage } from '@/lib/shopping/overview';
 import {
@@ -390,7 +390,7 @@ export function PantryActionSheet({ target, docs, list, today, timeZone, onClose
 export { usePantryActions, AskAddPrompt };
 
 /** The Pantry view (SH3-1). `focusItemId`: a batch to bring into view (HP3-34, a chip's "Open in pantry"). */
-export function TabletPantryView({ docs, failed, timeZone, today, list, focusItemId, onScan }: {
+export function TabletPantryView({ docs, failed, timeZone, today, list, focusItemId, onScan, onCook }: {
   docs: Docs | null;
   failed: boolean;
   timeZone: string;
@@ -399,6 +399,8 @@ export function TabletPantryView({ docs, failed, timeZone, today, list, focusIte
   focusItemId?: string;
   /** Opens the kitchen scanner (needs a list for its Add to list), or undefined when there is none. */
   onScan?: () => void;
+  /** "What can I cook?" (SH3-24, `ai.recipe`): offered once two usable lines are in stock. */
+  onCook?: () => void;
 }) {
   const actions = usePantryActions(list);
   const [query, setQuery] = useState('');
@@ -407,6 +409,7 @@ export function TabletPantryView({ docs, failed, timeZone, today, list, focusIte
   const [sheet, setSheet] = useState<PantrySheetTarget | null>(null);
   const products = useMemo(() => (docs ? tabletPantryProducts(docs, timeZone) : []), [docs, timeZone]);
   const summary = useMemo(() => pantrySummary(products, today, timeZone), [products, today, timeZone]);
+  const canCook = useMemo(() => usableRecipeItems(products, today).length >= 2, [products, today]);
   const shelves = useMemo(() => pantryShelves(products, { today, timeZone, query, filter }), [products, today, timeZone, query, filter]);
   const layout = chosenLayout ?? defaultPantryLayout(products.length);
   const focused = useMemo(() => pantryTargetOf(products, focusItemId)?.product.key ?? null, [products, focusItemId]);
@@ -445,6 +448,11 @@ export function TabletPantryView({ docs, failed, timeZone, today, list, focusIte
           {summaryChip('soon', 'Use soon', summary.useSoon, summary.useSoon > 0 ? 'text-warning' : 'text-muted-foreground')}
           {summaryChip('low', 'Running low', summary.runningLow, 'text-muted-foreground')}
           <div className="ml-auto flex gap-2">
+            {onCook && canCook && (
+              <button type="button" onClick={onCook} className={cn(BIG, 'border bg-card')} data-testid="tablet-pantry-cook">
+                <ChefHat aria-hidden className="h-6 w-6" /> What can I cook?
+              </button>
+            )}
             {onScan && (
               <button type="button" onClick={onScan} className={cn(BIG, 'border bg-card')} data-testid="tablet-pantry-scan">
                 <ScanLine aria-hidden className="h-6 w-6" /> Scan product
