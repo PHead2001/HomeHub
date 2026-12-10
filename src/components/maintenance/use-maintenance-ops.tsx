@@ -10,7 +10,7 @@ import {
   type MaintenanceActionResult,
 } from '@/app/maintenance/actions';
 import {
-  CHANGED_MESSAGE, UNDO_HAS_ATTACHMENTS_MESSAGE, NO_ANSWER_MESSAGE, OFFLINE_MESSAGE, alreadyDoneMessage, callMaintenanceAction, keptMessage,
+  CHANGED_MESSAGE, NO_ANSWER_MESSAGE, OFFLINE_MESSAGE, alreadyDoneMessage, callMaintenanceAction, keptMessage,
   mileageWarningMessage, newOpId,
 } from './maintenance-action-client';
 import { cycleOf, mileageWarning, scheduleRef, type CompletionRefusal, type RenewableDocument, type StoredSchedule } from '@/lib/maintenance/operations';
@@ -20,6 +20,7 @@ import type { MarkDoneResult } from './reminder-list';
 import { formatDate, getScheduleCompletionName, trimOptional, type SaveNoticeState } from './page-model';
 import { useStableHandler } from './use-stable-handler';
 import { createPendingRequests, undoOfferMs } from '@/lib/maintenance/action-call';
+import { completionUndoNotice } from '@/lib/maintenance/undo-notice';
 import { commitStagedReceipts, savedLogIdOf } from './receipt-staging';
 
 /** An unanswered request kept for the next press: same op id, same call, same handling. */
@@ -145,16 +146,10 @@ export function useMaintenanceOps({ householdId, onTargetSettled }: {
     const outcome = await callMaintenanceAction(householdId, context => undoMaintenanceCompletion({ ...context, opId }));
     if (outcome.kind !== 'ok') {
       toast({ variant: 'destructive', title: "Couldn't undo", description: outcome.kind === 'failed' ? outcome.message : outcome.kind === 'offline' ? OFFLINE_MESSAGE : NO_ANSWER_MESSAGE });
-    } else if (outcome.data.status === 'undone') {
-      setReminderListEpoch(epoch => epoch + 1);
-      const kept = keptMessage(outcome.data.kept, 'marked it done');
-      toast({ title: 'Undone', description: kept || `${title} is no longer marked done.` });
-    } else if (outcome.data.status === 'superseded') {
-      toast({ title: "Can't undo", description: 'It was marked done again since, so it stays done.' });
-    } else if (outcome.data.status === 'has_attachments') {
-      toast({ title: "Can't undo", description: UNDO_HAS_ATTACHMENTS_MESSAGE });
-    } else if (outcome.data.status === 'expired') {
-      toast({ title: "Can't undo", description: 'The time to undo has passed.' });
+    } else {
+      const notice = completionUndoNotice(outcome.data, title, outcome.data.status === 'undone' ? keptMessage(outcome.data.kept, 'marked it done') : '');
+      if (notice?.undone) setReminderListEpoch(epoch => epoch + 1);
+      if (notice) toast({ title: notice.title, description: notice.description });
     }
   };
 

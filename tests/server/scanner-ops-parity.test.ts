@@ -906,6 +906,24 @@ describe('personal path only', () => {
     assert.equal('pendingCategory' in other.items[0], false);
   });
 
+  test('package sizes stay apart (QA3-4 review): two sizes of one name are two items; one size raises its own item', async () => {
+    const two = await addShoppingItemsForMember({
+      ...personalRequest(sam, opId()), listId: LIST, entries: [{ name: 'Chicken', quantity: 1, size: 2, sizeUnit: 'lb' }, { name: 'Chicken', quantity: 1, size: 3, sizeUnit: 'lb' }],
+    }, personalOptions());
+    assert.ok(two.status === 'added');
+    const sizes = async () => (await itemsNamed('Chicken')).map((doc) => [doc.get('size'), doc.get('quantity')]).sort((a, b) => Number(a[0]) - Number(b[0]));
+    assert.deepEqual(await sizes(), [[2, 1], [3, 1]]);
+    // A later 3 lb add raises the 3 lb item; an unsized one raises the first match, as before.
+    const again = await addShoppingItemsForMember({ ...personalRequest(sam, opId()), listId: LIST, entries: [{ name: 'Chicken', quantity: 1, size: 3, sizeUnit: 'LB' }] }, personalOptions());
+    assert.ok(again.status === 'added');
+    assert.deepEqual(await sizes(), [[2, 1], [3, 2]]);
+    // An unsized needed item takes one size per add; another size in the same add is new.
+    await seedItem('rice', { name: 'Rice', nameKey: 'rice' });
+    const rice = await addShoppingItemsForMember({ ...personalRequest(sam, opId()), listId: LIST, entries: [{ name: 'Rice', quantity: 1, size: 1, sizeUnit: 'kg' }, { name: 'Rice', quantity: 1, size: 5, sizeUnit: 'kg' }] }, personalOptions());
+    assert.ok(rice.status === 'added');
+    assert.deepEqual((await itemsNamed('Rice')).map((doc) => [doc.id === 'rice', doc.get('quantity'), doc.get('size') ?? null]).sort(), [[false, 1, 5], [true, 2, null]]);
+  });
+
   test('the share target\'s saved link (sourceUrl): on a new item only, never on a merge; anything but a normalised http(s) URL is invalid; a tablet never passes it', async () => {
     const link = 'https://example.com/oat-milk';
     const op = opId();

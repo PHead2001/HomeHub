@@ -98,4 +98,4 @@ export const refusalField = (reason: CompletionRefusal): 'completedDate' | 'mile
   return 'nextDueDate';
 };
 
-export const UNDO_HAS_ATTACHMENTS_MESSAGE = 'Remove the attached files first, or keep it done.';
+export { UNDO_HAS_ATTACHMENTS_MESSAGE } from '@/lib/maintenance/undo-notice';

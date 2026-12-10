@@ -235,3 +235,24 @@ export function describeEveryday(intent: EverydayIntent<unknown>): { title: stri
 }
 
 const CARE_LABEL: Readonly<Record<CareActivity, string>> = { Walk: 'a walk', Brushing: 'brushing', Bath: 'a bath', Grooming: 'grooming', 'Nail trim': 'a nail trim' };
+
+/**
+ * Runs one write per pet and keeps going past a refusal (QA3-4 review): each pet's entry is
+ * its own write, so "walked Maple and Oreo" with Oreo refused still keeps (and can undo)
+ * Maple's entry. Each pet is written once, in order.
+ */
+export async function eachPet<P extends { id: string }, R>(pets: readonly P[], write: (pet: P) => Promise<R>): Promise<{ done: Array<{ pet: P; result: R }>; failed: Array<{ pet: P; error: unknown }> }> {
+  const done: Array<{ pet: P; result: R }> = [];
+  const failed: Array<{ pet: P; error: unknown }> = [];
+  const seen = new Set<string>();
+  for (const pet of pets) {
+    if (seen.has(pet.id)) continue;
+    seen.add(pet.id);
+    try {
+      done.push({ pet, result: await write(pet) });
+    } catch (error) {
+      failed.push({ pet, error });
+    }
+  }
+  return { done, failed };
+}

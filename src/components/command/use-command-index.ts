@@ -30,8 +30,8 @@ import type { ChoreSource } from '@/lib/dashboard/command-reading';
 import type { PantryBatch } from '@/lib/shopping/pantry-batches';
 import type { EverydayCourse, EverydaySchedule } from '@/lib/dashboard/everyday';
 import { readCourse, type CourseView } from '@/lib/pets/medication-course';
-import { isActionableAssetSchedule, isActionableVehicleSchedule, scheduleKeyFor, type ScheduleCompletionTarget } from '@/lib/maintenance/schedules';
-import type { HomeAsset, HomeAssetSchedule, Vehicle, VehicleServiceSchedule } from '@/lib/types';
+import type { ScheduleCompletionTarget } from '@/lib/maintenance/schedules';
+import { everydaySchedules } from '@/lib/dashboard/everyday-schedules';
 
 export type IndexEntry = {
   id: string;
@@ -129,30 +129,6 @@ const cached = (key: string | null) => (key && cache && cache.key === key && Dat
 
 /** At most this many pets' courses are read when the palette opens. */
 const MAX_COURSE_PETS = 20;
-
-/** The actionable schedules of active assets and vehicles, as Log service and mark done takes them (QA3-4). */
-function everydaySchedules(assetRows: Array<Record<string, unknown> & { id: string }>, vehicleRows: Array<Record<string, unknown> & { id: string }>): EverydaySchedule<ScheduleCompletionTarget>[] {
-  const found: EverydaySchedule<ScheduleCompletionTarget>[] = [];
-  for (const row of assetRows) {
-    if (row.status === 'retired' || !Array.isArray(row.schedules)) continue;
-    const asset = row as unknown as HomeAsset;
-    (row.schedules as HomeAssetSchedule[]).forEach((schedule, scheduleIndex) => {
-      if (!schedule || typeof schedule !== 'object' || !isActionableAssetSchedule(schedule)) return;
-      const name = str(schedule.scheduleName, 'Scheduled maintenance');
-      found.push({ key: scheduleKeyFor(asset.id, schedule, scheduleIndex, 'home_asset'), name, ownerName: str(asset.name, 'Home asset'), ownerWords: [str(asset.name), str(row.location), str(row.category)].filter(Boolean), target: { targetType: 'home_asset', asset, scheduleIndex, schedule } });
-    });
-  }
-  for (const row of vehicleRows) {
-    if (row.status === 'retired' || row.status === 'sold' || !Array.isArray(row.serviceSchedules)) continue;
-    const vehicle = row as unknown as Vehicle;
-    (row.serviceSchedules as VehicleServiceSchedule[]).forEach((schedule, scheduleIndex) => {
-      if (!schedule || typeof schedule !== 'object' || !isActionableVehicleSchedule(schedule)) return;
-      const name = str(schedule.serviceName, 'Scheduled service');
-      found.push({ key: scheduleKeyFor(vehicle.id, schedule, scheduleIndex, 'vehicle'), name, ownerName: str(vehicle.nickname, 'Vehicle'), ownerWords: [str(vehicle.nickname), str(row.make), str(row.model), 'car', 'vehicle'].filter(Boolean), target: { targetType: 'vehicle', vehicle, scheduleIndex, schedule } });
-    });
-  }
-  return found;
-}
 
 export function useCommandIndex(open: boolean): CommandIndex {
   const { currentUser, currentMember, permissions } = useAuth();
@@ -326,7 +302,7 @@ export function useCommandIndex(open: boolean): CommandIndex {
         // As read: the forgotten ones are hidden at return, so a Forget that fails brings them back.
         aliases: aliasDocs ? aliasesFromDocs(aliasDocs.docs) : [],
         courses: courseReads && courseReads.every((read) => read !== null) ? courseReads.flat() as Array<EverydayCourse & { view: CourseView }> : null,
-        schedules: permissions['maintenance.edit'] && permissions['maintenance.createLogs'] ? everydaySchedules(assets ? rows(assets) : [], vehicles ? rows(vehicles) : []) : [],
+        schedules: permissions['maintenance.edit'] && permissions['maintenance.createLogs'] ? everydaySchedules(failed.includes('assets') ? null : assets ? rows(assets) : [], failed.includes('vehicles') ? null : vehicles ? rows(vehicles) : []) : [],
         pantry: pantry && !sectionUnreadable(pantry) ? rows(pantry).map((item) => readPantryBatch(item.id, item)) : null,
         loading: false,
       };

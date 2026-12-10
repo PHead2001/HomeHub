@@ -5,6 +5,9 @@ import { parseQuickAdd, readAmount, readMinutesAgo, type QuickAddContext, type Q
 import { pantryExpiringAnswer, readCommand } from '../../src/lib/dashboard/command-reading';
 import { describeIntent, minutesAgoLabel } from '../../src/lib/dashboard/quick-add-preview';
 import { groupPantryBatches, type PantryBatch } from '../../src/lib/shopping/pantry-batches';
+import { eachPet } from '../../src/lib/dashboard/everyday';
+import { everydaySchedules } from '../../src/lib/dashboard/everyday-schedules';
+import { completionUndoNotice } from '../../src/lib/maintenance/undo-notice';
 
 // QA3-4: everyday sentences read without AI. Names are made up; no real people.
 const maple: QuickAddPet = { id: 'p-maple', name: 'Maple', species: 'Dog', portion: { amount: 1, unit: 'Cups' } };
@@ -292,5 +295,38 @@ describe("QA3-4: what's expiring", () => {
     assert.equal(answer.detail, 'Sour cream expired, Yogurt tomorrow, Milk in 5 days');
     assert.equal(pantryExpiringAnswer([], '2026-12-09', 7).title, 'Nothing expiring this week');
     assert.equal(pantryExpiringAnswer(null, '2026-12-09', 7).title, "Couldn't read the pantry");
+  });
+});
+
+describe('QA3-4 review (Codex on #368)', () => {
+  it('keeps the pets already logged when a later pet is refused', async () => {
+    const written: string[] = [];
+    const { done, failed } = await eachPet([maple, oreo, maple], async (pet) => {
+      if (pet.id === 'p-oreo') throw new Error('That pet no longer exists.');
+      written.push(pet.id);
+      return `op-${pet.id}`;
+    });
+    assert.deepEqual(written, ['p-maple']);
+    assert.deepEqual(done.map((entry) => entry.result), ['op-p-maple']);
+    assert.deepEqual(failed.map((entry) => entry.pet.id), ['p-oreo']);
+  });
+
+  it('offers no schedule when the assets or the vehicles could not be read', () => {
+    const asset = { id: 'hvac', name: 'Furnace', status: 'active', schedules: [{ id: 's1', mode: 'scheduled', scheduleName: 'Replace filter', frequencyType: 'months', intervalValue: 3, nextDueDate: '2026-08-01' }] };
+    const vehicle = { id: 'suv', nickname: 'SUV', status: 'active', serviceSchedules: [{ id: 'v1', mode: 'scheduled', serviceName: 'Cabin filter', intervalMonths: 12, nextDueDate: '2026-09-01' }] };
+    assert.deepEqual(everydaySchedules([asset], [vehicle]).map((entry) => entry.name), ['Replace filter', 'Cabin filter']);
+    assert.deepEqual(everydaySchedules(null, [vehicle]), []);
+    assert.deepEqual(everydaySchedules([asset], null), []);
+    // "replaced filter" then never resolves to the one schedule that loaded.
+    const onlyVehicle = context({ schedules: everydaySchedules(null, [vehicle]).map((entry) => ({ ...entry, target: entry.key })) });
+    assert.equal(parseEveryday('replaced the filter', onlyVehicle), null);
+  });
+
+  it('says when a Mark done Undo is refused, and that the service stays logged', () => {
+    assert.deepEqual(completionUndoNotice({ status: 'undone', kept: [] }, 'Replace filter', ''), { title: 'Undone', description: 'Replace filter is no longer marked done.', undone: true });
+    assert.equal(completionUndoNotice({ status: 'expired' }, 'Replace filter', '')?.description, 'The time to undo has passed.');
+    assert.equal(completionUndoNotice({ status: 'superseded' }, 'Replace filter', '')?.undone, false);
+    assert.equal(completionUndoNotice({ status: 'has_attachments' }, 'Replace filter', '')?.title, "Can't undo");
+    assert.equal(completionUndoNotice({ status: 'already_undone' }, 'Replace filter', ''), null);
   });
 });

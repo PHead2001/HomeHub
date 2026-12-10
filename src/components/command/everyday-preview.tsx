@@ -22,7 +22,7 @@ import { useToast } from '@/hooks/use-toast';
 import { playFeedback } from '@/lib/feedback';
 import { friendlyError } from '@/lib/friendly-error';
 import { notifyDataChanged } from '@/lib/data-changed';
-import { describeEveryday, type EverydayIntent } from '@/lib/dashboard/everyday';
+import { describeEveryday, eachPet, type EverydayIntent } from '@/lib/dashboard/everyday';
 import { addCareEntry, undoCarePress, type CareEntryResult } from '@/lib/pets/care-operation';
 import { giveDose, MedicationActionError, undoDosePress } from '@/lib/pets/medication-operation';
 import { doseChoices, doseConfirmOf, doseRepeatReason, newDoseOpId, occurrenceId, occurrenceLabel, type CourseView, type DoseConfirm } from '@/lib/pets/medication-course';
@@ -30,7 +30,8 @@ import { PetsWriteRefused, waitingWriteCopy } from '@/lib/pets/personal-writes';
 import { completeIntentOf, needsMileageReading } from '@/lib/devices/tablet-maintenance';
 import type { ScheduleCompletionTarget } from '@/lib/maintenance/schedules';
 import { completeMaintenanceSchedule, undoMaintenanceCompletion } from '@/app/maintenance/actions';
-import { alreadyDoneMessage, callMaintenanceAction, CHANGED_MESSAGE, NO_ANSWER_MESSAGE, newOpId, OFFLINE_MESSAGE } from '@/components/maintenance/maintenance-action-client';
+import { alreadyDoneMessage, callMaintenanceAction, CHANGED_MESSAGE, keptMessage, NO_ANSWER_MESSAGE, newOpId, OFFLINE_MESSAGE } from '@/components/maintenance/maintenance-action-client';
+import { completionUndoNotice } from '@/lib/maintenance/undo-notice';
 import { undoOfferMs } from '@/lib/maintenance/action-call';
 import { householdToday } from '@/lib/household-zone';
 import { chooseUsedUpBatch, type PantryProduct } from '@/lib/shopping/pantry-batches';
@@ -165,22 +166,29 @@ export function EverydayPreview({
   };
 
   const saveCare = async (current: Extract<typeof intent, { kind: 'care' }>) => {
-    const done: Array<{ petName: string; petId: string; opId: string; result: CareEntryResult }> = [];
-    for (const pet of current.pets) {
+    // One write per pet; a refused pet never hides the entries already saved (QA3-4 review).
+    const { done: written, failed } = await eachPet(current.pets, async (pet) => {
       const opId = opFor(`care-${pet.id}`);
-      if (done.some((entry) => entry.petId === pet.id)) continue;
       const result = await addCareEntry({ householdId, user, petId: pet.id, activity: current.activity, notes: current.notes || undefined, opId });
-      done.push({ petName: pet.name, petId: pet.id, opId, result });
       notifyDataChanged({ module: 'pets', householdId, petId: pet.id });
-    }
+      return { opId, result };
+    });
+    const done: Array<{ petName: string; petId: string; opId: string; result: CareEntryResult }> = written.map(({ pet, result }) => ({ petName: pet.name, petId: pet.id, ...result }));
+    if (done.length === 0) throw failed[0]?.error ?? new Error('Nothing was saved.');
+    // Said in the same toast as the Undo (one toast shows at a time).
+    const missed = failed.length > 0
+      ? ` Not logged for ${failed.map((entry) => entry.pet.name).join(' and ')}: ${failed[0].error instanceof PetsWriteRefused ? failed[0].error.message : friendlyError(failed[0].error)}`
+      : '';
     playFeedback('complete');
     const names = done.map((entry) => entry.petName).join(' and ');
     const queued = done.find((entry) => entry.result.status === 'queued');
+    const copy = queued
+      ? waitingWriteCopy(queued.result.durable, { title: 'Saved on this device', description: `${current.activity} for ${names} is sent when you're back online.` }, `${current.activity} for ${names} is waiting to send.`)
+      : { title: `${current.activity} logged`, description: `For ${names}.` };
     const { dismiss } = toast({
       duration: UNDO_MS,
-      ...(queued
-        ? waitingWriteCopy(queued.result.durable, { title: 'Saved on this device', description: `${current.activity} for ${names} is sent when you're back online.` }, `${current.activity} for ${names} is waiting to send.`)
-        : { title: `${current.activity} logged`, description: `For ${names}.` }),
+      ...copy,
+      ...(missed ? { description: `${copy.description ?? ''}${missed}`.trim() } : {}),
       action: (
         <ToastAction altText={`Undo ${current.activity} for ${names}`} onClick={async () => {
           dismiss();
@@ -268,8 +276,14 @@ export function EverydayPreview({
           <ToastAction altText={`Undo ${schedule.name}`} onClick={async () => {
             dismiss();
             const undone = await callMaintenanceAction(householdId, (context) => undoMaintenanceCompletion({ ...context, opId: result.opId }));
-            if (undone.kind === 'ok') notifyDataChanged({ module: 'maintenance', householdId });
-            else toast({ variant: 'destructive', title: "Couldn't undo it", description: undone.kind === 'failed' ? undone.message : NO_ANSWER_MESSAGE });
+            if (undone.kind !== 'ok') {
+              toast({ variant: 'destructive', title: "Couldn't undo it", description: undone.kind === 'failed' ? undone.message : undone.kind === 'offline' ? OFFLINE_MESSAGE : NO_ANSWER_MESSAGE });
+              return;
+            }
+            // A refusal is a normal answer (expired, superseded, has_attachments): say the service stays logged.
+            notifyDataChanged({ module: 'maintenance', householdId });
+            const notice = completionUndoNotice(undone.data, schedule.name, undone.data.status === 'undone' ? keptMessage(undone.data.kept, 'marked it done') : '');
+            if (notice) toast({ title: notice.title, description: notice.description });
           }}>Undo</ToastAction>
         ),
       } : {}),
