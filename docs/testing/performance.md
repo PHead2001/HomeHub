@@ -15,7 +15,7 @@ Budgets are the 2026-12-02 baseline plus 5%. Raising one needs a reason in the P
 
 ## The lab harness (`npm run perf`)
 
-`npm run perf -- [--skip-build] [--headed] [--phases personal,taps,tablet,offline,sync,large]`
+`npm run perf -- [--skip-build] [--headed] [--phases personal,taps,tablet,offline,sync,large] [--no-streak-days]`
 
 `scripts/perf/run.mjs` builds for production, starts the Firebase emulators and `next start` on `127.0.0.1:9002`, seeds the e2e household plus `scripts/perf/seed-base.mjs`, runs the phases, and writes `perf-results/<stamp>/` (git-ignored) with a summary compared against `docs/perf/baseline-2026-12-02.json`.
 
@@ -26,7 +26,7 @@ Budgets are the 2026-12-02 baseline plus 5%. Raising one needs a reason in the P
 | tablet | `phase-tablet.mjs` | A paired tablet (1263×818, touch, 2× CPU): relaunch, warm and uncached (the uncached samples clear the HTTP cache and the `/api/sw` service worker's Cache Storage and registration, keeping the pairing; a relaunch whose home view isn't ready within 20 s is kept as a timed-out sample and fails the phase), quick add, idle and ambient cost, ambient wake, heap and event listeners across ambient cycles. |
 | offline | `phase-offline.mjs` | Relaunch while offline; an in-session offline tick and its replay on reconnect. |
 | sync | `phase-sync.mjs` | An Admin write's time to appear on desktop, phone and a tablet. |
-| large | `seed-large.mjs`, `phase-personal.mjs` | The same on a household with about 11,700 more documents (PF-5). |
+| large | `seed-large.mjs`, `streak-days-large.mjs`, `phase-personal.mjs`, `phase-tablet.mjs` | The personal phase (desktop and phone) and the tablet phase on a household with about 11,700 more documents (PF-5). `streak-days-large.mjs` first writes the `stats/streak-days` document upkeep maintains (through upkeep's `writeStreakDays`, nothing else of upkeep), as an hourly run would have; `--no-streak-days` skips it to measure the dashboard's fallback (every retained completion, a household's first load before upkeep ran). Each navigation sample records whether it reached its path, the page text and the time, so a timed-out navigation can be diagnosed. |
 
 The harness builds with `NEXT_PUBLIC_FIRESTORE_PERSISTENT_CACHE=true`, so the client keeps the production persistent Firestore cache even against the emulators (emulator builds otherwise use the memory cache because the e2e suite pins the clock); the offline phase checks that the cache is active (`persistentCache` in its JSON) before reopening offline.
 
