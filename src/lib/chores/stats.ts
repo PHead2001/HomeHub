@@ -10,7 +10,10 @@
  */
 import { resolveAssigneeUid } from '../../../functions/src/shared/assignee';
 import { localDay, safeTimeZone } from '../../../functions/src/shared/calendar';
-import { MAX_MISSED_ENTRIES } from '../../../functions/src/shared/missed';
+import {
+  composeStreakDays, fairStreak as sharedFairStreak, missedHorizon as sharedMissedHorizon, STREAK_LOOKBACK_DAYS as SHARED_LOOKBACK,
+  STREAK_LIVE_DAYS, streakDueDays, type DueDay, type StreakDaysDoc,
+} from '../../../functions/src/shared/streak-days';
 import {
   DAILY_POINT_CAP, POINTS, cappedDayPoints, choreBasePoints, creditedUid as sharedCreditedUid,
   pointsDueDay, pointsLedger, weekSummary, type DayOf, type WeekSummary,
@@ -116,10 +119,19 @@ export type StatsOptions = {
   missed?: ReadonlyArray<{ key?: string; day: string; assignedToUid: string | null }>;
   /** The household's first weekday (CA-16, `readWeekStartsOn`): Monday unless it starts on Sunday. */
   weekStartsOn?: WeekStartsOn;
+  /**
+   * PF-5: upkeep's maintained closed days (`stats/streak-days`, `readStreakDaysDoc`). With
+   * it, `chores` need only be every open chore plus the chores due, and completed, in the
+   * live window (the `STREAK_LIVE_DAYS` days before today, and today): the window's days are
+   * counted from those chores, the days before it from the document (`composeStreakDays`),
+   * and the week's numbers come from the window. `totalPoints` then
+   * covers only the chores passed.
+   */
+  closed?: StreakDaysDoc;
 };
 
 /** Days back a streak looks (completed chores are kept 90 days). */
-export const STREAK_LOOKBACK_DAYS = 90;
+export const STREAK_LOOKBACK_DAYS = SHARED_LOOKBACK;
 
 const dayReader = (timeZone: string | null | undefined): DayOf =>
   timeZone ? (instant: Date) => localDay(instant, safeTimeZone(timeZone)) : dayKey;
@@ -141,30 +153,15 @@ export function creditedUid(
   return sharedCreditedUid(chore, members);
 }
 
-type DueDay = { total: number; done: number };
-
 /**
  * A fair streak (CH-19) from a member's due days: walking back from today, each
  * day with chores due counts when all of them were done by the end of that day;
  * the first day with one left undone ends it. Today, while something due today is
- * still open, is not counted and does not break it.
+ * still open, is not counted and does not break it. (Shared with upkeep:
+ * `functions/src/shared/streak-days.ts`.)
  */
 export function fairStreak(dueDays: ReadonlyMap<string, DueDay>, today: string): { streak: number; activeToday: boolean } {
-  const days = [...dueDays.keys()].filter(day => day <= today).sort().reverse();
-  let streak = 0;
-  let activeToday = true;
-  for (const day of days) {
-    const entry = dueDays.get(day)!;
-    const allDone = entry.done >= entry.total;
-    if (day === today) {
-      if (allDone) streak += 1;
-      else activeToday = false;
-      continue;
-    }
-    if (!allDone) break;
-    streak += 1;
-  }
-  return { streak, activeToday };
+  return sharedFairStreak(dueDays, today);
 }
 
 /**
@@ -174,10 +171,7 @@ export function fairStreak(dueDays: ReadonlyMap<string, DueDay>, today: string):
  * ends there (only the days after the oldest entry are vouched for).
  */
 export function missedHorizon(missed: StatsOptions['missed'], from: string): string {
-  if (!missed || missed.length < MAX_MISSED_ENTRIES) return from;
-  const oldest = missed.reduce((day, entry) => (entry.day < day ? entry.day : day), missed[0].day);
-  const vouched = addDaysToKey(oldest, 1);
-  return vouched > from ? vouched : from;
+  return sharedMissedHorizon(missed, from);
 }
 
 const byStanding = (a: MemberChoreStats, b: MemberChoreStats) =>
@@ -204,21 +198,15 @@ export function computeChoreStats(chores: readonly ChoreRecord[], members: reado
   const streakFrom = missedHorizon(options.missed, addDaysToKey(today, -STREAK_LOOKBACK_DAYS));
 
   const ledger = pointsLedger(chores, members, dayOf, today);
-  const assigned = new Map(members.map(member => [member.uid, { weekAssigned: 0, weekAssignedDone: 0, weekEffort: 0, dueDays: new Map<string, DueDay>() }]));
-  const householdDays = new Map<string, DueDay>();
-  const countDay = (days: Map<string, DueDay>, due: string, done: boolean) => {
-    const day = days.get(due) ?? { total: 0, done: 0 };
-    day.total += 1;
-    if (done) day.done += 1;
-    days.set(due, day);
-  };
+  const assigned = new Map(members.map(member => [member.uid, { weekAssigned: 0, weekAssignedDone: 0, weekEffort: 0 }]));
+  // Fair streaks (CH-19, with CH-7's expired missed days): the shared per-day counts, from
+  // every chore passed, or composed with upkeep's closed days (PF-5).
+  const streakDays = options.closed
+    ? composeStreakDays(options.closed, chores, members, dayOf, { from: streakFrom, today, liveFrom: addDaysToKey(today, -STREAK_LIVE_DAYS), missed: options.missed })
+    : streakDueDays(chores, members, dayOf, { from: streakFrom, to: today, missed: options.missed });
   for (const chore of chores) {
     const due = pointsDueDay(chore, dayOf);
     if (!due) continue;
-    if (due <= today && due >= streakFrom) {
-      const finished = completionInstant(chore);
-      countDay(householdDays, due, Boolean(finished && dayOf(finished) <= due));
-    }
     const assignee = resolveAssigneeUid(chore, members);
     const entry = assignee ? assigned.get(assignee) : undefined;
     if (!entry) continue;
@@ -230,22 +218,6 @@ export function computeChoreStats(chores: readonly ChoreRecord[], members: reado
       entry.weekAssigned += 1;
       if (completed) entry.weekAssignedDone += 1;
     }
-    if (due > today || due < streakFrom) continue;
-    const day = entry.dueDays.get(due) ?? { total: 0, done: 0 };
-    day.total += 1;
-    if (completed && dayOf(completed) <= due) day.done += 1;
-    entry.dueDays.set(due, day);
-  }
-  // CH-19 with CH-7: an expired missed day still counts as a day left undone.
-  const heldKeys = new Set(chores.flatMap(chore => (chore.occurrenceKey ? [chore.occurrenceKey] : [])));
-  for (const missed of options.missed ?? []) {
-    if (missed.key && heldKeys.has(missed.key)) continue;
-    if (missed.day <= today && missed.day >= streakFrom) countDay(householdDays, missed.day, false);
-    const entry = missed.assignedToUid ? assigned.get(missed.assignedToUid) : undefined;
-    if (!entry || missed.day > today || missed.day < streakFrom) continue;
-    const day = entry.dueDays.get(missed.day) ?? { total: 0, done: 0 };
-    day.total += 1;
-    entry.dueDays.set(missed.day, day);
   }
 
   const result: MemberChoreStats[] = members.map(member => {
@@ -263,7 +235,7 @@ export function computeChoreStats(chores: readonly ChoreRecord[], members: reado
       stickers += entry.earning;
     }
     const own = assigned.get(member.uid)!;
-    const { streak, activeToday } = fairStreak(own.dueDays, today);
+    const { streak, activeToday } = fairStreak(streakDays.members.get(member.uid) ?? new Map(), today);
     return {
       uid: member.uid,
       name: member.name,
@@ -292,7 +264,7 @@ export function computeChoreStats(chores: readonly ChoreRecord[], members: reado
 
   const todayPoints = members.reduce((sum, member) => sum + cappedDayPoints(ledger.get(member.uid)?.get(today)), 0);
   return {
-    householdStreak: fairStreak(householdDays, today).streak,
+    householdStreak: fairStreak(streakDays.household, today).streak,
     todayPoints,
     weekStart,
     weekEnd,

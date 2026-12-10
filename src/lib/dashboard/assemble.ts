@@ -11,6 +11,9 @@
 import { birthdayNamesOn } from '@/lib/profile/member-extras';
 import { newestFirst } from '../pets/care';
 import type { MissedEntry } from '../../../functions/src/shared/missed';
+import { completedBefore, lastDoneBefore, STREAK_LIVE_DAYS, streakDaysCover, type StreakDaysDoc } from '../../../functions/src/shared/streak-days';
+import { choreCompletionInstant, type CompletionFields } from '../../../functions/src/shared/completion';
+import { addDays, localDay } from '../../../functions/src/shared/calendar';
 import { computeChoreStats } from '../chores/stats';
 import { cadencesByTemplate } from '../chores/series';
 import type { ChoreRecord } from '../chores/dates';
@@ -61,8 +64,21 @@ export type DashboardRaw = {
   feedings?: Record<string, Partial<Record<FeedingShape, RawDoc[]>>>;
   /** The notification window's documents, merged with `deduplicateNotifications` (counted at `now`). */
   notifications?: Notification[];
-  /** Completed chores (every retained completion), for streaks. */
+  /**
+   * Completed chores (every retained completion), for streaks: read only while upkeep's
+   * maintained closed days (`streakDays`) are missing or do not reach the live window (PF-5).
+   */
   completedChores?: RawDoc[];
+  /** PF-5: upkeep's maintained closed days (`stats/streak-days`); null when it does not exist. */
+  streakDays?: StreakDaysDoc | null;
+  /** PF-5: chores due in the live window by `originalDueDate` (today's are `todayChores`). */
+  recentDue?: RawDoc[];
+  /** PF-5: chores whose `dueDate` instant falls near the live window (older chores without `originalDueDate`). */
+  recentDueLegacy?: RawDoc[];
+  /** PF-5: completions in the live window by the server stamp (today's are `doneTodayServer`). */
+  recentDoneServer?: RawDoc[];
+  /** PF-5: completions in the live window by the legacy client string (today's are `doneToday`). */
+  recentDoneLegacy?: RawDoc[];
   /**
    * The household's "Show leaderboard" setting (`chore-settings/preferences`);
    * undefined until read. Off hides the comparative streaks tile entirely.
@@ -78,6 +94,42 @@ export type DashboardRaw = {
   /** Missed days upkeep expired (CH-7, `stats/missed-recent`): they still break fair streaks. */
   missedRecent?: MissedEntry[];
 };
+
+/**
+ * PF-5: what the streaks tile, the golden roof and a tablet's "last done" read. With upkeep's
+ * closed days covering everything before the live window (`streakDaysCover`): the document
+ * plus the open chores and the window's chores (merged by id). Otherwise every retained
+ * completion plus the open chores, as before. Null while something needed has not answered
+ * (the streaks tile also waits for the open chores; the golden roof's count does not).
+ */
+export function streakInputs(raw: DashboardRaw, today: string, zone: string): { chores: RawDoc[]; closed: StreakDaysDoc | null; completedCount: number; history: RawDoc[] } | null {
+  const closed = raw.streakDays && streakDaysCover(raw.streakDays, today) ? raw.streakDays : null;
+  if (closed) {
+    if (!raw.recentDue || !raw.recentDueLegacy || !raw.recentDoneServer || !raw.recentDoneLegacy) return null;
+    const merged = new Map<string, RawDoc>();
+    [...(raw.openChores ?? []), ...raw.recentDue, ...raw.recentDueLegacy, ...raw.recentDoneServer, ...raw.recentDoneLegacy].forEach((chore) => merged.set(chore.id, chore));
+    const chores = [...merged.values()];
+    // The window's days come from the live chores (every completion from its first household
+    // midnight), the days before it from the document.
+    const windowStart = addDays(today, -STREAK_LIVE_DAYS);
+    const instant = (chore: RawDoc) => choreCompletionInstant(chore as CompletionFields);
+    const completed = chores.filter((chore) => {
+      const at = instant(chore);
+      return Boolean(at && localDay(at, zone) >= windowStart);
+    });
+    // Each repeating chore's latest completion before the window, as a chore record `choreHistory` reads.
+    const lastDone: RawDoc[] = [...lastDoneBefore(closed, windowStart).entries()].map(([templateId, entry]) => ({
+      id: `streak-days:${templateId}`, templateId, isCompleted: true,
+      completedAtServer: { seconds: Math.floor(entry.at / 1000), nanoseconds: (entry.at % 1000) * 1e6 },
+      completedByUid: entry.completedByUid, completedByName: entry.completedByName,
+    }));
+    return { chores, closed, completedCount: completedBefore(closed, windowStart) + completed.length, history: [...lastDone, ...completed] };
+  }
+  if (!raw.completedChores) return null;
+  const merged = new Map<string, RawDoc>();
+  [...(raw.openChores ?? []), ...raw.completedChores].forEach((chore) => merged.set(chore.id, chore));
+  return { chores: [...merged.values()], closed: null, completedCount: raw.completedChores.length, history: raw.completedChores };
+}
 
 /** Extra failure keys: these hide one tile or badge and never make a section unavailable. */
 export const STREAKS_FAILURE = 'streaks';
@@ -129,10 +181,12 @@ export function assembleDashboardFacts(
     const merged = new Map<string, RawDoc>();
     [...raw.openChores!, ...raw.todayChores!, ...raw.doneToday!, ...raw.doneTodayServer!].forEach((chore) => merged.set(chore.id, chore));
     facts.chores = computeChoreFacts([...merged.values()], raw.rooms!, context.viewer, context.now, recurringTemplateIdsFrom(raw.templates!, today), zone, raw.members, context.limits, cadencesByTemplate(raw.templates!, today));
-    // CH3-8: a section view's rows know who did each chore last (the retained completions).
-    if (context.limits?.details && raw.completedChores && !failed.has(STREAKS_FAILURE)) {
+    // CH3-8: a section view's rows know who did each chore last (upkeep's latest closed-day
+    // completion per repeating chore and the window's completions; PF-5).
+    const history = context.limits?.details && !failed.has(STREAKS_FAILURE) ? streakInputs(raw, today, zone)?.history : undefined;
+    if (history) {
       const names = new Map((raw.members ?? []).map((member) => [member.id, publicDisplayName(member.displayName, '')]));
-      facts.chores = withLastDone(facts.chores, raw.completedChores as unknown as ChoreRecord[], (uid) => names.get(uid) || undefined, zone);
+      facts.chores = withLastDone(facts.chores, history as unknown as ChoreRecord[], (uid) => names.get(uid) || undefined, zone);
     }
     // CH3-7: the library's names for the tablet's Add a chore.
     if (context.limits?.details) facts.chores = { ...facts.chores, library: choreLibrary(raw.templates!) };
@@ -171,10 +225,13 @@ export function assembleDashboardFacts(
   // Fair streaks (CH-19) need the open chores too (a missed day ends a streak), and
   // read days in the household's zone (D-6), like the Chores page; missed days that upkeep
   // expired (CH-7) still count as days left undone. The week is the household's (CA-16).
-  if (access.chores && mayShowRanking(leaderboard) && !failed.has('chores') && !failed.has(STREAKS_FAILURE) && raw.completedChores && raw.openChores && raw.members && raw.missedRecent) {
-    const merged = new Map<string, RawDoc>();
-    [...raw.openChores, ...raw.completedChores].forEach((chore) => merged.set(chore.id, chore));
-    facts.streaks = streakTileModel(computeChoreStats([...merged.values()] as unknown as ChoreRecord[], streakMembersFrom(raw.members), context.now, { today, timeZone: zone, missed: raw.missedRecent, weekStartsOn: context.weekStartsOn ?? 1 }));
+  // PF-5: from upkeep's maintained closed days and the live window when they reach it
+  // (`streakInputs`), composed exactly as a full read would count them.
+  const inputs = access.chores && !failed.has(STREAKS_FAILURE) ? streakInputs(raw, today, zone) : null;
+  if (access.chores && mayShowRanking(leaderboard) && !failed.has('chores') && inputs && raw.openChores && raw.members && raw.missedRecent) {
+    facts.streaks = streakTileModel(computeChoreStats(inputs.chores as unknown as ChoreRecord[], streakMembersFrom(raw.members), context.now, {
+      today, timeZone: zone, missed: raw.missedRecent, weekStartsOn: context.weekStartsOn ?? 1, ...(inputs.closed ? { closed: inputs.closed } : {}),
+    }));
   }
 
   // PR-25: members whose opt-in birthday is today, on the household day (D-6). Its own
@@ -184,8 +241,9 @@ export function assembleDashboardFacts(
     if (names.length > 0) facts.birthdays = names;
   }
 
-  // HP-11b: the golden roof counts the same completions listener, so it turns gold live.
-  if (access.chores && !failed.has(STREAKS_FAILURE) && raw.completedChores) facts.completedChores = raw.completedChores.length;
+  // HP-11b: the golden roof counts every retained completion, live (PF-5: the document's
+  // completions before the live window plus the window's, or every completion while it is missing).
+  if (inputs) facts.completedChores = inputs.completedCount;
 
   // Home health: Maintenance's own score (MA-10), in the household's time zone, from
   // the same assets and vehicles as the maintenance facts. Null when nothing is
