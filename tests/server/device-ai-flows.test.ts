@@ -10,6 +10,7 @@ import type { GenerateRecipeInput } from '../../src/ai/tasks/generate-recipe';
 import type { HomeOverviewFacts } from '../../src/ai/overview-types';
 import { deleteDeviceUsers, personToken, seedHousehold, type Person } from './device-test-helpers';
 import { clock, house, pairTablet, type Tablet } from './device-actor-helpers';
+import { serverNow } from '../../src/lib/server/clock';
 
 // Recipes and the brief's rewrite on a wall tablet (audit 3 SH3-24, owner decision OD-5), against
 // the emulators with real ID tokens and the deterministic AI provider: each runs as the person
@@ -47,7 +48,9 @@ const refused = async (promise: Promise<unknown>, code: string) => {
 const request = (actorUid: string | undefined, t: Tablet = tablet) => ({ idToken: t.idToken, householdId: H, actorUid });
 const options = (extra: DeviceAiFlowOptions = {}): DeviceAiFlowOptions => ({ clock: () => at, ...extra });
 const day = (offset: number) => new Date(Date.parse('2026-11-21T12:00:00Z') + offset * 86_400_000).toISOString().slice(0, 10);
-const chicagoToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+// The brief's facts are counted on the server clock (`serverNow`, which honours HOMEHUB_TEST_NOW
+// against the emulator, as CI sets it), not the tablet clock above: the chore is due that day.
+const chicagoToday = () => serverNow().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
 
 const STOCK: Array<[string, Record<string, unknown>]> = [
   ['aif-yogurt', { name: 'Yogurt', location: 'Fridge', unit: 'items', packages: 1, expiryDate: day(-3) }],
