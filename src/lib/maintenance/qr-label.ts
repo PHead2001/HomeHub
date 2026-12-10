@@ -1,36 +1,15 @@
-// QR labels (MA-31): a deep link to an asset or vehicle, and the QR code for
-// it as an SVG path. The link holds only the page and the record id: no token,
-// no household id, no credentials. Opening it still needs a signed-in member
-// with `maintenance.view`; an id that does not exist (deleted, or another
-// household's) shows the page's "no longer available" notice.
-// The QR matrix comes from @zxing/library's encoder (already used for the device
+// QR labels (MA-31): the QR code for an asset's or vehicle's deep link
+// (`maintenanceDeepLink`, in `label-link.ts` and re-exported here) as an SVG path.
+// The QR matrix comes from @zxing/library's encoder (also used for the device
 // setup QR); it runs without a DOM, so it is unit tested
 // (tests/unit/maintenance-insights-qr.test.ts), which decodes the drawn code.
+// Imported only by the print label, which loads when its dialog opens (audit 3 EH-7).
 import { EncodeHintType, QRCodeDecoderErrorCorrectionLevel, QRCodeEncoder } from '@zxing/library';
 
-export type LabelTarget = { type: 'home_asset' | 'vehicle'; id: string };
+export { maintenanceDeepLink, type LabelTarget } from './label-link';
 
 /** Modules of white space around the code, as the QR standard asks. */
 export const QR_QUIET_ZONE = 4;
-
-/**
- * The absolute deep link for a label: `<origin>/maintenance?asset=<id>` or
- * `?vehicle=<id>`, the id URL-encoded. Only the scheme, host and port of
- * `origin` are kept (a path, query, fragment or user name in it is dropped).
- * Null for an origin that is not http(s) or an empty id.
- */
-export function maintenanceDeepLink(origin: string, target: LabelTarget): string | null {
-  if (!target.id) return null;
-  let base: URL;
-  try {
-    base = new URL(origin);
-  } catch {
-    return null;
-  }
-  if (base.protocol !== 'https:' && base.protocol !== 'http:') return null;
-  const key = target.type === 'vehicle' ? 'vehicle' : 'asset';
-  return `${base.origin}/maintenance?${key}=${encodeURIComponent(target.id)}`;
-}
 
 export type QrMatrix = { size: number; dark: boolean[][] };
 

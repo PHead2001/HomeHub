@@ -1,8 +1,6 @@
 "use client";
 
 import * as React from 'react';
-import { DecodeHintType, useZxing } from 'react-zxing';
-import { BarcodeFormat } from '@zxing/library';
 import { Check, Flashlight, FlashlightOff, SwitchCamera } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -25,6 +23,9 @@ import {
   type CameraChoice,
   type ScanPace,
 } from '@/lib/barcode/scanner-camera';
+import { useZxing } from '@/lib/barcode/use-zxing';
+
+export { preloadBarcodeScanner, preloadScannerProps } from '@/lib/barcode/zxing-loader';
 
 /** Where a scan came from: the camera, or the barcode number typed (always deliberate). */
 export type ScanSource = 'camera' | 'typed';
@@ -51,11 +52,6 @@ interface BarcodeScannerProps {
    */
   feedbackOnRead?: boolean;
 }
-
-// Only retail product formats (BL-7): fewer formats decode faster on slow tablets.
-const SCAN_HINTS = new Map<DecodeHintType, unknown[]>([
-  [DecodeHintType.POSSIBLE_FORMATS, SCAN_FORMATS.map((name) => BarcodeFormat[name])],
-]);
 
 const readStoredChoice = (): CameraChoice => {
   try {
@@ -159,9 +155,12 @@ function ScannerBody({ onScan, deviceCamera, continuous = false, feedbackOnRead 
     };
   }, []);
 
+  // The decoder (`@zxing/library`) loads when the scanner opens (EH-7); until it arrives the
+  // frame, the status line and the number field are already on screen. Only retail product
+  // formats (BL-7): fewer formats decode faster on slow tablets.
   const { ref, torch } = useZxing({
     constraints,
-    hints: SCAN_HINTS,
+    formats: SCAN_FORMATS,
     onDecodeResult(result) {
       cameraRead(result.getText());
     },
@@ -208,7 +207,7 @@ function ScannerBody({ onScan, deviceCamera, continuous = false, feedbackOnRead 
 
   // Release the camera when the scanner unmounts (its dialog closed, or the tab
   // that owns it was hidden): stop every track still attached to the video, in
-  // addition to react-zxing's own reader reset. A camera that starts only after
+  // addition to the decoder's own reader reset. A camera that starts only after
   // the scanner closed (getUserMedia answering late, BL-8) attaches to the
   // detached video: it is stopped as soon as it shows up.
   React.useEffect(() => {

@@ -1,7 +1,8 @@
 /**
  * QR codes for invite links (audit HO-16, HO-23): the module grid from the barcode
- * library the scanner already ships (`@zxing/library`'s encoder, error correction
- * level M), drawn as one SVG path. Pure; unit-tested by decoding the result
+ * library the scanner uses (`@zxing/library`'s encoder, error correction level M),
+ * drawn as one SVG path. Imported only by the invite share dialog, which loads when
+ * it opens (audit 3 EH-7). Pure; unit-tested by decoding the result
  * (tests/unit/invite-link.test.ts).
  */
 

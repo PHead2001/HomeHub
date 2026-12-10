@@ -10,6 +10,7 @@ import {
   opShown,
   overlayItems,
   pendingRowId,
+  rendersWhileLeaving,
   reconcileOps,
   undoOpFromQueued,
   type PendingItemOp,
@@ -592,5 +593,23 @@ describe('queue reads that overlap (CI: a typed add shown twice in trip mode)', 
       // An older read can hold an entry answered since: applied after the answer it would put the op back as waiting.
       assert.match(read, /const seq = \+\+readSeqRef\.current;\s+const entries = await waitingScannerIntents\(\{ uid, householdId \}\);\s+if \(seq !== readSeqRef\.current\) return;/, path);
     }
+  });
+});
+
+describe('a pending row never shows beside the saved row (CI: trip mode showed "E2E tm kiwi" twice)', () => {
+  test('a row AnimatePresence still holds after it left renders only when it is an item\'s, never a pending row', () => {
+    assert.equal(rendersWhileLeaving({ pendingRow: true }, false), false, 'a pending row that left is gone at once');
+    assert.equal(rendersWhileLeaving({ pendingRow: true }, true), true);
+    assert.equal(rendersWhileLeaving({}, false), true, 'an item\'s row keeps its exit animation');
+    assert.equal(rendersWhileLeaving({}, true), true);
+  });
+
+  test('every list of rows renders the row component, which asks its presence before rendering', () => {
+    const row = readFileSync('src/components/shopping/shopping-item-row.tsx', 'utf8');
+    assert.match(row, /const present = useIsPresent\(\);/);
+    assert.match(row, /if \(!rendersWhileLeaving\(item, present\)\) return null;\s+return \(\s+<motion\.div/);
+    // No hook after the early return.
+    const after = row.slice(row.indexOf('if (!rendersWhileLeaving(item, present)) return null;'));
+    assert.doesNotMatch(after.slice(0, after.indexOf('</motion.div>')), /\buse[A-Z]\w*\(/);
   });
 });

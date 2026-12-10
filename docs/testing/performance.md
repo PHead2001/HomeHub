@@ -8,10 +8,10 @@ This page covers the lab harness, the CI budgets, and how to report a change.
 | Check | Where | What fails it |
 |---|---|---|
 | First-load JavaScript per page (gzipped) | `node scripts/perf/bundle-budget.mjs` after `npm run build` in the Validate job | A page over its budget in `scripts/perf/bundle-budgets.json` |
-| No server-only code in the browser | `tests/unit/client-boundary.test.ts`, `scripts/ci/check-client-bundle.mjs` | A client import path to `openai`, `firebase-admin`, `server-only` or `@google-cloud/firestore` |
+| No server-only code in the browser | `tests/unit/client-boundary.test.ts`, `scripts/ci/check-client-bundle.mjs` | A client import path to `openai`, `firebase-admin`, `server-only` or `@google-cloud/firestore`; a second copy of `@zxing/library` (lockfile or chunks), or the library in a page's first load (EH-7) |
 | Dependency advisories | `npm audit --audit-level=moderate` (app and `functions/`) | Any moderate or higher advisory |
 
-Budgets are the 2026-12-02 baseline plus 5%. Raising one needs a reason in the PR; lower a budget when a change makes its page smaller.
+Budgets are the 2026-12-02 baseline plus 5%, lowered since where a change shrank a page (the note in `bundle-budgets.json` lists each ratchet). Raising one needs a reason in the PR; lower a budget when a change makes its page smaller.
 
 ## The lab harness (`npm run perf`)
 
