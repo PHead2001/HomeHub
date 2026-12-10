@@ -50,7 +50,7 @@ type AddOptions = Parameters<typeof addShoppingItemsFromTablet>[1];
 const add = (actorUid: string, names: string[], extra: Partial<DeviceShoppingRequest> & { sortWithAi?: unknown; opId?: string; t?: Tablet } = {}, options: AddOptions = {}) =>
   addShoppingItemsFromTablet({
     idToken: (extra.t ?? tablet).idToken, householdId: H, actorUid, opId: extra.opId ?? opId(), ...extra,
-    listId: LIST, entries: names.map((name) => ({ name, quantity: 1 })), sortWithAi: extra.sortWithAi ?? true,
+    listId: LIST, entries: names.map((name) => ({ name, quantity: 1 })), sortWithAi: 'sortWithAi' in extra ? extra.sortWithAi : true,
   }, { clock: () => at, ...options });
 
 const clearUsage = async () => {
@@ -212,6 +212,22 @@ describe('quota, cap and burst: AI unavailable is an answer, the item is still s
     const answer = await add(who.uid, ['Amchur'], {}, { categorize: never, sortWaitMs: 200 });
     assert.deepEqual(answer.aiSort, { status: 'unavailable', reason: 'unavailable' });
     assert.equal((await itemsNamed('Amchur'))[0].get('categorySource'), 'fallback');
+  });
+
+  test('after the tablet stops waiting, the person stays busy until the model request settles (never two at once)', async () => {
+    const who = someone();
+    let release: () => void = () => undefined;
+    const slow = (input: { itemNames: string[] }) => new Promise<{ categories: string[] }>((resolve) => { release = () => resolve({ categories: input.itemNames.map(() => 'Pantry') }); });
+    const first = await add(who.uid, ['Kokum'], {}, { categorize: slow, sortWaitMs: 200 });
+    assert.deepEqual(first.aiSort, { status: 'unavailable', reason: 'unavailable' });
+    assert.equal((await itemsNamed('Kokum'))[0].get('categorySource'), 'fallback', 'saved without waiting longer');
+    const second = await add(who.uid, ['Anardana'], {});
+    assert.deepEqual(second.aiSort, { status: 'unavailable', reason: 'busy' }, 'the first request is still running');
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal((await itemsNamed('Kokum'))[0].get('categorySource'), 'fallback', 'a late answer is dropped');
+    const third = await add(who.uid, ['Ajwain'], {});
+    assert.deepEqual(third.aiSort, { status: 'used' });
   });
 });
 

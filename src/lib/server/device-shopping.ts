@@ -155,12 +155,20 @@ const sortForTabletAdd = async (
     return { aiSort: { status: 'unavailable', reason: error.code === 'forbidden' || error.code.startsWith('pin_') ? 'not_allowed' : 'unavailable' } };
   }
   const categorize = options.categorize ?? categorizeGroceryItemsFlow;
-  const answer = await runTabletAi(
+  const work = runTabletAi(
     aiAuthority,
     { flowName: 'categorization-batch', maxRequestsPerMinute: 10 },
-    () => withinWait(categorize({ itemNames: candidates.names, categories: candidates.categories }), options.sortWaitMs ?? TABLET_SORT_WAIT_MS),
+    () => categorize({ itemNames: candidates.names, categories: candidates.categories }),
     { limits: options.aiLimits, now: options.clock?.() },
   );
+  // The add waits for its aisles only so long; the model request is not cancelled, so the wait
+  // is around the whole run and the person's burst guard stays held until the request settles
+  // (a second request of theirs meanwhile is told AI is busy). A late answer is dropped.
+  const answer = await withinWait(work, options.sortWaitMs ?? TABLET_SORT_WAIT_MS).catch((error: unknown) => {
+    if (!(error instanceof HomeHubAiError && error.code === 'timeout')) throw error;
+    work.catch(() => undefined);
+    return { status: 'unavailable', reason: 'unavailable' } as const;
+  });
   if (answer.status === 'unavailable') return { aiSort: answer };
   const aiCategories = new Map<string, string>();
   candidates.names.forEach((name, index) => {
