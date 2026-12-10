@@ -13,6 +13,8 @@ const HOUSEHOLD = 'overview-bounded-house';
 const household = adminDb.collection('households').doc(HOUSEHOLD);
 const CALLER = { uid: 'overview-bounded-owner', email: 'overview.owner@example.test' };
 const NOW = new Date('2026-08-01T12:00:00.000Z');
+/** UTC+14: at NOW it is already 2026-08-02 there, so the household day differs from the UTC and default days. */
+const ZONE = 'Pacific/Kiritimati';
 const SINCE = new Date(NOW.getTime() - 7 * DAY_MS);
 const KINDS = ['feeding-logs', 'medication-logs', 'care-logs'] as const;
 const PETS = ['pet-a', 'pet-b'];
@@ -111,7 +113,9 @@ let user: AuthorizedHouseholdUser;
 before(async () => {
   process.env.HOMEHUB_TEST_NOW = NOW.toISOString();
   await adminDb.recursiveDelete(household);
-  await household.set({ name: 'Overview Bounded House', ownerUid: CALLER.uid, timeZone: 'Asia/Tokyo' });
+  await household.set({ name: 'Overview Bounded House', ownerUid: CALLER.uid, timeZone: ZONE });
+  // A batch dated the UTC day: already expired in the household's day (UTC+14), not in UTC or the default zone.
+  await household.collection('pantry-inventory').doc('batch-1').set({ name: 'Yogurt', expiryDate: '2026-08-01', packages: 1, schemaVersion: 2 });
   await household.collection('members').doc(CALLER.uid).set({ uid: CALLER.uid, email: CALLER.email, displayName: 'Overview Tester', role: 'owner', status: 'active', permissions: {} });
   const writer = adminDb.bulkWriter();
   for (const pet of PETS) {
@@ -135,7 +139,7 @@ after(async () => {
 describe('AI overview reads (EH-16)', () => {
   test('authorization returns the display name and the household time zone it read', () => {
     assert.equal(user.displayName, 'Overview Tester');
-    assert.equal(user.timeZone, 'Asia/Tokyo');
+    assert.equal(user.timeZone, ZONE);
   });
 
   test('a long history gives the same pet facts as reading it all, from bounded queries only', async () => {
@@ -182,5 +186,11 @@ describe('AI overview reads (EH-16)', () => {
       stopRecording();
     }
     assert.deepEqual(recording.docReads.filter(path => path === household.path), []);
+  });
+
+  test("the household's zone still decides household days (taken from authorization)", async () => {
+    const { facts } = await aggregateHomeOverviewFacts(user);
+    assert.equal(facts.pantry?.expired, 1, 'expired on the household day 2026-08-02');
+    assert.equal(facts.pantry?.expiringWithinSevenDays, 0);
   });
 });
