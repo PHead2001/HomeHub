@@ -20,7 +20,8 @@
  * - `rememberAlias: true` (only with `mergeInto`): the member answered a product-match
  *   question with "Increase quantity" (SH3-4); the operation remembers the typed name as a
  *   household alias of the item's product in the same transaction (src/lib/products/aliases.ts).
- * - Entries without a choice are one per name (repeats add up, capped at 999). Entries with a
+ * - Entries without a choice are one per name and package size (repeats add up, capped at 999;
+ *   "2 lb chicken, 3 lb chicken" stays two entries, QA3-4 review). Entries with a
  *   choice are never folded into others: each says where it goes.
  *
  * Null when anything is out of shape.
@@ -96,7 +97,7 @@ export function parseAddEntriesIndexed(value: unknown): { entries: AddEntryInput
       ordered.push(entry);
       continue;
     }
-    const key = itemNameKey(clean);
+    const key = `${itemNameKey(clean)}|${entry.size ?? ''}|${(entry.sizeUnit ?? '').toLowerCase()}`;
     const existing = plain.get(key);
     if (existing !== undefined) {
       ordered[existing].quantity = Math.min(MAX_ITEM_QUANTITY, ordered[existing].quantity + quantity);

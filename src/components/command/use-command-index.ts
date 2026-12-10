@@ -139,7 +139,9 @@ const specsOf = (parts: unknown[]) => {
 const MAX_COURSE_PETS = 20;
 
 export function useCommandIndex(open: boolean): CommandIndex {
-  const { currentUser, currentMember, permissions } = useAuth();
+  const { currentUser, currentMember, permissions, household } = useAuth();
+  // Legacy pantry expiry timestamps are read as the household's day (as the Pantry page reads them).
+  const timeZone = household?.timeZone ?? null;
   const householdId = currentUser?.householdId ?? null;
   const cacheKey = householdId && currentUser ? indexCacheKey(householdId, currentUser.uid, permissions) : null;
   // The palette remounts on every open, so a fresh cache is used from the first render.
@@ -305,13 +307,13 @@ export function useCommandIndex(open: boolean): CommandIndex {
             sizeUnit: str(item.sizeUnit) || undefined,
           }], list.id)),
           // Read as Pantry v2 batches: a legacy measured amount is never counted as packages.
-          ...(pantry ? pantryCandidates(rows(pantry).map((item) => readPantryBatch(item.id, item))) : []),
+          ...(pantry ? pantryCandidates(rows(pantry).map((item) => readPantryBatch(item.id, item, timeZone))) : []),
         ],
         // As read: the forgotten ones are hidden at return, so a Forget that fails brings them back.
         aliases: aliasDocs ? aliasesFromDocs(aliasDocs.docs) : [],
         courses: courseReads && courseReads.every((read) => read !== null) ? courseReads.flat() as Array<EverydayCourse & { view: CourseView }> : null,
         schedules: permissions['maintenance.edit'] && permissions['maintenance.createLogs'] ? everydaySchedules(failed.includes('assets') ? null : assets ? rows(assets) : [], failed.includes('vehicles') ? null : vehicles ? rows(vehicles) : []) : [],
-        pantry: pantry && !sectionUnreadable(pantry) ? rows(pantry).map((item) => readPantryBatch(item.id, item)) : null,
+        pantry: pantry && !sectionUnreadable(pantry) ? rows(pantry).map((item) => readPantryBatch(item.id, item, timeZone)) : null,
         loading: false,
       };
       // Pantry is search only and templates and list items only answer questions, but a
@@ -329,7 +331,7 @@ export function useCommandIndex(open: boolean): CommandIndex {
     return () => {
       cancelled = true;
     };
-  }, [open, householdId, approved, permissions, attempt, cacheKey]);
+  }, [open, householdId, approved, permissions, attempt, cacheKey, timeZone]);
 
   const retry = useCallback(() => {
     cache = null;

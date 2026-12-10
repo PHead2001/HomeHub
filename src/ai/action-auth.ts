@@ -20,6 +20,10 @@ export type AuthorizedHouseholdUser = {
   permissions: Record<HouseholdPermission, boolean>;
   /** In-transaction re-check of this authority (audit 3 HH-03); refuses with `HomeHubAiError('forbidden')`. */
   recheck: MemberRecheck;
+  /** The member record's stored `displayName` (null when not a string), from authorization's read (EH-16). */
+  displayName: string | null;
+  /** The household's stored `timeZone` (null when unset), from authorization's read (EH-16). */
+  timeZone: string | null;
 };
 
 type AiGuardState = typeof globalThis & {
