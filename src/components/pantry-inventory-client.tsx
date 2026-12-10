@@ -77,7 +77,7 @@ import { Skeleton } from './ui/skeleton';
 import { cn } from '@/lib/utils';
 import { PlusCircle, Trash2, Edit, CalendarIcon, Loader2, ScanBarcode, Plus, Minus, Sparkles, ChefHat, Clock, LayoutGrid, List as ListIcon, X } from 'lucide-react';
 import { buttonVariants } from './ui/button';
-import { BarcodeScanner } from './barcode-scanner';
+import { BarcodeScanner, preloadScannerProps } from './barcode-scanner';
 import { useLookupFeedback } from './barcode/use-lookup-feedback';
 import { LookupMissNotice, useScanMiss } from './barcode/lookup-miss-notice';
 import { useLibraryPhotos } from '@/lib/barcode/use-library-photos';
@@ -549,7 +549,7 @@ function PantryItemDialog({
               )}
             />
             <DialogFooter className="sm:justify-between">
-              <Button type="button" variant="outline" onClick={() => setIsScannerOpen(true)}>
+              <Button type="button" variant="outline" onClick={() => setIsScannerOpen(true)} {...preloadScannerProps}>
                 <ScanBarcode className="mr-2"/> Scan Barcode
               </Button>
               <Button type="submit" disabled={form.formState.isSubmitting}>

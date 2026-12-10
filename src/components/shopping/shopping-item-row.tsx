@@ -5,7 +5,7 @@ import { NutritionChips, useBarcodeChips } from '@/components/barcode/nutrition-
 import { shownPhoto } from '@/lib/shopping/row-photo';
 import { forwardRef, memo, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import Image from 'next/image';
-import { motion, useMotionValue, useTransform, type PanInfo } from 'motion/react';
+import { motion, useIsPresent, useMotionValue, useTransform, type PanInfo } from 'motion/react';
 import { Check, ChevronRight, CloudUpload, ExternalLink } from 'lucide-react';
 import { PeekCard } from '@/components/dashboard/peek-card';
 import { Button } from '@/components/ui/button';
@@ -13,7 +13,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import type { ShoppingListItem } from '@/lib/types';
 import { normalizeSourceUrl } from '@/lib/shopping-items';
 import { cn } from '@/lib/utils';
-import { isPendingRow } from '@/lib/shopping/pending-ops';
+import { isPendingRow, rendersWhileLeaving } from '@/lib/shopping/pending-ops';
 import { DURATION, EASE } from '@/lib/motion';
 import { useTabActive } from './tab-activity';
 import { useCoarsePointer } from './use-coarse-pointer';
@@ -94,6 +94,8 @@ export const ShoppingItemRow = memo(forwardRef<HTMLDivElement, RowProps>(functio
 ) {
   // A new row not on the server yet (EH-23) cannot be ticked or edited until it is.
   const pendingRow = isPendingRow(item);
+  // Removed from the list but still held by AnimatePresence for its exit (see the return below).
+  const present = useIsPresent();
   const canToggle = canTick && !pendingRow;
   const canOpenEditor = canOpen && !pendingRow;
   const photo = photoUrl === undefined ? item.imageUrl || null : photoUrl;
@@ -186,6 +188,11 @@ export const ShoppingItemRow = memo(forwardRef<HTMLDivElement, RowProps>(functio
     />
   );
   const rowTarget = cn('flex min-h-11 min-w-0 flex-1 items-center gap-3 px-2 py-1.5 [@media(pointer:coarse)]:min-h-12', trip && 'coarse:min-h-14 coarse:py-2');
+
+  // A pending new row leaves in the same commit as the server's row that replaces it arrives:
+  // AnimatePresence would keep it mounted until its (empty) exit completes, an effect later, and
+  // for that moment both copies were on screen. Unmounting it ends its presence at once.
+  if (!rendersWhileLeaving(item, present)) return null;
 
   return (
     <motion.div
