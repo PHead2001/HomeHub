@@ -354,7 +354,8 @@ export function listInput(
 /**
  * A card's Add to list with no aisle, sent while online, asks the server to save a new item as
  * pending for this phone's AI sort (`categorize: 'later'`, as the scan add always did); offline it
- * keeps the list's fallback aisle. The wall tablet never asks (no AI on tablets).
+ * keeps the list's fallback aisle. The wall tablet's scan card never asks (AI aisles on a tablet are the
+ * kitchen quick add's, SH3-24).
  */
 export function withLateSort(input: CardListInput, online: boolean): CardListInput {
   return !input.aisle && online ? { ...input, categorize: 'later' } : input;

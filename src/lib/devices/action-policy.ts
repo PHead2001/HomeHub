@@ -105,7 +105,21 @@ export type DeviceCapabilityPolicy = {
    * replayed later. Only `controls.switch` and `controls.scene`.
    */
   command?: true;
+  /**
+   * OD-5 (SH3-24): an AI capability, with its trust level. 0 ambient information (a registered
+   * device is enough), 1 read and suggest, 2 prepare and confirm, 3 privileged configuration.
+   * Level 4 (direct execution: unvalidated writes, arbitrary commands, Home Assistant
+   * credentials) is never granted to AI, so it is not a value here. An AI capability takes no
+   * opId and no op ledger entry, has no Undo and is never queueable (its answer is for now);
+   * whatever it prepares is written by an ordinary capability with that capability's own level.
+   * `underlying`: the button this AI completes or prepares. The AI never needs less than it:
+   * `requiredLevel` takes the stricter of the two, so asking AI is never a way around a PIN.
+   */
+  ai?: { trust: AiTrustLevel; underlying?: string };
 };
+
+/** OD-5's trust levels an AI capability may have (4, prohibited direct execution, is never one). */
+export type AiTrustLevel = 0 | 1 | 2 | 3;
 
 // R5: the same permission names as the personal paths (rules and UI), from one place.
 const ADD = [PET_PERMISSIONS.addLogs] as const satisfies readonly HouseholdPermission[];
@@ -128,6 +142,8 @@ const M_COMPLETE = ['maintenance.edit', 'maintenance.createLogs'] as const satis
 
 // Shopping: the permission the personal writes need (firestore.rules, shopping items).
 const SHOP_EDIT = ['shopping.edit'] as const satisfies readonly HouseholdPermission[];
+const SHOP_VIEW = ['shopping.view'] as const satisfies readonly HouseholdPermission[];
+const HOUSEHOLD_VIEW = ['household.view'] as const satisfies readonly HouseholdPermission[];
 
 /** Face-level once proven (`face*`); queueable. */
 const faceStar = (section: DeviceSection, permissions: readonly HouseholdPermission[], extra: Partial<DeviceCapabilityPolicy> = {}): DeviceCapabilityPolicy => ({
@@ -306,13 +322,26 @@ export const DEVICE_ACTION_POLICY = {
   /** Deleting an attachment (no tablet server action: attachments are not shown on tablets). */
   'maintenance.attachment.delete': pin('maintenance', M_DELETE),
 
-  // --- AI flows (JC-28) -----------------------------------------------------
-  'ai.parse': notOnTablets('home'),
-  'ai.overview': notOnTablets('home'),
-  'ai.categorize': notOnTablets('shopping'),
-  'ai.recipe': notOnTablets('shopping'),
-  'ai.barcode': notOnTablets('shopping'),
-  'ai.maintenanceSummary': notOnTablets('maintenance'),
+  // --- AI flows (OD-5, SH3-24; supersedes JC-28's "no AI on tablets") ---------
+  // Each AI capability has a trust level instead of a blanket not_on_tablets. On a tablet an AI
+  // request runs as the person chosen in "Who's here?" and is charged to that person's daily AI
+  // quota and rate limit and to the household's tablet AI cap (src/lib/server/device-ai.ts).
+  // Aisle sorting for a tablet add (level 1): asked by the add itself (`sortWithAi`), with the
+  // permission a phone's categorisation needs and never below the add's own level.
+  'ai.categorize': { section: 'shopping', levelClass: 'face', permissions: SHOP_EDIT, ai: { trust: 1, underlying: 'shopping.add' } },
+  // A recipe from the pantry ("Cook something" by the Use soon chips, the Pantry view's "What
+  // can I cook?"; level 1, read and suggest): the permission a phone's recipe needs. Missing
+  // ingredients go onto the list by the ordinary `shopping.add`.
+  'ai.recipe': { section: 'shopping', levelClass: 'face', permissions: SHOP_VIEW, ai: { trust: 1 } },
+  // The household brief's AI rewrite (level 0, ambient: household facts only, never a person's
+  // own). Still asked by a face, because the request is charged to that person's quota.
+  'ai.overview': { section: 'home', levelClass: 'face', permissions: HOUSEHOLD_VIEW, ai: { trust: 0 } },
+  // Not on tablets yet (each keeps its level for when it comes): the command palette's reader
+  // (level 2, prepare and confirm; QA3-7), the personal lookup route (1; a tablet has
+  // barcode.lookup) and the maintenance summary (1).
+  'ai.parse': { ...notOnTablets('home'), ai: { trust: 2 } },
+  'ai.barcode': { ...notOnTablets('shopping'), ai: { trust: 1 } },
+  'ai.maintenanceSummary': { ...notOnTablets('maintenance'), ai: { trust: 1 } },
 
   // --- The tablet itself ----------------------------------------------------
   'device.heartbeat': { section: 'home', levelClass: 'device', permissions: null },
@@ -495,8 +524,9 @@ export const undoAccepts = (undo: string, forward: string): boolean => {
 export const requiresOpId = (capability: DeviceCapability): boolean => {
   const policy = policyOf(capability);
   // A read-only capability writes no ledger entry, so it takes no opId; nor does a staged upload
-  // (SH3-23: its upload id is its retry key, and the card action that takes it has the opId).
-  if (policy.readOnly || policy.staged) return false;
+  // (SH3-23: its upload id is its retry key, and the card action that takes it has the opId), nor
+  // an AI request (OD-5: what it prepares is written by an ordinary capability with its own opId).
+  if (policy.readOnly || policy.staged || policy.ai) return false;
   return policy.levelClass === 'face' || policy.levelClass === 'pin';
 };
 
@@ -565,11 +595,32 @@ export const requiredLevel = (
   undoProven: ReadonlySet<DeviceCapability> = UNDO_PROVEN,
 ): RequiredLevel => {
   const policy = policyOf(capability);
+  const own = ownLevel(capability, policy, context, undoProven);
+  // OD-5: an AI capability never needs less than the button it completes or prepares.
+  const underlying = policy.ai?.underlying;
+  return underlying && isDeviceCapability(underlying) && underlying !== capability
+    ? stricterLevel(own, requiredLevel(underlying, context, undoProven))
+    : own;
+};
+
+const ownLevel = (
+  capability: DeviceCapability,
+  policy: DeviceCapabilityPolicy,
+  context: { pointsPin: PointsPinPolicy; actorRole: HouseholdRole | null },
+  undoProven: ReadonlySet<DeviceCapability>,
+): RequiredLevel => {
   if (policy.levelClass !== 'face') return policy.levelClass;
   if (policy.faceNeedsUndoProof && !undoProven.has(capability)) return 'pin';
   if (policy.points && (context.pointsPin === 'everyone' || (context.pointsPin === 'kids' && context.actorRole === 'child'))) return 'pin';
   return 'face';
 };
+
+/** From least to most: what a tablet must establish before the action runs (refusals last). */
+const LEVEL_ORDER: readonly RequiredLevel[] = ['device', 'face', 'pin', 'admin-pin', 'not_on_tablets', 'never'];
+
+/** The stricter of two levels (OD-5: AI is never a shortcut around authorization). */
+export const stricterLevel = (a: RequiredLevel, b: RequiredLevel): RequiredLevel =>
+  (LEVEL_ORDER.indexOf(a) >= LEVEL_ORDER.indexOf(b) ? a : b);
 
 /** Why a device action was refused (section 8.5). */
 export type DeviceRefusal =

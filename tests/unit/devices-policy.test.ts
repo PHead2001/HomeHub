@@ -137,6 +137,8 @@ describe('policy table', () => {
       'shopping.untick', 'shopping.untick.undo', 'shopping.editItem', 'shopping.editItem.undo', 'shopping.remove', 'shopping.remove.undo', 'shopping.putAway', 'shopping.putAway.undo']);
     for (const capability of DEVICE_CAPABILITIES) {
       if (shoppingOnTablets.has(capability)) continue;
+      // SH3-24 (OD-5): AI aisle sorting, recipes and the brief's rewrite are on tablets; the other AI capabilities are not yet.
+      if (capability === 'ai.categorize' || capability === 'ai.recipe' || capability === 'ai.overview') continue;
       if (/^(shopping|ai|household|automation)\./.test(capability)) assert.equal(policy(capability).levelClass, 'not_on_tablets', capability);
     }
     for (const capability of ['profile.edit', 'push.register', 'notifications.targeted', 'reminders.personal'] as const) {
@@ -375,6 +377,11 @@ describe('audit 3 HH-10: face selection is attribution, not authentication', () 
     // temperature, speed) and a scene made only of lights and fans: immediate commands with the
     // person's own automation.control, no household record changed and so no Undo (`command`).
     'controls.switch', 'controls.scene',
+    // SH3-24 (owner decision OD-5): AI aisle sorting for a tablet add, trust level 1, never below
+    // the add's own level (shopping.add, face once its Undo is proven).
+    'ai.categorize',
+    'ai.overview',
+    'ai.recipe',
   ].sort();
 
   it('exactly the reviewed list is reachable with a face, for every role', () => {
@@ -390,6 +397,13 @@ describe('audit 3 HH-10: face selection is attribution, not authentication', () 
       if (policy(capability).levelClass !== 'face') continue;
       if (policy(capability).readOnly || policy(capability).staged) {
         assert.ok(!policy(capability).queueable && !policy(capability).actorRule, capability);
+        continue;
+      }
+      if (policy(capability).ai) {
+        // OD-5: an AI request writes nothing of its own (what it prepares is written by an ordinary
+        // capability), so no opId, no Undo, never queued; its level is never below its underlying button.
+        assert.ok(!policy(capability).queueable && !policy(capability).actorRule && !policy(capability).faceNeedsUndoProof, capability);
+        assert.equal(requiresOpId(capability), false, capability);
         continue;
       }
       if (policy(capability).sendOnly) {

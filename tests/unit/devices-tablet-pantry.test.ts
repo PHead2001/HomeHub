@@ -264,8 +264,13 @@ describe('the pantry device actions (SH3-1, SH3-9)', () => {
     for (const capability of ['pantry.useUp', 'pantry.restock', 'pantry.outOf', 'pantry.discard', 'shopping.add', 'pantry.edit', 'pantry.move', 'pantry.delete']) {
       assert.match(view, new RegExp(`runAction\\(\\{ capability: '${capability.replace('.', '\\.')}'`), capability);
     }
-    // "What can I cook?" stays off tablets (ai.recipe is notOnTablets).
-    assert.doesNotMatch(view, /ai\.recipe|What can I cook/);
-    assert.equal(DEVICE_ACTION_POLICY['ai.recipe'].levelClass, 'not_on_tablets');
+    // "What can I cook?" (SH3-24, OD-5) only opens the recipe dialog: the view itself sends no AI request.
+    assert.match(view, /What can I cook\?/);
+    assert.doesNotMatch(view, /capability: 'ai\./);
+    assert.equal(DEVICE_ACTION_POLICY['ai.recipe'].levelClass, 'face');
+    const recipe = readFileSync('src/components/devices/tablet-recipe.tsx', 'utf8');
+    assert.doesNotMatch(recipe, /\b(setDoc|updateDoc|addDoc|deleteDoc|runTransaction|writeBatch|onSnapshot|getDocs?)\b/);
+    assert.match(recipe, /capability: 'ai\.recipe'/);
+    assert.match(recipe, /runAction\(\{ capability: 'shopping\.add'/);
   });
 });

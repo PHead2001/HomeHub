@@ -379,6 +379,8 @@ const evaluate = (
   }
   // Step 9: the level this action needs now.
   const required = requiredLevel(request.capability, { pointsPin: readPointsPinPolicy(snaps.household.data()), actorRole: actor.role }, undoProven);
+  // An AI capability whose underlying button is not offered on tablets is not offered either (OD-5).
+  if (required === 'not_on_tablets' || required === 'never') throw new DeviceActionError('not_on_tablets');
   // Step 10: PIN.
   if (required === 'pin' || required === 'admin-pin') {
     if (!hasPin(snaps.pin)) throw new DeviceActionError('no_pin_set');

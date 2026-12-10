@@ -7,8 +7,8 @@
  * tiles use household totals, HP-3b/HP-21), view permissions from the tablet's sections
  * only (no write permission, so no one-tap or quick-add control appears: a tablet is
  * read-only until its device actions exist), and `kind: 'device'`, which hides the
- * desktop-only affordances (Home Wrapped download, keyboard hints; D-T15) and the AI
- * rewrite of the brief (JC-28).
+ * desktop-only affordances (Home Wrapped download, keyboard hints; D-T15). The brief's AI
+ * rewrite on a tablet is its own (SH3-24: household facts, run as the person chosen there).
  */
 import { createContext, useContext, type ReactNode } from 'react';
 import { useAuth } from '@/hooks/use-auth';

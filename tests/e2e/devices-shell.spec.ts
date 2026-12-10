@@ -1,4 +1,4 @@
-import { expect, test, type BrowserContext, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page, type Request, type TestInfo } from '@playwright/test';
 import {
   KID,
   OWNER_PIN,
@@ -61,8 +61,9 @@ test('resting view: the household brief, nothing personal, one screen at every m
   await expect(brief).toBeVisible({ timeout: 20_000 });
   await expect(brief).not.toContainText('Alex');
   await expect(brief).not.toContainText('needs you');
-  // No AI rewrite, no Home Wrapped download, no keyboard hints on a tablet (JC-28, D-T15).
-  await expect(page.getByTestId('brief-ai-rewrite')).toHaveCount(0);
+  // The brief's AI rewrite is offered (SH3-24, OD-5; loaded on the tablet only); no Home Wrapped
+  // download and no keyboard hints on a tablet (D-T15).
+  await expect(page.getByTestId('brief-ai-rewrite')).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId('dashboard-shortcuts-hint')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Home Wrapped/i })).toHaveCount(0);
   // Clock and room in the top bar.
@@ -74,13 +75,68 @@ test('resting view: the household brief, nothing personal, one screen at every m
     expect(overflow, `no scroll on the resting view at ${viewport.width}x${viewport.height}`).toBeLessThanOrEqual(1);
     expect(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeLessThanOrEqual(1);
     // 48 px touch targets on the rail, the Add button and the top bar.
-    for (const id of ['tablet-rail-home', 'tablet-rail-chores', 'tablet-rail-more', 'tablet-add', 'tablet-settings-button', 'tablet-notices-button']) {
+    for (const id of ['tablet-rail-home', 'tablet-rail-chores', 'tablet-rail-more', 'tablet-add', 'tablet-settings-button', 'tablet-notices-button', 'brief-ai-rewrite']) {
       const box = await page.getByTestId(id).boundingBox();
       expect(box, id).not.toBeNull();
       expect(Math.min(box!.width, box!.height), `${id} hit area`).toBeGreaterThanOrEqual(48);
     }
   }
   await page.setViewportSize(TABLET_VIEWPORTS[0]);
+});
+
+test("the brief's AI rewrite runs as the face chosen, from household facts, and is charged to them and the tablet cap (SH3-24, OD-5)", async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  const day = new Date().toISOString().slice(0, 10);
+  const usage = householdRef.firestore.collection('aiUsage');
+  const count = async (id: string) => ((await usage.doc(id).get()).get('count') as number | undefined) ?? 0;
+  const before = { tablet: await count(`tablet_${householdRef.id}_${day}`), owner: await count(`user_e2e-owner-uid_${day}`) };
+  await page.getByTestId('brief-ai-rewrite').click();
+  await expect(page.getByTestId('who-is-here')).toBeVisible();
+  await promptReady(page, 'who-is-here');
+  await page.getByTestId('who-person-e2e-owner-uid').click();
+  await expect(page.getByTestId('brief-ai-marker')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('morning-brief')).toHaveAttribute('data-brief-source', 'ai');
+  await expect.poll(() => count(`tablet_${householdRef.id}_${day}`)).toBeGreaterThan(before.tablet);
+  expect(await count(`user_e2e-owner-uid_${day}`)).toBeGreaterThan(before.owner);
+  await page.getByTestId('brief-ai-plain').click();
+  await expect(page.getByTestId('morning-brief')).toHaveAttribute('data-brief-source', 'plain');
+  // Asked again, then the person is forgotten (Done): the plain brief comes back on its own.
+  await page.getByTestId('brief-ai-rewrite').click();
+  await expect(page.getByTestId('morning-brief')).toHaveAttribute('data-brief-source', 'ai', { timeout: 20_000 });
+  await page.getByTestId('tablet-done').click();
+  await expect(page.getByTestId('morning-brief')).toHaveAttribute('data-brief-source', 'plain');
+  await expect(page.getByTestId('brief-ai-marker')).toHaveCount(0);
+  // Done while a rewrite is still on its way (Codex #376): the server actions are held until
+  // the person is forgotten, and the late answer then leaves the plain brief alone.
+  // Released before the route is removed: removing a route with a request still held lets
+  // Playwright continue it itself, and the handler's own continue then fails.
+  const held: Array<{ request: Request; release: () => void }> = [];
+  let holding = true;
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    if (holding && request.method() === 'POST' && request.headers()['next-action']) await new Promise<void>((release) => held.push({ request, release }));
+    await route.continue();
+  });
+  const charged = await count(`tablet_${householdRef.id}_${day}`);
+  await page.getByTestId('brief-ai-rewrite').click();
+  await promptReady(page, 'who-is-here');
+  await page.getByTestId('who-person-e2e-owner-uid').click();
+  await expect.poll(() => held.length).toBeGreaterThan(0);
+  await page.getByTestId('tablet-done').click();
+  // Nothing has reached the server yet: the rewrite is the request being held.
+  expect(await count(`tablet_${householdRef.id}_${day}`)).toBe(charged);
+  holding = false;
+  const answers = held.map(({ request }) => request.response());
+  for (const { release } of held) release();
+  await Promise.all(answers);
+  await page.unroute('**/*');
+  await expect.poll(() => count(`tablet_${householdRef.id}_${day}`)).toBeGreaterThan(charged);
+  await page.waitForTimeout(1_000);
+  await expect(page.getByTestId('morning-brief')).toHaveAttribute('data-brief-source', 'plain');
+  await expect(page.getByTestId('brief-ai-marker')).toHaveCount(0);
+  // The answered request credits the person again: forget them for the next journey.
+  if (await page.getByTestId('tablet-done').isVisible()) await page.getByTestId('tablet-done').click();
 });
 
 test('sections: a switched-off section leaves the rail and its deep link lands on the start page', async ({}, testInfo) => {

@@ -58,7 +58,7 @@ describe('the shopping policy', () => {
   });
 
   it('used-up and scanning stay off tablets', () => {
-    for (const capability of ['shopping.usedUp', 'shopping.scan', 'ai.categorize'] as const) {
+    for (const capability of ['shopping.usedUp', 'shopping.scan'] as const) {
       assert.equal(DEVICE_ACTION_POLICY[capability].levelClass, 'not_on_tablets', capability);
       assert.equal(SENDABLE_CAPABILITIES.has(capability), false, capability);
     }

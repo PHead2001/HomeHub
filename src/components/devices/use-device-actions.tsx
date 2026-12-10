@@ -197,6 +197,8 @@ const SENDERS: Partial<Record<DeviceCapability, (base: Base, intent: Readonly<Re
     ...(typeof intent.imageUrl === 'string' ? { imageUrl: intent.imageUrl } : {}),
     ...(typeof intent.selectedCategory === 'string' ? { selectedCategory: intent.selectedCategory } : {}),
     ...(intent.remember && typeof intent.remember === 'object' ? { remember: intent.remember as NonNullable<CardPutInput['remember']> } : {}),
+    // SH3-24: the kitchen quick add asks for AI aisles; the server ignores it on a queued replay.
+    ...(intent.sortWithAi === true ? { sortWithAi: true as const } : {}),
   }),
   'shopping.add.undo': (base) => undoShoppingAddFromTabletAction(base),
   'shopping.tick': (base, intent) => tickShoppingItemFromTabletAction({ ...base, listId: String(intent.listId ?? ''), itemId: String(intent.itemId ?? '') }),

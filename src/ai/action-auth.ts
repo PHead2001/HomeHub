@@ -71,31 +71,43 @@ export const authorizeHouseholdAction = async (
 const asAiError = (error: unknown) =>
   error instanceof AuthorizationError ? new HomeHubAiError(error.code, { cause: error }) : error;
 
+/**
+ * The per-person burst guard (one request of a flow at a time, at most `maxRequestsPerMinute`
+ * a minute, on this instance), keyed by the person, household and flow. Shared by a person's
+ * own requests and the ones a wall tablet makes for them (SH3-24), so both draw on one limit.
+ */
+export const guardAiRequest = async <T>(
+  key: { uid: string; householdId: string; flowName: string; maxRequestsPerMinute: number },
+  task: () => Promise<T>,
+): Promise<T> => {
+  const guardKey = `${key.uid}:${key.householdId}:${key.flowName}`;
+  if (inFlight.has(guardKey)) throw new HomeHubAiError('busy');
+
+  const now = Date.now();
+  const recent = (requestWindows.get(guardKey) || []).filter(timestamp => now - timestamp < 60_000);
+  if (recent.length >= key.maxRequestsPerMinute) throw new HomeHubAiError('rate_limited');
+
+  recent.push(now);
+  requestWindows.set(guardKey, recent);
+  inFlight.add(guardKey);
+  try {
+    return await task();
+  } finally {
+    inFlight.delete(guardKey);
+  }
+};
+
 const runGuarded = async <T>(
   user: AuthorizedHouseholdUser,
   flowName: string,
   maxRequestsPerMinute: number,
   consumeQuota: boolean,
   task: () => Promise<T>
-) => {
-  const guardKey = `${user.uid}:${user.householdId}:${flowName}`;
-  if (inFlight.has(guardKey)) throw new HomeHubAiError('busy');
-
-  const now = Date.now();
-  const recent = (requestWindows.get(guardKey) || []).filter(timestamp => now - timestamp < 60_000);
-  if (recent.length >= maxRequestsPerMinute) throw new HomeHubAiError('rate_limited');
-
-  recent.push(now);
-  requestWindows.set(guardKey, recent);
-  inFlight.add(guardKey);
-  try {
-    // Durable per-user and per-household daily cap, shared across instances.
-    if (consumeQuota) await consumeAiQuota({ uid: user.uid, householdId: user.householdId, flowName });
-    return await task();
-  } finally {
-    inFlight.delete(guardKey);
-  }
-};
+) => guardAiRequest({ uid: user.uid, householdId: user.householdId, flowName, maxRequestsPerMinute }, async () => {
+  // Durable per-user and per-household daily cap, shared across instances.
+  if (consumeQuota) await consumeAiQuota({ uid: user.uid, householdId: user.householdId, flowName });
+  return task();
+});
 
 /**
  * Largest client payload (context + input, as JSON) an AI action accepts. Real

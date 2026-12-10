@@ -12,7 +12,8 @@
 // the tablet's read rules (the Shopping section switch); every write is a device action.
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
-import { Circle, Clock, MoreHorizontal, Plus, Refrigerator, ScanLine, ShoppingBasket, ShoppingCart, X } from 'lucide-react';
+import dynamic from 'next/dynamic';
+import { ChefHat, Circle, Clock, MoreHorizontal, Plus, Refrigerator, ScanLine, ShoppingBasket, ShoppingCart, X } from 'lucide-react';
 import type { DocumentReference, DocumentSnapshot, Query, QuerySnapshot } from 'firebase/firestore';
 import { Input } from '@/components/ui/input';
 import { useUnsavedInput } from '@/hooks/use-shell-busy';
@@ -50,6 +51,7 @@ import { buildProductCard } from '@/lib/barcode/product-card';
 import { cardCorrection, cardDraft, highlightedAction, listInput, listMatch, oneMore, putInput, readLastShelf, rememberLastShelf, type ScanCardDraft } from '@/lib/barcode/scan-card';
 import { cardClosed, cardOpened, decideScan, morePending, NO_CARD, pendingFor, queueWaiting, type PendingMore, type RepeatState, type WaitingScan } from '@/lib/barcode/scan-repeat';
 import { formOpAfter } from '@/lib/devices/device-action-answers';
+import { readTabletAiOutcome, tabletAiUnavailableCopy } from '@/lib/devices/tablet-ai';
 import { cardProductFields, photoUrlAcceptedOnCreate } from '@/lib/barcode/library-writes';
 import { storedNutrition } from '@/lib/barcode/nutrition';
 import { cardListIntent, cardPantryIntent, libraryCorrectionIntent } from '@/lib/scanner/card-intents';
@@ -64,6 +66,9 @@ import { base64Of } from '@/lib/images/base64';
 import { TABLET_PHOTO_MAX_BYTES, TABLET_PHOTO_MAX_EDGE, tabletPhotoSendable } from '@/lib/barcode/tablet-photo';
 import type { DeviceRefusal } from '@/lib/devices/action-policy';
 import type { TabletActor } from './tablet-context';
+
+// SH3-24: the recipe dialog, loaded only when someone asks for a recipe.
+const TabletRecipeDialog = dynamic(() => import('./tablet-recipe'), { ssr: false });
 
 /** How long the kitchen view waits for the lists' use before treating unheard lists as unused. */
 const KITCHEN_ACTIVITY_GRACE_MS = 3_000;
@@ -181,8 +186,10 @@ type KitchenChoiceRound = { text: string; pending: PendingChoice<QuickAddEntry, 
  * server's automatic merge decides when it is sent). New text drops the question.
  */
 function KitchenQuickAdd({ list, items, aliases }: { list: KitchenList; items: readonly KitchenItem[] | null; aliases: readonly HouseholdAlias[] }) {
-  const { runAction } = useTablet();
+  const { runAction, person, shell } = useTablet();
   const [text, setText] = useState('');
+  // SH3-24: why the last add's unfamiliar names went under Other instead of an AI aisle.
+  const [aiNote, setAiNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [round, setRound] = useState<KitchenChoiceRound | null>(null);
   // One opId per text and answers: a retry of the same words after a lost answer replays on
@@ -209,9 +216,17 @@ function KitchenQuickAdd({ list, items, aliases }: { list: KitchenList; items: r
       : answers[at] === null ? { ...entry, forceNew: true as const }
         : { ...entry, mergeInto: answers[at] as string, rememberAlias: true as const }));
     setBusy(true);
+    setAiNote(null);
     try {
-      const outcome = await runAction({ capability: 'shopping.add', label: `Add to ${list.name}`, opId: attempt.current.opId, intent: { listId: list.id, entries: sent } });
-      const status = ((outcome.data ?? {}) as { result?: { status?: string } }).result?.status;
+      // SH3-24: names nothing on the tablet knows are sorted into aisles by AI on the server, as the
+      // person adding (their quota, the household's tablet cap); a queued add is saved as it is.
+      const outcome = await runAction({ capability: 'shopping.add', label: `Add to ${list.name}`, opId: attempt.current.opId, intent: { listId: list.id, entries: sent, sortWithAi: true } });
+      const data = (outcome.data ?? {}) as { result?: { status?: string }; aiSort?: unknown };
+      const aiSort = readTabletAiOutcome(data.aiSort);
+      if (aiSort?.status === 'unavailable') {
+        setAiNote(`Saved under Other. ${tabletAiUnavailableCopy(aiSort.reason, person(shell.face?.memberUid)?.name)}`);
+      }
+      const status = data.result?.status;
       if (status === 'target_changed') {
         // The chosen item was bought or removed meanwhile: nothing was added (the tablet's notice
         // says so); the text stays and the next Add asks again, as a new add.
@@ -306,6 +321,7 @@ function KitchenQuickAdd({ list, items, aliases }: { list: KitchenList; items: r
       </div>
     )}
     {typing && !asking && <p role="status" aria-live="polite" className="px-1 text-base text-muted-foreground" data-testid="tablet-quick-add-suggestion">{typing}</p>}
+    {aiNote && !typing && !asking && <p role="status" aria-live="polite" className="px-1 text-base text-muted-foreground" data-testid="tablet-quick-add-ai-note">{aiNote}</p>}
     </div>
   );
 }
@@ -788,6 +804,8 @@ function KitchenScanPanel({ list, library, items, aliases, aisles, timeZone, onC
 export function TabletShoppingView({ listId, pantry: pantryMode = false, focusItemId }: { listId?: string; pantry?: boolean; focusItemId?: string }) {
   const { householdId, household, data, roster, runAction, navigate } = useTablet();
   const now = useMinuteClock();
+  // SH3-24: "Cook something" / "What can I cook?" (the recipe dialog loads only when opened).
+  const [cooking, setCooking] = useState(false);
   const timeZone = safeTimeZone(household?.timeZone ?? 'UTC');
 
   const lists = useTabletLive(`lists:${householdId}`, (fs, db) => fs.collection(db, 'households', householdId, 'shopping-lists'), (snapshot) => kitchenLists(docsOf(snapshot)));
@@ -973,7 +991,9 @@ export function TabletShoppingView({ listId, pantry: pantryMode = false, focusIt
           list={list}
           focusItemId={focusItemId}
           onScan={list && !scanning ? () => setScanning(true) : undefined}
+          onCook={() => setCooking(true)}
         />
+        {cooking && <TabletRecipeDialog open onOpenChange={setCooking} list={list} />}
       </section>
     );
   }
@@ -1034,9 +1054,15 @@ export function TabletShoppingView({ listId, pantry: pantryMode = false, focusIt
                     <button type="button" onClick={() => navigate(PANTRY_HREF)} className="min-h-12 rounded-full px-3 text-sm text-muted-foreground underline" data-testid="tablet-shopping-expiring-more">+{expiring.more} more</button>
                   </li>
                 )}
+                <li>
+                  <button type="button" onClick={() => setCooking(true)} className="inline-flex min-h-12 items-center gap-1.5 rounded-full border bg-card px-4 text-base font-medium" data-testid="tablet-shopping-cook">
+                    <ChefHat aria-hidden className="h-5 w-5" /> Cook something
+                  </button>
+                </li>
               </ul>
             )}
             <AskAddPrompt actions={pantryActions} list={list} />
+            {cooking && <TabletRecipeDialog open onOpenChange={setCooking} list={list} />}
           </div>
           {!liveItems ? (
             <p className="text-lg text-muted-foreground">{items?.failed ? "This list couldn't be loaded right now. It tries again on its own." : 'Loading…'}</p>
