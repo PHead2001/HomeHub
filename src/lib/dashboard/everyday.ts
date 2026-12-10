@@ -29,6 +29,9 @@ import type { PantryProduct } from '../shopping/pantry-batches';
 /** A medication course the palette read (active ones only). */
 export type EverydayCourse = { id: string; petId: string; name: string; dosage: string };
 /** A maintenance schedule the palette read, with the asset or vehicle it belongs to. */
+/** One pet's course, as a map key: a course id alone can repeat across pets (QA3-4 review). */
+export const courseKey = (petId: string, courseId: string) => `${petId}/${courseId}`;
+
 export type EverydaySchedule<T = unknown> = { key: string; name: string; ownerName: string; ownerWords: readonly string[]; target: T };
 
 export type EverydayContext<T = unknown> = {
@@ -79,7 +82,11 @@ const CARE_NOUNS: ReadonlyArray<[RegExp, CareActivity]> = [
 const PET_FILLER = new Set(['and', 'the', 'both', 'dog', 'dogs', 'cat', 'cats', 'pet', 'pets', 'puppy', 'pup', 'kitty', 'all']);
 
 /** The pets named at the start of `rest`, and what is left after them (the care entry's notes). */
+/** An exclusion ("walked Maple, not Oreo", "all the dogs except Oreo"): never read here (QA3-4 review). */
+const EXCLUSION = /\b(?:not|except|without|but|apart from|other than|besides|excluding)\b|n't\b/i;
+
 function petsAndNotes(rest: string, pets: readonly QuickAddPet[]): { pets: QuickAddPet[]; notes: string } | null {
+  if (EXCLUSION.test(rest)) return null;
   let found = namedPets(rest, pets);
   if (found.length === 0) found = petsOfKind(rest, pets);
   if (found.length === 0) return null;
@@ -172,7 +179,10 @@ function readService<T>(text: string, context: EverydayContext<T>): ServiceInten
 function readPantry(text: string, context: EverydayContext<unknown>): PantryUseIntent | null {
   const match = new RegExp(`^${SUBJECT}(?:used up|used|finished off|finished|ate|drank)\\s+(.+)$`, 'i').exec(text);
   if (!match || !context.pantry) return null;
-  let rest = collapse(match[1]).replace(/\s+(?:from|in|out of)\s+the\s+(?:pantry|fridge|freezer|cupboard)$/i, '');
+  // A shelf named ("from the fridge") keeps to that shelf's stock (QA3-4 review).
+  const shelf = /\s+(?:from|in|out of)\s+the\s+(pantry|fridge|freezer|cupboard)$/i.exec(collapse(match[1]));
+  const location = shelf ? ({ fridge: 'Fridge', freezer: 'Freezer', pantry: 'Pantry', cupboard: 'Pantry' } as const)[shelf[1].toLowerCase() as 'fridge' | 'freezer' | 'pantry' | 'cupboard'] : null;
+  let rest = shelf ? collapse(match[1]).slice(0, shelf.index) : collapse(match[1]);
   let all = false;
   const amount = /^(the last(?: of the)?|the rest of the|all(?: of)?(?: the)?|up the|the|a|an|one|1|some)\s+(.+)$/i.exec(rest);
   if (amount) {
@@ -183,6 +193,7 @@ function readPantry(text: string, context: EverydayContext<unknown>): PantryUseI
   const query = productName(rest).tokens;
   if (query.length === 0) return null;
   const products = context.pantry.filter((product) => {
+    if (location && product.location !== location) return false;
     const tokens = new Set(productName(product.name).tokens);
     return query.every((token) => tokens.has(token));
   });
