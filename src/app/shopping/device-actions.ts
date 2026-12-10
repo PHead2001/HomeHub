@@ -79,6 +79,8 @@ export async function addShoppingItemsFromTabletAction(input: Request & {
   imageUrl?: string;
   selectedCategory?: string;
   remember?: CardRemember | null;
+  /** SH3-24: sort unfamiliar names into aisles with AI, as the person adding (ignored when queued). */
+  sortWithAi?: true;
 }) {
   return run('Tablet shopping add', (address) => addShoppingItemsFromTablet(input, { clientAddress: address }));
 }

@@ -8,7 +8,8 @@ import { mergeStampOf } from '@/lib/dashboard/quick-add-undo';
 import { MAX_ITEM_QUANTITY, findMergeTarget, isStillPurchased, itemNameKey, normalizeItemName } from '@/lib/shopping/items';
 import { parseAddEntriesIndexed, type AddEntryInput } from '@/lib/shopping/add-entries';
 import { aliasToRemember, aliasesToPrune } from '@/lib/products/aliases';
-import { initialCategory, rememberedCategories } from '@/lib/shopping/local-categories';
+import { initialCategory, matchListCategory, rememberedCategories, type CategorySource } from '@/lib/shopping/local-categories';
+import { MAX_CATEGORIZE_BATCH } from '@/ai/limits';
 import { photoUrlAcceptedOnCreate } from '@/lib/barcode/library-writes';
 import { isLedgerEntry, undoPlan, type OperationContext, type OperationUndoContext } from '@/lib/server/operation-context';
 import { OperationError } from '@/lib/server/operation-errors';
@@ -52,6 +53,61 @@ const idOf = (value: unknown): string => {
   if (!isDocId(value)) throw new ShoppingOperationError();
   return value;
 };
+
+/** A new item's category with the AI's aisle (SH3-24) when nothing else knew the name. */
+const withAiCategory = (
+  initial: { category: string; categorySource: CategorySource },
+  aiCategory: string | undefined,
+  categories: readonly string[],
+): { category: string; categorySource: CategorySource } => {
+  if (initial.categorySource !== 'fallback' && initial.categorySource !== 'pending') return initial;
+  const listed = matchListCategory(aiCategory, categories);
+  return listed && listed.toLowerCase() !== 'other' ? { category: listed, categorySource: 'ai' } : initial;
+};
+
+/**
+ * SH3-24: the names of an add that would be saved under Other because nothing deterministic knows
+ * them (no choice, no item of the same name to merge into, no remembered category on the list, no
+ * keyword), with the list's categories: what a tablet add asks the AI about before it runs. Read
+ * outside any transaction (the add re-reads everything inside its own). Null when the list is gone
+ * or the input is out of shape (the add then answers for itself); `names` is empty when nothing
+ * needs AI, so a familiar item never costs an AI request.
+ */
+export async function aiSortCandidates(
+  db: Firestore,
+  householdId: string,
+  input: { listId: unknown; entries: unknown; selectedCategory?: unknown },
+): Promise<{ names: string[]; categories: string[] } | null> {
+  if (!isDocId(input?.listId)) return null;
+  const parsed = parseAddEntriesIndexed(input.entries);
+  if (!parsed) return null;
+  if (typeof input.selectedCategory === 'string' && input.selectedCategory) return { names: [], categories: [] };
+  const listRef = listRefOf(db, householdId, input.listId);
+  const [list, config, itemsSnapshot] = await Promise.all([
+    listRef.get(),
+    listRef.collection('config').doc('categories').get(),
+    listRef.collection('items').get(),
+  ]);
+  if (!list.exists) return null;
+  const categories = (config.exists ? normalizeStoredCategories(config.data()) : null) ?? DEFAULT_SHOPPING_CATEGORIES;
+  const known = itemsSnapshot.docs.map((doc) => ({
+    id: doc.id,
+    name: typeof doc.get('name') === 'string' ? doc.get('name') as string : '',
+    status: doc.get('status') === 'purchased' ? 'purchased' as const : 'needed' as const,
+    category: typeof doc.get('category') === 'string' ? doc.get('category') as string : null,
+    categorySource: typeof doc.get('categorySource') === 'string' ? doc.get('categorySource') as string : null,
+    nameKey: typeof doc.get('nameKey') === 'string' ? doc.get('nameKey') as string : null,
+  }));
+  const remembered = rememberedCategories(known);
+  const names = new Map<string, string>();
+  for (const entry of parsed.entries) {
+    if (entry.mergeInto !== undefined) continue;
+    if (!entry.forceNew && findMergeTarget(known, entry.name)) continue;
+    const { categorySource } = initialCategory({ name: entry.name, categories, remembered, aiAvailable: true });
+    if (categorySource === 'pending' && !names.has(itemNameKey(entry.name))) names.set(itemNameKey(entry.name), entry.name);
+  }
+  return { names: [...names.values()].slice(0, MAX_CATEGORIZE_BATCH), categories: [...categories] };
+}
 
 /** The entries of one add, checked as the personal quick add parses them (`parseAddEntries`). */
 const entriesOf = (value: unknown): { entries: AddEntryInput[]; entryOf: number[] } => {
@@ -171,6 +227,14 @@ export async function addShoppingItemsAs(
   householdId: string,
   input: { listId: unknown; entries: unknown } & AddExtras,
   ctx: OperationContext,
+  /**
+   * SH3-24, set only by the wall tablet's device layer (never from a client field): aisles the
+   * AI chose for names nothing deterministic knows (by `itemNameKey`), asked before this add as
+   * the person adding (`aiSortCandidates`). Used only for a new item whose category would
+   * otherwise be Other (`fallback` or `pending`), and only when it is one of the list's
+   * categories; such an item is stored with `categorySource: 'ai'`, in this one write.
+   */
+  options: { aiCategories?: ReadonlyMap<string, string> } = {},
 ): Promise<AddResult> {
   const listId = idOf(input?.listId);
   const { entries, entryOf } = entriesOf(input?.entries);
@@ -257,7 +321,11 @@ export async function addShoppingItemsAs(
         itemOfEntry.push(target.id);
         continue;
       }
-      const { category, categorySource } = initialCategory({ name: entry.name, categories, selectedCategory, remembered, aiAvailable: extras.aiLater });
+      const { category, categorySource } = withAiCategory(
+        initialCategory({ name: entry.name, categories, selectedCategory, remembered, aiAvailable: extras.aiLater }),
+        options.aiCategories?.get(itemNameKey(entry.name)),
+        categories,
+      );
       const { itemId, data } = buildShoppingListItem({
         name: entry.name, quantity: entry.quantity, category, categorySource, addedByUid: actor.uid,
         barcode: extras.barcode, imageUrl: extras.imageUrl, sourceUrl: extras.sourceUrl, size: entry.size, sizeUnit: entry.sizeUnit, packCount: entry.packCount, packageText: entry.packageText,

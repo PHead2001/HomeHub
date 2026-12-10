@@ -128,6 +128,36 @@ test('quick add: credited to the face chosen (no points PIN), the tablet recorde
   await expect.poll(async () => (await itemsNamed('milk')).length + (await itemsNamed('bread')).length, { timeout: 15_000 }).toBe(0);
 });
 
+test('quick add: an unfamiliar name gets an AI aisle as the person chosen, and AI unavailable says so (SH3-24, OD-5)', async ({}, testInfo) => {
+  desktopOnly(testInfo);
+  const page = tabletPage();
+  await forget(page);
+  await openKitchen(page);
+  const field = page.getByTestId('tablet-shopping-add-input');
+  // Nothing on the tablet knows this name, so the server asks AI (the deterministic provider) for its aisle.
+  await field.fill('e2e zork relish');
+  await page.getByTestId('tablet-shopping-add').click();
+  await pick(page, OWNER_UID);
+  await expect.poll(async () => (await itemsNamed('e2e zork relish')).map((doc) => [doc.get('categorySource'), doc.get('addedByUid')]), { timeout: 15_000 })
+    .toEqual([['ai', OWNER_UID]]);
+  const [relish] = await itemsNamed('e2e zork relish');
+  expect(relish.get('category')).not.toBe('Other');
+  await expect(page.getByTestId('tablet-shopping-aisle').filter({ hasText: relish.get('category') as string })).toContainText('E2e zork relish');
+  // Charged to the person chosen and to the household's tablet cap.
+  const day = new Date().toISOString().slice(0, 10);
+  const usage = householdRef.firestore.collection('aiUsage');
+  expect(((await usage.doc(`tablet_${householdRef.id}_${day}`).get()).get('count') as number) >= 1).toBe(true);
+  expect(((await usage.doc(`user_${OWNER_UID}_${day}`).get()).get('count') as number) >= 1).toBe(true);
+  await expect(page.getByTestId('tablet-quick-add-ai-note')).toHaveCount(0);
+
+  // A provider failure: the item is still saved under Other, and the tablet says AI was unavailable.
+  await field.fill('e2e zork ai-test:provider-error');
+  await page.getByTestId('tablet-shopping-add').click();
+  await expect.poll(async () => (await itemsNamed('e2e zork ai-test:provider-error')).map((doc) => [doc.get('category'), doc.get('categorySource')]), { timeout: 15_000 })
+    .toEqual([['Other', 'fallback']]);
+  await expect(page.getByTestId('tablet-quick-add-ai-note')).toHaveText("Saved under Other. AI isn't available right now.");
+});
+
 test('quick add: a similar item on the list is asked about once, and raised with Increase quantity (SH3-4)', async ({}, testInfo) => {
   desktopOnly(testInfo);
   const page = tabletPage();
