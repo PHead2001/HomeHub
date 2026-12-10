@@ -19,7 +19,6 @@ import type { ChoreTemplate } from '@/lib/types';
 import type { MemberColor } from '@/lib/member-colors';
 import { SPRING_UI } from '@/lib/motion';
 import { useReducedMotion } from '@/hooks/use-reduced-motion';
-import { inertProps } from '@/lib/inert';
 import { cn, stableSlugify } from '@/lib/utils';
 import { memberName } from './assignee-select';
 import { CompletionCheck } from './completion-check';
@@ -160,7 +159,7 @@ function ChoreRow(props: RowProps) {
       )}
       data-chore-id={leaving ? undefined : chore.id}
       aria-hidden={leaving || undefined}
-      {...inertProps(leaving)}
+      inert={leaving}
     >
       <div className="flex items-start gap-1 p-1 md:gap-2 md:p-1.5">
         {props.selectMode && !isCompleted ? (
