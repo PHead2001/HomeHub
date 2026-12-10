@@ -6,8 +6,12 @@
 // household's first load after the deploy, before upkeep has run). Emulator only.
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
-import { writeStreakDays } from '../../functions/src/reminders.ts';
-import { localDay } from '../../functions/src/shared/calendar.ts';
+// functions/ is CommonJS: its modules arrive as one default export under tsx.
+import reminders from '../../functions/src/reminders.ts';
+import calendar from '../../functions/src/shared/calendar.ts';
+
+const { writeStreakDays } = reminders;
+const { localDay } = calendar;
 
 const db = getFirestore(getApps()[0] || initializeApp({ projectId: 'demo-homehub-e2e' }));
 const house = db.doc('households/the-otter-residence-e2e');

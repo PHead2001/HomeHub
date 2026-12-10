@@ -1507,6 +1507,24 @@ describe('yearly chore stats', () => {
     }
     await assertFails(setDoc(doc(dbFor(users.owner), 'households', householdA, 'stats', 'anything-else'), { completed: 1 }));
   });
+
+  test('PF-5: the maintained streak days are read like the stats and written by no client', async () => {
+    const streakDays = (user: Identity) => doc(dbFor(user), 'households', householdA, 'stats', 'streak-days');
+    await environment.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'households', householdA, 'stats', 'streak-days'), {
+        kind: 'streak-days', version: 1, through: '2026-08-04', household: {}, members: {}, completed: {}, lastDone: {},
+      });
+    });
+    await assertSucceeds(getDoc(streakDays(users.member)));
+    await assertSucceeds(getDoc(streakDays(users.child)));
+    await assertFails(getDoc(streakDays(users.pending)));
+    await assertFails(getDoc(streakDays(users.ownerB)));
+    for (const user of [users.owner, users.admin, users.member]) {
+      await assertFails(setDoc(streakDays(user), { kind: 'streak-days', version: 1, through: '2026-08-05' }));
+      await assertFails(updateDoc(streakDays(user), { through: '2026-08-05' }));
+      await assertFails(deleteDoc(streakDays(user)));
+    }
+  });
 });
 
 // Content shapes (QA-8). Every accepted fixture is built from a real client
