@@ -89,7 +89,15 @@ export default function TabletRecipeDialog({ open, onOpenChange, list }: {
     const opId = addOps.current.get(key) ?? crypto.randomUUID();
     addOps.current.set(key, opId);
     try {
-      const outcome = await runAction({ capability: 'shopping.add', label: `Add ${name}`, opId, intent: { listId: list.id, entries: [{ name, quantity: 1 }] } });
+      const outcome = await runAction({ capability: 'shopping.add', label: `Add ${name}`, opId, intent: { listId: list.id, entries: [{ name, quantity: 1 }] },
+        // Undone (the Undo toast), or a queued add dropped at sync: the ingredient is off the list
+        // again, so its Add button comes back (Codex #376).
+        onReverted: () => setAdded((current) => {
+          const next = new Set(current);
+          next.delete(name);
+          return next;
+        }),
+      });
       if (formOpAfter(outcome) === 'renew') addOps.current.delete(key);
       if (outcome.ok || outcome.queued) setAdded((current) => new Set(current).add(name));
     } finally {

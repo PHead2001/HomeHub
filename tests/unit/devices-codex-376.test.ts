@@ -55,6 +55,8 @@ describe('adding a missing ingredient', () => {
     assert.match(text, /runAction\(\{ capability: 'shopping\.add', label: `Add \$\{name\}`, opId, intent:/);
     assert.match(text, /if \(formOpAfter\(outcome\) === 'renew'\) addOps\.current\.delete\(key\);/);
     assert.match(text, /disabled=\{added\.has\(item\.name\) \|\| pendingAdds\.has\(/);
+    // An add that is undone, or a queued add dropped at sync, gives the ingredient its Add button back.
+    assert.match(text, /onReverted: \(\) => setAdded\(\(current\) => \{\n\s+const next = new Set\(current\);\n\s+next\.delete\(name\);\n\s+return next;/);
     // The opId is renewed only once the add landed: an unanswered (uncertain) or refused add keeps it.
     assert.equal(formOpAfter({ ok: true }), 'renew');
     assert.equal(formOpAfter({ ok: false, queued: true }), 'renew');
