@@ -49,6 +49,7 @@ import { buildProductCard } from '@/lib/barcode/product-card';
 import { cardCorrection, cardDraft, highlightedAction, listInput, listMatch, oneMore, putInput, readLastShelf, rememberLastShelf, type ScanCardDraft } from '@/lib/barcode/scan-card';
 import { cardClosed, cardOpened, decideScan, morePending, NO_CARD, pendingFor, queueWaiting, type PendingMore, type RepeatState, type WaitingScan } from '@/lib/barcode/scan-repeat';
 import { formOpAfter } from '@/lib/devices/device-action-answers';
+import { readTabletAiOutcome, tabletAiUnavailableCopy } from '@/lib/devices/tablet-ai';
 import { cardProductFields, photoUrlAcceptedOnCreate } from '@/lib/barcode/library-writes';
 import { storedNutrition } from '@/lib/barcode/nutrition';
 import { cardListIntent, cardPantryIntent, libraryCorrectionIntent } from '@/lib/scanner/card-intents';
@@ -180,8 +181,10 @@ type KitchenChoiceRound = { text: string; pending: PendingChoice<QuickAddEntry, 
  * server's automatic merge decides when it is sent). New text drops the question.
  */
 function KitchenQuickAdd({ list, items, aliases }: { list: KitchenList; items: readonly KitchenItem[] | null; aliases: readonly HouseholdAlias[] }) {
-  const { runAction } = useTablet();
+  const { runAction, person, shell } = useTablet();
   const [text, setText] = useState('');
+  // SH3-24: why the last add's unfamiliar names went under Other instead of an AI aisle.
+  const [aiNote, setAiNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [round, setRound] = useState<KitchenChoiceRound | null>(null);
   // One opId per text and answers: a retry of the same words after a lost answer replays on
@@ -208,9 +211,17 @@ function KitchenQuickAdd({ list, items, aliases }: { list: KitchenList; items: r
       : answers[at] === null ? { ...entry, forceNew: true as const }
         : { ...entry, mergeInto: answers[at] as string, rememberAlias: true as const }));
     setBusy(true);
+    setAiNote(null);
     try {
-      const outcome = await runAction({ capability: 'shopping.add', label: `Add to ${list.name}`, opId: attempt.current.opId, intent: { listId: list.id, entries: sent } });
-      const status = ((outcome.data ?? {}) as { result?: { status?: string } }).result?.status;
+      // SH3-24: names nothing on the tablet knows are sorted into aisles by AI on the server, as the
+      // person adding (their quota, the household's tablet cap); a queued add is saved as it is.
+      const outcome = await runAction({ capability: 'shopping.add', label: `Add to ${list.name}`, opId: attempt.current.opId, intent: { listId: list.id, entries: sent, sortWithAi: true } });
+      const data = (outcome.data ?? {}) as { result?: { status?: string }; aiSort?: unknown };
+      const aiSort = readTabletAiOutcome(data.aiSort);
+      if (aiSort?.status === 'unavailable') {
+        setAiNote(`Saved under Other. ${tabletAiUnavailableCopy(aiSort.reason, person(shell.face?.memberUid)?.name)}`);
+      }
+      const status = data.result?.status;
       if (status === 'target_changed') {
         // The chosen item was bought or removed meanwhile: nothing was added (the tablet's notice
         // says so); the text stays and the next Add asks again, as a new add.
@@ -305,6 +316,7 @@ function KitchenQuickAdd({ list, items, aliases }: { list: KitchenList; items: r
       </div>
     )}
     {typing && !asking && <p role="status" aria-live="polite" className="px-1 text-base text-muted-foreground" data-testid="tablet-quick-add-suggestion">{typing}</p>}
+    {aiNote && !typing && !asking && <p role="status" aria-live="polite" className="px-1 text-base text-muted-foreground" data-testid="tablet-quick-add-ai-note">{aiNote}</p>}
     </div>
   );
 }

@@ -3,13 +3,21 @@ import 'server-only';
 import { adminDb } from '@/lib/server/firebase-admin';
 import { exceedsPayloadBudget } from '@/lib/payload-budget';
 import { withoutEmails } from '@/lib/devices/without-emails';
-import { authorizeDeviceAction, DEVICE_REQUEST_MAX_BYTES, type DeviceAuthority } from '@/lib/server/device-gate';
+import { authorizeDeviceAction, DEVICE_REQUEST_MAX_BYTES, householdRefOf, type DeviceAuthority } from '@/lib/server/device-gate';
+import { opRef } from '@/lib/server/device-ops';
+import { runTabletAi } from '@/lib/server/device-ai';
+import type { AiQuotaLimits } from '@/lib/server/ai-quota';
+import { HomeHubAiError } from '@/ai/errors';
+import { categorizeGroceryItemsFlow } from '@/ai/tasks/categorize-grocery-items';
+import { itemNameKey } from '@/lib/shopping/items';
+import type { TabletAiOutcome } from '@/lib/devices/tablet-ai';
 import { DeviceActionError, asDeviceError } from '@/lib/server/device-errors';
 import { deviceOperationContext, deviceUndoContext } from '@/lib/server/operation-context';
 import type { DeviceCapability } from '@/lib/devices/action-policy';
 import { deviceRememberOf, withPhotoClaim } from '@/lib/server/device-library-photo';
 import {
   addShoppingItemsAs,
+  aiSortCandidates,
   editShoppingItemAs,
   removeShoppingItemAs,
   tickShoppingItemAs,
@@ -87,10 +95,80 @@ const answer = <T,>(value: T): T => withoutEmails(JSON.parse(JSON.stringify(valu
  * The quick add's list and entries; the scan card's Add to list (SH3-22) also sends the scanned
  * `barcode`, its photo (`imageUrl`), the aisle chosen on the card (`selectedCategory`) and,
  * with "Remember this barcode" on, `remember` (the product saved to the library in the same
- * transaction). No AI categorisation on a tablet.
+ * transaction). The quick add may ask for AI aisles (`sortWithAi`, SH3-24).
  */
-export type AddIntent = { listId: unknown; entries: unknown; barcode?: unknown; imageUrl?: unknown; selectedCategory?: unknown; remember?: unknown };
-export type DeviceAddResult = { result: AddResult; level: 'face' | 'pin' };
+export type AddIntent = {
+  listId: unknown; entries: unknown; barcode?: unknown; imageUrl?: unknown; selectedCategory?: unknown; remember?: unknown;
+  /**
+   * SH3-24: sort names nothing deterministic knows into aisles with AI before saving
+   * (`ai.categorize`, charged to the person adding). Ignored for a queued replay.
+   */
+  sortWithAi?: unknown;
+};
+/** `aiSort`: present only when AI was asked (or would have been): `used`, or why it was not. */
+export type DeviceAddResult = { result: AddResult; level: 'face' | 'pin'; aiSort?: TabletAiOutcome };
+
+/** How long a tablet add waits for its aisles before saving under Other anyway. */
+export const TABLET_SORT_WAIT_MS = 5_000;
+
+/** Test hooks for the AI sort (the daily limits; the model task). */
+export type DeviceAiSortOptions = { aiLimits?: AiQuotaLimits; categorize?: typeof categorizeGroceryItemsFlow; sortWaitMs?: number };
+
+const withinWait = <T,>(work: Promise<T>, ms: number): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    work,
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new HomeHubAiError('timeout')), ms); }),
+  ]).finally(() => { if (timer) clearTimeout(timer); });
+};
+
+/**
+ * SH3-24 (OD-5, level 1): before a tablet add is saved, the names nothing deterministic knows (no
+ * merge target, no remembered category on the list, no keyword; `aiSortCandidates`) are sorted
+ * into the list's aisles by AI, as the person adding: the gate for `ai.categorize` (their own
+ * shopping.edit, never below the add's level), then `runTabletAi` (their quota and burst limit,
+ * the household's tablet cap). The add then stores those aisles with `categorySource: 'ai'` in its
+ * own single write, so the add's Undo is untouched and nothing is left pending. No AI when every
+ * name is known, for a queued replay, or for a retry of an add already applied (its opId is in the
+ * ledger). Anything that stops the AI (a quota, the cap, a timeout, a refusal) saves the item
+ * under Other and says why (`aiSort`).
+ */
+const sortForTabletAdd = async (
+  input: DeviceShoppingRequest & AddIntent,
+  authority: DeviceAuthority,
+  options: DeviceShoppingOptions & DeviceAiSortOptions,
+): Promise<{ aiSort?: TabletAiOutcome; aiCategories?: Map<string, string> }> => {
+  if (authority.opId && (await opRef(householdRefOf(authority.householdId), authority.deviceId, authority.opId).get()).exists) return {};
+  const candidates = await aiSortCandidates(adminDb, authority.householdId, input);
+  if (!candidates || candidates.names.length === 0) return {};
+  let aiAuthority: DeviceAuthority;
+  try {
+    aiAuthority = await authorizeDeviceAction({
+      idToken: input.idToken as string,
+      householdId: input.householdId as string,
+      capability: 'ai.categorize',
+      actorUid: authority.actor?.uid,
+      pinSessionId: typeof input.pinSessionId === 'string' ? input.pinSessionId : undefined,
+    }, { clientAddress: options.clientAddress, clock: options.clock });
+  } catch (error) {
+    if (!(error instanceof DeviceActionError)) throw error;
+    return { aiSort: { status: 'unavailable', reason: error.code === 'forbidden' || error.code.startsWith('pin_') ? 'not_allowed' : 'unavailable' } };
+  }
+  const categorize = options.categorize ?? categorizeGroceryItemsFlow;
+  const answer = await runTabletAi(
+    aiAuthority,
+    { flowName: 'categorization-batch', maxRequestsPerMinute: 10 },
+    () => withinWait(categorize({ itemNames: candidates.names, categories: candidates.categories }), options.sortWaitMs ?? TABLET_SORT_WAIT_MS),
+    { limits: options.aiLimits, now: options.clock?.() },
+  );
+  if (answer.status === 'unavailable') return { aiSort: answer };
+  const aiCategories = new Map<string, string>();
+  candidates.names.forEach((name, index) => {
+    const category = answer.data.categories[index];
+    if (category) aiCategories.set(itemNameKey(name), category);
+  });
+  return { aiSort: { status: 'used' }, aiCategories };
+};
 
 /**
  * `shopping.add`: up to 20 entries ("milk, 2 bread") onto one list, credited to the selected
@@ -100,15 +178,19 @@ export type DeviceAddResult = { result: AddResult; level: 'face' | 'pin' };
  * (`library.photo`), which the product takes in the add's transaction; an upload it does not
  * take is removed (`withPhotoClaim`).
  */
-export async function addShoppingItemsFromTablet(input: DeviceShoppingRequest & AddIntent, options: DeviceShoppingOptions = {}): Promise<DeviceAddResult> {
+export async function addShoppingItemsFromTablet(input: DeviceShoppingRequest & AddIntent, options: DeviceShoppingOptions & DeviceAiSortOptions = {}): Promise<DeviceAddResult> {
   sized(input);
   const authority = await authorize('shopping.add', input, options);
   const { remember, claim } = deviceRememberOf(input.remember, authority.deviceId);
+  // SH3-24: AI aisles for unfamiliar names, asked live only (a queued replay is saved as it is).
+  const { aiSort, aiCategories } = input.sortWithAi === true && !authority.queued
+    ? await sortForTabletAdd(input, authority, options)
+    : {};
   const result = await withPhotoClaim(authority.householdId, claim, () => addShoppingItemsAs(adminDb, authority.householdId, {
     listId: input.listId, entries: input.entries, barcode: input.barcode, imageUrl: input.imageUrl,
     selectedCategory: input.selectedCategory, remember, rememberPhoto: claim,
-  }, deviceOperationContext(authority))).catch(asDeviceError);
-  return { result: answer(result), level: levelOf(authority) };
+  }, deviceOperationContext(authority), { aiCategories })).catch(asDeviceError);
+  return { result: answer(result), level: levelOf(authority), ...(aiSort ? { aiSort } : {}) };
 }
 
 /** `shopping.add.undo`: by the original's opId only; `changed_since` when any of its items changed. */
