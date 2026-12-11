@@ -120,6 +120,14 @@ export const maintenanceTargetName = (target: MaintenanceTarget | null | undefin
   target ? (target.kind === 'vehicle' ? target.vehicle.name : target.asset.name) : null;
 
 /** The amount to log: the one in the sentence, else the pet's usual portion, else the Pets default. */
+/** "20 min ago", "1 h ago", "1 h 30 min ago" (QA3-4). */
+export function minutesAgoLabel(minutes: number): string {
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest === 0 ? `${hours} h ago` : `${hours} h ${rest} min ago`;
+}
+
 export function feedingPortion(intent: Extract<QuickAddIntent, { kind: 'feeding' }>): { amount: number; unit: PortionUnit } {
   if (intent.amount !== null) return { amount: intent.amount, unit: intent.unit ?? intent.pet.portion?.unit ?? DEFAULT_PORTION.unit };
   return intent.pet.portion ?? DEFAULT_PORTION;
@@ -130,13 +138,17 @@ export function describeIntent(intent: QuickAddIntent, self: QuickAddMember | nu
   switch (intent.kind) {
     case 'shopping':
       return {
-        title: `Add ${intent.items.map((item) => (item.quantity > 1 ? `${item.quantity} × ${item.name}` : item.name)).join(', ')}`,
+        title: `Add ${intent.items.map((item) => {
+          // A unit the sentence gave shows with the name: "2 × Milk (1 gallon)" (QA3-4).
+          const name = item.size && item.sizeUnit ? `${item.name} (${item.size} ${item.sizeUnit})` : item.name;
+          return item.quantity > 1 ? `${item.quantity} × ${name}` : name;
+        }).join(', ')}`,
         detail: intent.list ? `to ${intent.list.name}` : 'No shopping list yet',
       };
     case 'feeding': {
       const portion = feedingPortion(intent);
       // The named food shows, so "wet" is never silently ignored (QA-4).
-      return { title: `Log a meal for ${intent.pet.name}`, detail: `${formatPortion(portion.amount, portion.unit)}${intent.food ? `, ${intent.food.toLowerCase()} food` : ''}, now` };
+      return { title: `Log a meal for ${intent.pet.name}`, detail: `${formatPortion(portion.amount, portion.unit)}${intent.food ? `, ${intent.food.toLowerCase()} food` : ''}, ${intent.minutesAgo ? minutesAgoLabel(intent.minutesAgo) : 'now'}` };
     }
     case 'chore': {
       if (intent.assigneeQuery && !intent.assignee) {

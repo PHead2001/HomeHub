@@ -27,6 +27,11 @@ import { aliasesFromDocs, type StoredAlias } from '@/lib/products/aliases';
 import { readPantryBatch } from '@/lib/shopping/pantry-batches';
 import { forgottenAliases, useForgottenAliasesVersion } from '@/lib/shopping/product-aliases';
 import type { ChoreSource } from '@/lib/dashboard/command-reading';
+import type { PantryBatch } from '@/lib/shopping/pantry-batches';
+import type { EverydayCourse, EverydaySchedule } from '@/lib/dashboard/everyday';
+import { readCourse, type CourseView } from '@/lib/pets/medication-course';
+import type { ScheduleCompletionTarget } from '@/lib/maintenance/schedules';
+import { everydaySchedules } from '@/lib/dashboard/everyday-schedules';
 
 export type IndexEntry = {
   id: string;
@@ -83,12 +88,22 @@ export type CommandIndex = {
   products: ProductCandidate[];
   /** The household's product aliases (SH3-4, `product-aliases`), passed to the matcher with `products`. */
   aliases: readonly StoredAlias[];
+  /**
+   * Everyday sentences (QA3-4). `courses`: every pet's active medication courses, read only
+   * with `pets.addLogs` (null: not read, or a read failed, so no dose is offered).
+   * `schedules`: the actionable schedules of active assets and vehicles, only with
+   * `maintenance.edit` and `maintenance.createLogs` (what Log service needs). `pantry`: the
+   * pantry batches (null: not shared, or unreadable).
+   */
+  courses: Array<EverydayCourse & { view: CourseView }> | null;
+  schedules: EverydaySchedule<ScheduleCompletionTarget>[];
+  pantry: PantryBatch[] | null;
   loading: boolean;
   /** Reads the index again (after a failure). */
   retry: () => void;
 };
 
-const EMPTY: Omit<CommandIndex, 'retry'> = { entries: [], members: [], pets: [], lists: [], shoppingDestinationId: null, rooms: [], vehicles: [], assets: [], choreSource: null, unreadItemLists: [], failed: [], products: [], aliases: [], loading: false };
+const EMPTY: Omit<CommandIndex, 'retry'> = { entries: [], members: [], pets: [], lists: [], shoppingDestinationId: null, rooms: [], vehicles: [], assets: [], choreSource: null, unreadItemLists: [], failed: [], products: [], aliases: [], courses: null, schedules: [], pantry: null, loading: false };
 const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 const str = (value: unknown, fallback = '') => (typeof value === 'string' && value.trim() ? value.trim() : fallback);
 const rows = (snapshot: QuerySnapshot<DocumentData>) => snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Record<string, unknown> & { id: string }));
@@ -112,8 +127,13 @@ if (typeof window !== 'undefined') {
 }
 const cached = (key: string | null) => (key && cache && cache.key === key && Date.now() - cache.at < CACHE_MS ? cache.value : null);
 
+/** At most this many pets' courses are read when the palette opens. */
+const MAX_COURSE_PETS = 20;
+
 export function useCommandIndex(open: boolean): CommandIndex {
-  const { currentUser, currentMember, permissions } = useAuth();
+  const { currentUser, currentMember, permissions, household } = useAuth();
+  // Legacy pantry expiry timestamps are read as the household's day (as the Pantry page reads them).
+  const timeZone = household?.timeZone ?? null;
   const householdId = currentUser?.householdId ?? null;
   const cacheKey = householdId && currentUser ? indexCacheKey(householdId, currentUser.uid, permissions) : null;
   // The palette remounts on every open, so a fresh cache is used from the first render.
@@ -168,6 +188,18 @@ export function useCommandIndex(open: boolean): CommandIndex {
       const items = itemReads.flatMap((read) => read.items);
       const unreadItemLists = itemReads.filter((read) => read.unreadable).map((read) => read.list.id);
       const quickLists = listRows.map((list) => ({ id: list.id, name: str(list.name, 'Shopping list'), type: str(list.type) || undefined }));
+      // Medication courses (QA3-4): one read per pet, only for members who may give a dose.
+      const petRows = pets && !sectionUnreadable(pets) ? rows(pets).slice(0, MAX_COURSE_PETS) : [];
+      const courseReads = permissions['pets.addLogs'] && pets
+        ? await Promise.all(petRows.map(async (pet) => {
+            const snapshot = await safe(getDocsOfflineAware(collection(db, 'households', householdId, 'pets', pet.id, 'medication-courses')));
+            if (!snapshot) return null;
+            return snapshot.docs.flatMap((entry) => {
+              const view = readCourse(entry.id, entry.data());
+              return view && view.status === 'active' && view.schedule ? [{ id: view.id, petId: pet.id, name: view.name, dosage: view.dosage, view }] : [];
+            });
+          }))
+        : null;
       const destination = quickLists.length > 1
         ? await readListDestination(householdId, quickLists).catch(() => null)
         : null;
@@ -267,15 +299,18 @@ export function useCommandIndex(open: boolean): CommandIndex {
             sizeUnit: str(item.sizeUnit) || undefined,
           }], list.id)),
           // Read as Pantry v2 batches: a legacy measured amount is never counted as packages.
-          ...(pantry ? pantryCandidates(rows(pantry).map((item) => readPantryBatch(item.id, item))) : []),
+          ...(pantry ? pantryCandidates(rows(pantry).map((item) => readPantryBatch(item.id, item, timeZone))) : []),
         ],
         // As read: the forgotten ones are hidden at return, so a Forget that fails brings them back.
         aliases: aliasDocs ? aliasesFromDocs(aliasDocs.docs) : [],
+        courses: courseReads && courseReads.every((read) => read !== null) ? courseReads.flat() as Array<EverydayCourse & { view: CourseView }> : null,
+        schedules: permissions['maintenance.edit'] && permissions['maintenance.createLogs'] ? everydaySchedules(failed.includes('assets') ? null : assets ? rows(assets) : [], failed.includes('vehicles') ? null : vehicles ? rows(vehicles) : []) : [],
+        pantry: pantry && !sectionUnreadable(pantry) ? rows(pantry).map((item) => readPantryBatch(item.id, item, timeZone)) : null,
         loading: false,
       };
       // Pantry is search only and templates and list items only answer questions, but a
       // failed read of any of them still keeps the index out of the cache.
-      if (failed.length === 0 && unreadItemLists.length === 0 && (!permissions['shopping.view'] || pantry) && (!permissions['chores.view'] || allReadable([chores, templates])) && cacheKey) cache = { key: cacheKey, at: Date.now(), value };
+      if (failed.length === 0 && unreadItemLists.length === 0 && (!permissions['shopping.view'] || pantry) && (!permissions['chores.view'] || allReadable([chores, templates])) && (!courseReads || courseReads.every((read) => read !== null)) && cacheKey) cache = { key: cacheKey, at: Date.now(), value };
       setIndex(value);
       setLoaded(true);
     })().catch(() => {
@@ -288,7 +323,7 @@ export function useCommandIndex(open: boolean): CommandIndex {
     return () => {
       cancelled = true;
     };
-  }, [open, householdId, approved, permissions, attempt, cacheKey]);
+  }, [open, householdId, approved, permissions, attempt, cacheKey, timeZone]);
 
   const retry = useCallback(() => {
     cache = null;

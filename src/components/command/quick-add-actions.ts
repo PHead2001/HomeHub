@@ -197,8 +197,11 @@ export async function logFeeding({
   confirm = null,
   portionFromSlot = false,
   food: namedFood = null,
+  backdatedAt,
   onLateError,
 }: {
+  /** "fed Pixel 20 minutes ago" (QA3-4): the earlier time, checked as Pets' "Fed earlier" checks it. */
+  backdatedAt?: Date;
   householdId: string;
   petId: string;
   /** The food the sentence named ("wet"); null reuses the latest feeding's (QA-4). */
@@ -226,6 +229,7 @@ export async function logFeeding({
     portion: { amount, unit },
     portionFromSlot,
     food,
+    ...(backdatedAt ? { backdatedAt } : {}),
     opId,
     confirm,
     timeZone,

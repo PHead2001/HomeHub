@@ -457,6 +457,15 @@ describe('the command palette and the share target add through the server', () =
 // Codex review of #363: the palette's preview can hold the same name twice (Split "Mac and
 // cheese" beside "Cheese") and more than the server's 20 entries (Split has no limit).
 describe('Codex review of #363: the palette submission as the server takes it', () => {
+  test('entries of one name fold only within one package size (QA3-4 review)', () => {
+    const { folded, groupOf } = foldAddEntries([
+      { name: 'Chicken', quantity: 1, size: 2, sizeUnit: 'lb' }, { name: 'chicken', quantity: 1, size: 3, sizeUnit: 'lb' },
+      { name: 'Chicken', quantity: 2, size: 2, sizeUnit: 'LB' }, { name: 'Chicken', quantity: 1 },
+    ]);
+    assert.deepEqual(folded.map((entry) => [entry.quantity, entry.size ?? null]), [[3, 2], [1, 3], [1, null]]);
+    assert.deepEqual(groupOf, [0, 1, 0, 2]);
+  });
+
   test('entries of one name are folded as the server folds them, so the Undo takes back the whole quantity', () => {
     const entries = [{ name: 'Mac', quantity: 1 }, { name: 'Cheese', quantity: 1 }, { name: 'cheese', quantity: 1 }, { name: 'Milk', quantity: 1, mergeTargetId: 'whole-milk' }, { name: 'Milk', quantity: 2, mergeTargetId: null }];
     const { folded, groupOf } = foldAddEntries(entries);

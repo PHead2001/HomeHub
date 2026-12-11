@@ -41,6 +41,10 @@ import { removeUndonePhoto, type RememberPhotoClaim, type UndonePhoto } from '@/
 const listRefOf = (db: Firestore, householdId: string, listId: string) =>
   db.collection('households').doc(householdId).collection('shopping-lists').doc(listId);
 
+/** A package size as one comparable key ("2|lb"), or '' when the item or entry has none. */
+const sizeKeyOf = (size: unknown, unit: unknown) =>
+  typeof size === 'number' && Number.isFinite(size) && size > 0 ? `${size}|${typeof unit === 'string' ? unit.trim().toLowerCase() : ''}` : '';
+
 /** An add, tick or Undo whose input is out of shape (the neutral `invalid`). */
 export class ShoppingOperationError extends OperationError {
   constructor() {
@@ -212,6 +216,7 @@ export async function addShoppingItemsAs(
       nameKey: typeof doc.get('nameKey') === 'string' ? doc.get('nameKey') as string : null,
       quantity: typeof doc.get('quantity') === 'number' ? doc.get('quantity') as number : 1,
       mergeStamp: mergeStampOf(doc.data()),
+      sizeKey: sizeKeyOf(doc.get('size'), doc.get('sizeUnit')),
     }));
     // An explicit target must still be a needed item of this list (re-read here).
     const stale = entries
@@ -231,10 +236,23 @@ export async function addShoppingItemsAs(
     const learned = new Map<string, { alias: string; name: string }>();
     /** The item each parsed entry went to. */
     const itemOfEntry: string[] = [];
+    /** The package size each merged item took in this add (QA3-4 review): another size is a new item. */
+    const sizeOnItem = new Map<string, string>();
     for (const entry of entries) {
+      // An automatic merge keeps package sizes apart ("2 lb chicken, 3 lb chicken"): a sized
+      // entry raises an item of its own size, else an unsized one no other size has raised here.
+      // The candidates are filtered by size before the name match, so a 3 lb add finds the 3 lb
+      // item even when a 2 lb one comes first (QA3-4 review).
+      const entrySize = sizeKeyOf(entry.size, entry.sizeUnit);
+      const sizeFits = (item: { id: string; sizeKey: string }) => !entrySize
+        || (item.sizeKey ? item.sizeKey === entrySize : (sizeOnItem.get(item.id) ?? entrySize) === entrySize);
+      const automatic = entry.forceNew || entry.mergeInto !== undefined ? undefined
+        : (entrySize ? findMergeTarget(known.filter((item) => item.sizeKey === entrySize), entry.name) : undefined)
+          ?? findMergeTarget(known.filter(sizeFits), entry.name);
       const target = entry.forceNew ? undefined
         : entry.mergeInto !== undefined ? known.find((item) => item.id === entry.mergeInto)
-          : findMergeTarget(known, entry.name);
+          : automatic;
+      if (target && entrySize && !target.sizeKey) sizeOnItem.set(target.id, entrySize);
       if (target && entry.rememberAlias && target.name && findMergeTarget(known, entry.name)?.id !== target.id) {
         const key = aliasToRemember(entry.name, target.name);
         if (key) learned.set(key, { alias: entry.name, name: target.name });

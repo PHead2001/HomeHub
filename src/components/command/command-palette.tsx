@@ -65,9 +65,10 @@ import { notifyDataChanged, type DataChangedModule } from '@/lib/data-changed';
 import { FEED_UNDO_MS, feedAgainPrompt, petFeedToastGroup } from '@/lib/pets/feed-decision';
 import { feedConfirmOf, newFeedOpId, type FeedConfirm } from '@/lib/pets/feed-plan';
 import { undoFeedPress } from '@/lib/pets/feed-operation';
+import { checkEarlierTime, EARLIER_REFUSALS, earlierChoice } from '@/lib/pets/feed-earlier';
 import { waitingWriteCopy } from '@/lib/pets/personal-writes';
 import { GO_TARGETS, isComposingKey } from '@/lib/dashboard/shortcuts';
-import { householdWallClock } from '@/lib/household-zone';
+import { householdToday, householdWallClock } from '@/lib/household-zone';
 import { useCommandIndex } from './use-command-index';
 import { isBrowserOffline } from '@/lib/firestore-offline';
 import type { HouseholdAlias, ProductCandidate } from '@/lib/products/matching';
@@ -84,8 +85,13 @@ import { scanLookupErrorMessage, scanLookupOutcome } from '@/lib/dashboard/quick
 import { VOICE_DISCLOSURE, voiceAutoPreview } from '@/lib/dashboard/voice';
 import { ChoreMode, FeedingMode, ItemMode, MessageMode } from './palette-modes';
 import { bareVerbOffer, feedingModeState, itemModeState, modeBlocker, MODE_COPY, MODE_PERMISSION, type PaletteMode } from '@/lib/dashboard/palette-mode';
-import { choreAnswer, choreWork, CHORES_UNREADABLE, readCommand, shoppingAnswer } from '@/lib/dashboard/command-reading';
-import { MAINTENANCE_LOGS_HREF, shoppingListHref } from '@/lib/dashboard/links';
+import { choreAnswer, choreWork, CHORES_UNREADABLE, pantryExpiringAnswer, readCommand, shoppingAnswer } from '@/lib/dashboard/command-reading';
+import { courseKey, describeEveryday, parseEveryday, type EverydayIntent } from '@/lib/dashboard/everyday';
+import type { ScheduleCompletionTarget } from '@/lib/maintenance/schedules';
+import { groupPantryBatches } from '@/lib/shopping/pantry-batches';
+import { loggerName } from '@/lib/pets/care';
+import { EverydayPreview } from './everyday-preview';
+import { MAINTENANCE_LOGS_HREF, PANTRY_HREF, shoppingListHref } from '@/lib/dashboard/links';
 
 // The camera scanner loads only when the Scan button is pressed (QA-24).
 const PaletteScanner = dynamic(() => import('@/components/barcode-scanner').then((mod) => mod.BarcodeScanner), { ssr: false });
@@ -187,6 +193,8 @@ export function CommandPalette({
   const [text, setText] = useState('');
   const [activeChoice, setActive] = useState(0);
   const [pending, setPending] = useState<QuickAddIntent | null>(null);
+  // An everyday sentence's preview (QA3-4): a care entry, a dose, a service, a pantry use or a message.
+  const [everydayPending, setEverydayPending] = useState<EverydayIntent<ScheduleCompletionTarget> | null>(null);
   // Scan into quick add (QA-24): the camera is on while `scan.open`.
   const [scan, setScan] = useState<{ open: boolean; status: 'idle' | 'looking' | 'miss' | 'error'; message?: string }>({ open: false, status: 'idle' });
   // Several things from one sentence (QA-25), shown stacked with one Confirm.
@@ -309,23 +317,41 @@ export function CommandPalette({
     return () => window.clearTimeout(timer);
   }, [askedPets, feedHouseholdId, feedTimeZone]);
 
+  // Everyday sentences first (QA3-4): "walked Maple", "gave Pixel his flea dose", "replaced the
+  // air filter", "used the last yogurt", "dinner is ready". Each needs the record it names to be
+  // read, and is offered only to members who may tap that record's button.
+  const messageBlocker = currentMember && (currentMember.status ?? 'active') === 'active' ? modeBlocker('message', permissions, currentMember.role) : MODE_COPY.message.denied;
+  const everyday = useMemo(() => {
+    if (index.loading || !actionText) return null;
+    const read = parseEveryday<ScheduleCompletionTarget>(actionText, {
+      pets: permissions['pets.addLogs'] ? index.pets : [],
+      courses: permissions['pets.addLogs'] ? index.courses : null,
+      schedules: permissions['maintenance.edit'] && permissions['maintenance.createLogs'] ? index.schedules : [],
+      pantry: permissions['shopping.edit'] && index.pantry ? groupPantryBatches(index.pantry) : null,
+    });
+    if (read?.kind === 'message' && messageBlocker) return null;
+    return read;
+  }, [actionText, index.loading, index.pets, index.courses, index.schedules, index.pantry, permissions, messageBlocker]);
+  // Keyed by pet and course: two pets' courses can share a document id (a confirmed legacy medication).
+  const courseViews = useMemo(() => new Map((index.courses ?? []).map((course) => [courseKey(course.petId, course.id), course.view])), [index.courses]);
+
   // No suggestion until the index (members, rooms, lists, pets, vehicles, assets)
   // has loaded: a sentence read against half the records could pick the wrong (or
   // no) assignee, room, list or vehicle. Each new sentence is read against the
   // current time, so "tomorrow" stays right if the palette is open past midnight.
   const intent = useMemo(
-    () => (quickContext && !index.loading && actionText ? permitted(parseQuickAdd(actionText, { ...quickContext, now: householdWallClock(household?.timeZone) })) : null),
-    [actionText, quickContext, permitted, index.loading, household?.timeZone],
+    () => (quickContext && !index.loading && actionText && !everyday ? permitted(parseQuickAdd(actionText, { ...quickContext, now: householdWallClock(household?.timeZone) })) : null),
+    [actionText, quickContext, permitted, index.loading, household?.timeZone, everyday],
   );
 
   // "milk and eggs, and remind Sam …" or "fed Maple and Oreo": every clause permitted (QA-25).
   const clauses = useMemo(() => {
-    if (!quickContext || index.loading || !actionText) return null;
+    if (!quickContext || index.loading || !actionText || everyday) return null;
     const read = parseQuickAddClauses(actionText, { ...quickContext, now: householdWallClock(household?.timeZone) });
     if (!read) return null;
     const allowed = read.map((entry) => permitted(entry));
     return allowed.every((entry): entry is QuickAddIntent => entry !== null) ? allowed : null;
-  }, [actionText, quickContext, index.loading, permitted, household?.timeZone]);
+  }, [actionText, quickContext, index.loading, permitted, household?.timeZone, everyday]);
 
   // AI reading (H13 fallback): only on request, for a sentence the parser could not read.
   const [aiState, setAiState] = useState<{ status: 'idle' | 'reading' | 'none' | 'error'; message?: string }>({ status: 'idle' });
@@ -338,14 +364,16 @@ export function CommandPalette({
     [text, index.loading, index.pets, permissions],
   );
   // The AI reader only ever prepares an action, so a question or a negation never offers it.
-  const offerAi = canQuickAdd && !index.loading && !bareOffer && actionText !== null && shouldOfferAiParse(actionText, intent);
+  const offerAi = canQuickAdd && !index.loading && !bareOffer && actionText !== null && !everyday && shouldOfferAiParse(actionText, intent);
 
   // Mic, speak, Confirm (QA-22): an explicit spoken intent goes straight to its
   // preview; nothing is saved before Confirm.
   // (Adjusted while rendering, React's pattern for state that follows other state.)
   if (voiceFinal && !index.loading) {
     setVoiceFinal(false);
-    if (!pending && voiceAutoPreview(intent)) {
+    if (!pending && !everydayPending && everyday) {
+      setEverydayPending(everyday);
+    } else if (!pending && voiceAutoPreview(intent)) {
       setPendingFromAi(false);
       setPending(intent);
     }
@@ -463,6 +491,10 @@ export function CommandPalette({
         for (const pet of reading.pets.slice(0, FEEDING_ANSWERS)) {
           answer(`fed-${pet.id}`, `${pet.name}: ${fedLines[pet.id] ?? 'Checking the last feeding…'}`, undefined, `/pets/${encodeURIComponent(pet.id)}`, PawPrint);
         }
+      } else if (reading.topic === 'pantry' && permissions['shopping.view']) {
+        // "What's expiring this week?" (QA3-4): from the pantry batches already read.
+        const reply = pantryExpiringAnswer(index.pantry, householdToday(household?.timeZone), reading.withinDays ?? 3, household?.timeZone);
+        answer('pantry-expiring', reply.title, reply.detail, PANTRY_HREF, ShoppingCart);
       } else if (reading.topic === 'shopping') {
         const lists = reading.list ? [reading.list] : index.lists.slice(0, 3);
         for (const list of lists) {
@@ -474,6 +506,21 @@ export function CommandPalette({
     }
 
     const quick: Option[] = [];
+    if (everyday) {
+      const description = describeEveryday(everyday);
+      quick.push({
+        id: `quick-add-everyday-${everyday.kind}`,
+        group: 'Quick add',
+        label: description.title,
+        detail: description.detail,
+        hint: 'Enter',
+        icon: everyday.kind === 'service' ? Wrench : everyday.kind === 'pantry' ? ShoppingCart : everyday.kind === 'message' ? MessageCircleQuestion : PawPrint,
+        run: () => {
+          invalidateAi();
+          setEverydayPending(everyday);
+        },
+      });
+    }
     if (bareOffer?.kind === 'feed') {
       for (const feeding of bareOffer.intents) {
         const description = describeIntent(feeding, self);
@@ -638,7 +685,7 @@ export function CommandPalette({
     }] : [];
     // Group, then rank: each group's options stay together (QA-5).
     return groupContiguous([...answers, ...quick, ...records, ...pageOptions, ...trailing, ...ai]);
-  }, [text, reading, sheet, permissions, index.entries, index.products, index.loading, index.choreSource, index.lists, index.unreadItemLists, index.aliases, intent, self, navigate, offerAi, readWithAi, invalidateAi, bareOffer, quickContext, picks, recentItems, clauses, assignable, currentUser, household?.timeZone, fedLines]);
+  }, [text, reading, sheet, permissions, index.entries, index.products, index.loading, index.choreSource, index.lists, index.unreadItemLists, index.aliases, intent, self, navigate, offerAi, readWithAi, invalidateAi, bareOffer, quickContext, picks, recentItems, clauses, assignable, currentUser, household?.timeZone, fedLines, everyday, index.pantry]);
 
   const active = Math.min(activeChoice, Math.max(0, options.length - 1));
 
@@ -771,6 +818,17 @@ export function CommandPalette({
         const pet = current.pet;
         const timeZone = household?.timeZone ?? null;
         if (feedOp.current?.intent !== current) feedOp.current = { intent: current, opId: newFeedOpId() };
+        // "fed Pixel 20 minutes ago" (QA3-4): that earlier time, refused as Pets' "Fed earlier" refuses it.
+        let backdatedAt: Date | undefined;
+        if (current.minutesAgo) {
+          const at = new Date();
+          const check = checkEarlierTime(earlierChoice(current.minutesAgo, at, timeZone).at, at, timeZone);
+          if (!check.ok) {
+            setRetryMessage(EARLIER_REFUSALS[check.reason]);
+            return;
+          }
+          backdatedAt = check.backdatedAt;
+        }
         const result = await logFeeding({
           householdId,
           petId: pet.id,
@@ -783,6 +841,7 @@ export function CommandPalette({
           // No amount typed: the meal slot's own portion (PE-22d); a typed amount is kept.
           portionFromSlot: current.amount === null,
           food: current.food ?? null,
+          ...(backdatedAt ? { backdatedAt } : {}),
           onLateError: lateError,
         });
         if (result.status === 'needsConfirm') {
@@ -969,9 +1028,18 @@ export function CommandPalette({
         } else if (entry.kind === 'feeding') {
           const portion = feedingPortion(entry);
           const pet = entry.pet;
+          // "fed Maple and Oreo 20 minutes ago" (QA3-4): each at that earlier time, or kept with why.
+          const at = new Date();
+          const earlier = entry.minutesAgo ? checkEarlierTime(earlierChoice(entry.minutesAgo, at, timeZone).at, at, timeZone) : null;
+          if (earlier && !earlier.ok) {
+            left.push(entry);
+            notes.push(`${pet.name}: ${EARLIER_REFUSALS[earlier.reason]}`);
+            continue;
+          }
           const result = await logFeeding({
             householdId, petId: pet.id, amount: portion.amount, unit: portion.unit, viewer: currentUser, timeZone,
-            opId: newFeedOpId(), confirm: null, portionFromSlot: entry.amount === null, food: entry.food ?? null, onLateError: lateError,
+            opId: newFeedOpId(), confirm: null, portionFromSlot: entry.amount === null, food: entry.food ?? null,
+            ...(earlier?.ok && earlier.backdatedAt ? { backdatedAt: earlier.backdatedAt } : {}), onLateError: lateError,
           });
           if (result.status === 'needsConfirm') {
             // Never a second feeding from a stack: the double-feed check wins (PE-23).
@@ -1293,7 +1361,21 @@ export function CommandPalette({
         <DialogDescription className="sr-only">
           Search HomeHub, or type a sentence like &quot;milk and eggs to groceries&quot;, &quot;fed Maple&quot; or &quot;vacuum Friday for Sam&quot;.
         </DialogDescription>
-        {batch && !pending ? (
+        {everydayPending && currentUser?.householdId ? (
+          <EverydayPreview
+            intent={everydayPending}
+            householdId={currentUser.householdId}
+            user={{ uid: currentUser.uid, name: loggerName(currentUser) }}
+            timeZone={household?.timeZone ?? null}
+            courseViews={courseViews}
+            messageBlocker={messageBlocker}
+            onBack={() => {
+              setEverydayPending(null);
+              window.setTimeout(() => inputRef.current?.focus(), 0);
+            }}
+            onDone={close}
+          />
+        ) : batch && !pending ? (
           <BatchPreview
             intents={batch.intents}
             notes={batch.notes}
