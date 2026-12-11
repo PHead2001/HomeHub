@@ -227,7 +227,7 @@ export function ShoppingTickRows({
         })}
       </ul>
       {more > 0 && (
-        <Link href="/shopping" className={cn(styles.hitSlop, styles.wideHide, 'self-start text-xs text-muted-foreground hover:text-foreground')} data-testid="dashboard-shopping-more">
+        <Link prefetch={false} href="/shopping" className={cn(styles.hitSlop, styles.wideHide, 'self-start text-xs text-muted-foreground hover:text-foreground')} data-testid="dashboard-shopping-more">
           +{more} more
         </Link>
       )}

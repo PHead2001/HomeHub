@@ -317,7 +317,7 @@ function RoomLink({
       style={{ left: `${placement.box.left}%`, top: `${placement.box.top}%`, width: `${placement.box.width}%`, height: `${placement.box.height}%` }}
     >
       <PeekCard peek={peek} className="h-full min-w-0">
-        <Link
+        <Link prefetch={false}
           href={href}
           // HP-28b: the chore titles are part of the name on every pointer.
           aria-label={roomLinkName(room, summary, loading)}
@@ -407,7 +407,7 @@ function PetChip({ pet, describedBy, onSound }: { pet: PetState; describedBy: st
   useEffect(() => endPress, []);
 
   return (
-    <Link
+    <Link prefetch={false}
       href={petFeedingHref(pet.id)}
       aria-label={`${pet.name}: ${petStatus(pet)}`}
       aria-describedby={describedBy}
@@ -460,7 +460,7 @@ function PetChip({ pet, describedBy, onSound }: { pet: PetState; describedBy: st
 
 function YardObject({ href, label, children, testId }: { href: string; label: string; children: ReactNode; testId: string }) {
   return (
-    <Link href={href} aria-label={label} data-testid={testId} className={cn(styles.target, 'relative flex shrink-0 flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-0.5 text-[11px] text-muted-foreground')}>
+    <Link prefetch={false} href={href} aria-label={label} data-testid={testId} className={cn(styles.target, 'relative flex shrink-0 flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-0.5 text-[11px] text-muted-foreground')}>
       {children}
     </Link>
   );
@@ -477,7 +477,7 @@ function HealthBadge({ health }: { health: HealthResult }) {
   const radius = 8;
   const circumference = 2 * Math.PI * radius;
   return (
-    <Link
+    <Link prefetch={false}
       href={MAINTENANCE_OVERVIEW_HREF}
       aria-label={healthSummaryText('Home health', health)}
       data-testid="house-health"
@@ -856,7 +856,7 @@ export function LivingHouse({
                   {roomsState === 'empty' ? (
                     <p className="rounded-md bg-card/90 px-2 py-1 text-sm text-muted-foreground">
                       Add rooms to your chores and they will appear here.{' '}
-                      <Link href="/chores" className="font-medium text-primary underline-offset-4 hover:underline">Open Chores</Link>
+                      <Link prefetch={false} href="/chores" className="font-medium text-primary underline-offset-4 hover:underline">Open Chores</Link>
                     </p>
                   ) : roomsState === 'unavailable' ? (
                     <p className="rounded-md bg-card/90 px-2 py-1 text-sm text-muted-foreground" data-testid="house-rooms-unavailable">
@@ -864,7 +864,7 @@ export function LivingHouse({
                       {onRetry && (
                         <button type="button" onClick={onRetry} data-testid="house-rooms-retry" className={cn(styles.hitSlop, 'font-medium text-primary underline-offset-4 hover:underline')}>Retry</button>
                       )}{onRetry ? ' · ' : null}
-                      <Link href="/chores" className="font-medium text-primary underline-offset-4 hover:underline">Open Chores</Link>
+                      <Link prefetch={false} href="/chores" className="font-medium text-primary underline-offset-4 hover:underline">Open Chores</Link>
                     </p>
                   ) : roomsState === 'unauthorized' ? (
                     <p className="rounded-md bg-card/90 px-2 py-1 text-sm text-muted-foreground" data-testid="house-rooms-unauthorized">
@@ -883,7 +883,7 @@ export function LivingHouse({
           {hiddenRooms > 0 && (
             // HP-28c: a real control with a D-2 hit area, not a tiny text link.
             <p className="mt-1 flex justify-center">
-              <Link
+              <Link prefetch={false}
                 href="/chores"
                 data-testid="house-more-rooms"
                 className={cn(styles.hitSlop, 'inline-flex min-h-8 items-center rounded-md px-3 text-sm text-muted-foreground transition-ui hover:bg-muted hover:text-foreground')}

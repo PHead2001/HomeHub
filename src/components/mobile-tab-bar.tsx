@@ -135,7 +135,8 @@ export function MobileTabBar() {
     const Icon = item.icon;
     return (
       <li key={item.href} className="flex min-w-0 flex-1">
-        <Link href={item.href} aria-current={active ? 'page' : undefined} className={tabClass(active)}>
+        {/* PF-4: prefetched in idle moments once the first screen is ready (IdleRoutePrefetch). */}
+        <Link href={item.href} prefetch={false} aria-current={active ? 'page' : undefined} className={tabClass(active)}>
           {/* Active icons fill and bounce once (static under reduced motion). */}
           <span key={active ? `${item.href}-active` : item.href} className={cn('flex', active && styles.pop)}>
             <Icon className="h-5 w-5" fill={active ? 'currentColor' : 'none'} fillOpacity={active ? 0.2 : 0} strokeWidth={active ? 2.5 : 2} aria-hidden />

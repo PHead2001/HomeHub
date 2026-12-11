@@ -26,6 +26,7 @@ import { playFeedback } from '@/lib/feedback';
 import { GENERAL_ROOM_ID, UNKNOWN_ROOM_ID, type DashboardFacts } from '@/lib/dashboard/facts';
 import type { SectionState } from '@/lib/dashboard/dashboard-store';
 import { cn } from '@/lib/utils';
+import { markFirstScreenReady } from '@/lib/shell/first-screen';
 import { birthdayGreeting } from '@/lib/profile/member-extras';
 import { BentoGrid } from './bento-grid';
 import { DashboardSubtitle } from './dashboard-subtitle';
@@ -42,6 +43,9 @@ export function Dashboard() {
   // name, household totals, no AI rewrite) and desktop-only affordances are hidden.
   const tablet = scope.kind === 'device';
   const { facts, loading, failed, sections, retry, now, today, timeZone, context, houseOutline } = useDashboardData();
+  // PF-4: route prefetching waits for this (IdleRoutePrefetch), so it never competes with the
+  // dashboard's own first load.
+  useEffect(() => { if (!loading) markFirstScreenReady(); }, [loading]);
   // HP-11b: counted from the completions listener that is already running (streaks), so a
   // page that never reloads turns gold at the 100th chore. Unknown is never gold.
   const golden = facts.completedChores !== undefined && isGoldenRoof(facts.completedChores);

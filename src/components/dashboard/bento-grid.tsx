@@ -146,7 +146,7 @@ function Tile({
           {/* D-2: with nothing but the title inside (Pets), the link itself is at least 44 px
               tall (48 px on touch); no overflowing hit area, so it never covers the action
               buttons below it. */}
-          <Link href={href} data-testid={`${testId}-link`} className={cn(styles.tileLink, styles.target, 'flex min-w-0 flex-col gap-2 rounded-md')}>
+          <Link prefetch={false} href={href} data-testid={`${testId}-link`} className={cn(styles.tileLink, styles.target, 'flex min-w-0 flex-col gap-2 rounded-md')}>
             {body}
           </Link>
           {actions}
@@ -157,7 +157,7 @@ function Tile({
   }
   return (
     <PeekCard peek={peek} className={cn('relative h-full min-w-0', className)}>
-      <Link
+      <Link prefetch={false}
         href={href}
         data-testid={testId}
         className={cn(styles.tilt, 'block h-full rounded-xl')}
@@ -206,7 +206,7 @@ function UnavailableTile({
 }: { href: string; title: string; icon: LucideIcon; testId: string; className?: string; unauthorized?: boolean; onRetry?: () => void }) {
   return (
     <div className={cn('relative h-full min-w-0', className)}>
-      <Link
+      <Link prefetch={false}
         href={href}
         data-testid={testId}
         data-unavailable="true"
