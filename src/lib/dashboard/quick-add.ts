@@ -10,7 +10,7 @@
 import { addLocalDays, dayKey, startOfLocalDay } from './dates';
 import { knownFoodType, newestFirst, parsePortion } from '../pets/care';
 import type { FoodType, PortionUnit, PetProfile } from '../pets/types';
-import { parseQuickAdd as parseShoppingEntries, type QuickAddEntry } from '../shopping/items';
+import { MAX_ITEM_QUANTITY, MAX_QUICK_ADD_ITEMS, itemNameKey, normalizeItemName, parseQuickAdd as parseShoppingEntries, type QuickAddEntry } from '../shopping/items';
 import { readMileage } from './quick-add-numbers';
 import { escapeRegExp } from '../regexp';
 import { resolveGroceryDestination, resolveListDestination } from '../shopping/destination';
@@ -61,8 +61,11 @@ export type QuickAddRepeat =
 
 export type ShoppingIntent = {
   kind: 'shopping';
-  /** `mergeTargetId`: the member's answer to "already on the list" (SH3-4): the item to raise, or null for a new item. */
-  items: Array<{ name: string; quantity: number; mergeTargetId?: string | null }>;
+  /**
+   * `mergeTargetId`: the member's answer to "already on the list" (SH3-4): the item to raise, or null for a new item.
+   * `size` and `sizeUnit`: one package's size when the sentence gave a unit ("two gallons of milk", QA3-4), as a scan's add carries it.
+   */
+  items: Array<{ name: string; quantity: number; mergeTargetId?: string | null; size?: number; sizeUnit?: string }>;
   list: QuickAddList | null;
   /** True when the sentence clearly asked to add ("add", "buy", "to <list>"). */
   explicit: boolean;
@@ -79,6 +82,8 @@ export type FeedingIntent = {
   alsoPets?: QuickAddPet[];
   /** The pets were named by kind ("fed the dogs", QA3-1): every one of them gets its own feeding. */
   byKind?: true;
+  /** "fed Pixel 20 minutes ago" (QA3-4): logged at that earlier time, as Pets' "Fed earlier" does. */
+  minutesAgo?: number;
 };
 
 export type ChoreIntent = {
@@ -443,7 +448,7 @@ export const defaultList = (lists: readonly QuickAddList[], destinationId?: stri
  * quick-add parser, so counts, name casing ("milk" becomes "Milk") and repeated
  * names match the Shopping list's inline quick add exactly.
  */
-export function splitItems(text: string): Array<{ name: string; quantity: number }> {
+export function splitItems(text: string): Array<{ name: string; quantity: number; size?: number; sizeUnit?: string }> {
   // Known compound names keep their "and" (QA-3): "mac and cheese", "half and half".
   let protectedText = text;
   for (const compound of COMPOUND_ITEMS) {
@@ -458,7 +463,76 @@ export function splitItems(text: string): Array<{ name: string; quantity: number
     // and milk" stays one entry the preview can split (QA-19).
     return withCommas || pieces.every((piece) => itemWords(piece) <= 1) ? pieces : [part];
   });
-  return parseShoppingEntries(split.join(',')).map((entry) => ({ ...entry, name: entry.name.split(AND_MARK).join(' and ') }));
+  // Amounts in words and units (QA3-4): "two gallons of milk", "3 lb chicken", "two cartons of eggs".
+  const merged = new Map<string, { name: string; quantity: number; size?: number; sizeUnit?: string }>();
+  for (const piece of split) {
+    const entry: { name: string; quantity: number; size?: number; sizeUnit?: string } | undefined = readAmount(piece) ?? parseShoppingEntries(piece)[0];
+    if (!entry) continue;
+    const name = entry.name.split(AND_MARK).join(' and ');
+    const key = `${itemNameKey(name)}|${entry.size ?? ''}|${entry.sizeUnit ?? ''}`;
+    const existing = merged.get(key);
+    if (existing) existing.quantity = Math.min(MAX_ITEM_QUANTITY, existing.quantity + entry.quantity);
+    else if (merged.size < MAX_QUICK_ADD_ITEMS) merged.set(key, { ...entry, name });
+  }
+  return [...merged.values()];
+}
+
+/** Counts written as words (QA3-4); "a"/"an"/"one" only before a unit or a container. */
+const COUNT_WORDS: Readonly<Record<string, number>> = {
+  a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, 'a couple of': 2, 'a couple': 2,
+};
+/**
+ * Units a package is bought by (QA3-4), as the product matcher names them (`products/normalise.ts`).
+ * `each`: the count is how many packages ("two gallons of milk" is 2 × 1 gallon); otherwise the
+ * amount is one package's size ("3 lb chicken" is one 3 lb package).
+ */
+const MEASURES: ReadonlyArray<{ pattern: RegExp; unit: string; each: boolean }> = [
+  { pattern: /^half[\s-]+gallons?$/, unit: 'half gallon', each: true },
+  { pattern: /^(?:gallons?|gal)$/, unit: 'gallon', each: true },
+  { pattern: /^(?:quarts?|qt)$/, unit: 'quart', each: true },
+  { pattern: /^(?:pints?|pt)$/, unit: 'pint', each: true },
+  { pattern: /^(?:pounds?|lbs?)$/, unit: 'lb', each: false },
+  { pattern: /^(?:ounces?|oz)$/, unit: 'oz', each: false },
+  { pattern: /^(?:kilos?|kilograms?|kgs?)$/, unit: 'kg', each: false },
+  { pattern: /^(?:grams?|g)$/, unit: 'g', each: false },
+  { pattern: /^(?:lit(?:er|re)s?|l)$/, unit: 'L', each: false },
+  { pattern: /^(?:millilit(?:er|re)s?|ml)$/, unit: 'ml', each: false },
+];
+const CONTAINERS = /^(?:cartons?|bottles?|cans?|bags?|box(?:es)?|packs?|packages?|jars?|loaf|loaves|bunch(?:es)?|heads?|tubs?|containers?|rolls?|blocks?|sticks?)$/;
+
+/**
+ * One entry with its amount read from words and units (QA3-4), or null to leave it to the
+ * Shopping parser ("2 bread", "milk x2"): "two gallons of milk" is Milk × 2 of 1 gallon,
+ * "3 lb chicken" one 3 lb package of Chicken, "two cartons of eggs" Eggs × 2, "three
+ * apples" Apples × 3. A size never becomes part of the name.
+ */
+export function readAmount(piece: string): { name: string; quantity: number; size?: number; sizeUnit?: string } | null {
+  const text = piece.replace(/\s+/g, ' ').trim();
+  const lead = /^(\d{1,3}(?:\.\d{1,2})?|a couple of|a couple|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(.+)$/i.exec(text);
+  if (!lead) return null;
+  const word = lead[1].toLowerCase();
+  const count = COUNT_WORDS[word] ?? Number(word);
+  if (!Number.isFinite(count) || count <= 0) return null;
+  const rest = lead[2];
+  const unit = /^(half[\s-]+gallons?|\S+)\s+(?:of\s+)?(.+)$/i.exec(rest);
+  if (unit) {
+    const measure = MEASURES.find((candidate) => candidate.pattern.test(unit[1].toLowerCase()));
+    if (measure) {
+      const name = normalizeItemName(unit[2]);
+      if (!name) return null;
+      if (measure.each) return Number.isInteger(count) ? { name, quantity: Math.min(MAX_ITEM_QUANTITY, count), size: 1, sizeUnit: measure.unit } : null;
+      return { name, quantity: 1, size: count, sizeUnit: measure.unit };
+    }
+  }
+  const container = /^(\S+)\s+of\s+(.+)$/i.exec(rest);
+  if (container && CONTAINERS.test(container[1].toLowerCase()) && Number.isInteger(count)) {
+    const name = normalizeItemName(container[2]);
+    return name ? { name, quantity: Math.min(MAX_ITEM_QUANTITY, count) } : null;
+  }
+  // "two apples": a count in words; "a", "an" and "one" alone stay part of the name, as before.
+  if (/^\d/.test(word) || count < 2 || !Number.isInteger(count)) return null;
+  const name = normalizeItemName(rest);
+  return name ? { name, quantity: count } : null;
 }
 
 const AND_MARK = '~and~';
@@ -469,7 +543,7 @@ export const COMPOUND_ITEMS = [
   'spaghetti and meatballs', 'chicken and rice', 'biscuits and gravy', 'strawberries and cream', 'franks and beans', 'cheese and onion',
 ];
 /** Words in one entry, without a leading count ("2 milk") or a trailing "x2". */
-const itemWords = (piece: string) => piece.trim().replace(/^\d{1,3}\s*(?:[x×]\s+)?/i, '').replace(/\s+[x×]\s*\d{1,3}$/i, '').split(/\s+/).filter(Boolean).length;
+const itemWords = (piece: string) => piece.trim().replace(/^\d{1,3}\s*(?:[x×]\s+)?/i, '').replace(/^(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+/i, '').replace(/\s+[x×]\s*\d{1,3}$/i, '').split(/\s+/).filter(Boolean).length;
 
 /**
  * Words that make bare text a sentence rather than a thing to buy: pronouns and
@@ -477,7 +551,7 @@ const itemWords = (piece: string) => piece.trim().replace(/^\d{1,3}\s*(?:[x×]\s
  * filter"). Bare text with one of these, or with more than four words in an entry,
  * is never guessed as groceries (QA-2): the palette offers "Read with AI" first.
  */
-const NOT_AN_ITEM = /(?<![\p{L}'])(?:i|i'm|im|we|we're|you|he|she|they|it|it's|his|her|hers|their|our|my|me|us|him|them|your|gave|give|given|call|called|take|took|taken|replaced|replace|fix|fixed|fixing|clean|cleaned|ate|did|do|does|done|was|were|is|are|be|been|have|has|had|will|would|should|could|remind|nothing|went|go|going|walked|fed|feed|pay|paid|book|booked|schedule|scheduled|made|checked|tell|ask|text|email|today|yesterday|tonight|tomorrow)(?![\p{L}'])/iu;
+const NOT_AN_ITEM = /(?<![\p{L}'])(?:i|i'm|im|we|we're|you|he|she|they|it|it's|his|her|hers|their|our|my|me|us|him|them|your|gave|give|given|call|called|take|took|taken|replaced|replace|fix|fixed|fixing|clean|cleaned|ate|did|do|does|done|was|were|is|are|be|been|have|has|had|will|would|should|could|remind|nothing|went|go|going|walked|brushed|bathed|groomed|dosed|used|finished|changed|serviced|fed|feed|pay|paid|book|booked|schedule|scheduled|made|checked|tell|ask|text|email|today|yesterday|tonight|tomorrow)(?![\p{L}'])/iu;
 
 /** True when bare text reads like things to buy: short noun phrases only (QA-2). */
 export function looksLikeItems(text: string, items: ReadonlyArray<{ name: string }>): boolean {
@@ -488,6 +562,15 @@ export function looksLikeItems(text: string, items: ReadonlyArray<{ name: string
 const capitalize = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 
 function parseFeeding(text: string, context: QuickAddContext): FeedingIntent | null {
+  const match = /^(?:i\s+)?(?:fed|feed|fed up|feeding)\s+(.+)$/i.exec(text) ?? /^(.+?)\s+(?:ate|was fed|has eaten|got fed)\b(.*)$/i.exec(text);
+  if (!match) return null;
+  // "20 minutes ago" (QA3-4): read and taken out before the pets and the portion, so "20" is never an amount.
+  const ago = readMinutesAgo(text);
+  if (!ago) return parseFeedingAt(text, context, null);
+  return parseFeedingAt(text.replace(ago.text, ' ').replace(/\s+/g, ' ').trim(), context, ago.minutes);
+}
+
+function parseFeedingAt(text: string, context: QuickAddContext, minutesAgo: number | null): FeedingIntent | null {
   const match = /^(?:i\s+)?(?:fed|feed|fed up|feeding)\s+(.+)$/i.exec(text) ?? /^(.+?)\s+(?:ate|was fed|has eaten|got fed)\b(.*)$/i.exec(text);
   if (!match) return null;
   const rest = match[1].toLowerCase();
@@ -510,7 +593,28 @@ function parseFeeding(text: string, context: QuickAddContext): FeedingIntent | n
     ...(foodFromText(rest) ? { food: foodFromText(rest) } : {}),
     ...(alsoPets.length > 0 ? { alsoPets } : {}),
     ...(byKind && alsoPets.length > 0 ? { byKind: true as const } : {}),
+    ...(minutesAgo !== null ? { minutesAgo } : {}),
   };
+}
+
+const AGO_WORDS: Readonly<Record<string, number>> = {
+  a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, ten: 10, fifteen: 15, twenty: 20, thirty: 30, forty: 40, 'forty-five': 45, 'forty five': 45,
+};
+
+/**
+ * "20 minutes ago", "an hour ago", "half an hour ago", "1.5 hours ago" (QA3-4): how many
+ * minutes back, and the words that said it. Never more than 48 hours (Pets' own
+ * "Fed earlier" then refuses anything before yesterday).
+ */
+export function readMinutesAgo(text: string): { minutes: number; text: string } | null {
+  const half = /\bhalf an? hour ago\b/i.exec(text);
+  if (half) return { minutes: 30, text: half[0] };
+  const match = /\b(\d{1,3}(?:\.\d)?|an?|one|two|three|four|five|six|ten|fifteen|twenty|thirty|forty(?:[- ]five)?)\s*(minutes?|mins?|m|hours?|hrs?|h)\s+ago\b/i.exec(text);
+  if (!match) return null;
+  const amount = AGO_WORDS[match[1].toLowerCase()] ?? Number(match[1]);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const minutes = Math.round(/^h/i.test(match[2]) ? amount * 60 : amount);
+  return minutes > 0 && minutes <= 48 * 60 ? { minutes, text: match[0] } : null;
 }
 
 const KIND_WORDS: Array<[RegExp, string | null, boolean]> = [

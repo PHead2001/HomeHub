@@ -126,7 +126,8 @@ export function foldAddEntries<E extends AddEntry>(entries: readonly E[]): { fol
   const byKey = new Map<string, number>();
   const groupOf = entries.map((entry) => {
     if (entry.mergeTargetId === undefined) {
-      const key = itemNameKey(normalizeItemName(entry.name));
+      // Entries of one name and one package size fold; another size stays its own entry (QA3-4 review).
+      const key = `${itemNameKey(normalizeItemName(entry.name))}|${typeof entry.size === 'number' ? entry.size : ''}|${(entry.sizeUnit ?? '').toLowerCase()}`;
       const at = byKey.get(key);
       if (at !== undefined) {
         folded[at] = { ...folded[at], quantity: Math.min(MAX_ITEM_QUANTITY, folded[at].quantity + entry.quantity) };
